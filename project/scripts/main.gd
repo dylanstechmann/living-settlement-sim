@@ -27,6 +27,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     autonomyPct: 0,
     weatherRegime: "clear",
     playerPosition: [0, -7.9, 2],
+    mobileHudVisible: false,
     _applyState: function(state) {
       if (!state || typeof state !== "object") return;
       for (var k in state) {
@@ -57,7 +58,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         simHours: this.simHours,
         autonomyPct: this.autonomyPct,
         weatherRegime: this.weatherRegime,
-        playerPosition: this.playerPosition
+        playerPosition: this.playerPosition,
+        mobileHudVisible: this.mobileHudVisible
       };
     },
     openPanel: function(name) { return this._call("openPanel", [name]); },
@@ -541,6 +543,7 @@ func get_bridge_state() -> Dictionary:
 		"autonomyPct": sim.get_closed_loop_autonomy_pct() if sim != null else 0.0,
 		"weatherRegime": sim.weather.regime if sim != null else "clear",
 		"playerPosition": [p_pos.x, p_pos.y, p_pos.z],
+		"mobileHudVisible": hud.is_mobile_controls_visible() if hud != null else false,
 	}
 
 

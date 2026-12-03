@@ -1,0 +1,122 @@
+name: CI & GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-and-export:
+    name: Headless Tests, Dual WebAssembly & Desktop Exports, Playwright E2E
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify synced portfolio catalog and asset manifest
+        run: python3 -B tools/sync_portfolio_data.py --check
+
+      - name: Cache pinned Godot 4.7.2-stable binary and export templates
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/godot/4.7.2-stable
+          key: godot-4.7.2-stable-${{ hashFiles('project/tools.lock.json') }}
+
+      - name: Install pinned Godot 4.7.2-stable & verify SHA-256 checksums
+        id: godot
+        run: |
+          GODOT_BIN="$(bash tools/install_godot.sh)"
+          echo "bin=${GODOT_BIN}" >> "$GITHUB_OUTPUT"
+
+      - name: Import Godot project & run headless test suites (9 suites)
+        run: |
+          "${{ steps.godot.outputs.bin }}" --headless --path ./project --import --quit
+          "${{ steps.godot.outputs.bin }}" --headless --path ./project --script res://tests/run_tests.gd
+
+      - name: Export Dual MT/ST WebAssembly and Native Desktop targets
+        run: bash tools/export_all.sh --target all --skip-import
+
+      - name: Smoke-test Linux native binary headlessly
+        run: ./dist/linux/living-settlement-sim.x86_64 --headless --quit-after 3
+
+      - name: Install Playwright Chromium for WebAssembly E2E verification
+        run: |
+          npm install --no-save playwright-core
+          npx playwright-core install chromium --with-deps
+
+      - name: Run Playwright E2E verifier (iOS ST + COI Guard + Isolated Desktop MT)
+        run: node tools/verify_web.cjs --dist dist/web --shots-dir dist/web-verify-screenshots
+
+      - name: Upload Linux desktop build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: living-settlement-sim-linux-x86_64
+          path: dist/linux/
+          retention-days: 14
+
+      - name: Upload Windows desktop build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: living-settlement-sim-windows-x86_64
+          path: dist/windows/
+          retention-days: 14
+
+      - name: Upload macOS desktop build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: living-settlement-sim-macos-universal
+          path: dist/macos/
+          retention-days: 14
+
+      - name: Upload Playwright verification screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-web-verification-screenshots
+          path: dist/web-verify-screenshots/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Configure GitHub Pages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/configure-pages@v5
+
+      - name: Upload static WebAssembly bundle for GitHub Pages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/web
+
+  deploy-pages:
+    name: Deploy Static WebAssembly Build to GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test-and-export
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

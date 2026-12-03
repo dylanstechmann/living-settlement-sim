@@ -409,6 +409,7 @@ func _test_web_js_bridge_state_and_methods(t: TestHarness) -> void:
 		"autonomyPct",
 		"weatherRegime",
 		"playerPosition",
+		"mobileHudVisible",
 	]:
 		t.assert_true(st.has(req_key), "bridge state contains required key: " + req_key)
 
