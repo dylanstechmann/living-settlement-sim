@@ -1,0 +1,1100 @@
+class_name SettlementSim
+extends RefCounted
+
+const SAVE_SCHEMA := "living-settlement-sim/save/1"
+const BASE_FACILITY_LOAD_KW := 0.8
+const DOMESTIC_WATER_L_PER_H := 0.5
+const MAX_SUBSTEP_H := 0.25
+
+const REQUIRED_SAVE_SECTIONS: Array[String] = [
+	"clock",
+	"weather",
+	"hazards",
+	"power_water",
+	"hydro",
+	"drone_fab",
+	"economy",
+	"robots",
+	"layout",
+]
+
+const VALID_HYDRO_TINTS: Array[String] = ["healthy", "stressed", "wilted", "burned"]
+
+var clock: SimClock
+var weather: WeatherEngine
+var hazards: HazardEngine
+var power_water: PowerWaterThermalSim
+var hydro: HydroponicCropSim
+var drone_fab: DroneFabSim
+var economy: ResearchEconomySim
+var robots: RobotFleetSim
+var dialogue: DialogueRouter
+var layout: CampusLayoutModel
+
+var last_power_self_frac: float = 1.0
+var last_water_self_frac: float = 1.0
+var last_food_self_frac: float = 1.0
+var last_step_summary: Dictionary = {}
+
+var _applied_bonuses: Dictionary = {}
+var _layout_blocked_robots: Dictionary = {}
+var _suppress_layout_bonus_sync: bool = false
+
+
+func _init() -> void:
+	clock = SimClock.new()
+	weather = WeatherEngine.new()
+	hazards = HazardEngine.new()
+	power_water = PowerWaterThermalSim.new()
+	hydro = HydroponicCropSim.new()
+	drone_fab = DroneFabSim.new()
+	economy = ResearchEconomySim.new()
+	robots = RobotFleetSim.new()
+	dialogue = DialogueRouter.new()
+	layout = CampusLayoutModel.new()
+
+	_applied_bonuses = layout.compute_capacity_bonuses()
+	layout.layout_changed.connect(_on_layout_changed)
+
+
+func _on_layout_changed(_dirty_chunks: Array) -> void:
+	if _suppress_layout_bonus_sync:
+		return
+	sync_layout_bonuses()
+	_sync_robot_corridor_blocks(clock.sim_hours)
+
+
+## Applies exact delta between current CampusLayoutModel capacity bonuses and previously applied bonuses
+## so adding, resizing, or removing buildables never compounds or drifts, and preserves manual overrides.
+func sync_layout_bonuses() -> Dictionary:
+	var bonuses := layout.compute_capacity_bonuses()
+
+	var d_solar := float(bonuses.get("extra_solar_kw", 0.0)) - float(_applied_bonuses.get("extra_solar_kw", 0.0))
+	var d_batt := float(bonuses.get("extra_battery_kwh", 0.0)) - float(_applied_bonuses.get("extra_battery_kwh", 0.0))
+	var d_cistern := float(bonuses.get("extra_cistern_l", 0.0)) - float(_applied_bonuses.get("extra_cistern_l", 0.0))
+	var d_hvac := float(bonuses.get("hvac_cooling_kw", 0.0)) - float(_applied_bonuses.get("hvac_cooling_kw", 0.0))
+	var d_racks := int(bonuses.get("grow_rack_count", 0)) - int(_applied_bonuses.get("grow_rack_count", 0))
+	var d_printers := int(bonuses.get("printer_count", 0)) - int(_applied_bonuses.get("printer_count", 0))
+
+	if not is_zero_approx(d_solar):
+		power_water.solar_peak_kw = maxf(0.0, power_water.solar_peak_kw + d_solar)
+	if not is_zero_approx(d_batt):
+		power_water.battery_capacity_kwh = maxf(1.0, power_water.battery_capacity_kwh + d_batt)
+		power_water.battery_soc_kwh = minf(power_water.battery_soc_kwh, power_water.battery_capacity_kwh)
+	if not is_zero_approx(d_cistern):
+		power_water.water_tank_capacity_l = maxf(1.0, power_water.water_tank_capacity_l + d_cistern)
+		power_water.water_cistern_l = minf(power_water.water_cistern_l, power_water.water_tank_capacity_l)
+	if not is_zero_approx(d_hvac):
+		power_water.base_hvac_cooling_kw = maxf(0.0, power_water.base_hvac_cooling_kw + d_hvac)
+	if d_racks != 0:
+		hydro.rack_count = maxi(0, hydro.rack_count + d_racks)
+	if d_printers != 0:
+		drone_fab.printer_count = maxi(0, drone_fab.printer_count + d_printers)
+
+	_applied_bonuses = bonuses.duplicate(true)
+	return bonuses
+
+
+## Feeds CampusLayoutModel corridor obstructions into RobotFleetSim while preserving
+## any externally injected visual NavMesh blocks from RobotVisual3D.
+func _sync_robot_corridor_blocks(now_h: float) -> void:
+	for rid in robots.get_robot_ids():
+		var r: Dictionary = robots.robots[rid]
+		var task := str(r.get("current_task", "idle"))
+		var cur_zone := str(r.get("zone", "central_atrium"))
+		var tgt_zone := str(r.get("target_zone", cur_zone))
+		var wants_route := (task != "idle") and (task != "follow_player") and (not tgt_zone.is_empty()) and (cur_zone != tgt_zone)
+
+		if wants_route and layout.check_corridor_blocked(cur_zone, tgt_zone):
+			var reason := layout.get_blocking_reason(cur_zone, tgt_zone)
+			robots.set_robot_path_blocked(rid, true, reason, hazards, now_h)
+			_layout_blocked_robots[rid] = true
+		elif _layout_blocked_robots.has(rid):
+			robots.set_robot_path_blocked(rid, false, "", hazards, now_h)
+			_layout_blocked_robots.erase(rid)
+
+
+func place_buildable(
+	type_id: String,
+	level: String,
+	pos: Vector3,
+	rot_y: float,
+	scale: Vector3 = Vector3.ONE,
+	player_pos: Vector3 = Vector3(0.0, 9999.0, 0.0)
+) -> Dictionary:
+	return layout.place_item(type_id, level, pos, rot_y, scale, economy, player_pos)
+
+
+func move_or_resize_buildable(
+	instance_id: String,
+	pos: Vector3,
+	rot_y: float,
+	scale: Vector3,
+	player_pos: Vector3 = Vector3(0.0, 9999.0, 0.0)
+) -> Dictionary:
+	return layout.move_or_resize_item(instance_id, pos, rot_y, scale, player_pos)
+
+
+func remove_buildable(instance_id: String) -> Dictionary:
+	return layout.remove_item(instance_id)
+
+
+func send_robot_message(robot_id: String, text: String) -> Dictionary:
+	return dialogue.handle_message(robot_id, text, {"sim": self})
+
+
+func get_closed_loop_autonomy_pct() -> float:
+	return economy.compute_closed_loop_autonomy_pct(
+		last_power_self_frac,
+		last_water_self_frac,
+		last_food_self_frac
+	)
+
+
+func step_real_dt(dt: float) -> Dictionary:
+	sync_layout_bonuses()
+	_sync_robot_corridor_blocks(clock.sim_hours)
+
+	var start_h := clock.sim_hours
+	var dt_h := clock.step_real_dt(dt)
+	if dt_h <= 0.0:
+		return {
+			"elapsed_hours": 0.0,
+			"steps": 0,
+			"sim_hours": clock.sim_hours,
+		}
+
+	var remaining := dt_h
+	var cur_h := start_h
+	var steps := 0
+	var summary := {}
+	while remaining > 1e-9:
+		var sub_dt := minf(MAX_SUBSTEP_H, remaining)
+		cur_h += sub_dt
+		summary = _advance_subsystems(sub_dt, cur_h)
+		remaining -= sub_dt
+		steps += 1
+
+	summary["elapsed_hours"] = dt_h
+	summary["steps"] = steps
+	summary["sim_hours"] = clock.sim_hours
+	last_step_summary = summary
+	return summary
+
+
+func step_hours(dt_h: float) -> Dictionary:
+	sync_layout_bonuses()
+	_sync_robot_corridor_blocks(clock.sim_hours)
+	if is_nan(dt_h) or is_inf(dt_h) or dt_h <= 0.0:
+		return {
+			"elapsed_hours": 0.0,
+			"steps": 0,
+			"sim_hours": clock.sim_hours,
+		}
+
+	var remaining := dt_h
+	var steps := 0
+	var summary := {}
+	while remaining > 1e-9:
+		var sub_dt := minf(MAX_SUBSTEP_H, remaining)
+		clock.sim_hours += sub_dt
+		summary = _advance_subsystems(sub_dt, clock.sim_hours)
+		remaining -= sub_dt
+		steps += 1
+
+	summary["elapsed_hours"] = dt_h
+	summary["steps"] = steps
+	summary["sim_hours"] = clock.sim_hours
+	last_step_summary = summary
+	return summary
+
+
+func fast_forward(hours: float, stop_on_event: bool = true) -> Dictionary:
+	sync_layout_bonuses()
+	var cancelled_followers := robots.on_fast_forward_started()
+	_sync_robot_corridor_blocks(clock.sim_hours)
+
+	var pre_existing_red_ids: Dictionary = {}
+	for hid in hazards.active_hazards.keys():
+		var entry: Dictionary = hazards.active_hazards[hid]
+		if str(entry.get("severity", "")) == "red":
+			pre_existing_red_ids[str(hid)] = true
+
+	var interrupt_state := {
+		"hazard_id": "",
+		"reason": "",
+	}
+
+	var step_cb := func(dt_h: float, now_h: float) -> String:
+		_advance_subsystems(dt_h, now_h)
+		if stop_on_event:
+			# Allow previously existing red hazards that cleared and later re-appeared to interrupt
+			var cleared_keys: Array[String] = []
+			for existing_id in pre_existing_red_ids.keys():
+				if not hazards.active_hazards.has(existing_id) or str(hazards.active_hazards[existing_id].get("severity", "")) != "red":
+					cleared_keys.append(str(existing_id))
+			for ck in cleared_keys:
+				pre_existing_red_ids.erase(ck)
+
+			for hid in hazards.active_hazards.keys():
+				var h_entry: Dictionary = hazards.active_hazards[hid]
+				if str(h_entry.get("severity", "")) == "red" and not pre_existing_red_ids.has(str(hid)):
+					interrupt_state["hazard_id"] = str(hid)
+					interrupt_state["reason"] = str(h_entry.get("message", str(hid)))
+					return "interrupt"
+		return ""
+
+	var ff_res := clock.fast_forward(hours, step_cb)
+	return {
+		"requested_hours": float(ff_res.get("requested_hours", 0.0)),
+		"elapsed_hours": float(ff_res.get("elapsed_hours", 0.0)),
+		"steps": int(ff_res.get("steps", 0)),
+		"interrupted": bool(ff_res.get("interrupted", false)),
+		"interrupt_hazard_id": str(interrupt_state["hazard_id"]),
+		"interrupt_reason": str(interrupt_state["reason"]),
+		"cancelled_followers": cancelled_followers,
+		"start_hours": float(ff_res.get("start_hours", 0.0)),
+		"end_hours": float(ff_res.get("end_hours", clock.sim_hours)),
+	}
+
+
+func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
+	var bonuses := sync_layout_bonuses()
+	_sync_robot_corridor_blocks(now_h)
+
+	var hour_of_day := fposmod(now_h, 24.0)
+	var hydro_kw := hydro.compute_electrical_load_kw(hour_of_day, dt_h)
+	var drone_kw := drone_fab.compute_electrical_load_kw()
+	var robot_charge_kw := robots.compute_charging_load_kw(dt_h)
+	var econ_kw := economy.compute_electrical_load_kw()
+	var aux_kw := float(bonuses.get("aux_power_kw", 0.0))
+
+	var hydro_water_l := hydro.compute_water_demand_l(dt_h)
+	var loads := {
+		"base_kw": BASE_FACILITY_LOAD_KW + aux_kw,
+		"hydro_kw": hydro_kw,
+		"drone_kw": drone_kw,
+		"robot_kw": robot_charge_kw,
+		"lab_kw": econ_kw,
+		"water_l": hydro_water_l + DOMESTIC_WATER_L_PER_H * dt_h,
+	}
+
+	var pw_res := power_water.step_hours(dt_h, loads, weather, hazards, now_h)
+	var power_frac := float(pw_res.get("power_available_frac", 1.0))
+	var water_frac := float(pw_res.get("water_available_frac", 1.0))
+
+	var hydro_res := hydro.step_hours(dt_h, hour_of_day, power_frac, water_frac, hazards, now_h)
+	var robot_res := robots.step_hours(dt_h, power_frac, hydro, drone_fab, hazards, now_h)
+
+	var tend_boost := float(robot_res.get("drone_tending_boost", 0.0))
+	var drone_res := drone_fab.step_hours(dt_h, power_frac, tend_boost, hazards, now_h)
+
+	var total_research_bonus := float(robot_res.get("research_rate_bonus", 0.0)) + float(bonuses.get("research_rate_bonus", 0.0))
+	var econ_res := economy.step_hours(dt_h, now_h, weather, hazards, power_frac, total_research_bonus)
+
+	# Credit delivered physical consumables into their owning subsystems
+	var delivered_units: Dictionary = econ_res.get("delivered_units", {})
+	if delivered_units.has("fuel_drums"):
+		power_water.generator_fuel_l += maxf(0.0, float(delivered_units["fuel_drums"]))
+	if delivered_units.has("filament_pla_spools"):
+		drone_fab.pla_spool_g += maxf(0.0, float(delivered_units["filament_pla_spools"]))
+	if delivered_units.has("filament_petg_spools"):
+		drone_fab.petg_spool_g += maxf(0.0, float(delivered_units["filament_petg_spools"]))
+	if delivered_units.has("salt_a_bags"):
+		hydro.salt_a_kg += maxf(0.0, float(delivered_units["salt_a_bags"]))
+	if delivered_units.has("salt_b_bags"):
+		hydro.salt_b_kg += maxf(0.0, float(delivered_units["salt_b_bags"]))
+
+	# Keep economy mirror aligned with physical consumable balances
+	economy.consumable_stocks["fuel_drums"] = power_water.generator_fuel_l
+	economy.consumable_stocks["filament_pla_spools"] = drone_fab.pla_spool_g
+	economy.consumable_stocks["filament_petg_spools"] = drone_fab.petg_spool_g
+	economy.consumable_stocks["salt_a_bags"] = hydro.salt_a_kg
+	economy.consumable_stocks["salt_b_bags"] = hydro.salt_b_kg
+
+	# Update closed-loop autonomy telemetry fractions
+	var demand_kwh := float(pw_res.get("demand_kwh", 0.0))
+	var served_kwh := float(pw_res.get("served_kwh", 0.0))
+	var gen_kwh := float(pw_res.get("gen_kwh", 0.0))
+	if demand_kwh > 1e-6:
+		last_power_self_frac = clampf((served_kwh - gen_kwh) / demand_kwh, 0.0, 1.0)
+	else:
+		last_power_self_frac = 0.0 if power_water.breaker_tripped else 1.0
+	last_water_self_frac = clampf(water_frac, 0.0, 1.0)
+	last_food_self_frac = clampf((float(hydro.rack_count) / 4.0) * (hydro.crop_health_pct / 100.0), 0.0, 1.0)
+
+	return {
+		"power_water": pw_res,
+		"hydro": hydro_res,
+		"robots": robot_res,
+		"drone_fab": drone_res,
+		"economy": econ_res,
+		"autonomy_pct": get_closed_loop_autonomy_pct(),
+	}
+
+
+# ==============================================================================
+# Strict Deterministic Atomic JSON Save / Load (Review Focus #5)
+# ==============================================================================
+
+func serialize_save_json() -> String:
+	var saved_hazards: Dictionary = {}
+	var h_keys: Array[String] = []
+	for hk in hazards.active_hazards.keys():
+		h_keys.append(str(hk))
+	h_keys.sort()
+	for hk in h_keys:
+		var he: Dictionary = hazards.active_hazards[hk]
+		saved_hazards[hk] = {
+			"id": str(he.get("id", hk)),
+			"severity": str(he.get("severity", "amber")),
+			"zone": str(he.get("zone", "")),
+			"message": str(he.get("message", "")),
+			"timestamp_h": float(he.get("timestamp_h", 0.0)),
+		}
+
+	var saved_stocks: Dictionary = {}
+	var s_keys: Array[String] = []
+	for sk in economy.consumable_stocks.keys():
+		s_keys.append(str(sk))
+	s_keys.sort()
+	for sk in s_keys:
+		saved_stocks[sk] = float(economy.consumable_stocks[sk])
+
+	var saved_deliveries: Array = []
+	for order in economy.pending_deliveries:
+		saved_deliveries.append({
+			"item_id": str(order.get("item_id", "")),
+			"qty": int(order.get("qty", 0)),
+			"pack_units": float(order.get("pack_units", 1.0)),
+			"units_total": float(order.get("units_total", 0.0)),
+			"cost_usd": float(order.get("cost_usd", 0.0)),
+			"ordered_at_h": float(order.get("ordered_at_h", 0.0)),
+			"eta_h": float(order.get("eta_h", 0.0)),
+			"remaining_h": float(order.get("remaining_h", 0.0)),
+			"weather_delayed": bool(order.get("weather_delayed", false)),
+		})
+
+	var saved_milestones: Array[String] = []
+	for m_id in economy.completed_milestones:
+		saved_milestones.append(str(m_id))
+
+	var saved_queue: Array = []
+	for job in drone_fab.job_queue:
+		saved_queue.append(_serialize_drone_job(job))
+
+	var saved_completed: Array = []
+	for part in drone_fab.completed_parts:
+		if part is Dictionary:
+			var pd: Dictionary = part
+			saved_completed.append({
+				"part_id": str(pd.get("part_id", "")),
+				"material": str(pd.get("material", "pla")),
+				"mass_g": float(pd.get("mass_g", 0.0)),
+				"spc_passed": bool(pd.get("spc_passed", true)),
+				"completed_at_h": float(pd.get("completed_at_h", 0.0)),
+			})
+
+	var payload := {
+		"schema": SAVE_SCHEMA,
+		"clock": {
+			"sim_hours": float(clock.sim_hours),
+			"speed_scale": float(clock.speed_scale),
+			"paused": bool(clock.paused),
+			"last_nonzero_speed": float(clock._last_nonzero_speed),
+		},
+		"weather": {
+			"regime": str(weather.regime),
+		},
+		"hazards": {
+			"active_hazards": saved_hazards,
+		},
+		"power_water": {
+			"battery_capacity_kwh": float(power_water.battery_capacity_kwh),
+			"battery_soc_kwh": float(power_water.battery_soc_kwh),
+			"battery_floor_kwh": float(power_water.battery_floor_kwh),
+			"enforce_floor_protection": bool(power_water.enforce_floor_protection),
+			"generator_enabled": bool(power_water.generator_enabled),
+			"generator_fuel_l": float(power_water.generator_fuel_l),
+			"generator_rated_kw": float(power_water.generator_rated_kw),
+			"generator_fuel_rate_l_per_kwh": float(power_water.generator_fuel_rate_l_per_kwh),
+			"fuel_price_usd_per_l": float(power_water.fuel_price_usd_per_l),
+			"water_tank_capacity_l": float(power_water.water_tank_capacity_l),
+			"water_cistern_l": float(power_water.water_cistern_l),
+			"water_reserve_l": float(power_water.water_reserve_l),
+			"water_makeup_outage": bool(power_water.water_makeup_outage),
+			"subsurface_temp_c": float(power_water.subsurface_temp_c),
+			"breaker_tripped": bool(power_water.breaker_tripped),
+			"solar_peak_kw": float(power_water.solar_peak_kw),
+			"bus_max_kw": float(power_water.bus_max_kw),
+			"battery_discharge_efficiency": float(power_water.battery_discharge_efficiency),
+			"base_hvac_cooling_kw": float(power_water.base_hvac_cooling_kw),
+			"base_water_makeup_l_per_h": float(power_water.base_water_makeup_l_per_h),
+		},
+		"hydro": {
+			"ppfd_umol": float(hydro.ppfd_umol),
+			"photoperiod_h": float(hydro.photoperiod_h),
+			"target_temp_c": float(hydro.target_temp_c),
+			"target_rh_pct": float(hydro.target_rh_pct),
+			"irrigation_l_per_h": float(hydro.irrigation_l_per_h),
+			"salt_ec_ms": float(hydro.salt_ec_ms),
+			"co2_ppm": float(hydro.co2_ppm),
+			"dehumidifier_on": bool(hydro.dehumidifier_on),
+			"breaker_override_bypass": bool(hydro.breaker_override_bypass),
+			"rack_count": int(hydro.rack_count),
+			"actual_temp_c": float(hydro.actual_temp_c),
+			"actual_rh_pct": float(hydro.actual_rh_pct),
+			"vpd_kpa": float(hydro.vpd_kpa),
+			"crop_health_pct": float(hydro.crop_health_pct),
+			"biomass_kg": float(hydro.biomass_kg),
+			"harvested_food_kg": float(hydro.harvested_food_kg),
+			"salt_a_kg": float(hydro.salt_a_kg),
+			"salt_b_kg": float(hydro.salt_b_kg),
+			"grime_pct": float(hydro.grime_pct),
+			"visual_tint_state": str(hydro.visual_tint_state),
+		},
+		"drone_fab": {
+			"printer_count": int(drone_fab.printer_count),
+			"active_job": {} if drone_fab.active_job.is_empty() else _serialize_drone_job(drone_fab.active_job),
+			"job_queue": saved_queue,
+			"completed_parts": saved_completed,
+			"pla_spool_g": float(drone_fab.pla_spool_g),
+			"petg_spool_g": float(drone_fab.petg_spool_g),
+			"spc_pass_count": int(drone_fab.spc_pass_count),
+			"spc_reject_count": int(drone_fab.spc_reject_count),
+			"maintenance_needed": bool(drone_fab.maintenance_needed),
+			"wear_hours": float(drone_fab.wear_hours),
+			"weekly_fab_hours_used": float(drone_fab.weekly_fab_hours_used),
+			"weekly_fab_hours_cap": float(drone_fab.weekly_fab_hours_cap),
+		},
+		"economy": {
+			"cash_usd": float(economy.cash_usd),
+			"total_capex_usd": float(economy.total_capex_usd),
+			"total_opex_usd": float(economy.total_opex_usd),
+			"total_revenue_usd": float(economy.total_revenue_usd),
+			"satellite_internet_online": bool(economy.satellite_internet_online),
+			"satellite_bill_usd_per_30d": float(economy.satellite_bill_usd_per_30d),
+			"billing_period_hours": float(economy.billing_period_hours),
+			"hours_since_last_bill": float(economy.hours_since_last_bill),
+			"sat_bill_unpaid": bool(economy.sat_bill_unpaid),
+			"sat_suspended_hours": float(economy.sat_suspended_hours),
+			"surface_stealth_risk_pct": float(economy.surface_stealth_risk_pct),
+			"stealth_decay_pct_per_hour": float(economy.stealth_decay_pct_per_hour),
+			"consumable_stocks": saved_stocks,
+			"pending_deliveries": saved_deliveries,
+			"completed_milestones": saved_milestones,
+			"research_points": float(economy.research_points),
+			"research_rate_per_hour": float(economy.research_rate_per_hour),
+			"completed_freelance_count": int(economy.completed_freelance_count),
+			"total_freelance_hours": float(economy.total_freelance_hours),
+			"completed_gig_count": int(economy.completed_gig_count),
+			"total_gig_hours": float(economy.total_gig_hours),
+		},
+		"robots": robots.to_save_dict(),
+		"layout": layout.to_save_dict(),
+	}
+
+	return JSON.stringify(payload, "  ", true)
+
+
+func _serialize_drone_job(job: Dictionary) -> Dictionary:
+	return {
+		"part_id": str(job.get("part_id", "")),
+		"progress_pct": float(job.get("progress_pct", 0.0)),
+		"material": str(job.get("material", "pla")),
+		"mass_g": float(job.get("mass_g", 0.0)),
+		"print_s": float(job.get("print_s", 1.0)),
+		"elapsed_s": float(job.get("elapsed_s", 0.0)),
+		"consumed_g": float(job.get("consumed_g", 0.0)),
+		"had_brownout": bool(job.get("had_brownout", false)),
+	}
+
+
+func _is_num(v: Variant) -> bool:
+	var tv := typeof(v)
+	if tv != TYPE_INT and tv != TYPE_FLOAT:
+		return false
+	var f := float(v)
+	return not is_nan(f) and not is_inf(f)
+
+
+func _req_float(d: Dictionary, key: String, min_v: float, max_v: float, section: String) -> Dictionary:
+	if not d.has(key) or not _is_num(d[key]):
+		return {"ok": false, "error": "%s.%s must be a finite number" % [section, key]}
+	var f := float(d[key])
+	if f < min_v or f > max_v:
+		return {"ok": false, "error": "%s.%s out of range [%s, %s]" % [section, key, str(min_v), str(max_v)]}
+	return {"ok": true, "value": f}
+
+
+func _req_int(d: Dictionary, key: String, min_v: int, section: String) -> Dictionary:
+	if not d.has(key) or not _is_num(d[key]):
+		return {"ok": false, "error": "%s.%s must be an integer" % [section, key]}
+	var f := float(d[key])
+	if f < float(min_v) or absf(f - round(f)) > 1e-4:
+		return {"ok": false, "error": "%s.%s must be an integer >= %d" % [section, key, min_v]}
+	return {"ok": true, "value": int(round(f))}
+
+
+func _req_bool(d: Dictionary, key: String, section: String) -> Dictionary:
+	if not d.has(key) or typeof(d[key]) != TYPE_BOOL:
+		return {"ok": false, "error": "%s.%s must be a bool" % [section, key]}
+	return {"ok": true, "value": bool(d[key])}
+
+
+func _req_str(d: Dictionary, key: String, section: String) -> Dictionary:
+	if not d.has(key) or typeof(d[key]) != TYPE_STRING:
+		return {"ok": false, "error": "%s.%s must be a String" % [section, key]}
+	return {"ok": true, "value": str(d[key])}
+
+
+func _validate_drone_job(raw: Variant, label: String) -> Dictionary:
+	if not (raw is Dictionary):
+		return {"ok": false, "error": "%s must be a Dictionary" % label}
+	var j: Dictionary = raw
+	var pid := _req_str(j, "part_id", label)
+	if not pid["ok"] or str(pid["value"]).is_empty():
+		return {"ok": false, "error": "%s.part_id must be a non-empty String" % label}
+	var mat := _req_str(j, "material", label)
+	if not mat["ok"] or not (str(mat["value"]) in ["pla", "petg"]):
+		return {"ok": false, "error": "%s.material must be 'pla' or 'petg'" % label}
+	var prog := _req_float(j, "progress_pct", 0.0, 100.0, label)
+	if not prog["ok"]:
+		return prog
+	var mass := _req_float(j, "mass_g", 0.0, 1e9, label)
+	if not mass["ok"]:
+		return mass
+	var print_s := _req_float(j, "print_s", 1e-3, 1e9, label)
+	if not print_s["ok"]:
+		return print_s
+	var elapsed_s := _req_float(j, "elapsed_s", 0.0, 1e9, label)
+	if not elapsed_s["ok"]:
+		return elapsed_s
+	var consumed_g := _req_float(j, "consumed_g", 0.0, 1e9, label)
+	if not consumed_g["ok"]:
+		return consumed_g
+	var brownout := _req_bool(j, "had_brownout", label)
+	if not brownout["ok"]:
+		return brownout
+	return {
+		"ok": true,
+		"value": {
+			"part_id": str(pid["value"]),
+			"progress_pct": float(prog["value"]),
+			"material": str(mat["value"]),
+			"mass_g": float(mass["value"]),
+			"print_s": float(print_s["value"]),
+			"elapsed_s": float(elapsed_s["value"]),
+			"consumed_g": float(consumed_g["value"]),
+			"had_brownout": bool(brownout["value"]),
+		},
+	}
+
+
+func _validate_robots_section(raw: Variant) -> Dictionary:
+	if not (raw is Dictionary):
+		return {"ok": false, "error": "robots section must be a Dictionary"}
+	var d: Dictionary = raw
+	if not d.has("robots") or not (d["robots"] is Dictionary):
+		return {"ok": false, "error": "robots.robots must be a Dictionary"}
+	var rmap: Dictionary = d["robots"]
+	if rmap.is_empty():
+		return {"ok": false, "error": "robots.robots cannot be empty"}
+
+	for rid_key in rmap.keys():
+		if typeof(rid_key) != TYPE_STRING or str(rid_key).is_empty():
+			return {"ok": false, "error": "robots.robots key must be a non-empty String"}
+		var entry: Variant = rmap[rid_key]
+		if not (entry is Dictionary):
+			return {"ok": false, "error": "robot '%s' must be a Dictionary" % str(rid_key)}
+		var e: Dictionary = entry
+		var lbl := "robots.%s" % str(rid_key)
+		for skey in ["id", "name", "zone", "target_zone", "state", "current_task", "path_blocked_reason"]:
+			var sr := _req_str(e, skey, lbl)
+			if not sr["ok"]:
+				return sr
+		for nkey in ["task_progress_pct", "battery_wh", "wear_pct", "maintenance_work_h"]:
+			var nr := _req_float(e, nkey, 0.0, 1e9, lbl)
+			if not nr["ok"]:
+				return nr
+		var temp_r := _req_float(e, "motor_temp_c", -50.0, 250.0, lbl)
+		if not temp_r["ok"]:
+			return temp_r
+		for bkey in ["path_blocked", "docked_at_workshop", "charging_enabled"]:
+			var br := _req_bool(e, bkey, lbl)
+			if not br["ok"]:
+				return br
+		if not e.has("position") or not (e["position"] is Array) or (e["position"] as Array).size() != 3:
+			return {"ok": false, "error": "%s.position must be a 3-element numeric Array" % lbl}
+		for coord in e["position"]:
+			if not _is_num(coord):
+				return {"ok": false, "error": "%s.position contains non-finite value" % lbl}
+		if not e.has("installed_parts") or not (e["installed_parts"] is Dictionary):
+			return {"ok": false, "error": "%s.installed_parts must be a Dictionary" % lbl}
+		if robots.resolve_zone(str(e["zone"])).is_empty():
+			return {"ok": false, "error": "%s.zone '%s' is not a valid zone" % [lbl, str(e["zone"])]}
+		if not str(e["target_zone"]).is_empty() and robots.resolve_zone(str(e["target_zone"])).is_empty():
+			return {"ok": false, "error": "%s.target_zone '%s' is not a valid zone" % [lbl, str(e["target_zone"])]}
+		if not RobotFleetSim.TASK_TYPES.has(str(e["current_task"])):
+			return {"ok": false, "error": "%s.current_task '%s' is not a valid task" % [lbl, str(e["current_task"])]}
+		var part_cat := robots.get_part_catalog()
+		for slot_k in (e["installed_parts"] as Dictionary).keys():
+			if not RobotFleetSim.PART_SLOTS.has(str(slot_k)):
+				return {"ok": false, "error": "%s.installed_parts has unknown slot '%s'" % [lbl, str(slot_k)]}
+			if typeof((e["installed_parts"] as Dictionary)[slot_k]) != TYPE_STRING:
+				return {"ok": false, "error": "%s.installed_parts[%s] must be a String" % [lbl, str(slot_k)]}
+			var pid := str((e["installed_parts"] as Dictionary)[slot_k])
+			if not pid.is_empty() and not part_cat.has(pid):
+				return {"ok": false, "error": "%s.installed_parts[%s] unknown part '%s'" % [lbl, str(slot_k), pid]}
+
+	if d.has("spare_parts"):
+		if not (d["spare_parts"] is Dictionary):
+			return {"ok": false, "error": "robots.spare_parts must be a Dictionary"}
+		for pk in (d["spare_parts"] as Dictionary).keys():
+			var pr := _req_int(d["spare_parts"], str(pk), 0, "robots.spare_parts")
+			if not pr["ok"]:
+				return pr
+
+	# Dry-run load on an isolated RobotFleetSim instance so live fleet is never touched on error
+	var staged_fleet := RobotFleetSim.new()
+	if not staged_fleet.from_save_dict(d):
+		return {"ok": false, "error": "robots section failed RobotFleetSim.from_save_dict validation"}
+	return {"ok": true, "error": "", "raw_dict": d.duplicate(true)}
+
+
+## Strictly parses and validates the entire JSON payload BEFORE mutating ANY live state.
+## Returns {ok: bool, error: String}.
+func load_save_json(raw_json: String) -> Dictionary:
+	if raw_json.strip_edges().is_empty():
+		return {"ok": false, "error": "Save JSON is empty"}
+
+	var parser := JSON.new()
+	var parse_err := parser.parse(raw_json)
+	if parse_err != OK:
+		return {
+			"ok": false,
+			"error": "JSON parse error at line %d: %s" % [parser.get_error_line(), parser.get_error_message()],
+		}
+	if not (parser.data is Dictionary):
+		return {"ok": false, "error": "Save JSON root must be an object"}
+
+	var root: Dictionary = parser.data
+	if not root.has("schema") or typeof(root["schema"]) != TYPE_STRING:
+		return {"ok": false, "error": "Missing or invalid 'schema' field"}
+	if str(root["schema"]) != SAVE_SCHEMA:
+		return {"ok": false, "error": "Unsupported save schema '%s' (expected '%s')" % [str(root["schema"]), SAVE_SCHEMA]}
+
+	for sec in REQUIRED_SAVE_SECTIONS:
+		if not root.has(sec) or not (root[sec] is Dictionary):
+			return {"ok": false, "error": "Missing or invalid required section '%s'" % sec}
+
+	# --- 1. Validate clock ---
+	var d_clock: Dictionary = root["clock"]
+	var c_hours := _req_float(d_clock, "sim_hours", 0.0, 1e12, "clock")
+	if not c_hours["ok"]:
+		return {"ok": false, "error": str(c_hours["error"])}
+	var c_speed := _req_float(d_clock, "speed_scale", 0.0, 10000.0, "clock")
+	if not c_speed["ok"]:
+		return {"ok": false, "error": str(c_speed["error"])}
+	var c_paused := _req_bool(d_clock, "paused", "clock")
+	if not c_paused["ok"]:
+		return {"ok": false, "error": str(c_paused["error"])}
+	var c_last_nz := 1.0
+	if d_clock.has("last_nonzero_speed"):
+		var lnz := _req_float(d_clock, "last_nonzero_speed", 0.01, 10000.0, "clock")
+		if not lnz["ok"]:
+			return {"ok": false, "error": str(lnz["error"])}
+		c_last_nz = float(lnz["value"])
+
+	# --- 2. Validate weather ---
+	var d_weather: Dictionary = root["weather"]
+	var w_regime := _req_str(d_weather, "regime", "weather")
+	if not w_regime["ok"] or not WeatherEngine.VALID_REGIMES.has(str(w_regime["value"])):
+		return {"ok": false, "error": "weather.regime must be one of %s" % str(WeatherEngine.VALID_REGIMES)}
+
+	# --- 3. Validate hazards ---
+	var d_haz: Dictionary = root["hazards"]
+	if not d_haz.has("active_hazards") or not (d_haz["active_hazards"] is Dictionary):
+		return {"ok": false, "error": "hazards.active_hazards must be a Dictionary"}
+	var staged_hazards: Dictionary = {}
+	for hk in (d_haz["active_hazards"] as Dictionary).keys():
+		var hv: Variant = (d_haz["active_hazards"] as Dictionary)[hk]
+		if not (hv is Dictionary):
+			return {"ok": false, "error": "hazard '%s' must be a Dictionary" % str(hk)}
+		var hd: Dictionary = hv
+		var lbl := "hazards.%s" % str(hk)
+		var hid := _req_str(hd, "id", lbl)
+		var hsev := _req_str(hd, "severity", lbl)
+		var hzone := _req_str(hd, "zone", lbl)
+		var hmsg := _req_str(hd, "message", lbl)
+		var hts := _req_float(hd, "timestamp_h", 0.0, 1e12, lbl)
+		if not hid["ok"] or not hsev["ok"] or not hzone["ok"] or not hmsg["ok"] or not hts["ok"]:
+			return {"ok": false, "error": "Invalid fields in %s" % lbl}
+		if not (str(hsev["value"]) in ["amber", "red"]):
+			return {"ok": false, "error": "%s.severity must be 'amber' or 'red'" % lbl}
+		staged_hazards[str(hk)] = {
+			"id": str(hid["value"]),
+			"severity": str(hsev["value"]),
+			"zone": str(hzone["value"]),
+			"message": str(hmsg["value"]),
+			"timestamp_h": float(hts["value"]),
+		}
+
+	# --- 4. Validate power_water ---
+	var d_pw: Dictionary = root["power_water"]
+	var pw_floats := {}
+	var pw_float_specs := {
+		"battery_capacity_kwh": [1.0, 1e9],
+		"battery_soc_kwh": [0.0, 1e9],
+		"battery_floor_kwh": [0.0, 1e9],
+		"generator_fuel_l": [0.0, 1e9],
+		"generator_rated_kw": [0.0, 1e6],
+		"generator_fuel_rate_l_per_kwh": [0.01, 100.0],
+		"fuel_price_usd_per_l": [0.0, 1e5],
+		"water_tank_capacity_l": [1.0, 1e9],
+		"water_cistern_l": [0.0, 1e9],
+		"water_reserve_l": [0.0, 1e9],
+		"subsurface_temp_c": [-50.0, 150.0],
+		"solar_peak_kw": [0.0, 1e6],
+		"bus_max_kw": [1.0, 1e6],
+		"battery_discharge_efficiency": [0.1, 1.0],
+		"base_hvac_cooling_kw": [0.0, 1e6],
+		"base_water_makeup_l_per_h": [0.0, 1e6],
+	}
+	for k in pw_float_specs.keys():
+		var rng: Array = pw_float_specs[k]
+		var r := _req_float(d_pw, str(k), float(rng[0]), float(rng[1]), "power_water")
+		if not r["ok"]:
+			return {"ok": false, "error": str(r["error"])}
+		pw_floats[k] = float(r["value"])
+	var pw_bools := {}
+	for bk in ["enforce_floor_protection", "generator_enabled", "water_makeup_outage", "breaker_tripped"]:
+		var br := _req_bool(d_pw, bk, "power_water")
+		if not br["ok"]:
+			return {"ok": false, "error": str(br["error"])}
+		pw_bools[bk] = bool(br["value"])
+	if float(pw_floats["battery_soc_kwh"]) > float(pw_floats["battery_capacity_kwh"]) + 1e-3:
+		return {"ok": false, "error": "power_water.battery_soc_kwh exceeds battery_capacity_kwh"}
+	if float(pw_floats["water_cistern_l"]) > float(pw_floats["water_tank_capacity_l"]) + 1e-3:
+		return {"ok": false, "error": "power_water.water_cistern_l exceeds water_tank_capacity_l"}
+
+	# --- 5. Validate hydro ---
+	var d_hy: Dictionary = root["hydro"]
+	var hy_floats := {}
+	var hy_float_specs := {
+		"ppfd_umol": [0.0, 1e6],
+		"photoperiod_h": [0.0, 24.0],
+		"target_temp_c": [-50.0, 150.0],
+		"target_rh_pct": [0.0, 100.0],
+		"irrigation_l_per_h": [0.0, 1e6],
+		"salt_ec_ms": [0.0, 100.0],
+		"co2_ppm": [0.0, 1e6],
+		"actual_temp_c": [-50.0, 150.0],
+		"actual_rh_pct": [0.0, 100.0],
+		"vpd_kpa": [0.0, 100.0],
+		"crop_health_pct": [0.0, 100.0],
+		"biomass_kg": [0.0, 1e9],
+		"harvested_food_kg": [0.0, 1e9],
+		"salt_a_kg": [0.0, 1e9],
+		"salt_b_kg": [0.0, 1e9],
+		"grime_pct": [0.0, 100.0],
+	}
+	for k in hy_float_specs.keys():
+		var rng: Array = hy_float_specs[k]
+		var r := _req_float(d_hy, str(k), float(rng[0]), float(rng[1]), "hydro")
+		if not r["ok"]:
+			return {"ok": false, "error": str(r["error"])}
+		hy_floats[k] = float(r["value"])
+	var hy_racks := _req_int(d_hy, "rack_count", 0, "hydro")
+	if not hy_racks["ok"]:
+		return {"ok": false, "error": str(hy_racks["error"])}
+	var hy_dehum := _req_bool(d_hy, "dehumidifier_on", "hydro")
+	if not hy_dehum["ok"]:
+		return {"ok": false, "error": str(hy_dehum["error"])}
+	var hy_bypass := _req_bool(d_hy, "breaker_override_bypass", "hydro")
+	if not hy_bypass["ok"]:
+		return {"ok": false, "error": str(hy_bypass["error"])}
+	var hy_tint := _req_str(d_hy, "visual_tint_state", "hydro")
+	if not hy_tint["ok"] or not VALID_HYDRO_TINTS.has(str(hy_tint["value"])):
+		return {"ok": false, "error": "hydro.visual_tint_state must be one of %s" % str(VALID_HYDRO_TINTS)}
+
+	# --- 6. Validate drone_fab ---
+	var d_df: Dictionary = root["drone_fab"]
+	var df_printers := _req_int(d_df, "printer_count", 0, "drone_fab")
+	if not df_printers["ok"]:
+		return {"ok": false, "error": str(df_printers["error"])}
+	var df_pass := _req_int(d_df, "spc_pass_count", 0, "drone_fab")
+	if not df_pass["ok"]:
+		return {"ok": false, "error": str(df_pass["error"])}
+	var df_rej := _req_int(d_df, "spc_reject_count", 0, "drone_fab")
+	if not df_rej["ok"]:
+		return {"ok": false, "error": str(df_rej["error"])}
+	var df_maint := _req_bool(d_df, "maintenance_needed", "drone_fab")
+	if not df_maint["ok"]:
+		return {"ok": false, "error": str(df_maint["error"])}
+	var df_pla := _req_float(d_df, "pla_spool_g", 0.0, 1e9, "drone_fab")
+	if not df_pla["ok"]:
+		return {"ok": false, "error": str(df_pla["error"])}
+	var df_petg := _req_float(d_df, "petg_spool_g", 0.0, 1e9, "drone_fab")
+	if not df_petg["ok"]:
+		return {"ok": false, "error": str(df_petg["error"])}
+	var df_wear := _req_float(d_df, "wear_hours", 0.0, 1e9, "drone_fab")
+	if not df_wear["ok"]:
+		return {"ok": false, "error": str(df_wear["error"])}
+	var df_wk_used := _req_float(d_df, "weekly_fab_hours_used", 0.0, 1e9, "drone_fab")
+	if not df_wk_used["ok"]:
+		return {"ok": false, "error": str(df_wk_used["error"])}
+	var df_wk_cap := _req_float(d_df, "weekly_fab_hours_cap", 1.0, 1e6, "drone_fab")
+	if not df_wk_cap["ok"]:
+		return {"ok": false, "error": str(df_wk_cap["error"])}
+
+	if not d_df.has("active_job") or not (d_df["active_job"] is Dictionary):
+		return {"ok": false, "error": "drone_fab.active_job must be a Dictionary"}
+	var staged_active_job: Dictionary = {}
+	if not (d_df["active_job"] as Dictionary).is_empty():
+		var aj := _validate_drone_job(d_df["active_job"], "drone_fab.active_job")
+		if not aj["ok"]:
+			return {"ok": false, "error": str(aj["error"])}
+		staged_active_job = aj["value"]
+
+	if not d_df.has("job_queue") or not (d_df["job_queue"] is Array):
+		return {"ok": false, "error": "drone_fab.job_queue must be an Array"}
+	var staged_queue: Array[Dictionary] = []
+	for qi in range((d_df["job_queue"] as Array).size()):
+		var qj := _validate_drone_job((d_df["job_queue"] as Array)[qi], "drone_fab.job_queue[%d]" % qi)
+		if not qj["ok"]:
+			return {"ok": false, "error": str(qj["error"])}
+		staged_queue.append(qj["value"])
+
+	if not d_df.has("completed_parts") or not (d_df["completed_parts"] is Array):
+		return {"ok": false, "error": "drone_fab.completed_parts must be an Array"}
+	var staged_completed: Array = []
+	for ci in range((d_df["completed_parts"] as Array).size()):
+		var cp: Variant = (d_df["completed_parts"] as Array)[ci]
+		if not (cp is Dictionary):
+			return {"ok": false, "error": "drone_fab.completed_parts[%d] must be a Dictionary" % ci}
+		var cpd: Dictionary = cp
+		var clbl := "drone_fab.completed_parts[%d]" % ci
+		var cpid := _req_str(cpd, "part_id", clbl)
+		var cmat := _req_str(cpd, "material", clbl)
+		var cmass := _req_float(cpd, "mass_g", 0.0, 1e9, clbl)
+		var cspc := _req_bool(cpd, "spc_passed", clbl)
+		var cat_h := _req_float(cpd, "completed_at_h", 0.0, 1e12, clbl)
+		if not cpid["ok"] or not cmat["ok"] or not cmass["ok"] or not cspc["ok"] or not cat_h["ok"]:
+			return {"ok": false, "error": "Invalid fields in %s" % clbl}
+		staged_completed.append({
+			"part_id": str(cpid["value"]),
+			"material": str(cmat["value"]),
+			"mass_g": float(cmass["value"]),
+			"spc_passed": bool(cspc["value"]),
+			"completed_at_h": float(cat_h["value"]),
+		})
+
+	# --- 7. Validate economy ---
+	var d_ec: Dictionary = root["economy"]
+	var ec_floats := {}
+	var ec_float_specs := {
+		"cash_usd": [0.0, 1e12],
+		"total_capex_usd": [0.0, 1e12],
+		"total_opex_usd": [0.0, 1e12],
+		"total_revenue_usd": [0.0, 1e12],
+		"satellite_bill_usd_per_30d": [0.0, 1e9],
+		"billing_period_hours": [1.0, 1e9],
+		"hours_since_last_bill": [0.0, 1e9],
+		"sat_suspended_hours": [0.0, 1e9],
+		"surface_stealth_risk_pct": [0.0, 100.0],
+		"stealth_decay_pct_per_hour": [0.0, 100.0],
+		"research_points": [0.0, 1e12],
+		"research_rate_per_hour": [0.0, 1e6],
+		"total_freelance_hours": [0.0, 1e12],
+		"total_gig_hours": [0.0, 1e12],
+	}
+	for k in ec_float_specs.keys():
+		var rng: Array = ec_float_specs[k]
+		var r := _req_float(d_ec, str(k), float(rng[0]), float(rng[1]), "economy")
+		if not r["ok"]:
+			return {"ok": false, "error": str(r["error"])}
+		ec_floats[k] = float(r["value"])
+	var ec_sat_on := _req_bool(d_ec, "satellite_internet_online", "economy")
+	if not ec_sat_on["ok"]:
+		return {"ok": false, "error": str(ec_sat_on["error"])}
+	var ec_unpaid := _req_bool(d_ec, "sat_bill_unpaid", "economy")
+	if not ec_unpaid["ok"]:
+		return {"ok": false, "error": str(ec_unpaid["error"])}
+	var ec_fc := _req_int(d_ec, "completed_freelance_count", 0, "economy")
+	if not ec_fc["ok"]:
+		return {"ok": false, "error": str(ec_fc["error"])}
+	var ec_gc := _req_int(d_ec, "completed_gig_count", 0, "economy")
+	if not ec_gc["ok"]:
+		return {"ok": false, "error": str(ec_gc["error"])}
+
+	if not d_ec.has("consumable_stocks") or not (d_ec["consumable_stocks"] is Dictionary):
+		return {"ok": false, "error": "economy.consumable_stocks must be a Dictionary"}
+	var staged_stocks: Dictionary = {}
+	for sk in (d_ec["consumable_stocks"] as Dictionary).keys():
+		var sr := _req_float(d_ec["consumable_stocks"], str(sk), 0.0, 1e12, "economy.consumable_stocks")
+		if not sr["ok"]:
+			return {"ok": false, "error": str(sr["error"])}
+		staged_stocks[str(sk)] = float(sr["value"])
+
+	if not d_ec.has("pending_deliveries") or not (d_ec["pending_deliveries"] is Array):
+		return {"ok": false, "error": "economy.pending_deliveries must be an Array"}
+	var staged_deliveries: Array[Dictionary] = []
+	for di in range((d_ec["pending_deliveries"] as Array).size()):
+		var dv: Variant = (d_ec["pending_deliveries"] as Array)[di]
+		if not (dv is Dictionary):
+			return {"ok": false, "error": "economy.pending_deliveries[%d] must be a Dictionary" % di}
+		var dd: Dictionary = dv
+		var dlbl := "economy.pending_deliveries[%d]" % di
+		var did := _req_str(dd, "item_id", dlbl)
+		var dqty := _req_int(dd, "qty", 1, dlbl)
+		var dpack := _req_float(dd, "pack_units", 0.0, 1e9, dlbl)
+		var dunits := _req_float(dd, "units_total", 0.0, 1e9, dlbl)
+		var dcost := _req_float(dd, "cost_usd", 0.0, 1e12, dlbl)
+		var dord := _req_float(dd, "ordered_at_h", 0.0, 1e12, dlbl)
+		var deta := _req_float(dd, "eta_h", 0.0, 1e12, dlbl)
+		var drem := _req_float(dd, "remaining_h", 0.0, 1e12, dlbl)
+		var ddel := _req_bool(dd, "weather_delayed", dlbl)
+		if not did["ok"] or not dqty["ok"] or not dpack["ok"] or not dunits["ok"] or not dcost["ok"] or not dord["ok"] or not deta["ok"] or not drem["ok"] or not ddel["ok"]:
+			return {"ok": false, "error": "Invalid fields in %s" % dlbl}
+		staged_deliveries.append({
+			"item_id": str(did["value"]),
+			"qty": int(dqty["value"]),
+			"pack_units": float(dpack["value"]),
+			"units_total": float(dunits["value"]),
+			"cost_usd": float(dcost["value"]),
+			"ordered_at_h": float(dord["value"]),
+			"eta_h": float(deta["value"]),
+			"remaining_h": float(drem["value"]),
+			"weather_delayed": bool(ddel["value"]),
+		})
+
+	if not d_ec.has("completed_milestones") or not (d_ec["completed_milestones"] is Array):
+		return {"ok": false, "error": "economy.completed_milestones must be an Array"}
+	var staged_milestones: Array[String] = []
+	for mv in (d_ec["completed_milestones"] as Array):
+		if typeof(mv) != TYPE_STRING or str(mv).is_empty():
+			return {"ok": false, "error": "economy.completed_milestones entries must be non-empty Strings"}
+		staged_milestones.append(str(mv))
+
+	# --- 8. Validate robots ---
+	var robots_val := _validate_robots_section(root["robots"])
+	if not bool(robots_val.get("ok", false)):
+		return {"ok": false, "error": str(robots_val.get("error", "invalid robots section"))}
+
+	# --- 9. Validate layout ---
+	var layout_val := layout.validate_save_dict(root["layout"])
+	if not bool(layout_val.get("ok", false)):
+		return {"ok": false, "error": str(layout_val.get("error", "invalid layout section"))}
+
+	# ==========================================================================
+	# ALL 9 SECTIONS VALIDATED — ATOMIC COMMIT BEGINS HERE
+	# ==========================================================================
+
+	clock.sim_hours = float(c_hours["value"])
+	clock.speed_scale = float(c_speed["value"])
+	clock.paused = bool(c_paused["value"])
+	clock._last_nonzero_speed = c_last_nz
+
+	weather.set_regime(str(w_regime["value"]))
+
+	hazards.active_hazards = staged_hazards
+
+	power_water.battery_capacity_kwh = float(pw_floats["battery_capacity_kwh"])
+	power_water.battery_soc_kwh = float(pw_floats["battery_soc_kwh"])
+	power_water.battery_floor_kwh = float(pw_floats["battery_floor_kwh"])
+	power_water.enforce_floor_protection = bool(pw_bools["enforce_floor_protection"])
+	power_water.generator_enabled = bool(pw_bools["generator_enabled"])
+	power_water.generator_fuel_l = float(pw_floats["generator_fuel_l"])
+	power_water.generator_rated_kw = float(pw_floats["generator_rated_kw"])
+	power_water.generator_fuel_rate_l_per_kwh = float(pw_floats["generator_fuel_rate_l_per_kwh"])
+	power_water.fuel_price_usd_per_l = float(pw_floats["fuel_price_usd_per_l"])
+	power_water.water_tank_capacity_l = float(pw_floats["water_tank_capacity_l"])
+	power_water.water_cistern_l = float(pw_floats["water_cistern_l"])
+	power_water.water_reserve_l = float(pw_floats["water_reserve_l"])
+	power_water.water_makeup_outage = bool(pw_bools["water_makeup_outage"])
+	power_water.subsurface_temp_c = float(pw_floats["subsurface_temp_c"])
+	power_water.breaker_tripped = bool(pw_bools["breaker_tripped"])
+	power_water.solar_peak_kw = float(pw_floats["solar_peak_kw"])
+	power_water.bus_max_kw = float(pw_floats["bus_max_kw"])
+	power_water.battery_discharge_efficiency = float(pw_floats["battery_discharge_efficiency"])
+	power_water.base_hvac_cooling_kw = float(pw_floats["base_hvac_cooling_kw"])
+	power_water.base_water_makeup_l_per_h = float(pw_floats["base_water_makeup_l_per_h"])
+
+	hydro.ppfd_umol = float(hy_floats["ppfd_umol"])
+	hydro.photoperiod_h = float(hy_floats["photoperiod_h"])
+	hydro.target_temp_c = float(hy_floats["target_temp_c"])
+	hydro.target_rh_pct = float(hy_floats["target_rh_pct"])
+	hydro.irrigation_l_per_h = float(hy_floats["irrigation_l_per_h"])
+	hydro.salt_ec_ms = float(hy_floats["salt_ec_ms"])
+	hydro.co2_ppm = float(hy_floats["co2_ppm"])
+	hydro.dehumidifier_on = bool(hy_dehum["value"])
+	hydro.breaker_override_bypass = bool(hy_bypass["value"])
+	hydro.rack_count = int(hy_racks["value"])
+	hydro.actual_temp_c = float(hy_floats["actual_temp_c"])
+	hydro.actual_rh_pct = float(hy_floats["actual_rh_pct"])
+	hydro.vpd_kpa = float(hy_floats["vpd_kpa"])
+	hydro.crop_health_pct = float(hy_floats["crop_health_pct"])
+	hydro.biomass_kg = float(hy_floats["biomass_kg"])
+	hydro.harvested_food_kg = float(hy_floats["harvested_food_kg"])
+	hydro.salt_a_kg = float(hy_floats["salt_a_kg"])
+	hydro.salt_b_kg = float(hy_floats["salt_b_kg"])
+	hydro.grime_pct = float(hy_floats["grime_pct"])
+	hydro.visual_tint_state = str(hy_tint["value"])
+
+	drone_fab.printer_count = int(df_printers["value"])
+	drone_fab.active_job = staged_active_job
+	drone_fab.job_queue = staged_queue
+	drone_fab.completed_parts = staged_completed
+	drone_fab.pla_spool_g = float(df_pla["value"])
+	drone_fab.petg_spool_g = float(df_petg["value"])
+	drone_fab.spc_pass_count = int(df_pass["value"])
+	drone_fab.spc_reject_count = int(df_rej["value"])
+	drone_fab.maintenance_needed = bool(df_maint["value"])
+	drone_fab.wear_hours = float(df_wear["value"])
+	drone_fab.weekly_fab_hours_used = float(df_wk_used["value"])
+	drone_fab.weekly_fab_hours_cap = float(df_wk_cap["value"])
+
+	economy.cash_usd = float(ec_floats["cash_usd"])
+	economy.total_capex_usd = float(ec_floats["total_capex_usd"])
+	economy.total_opex_usd = float(ec_floats["total_opex_usd"])
+	economy.total_revenue_usd = float(ec_floats["total_revenue_usd"])
+	economy.satellite_internet_online = bool(ec_sat_on["value"])
+	economy.satellite_bill_usd_per_30d = float(ec_floats["satellite_bill_usd_per_30d"])
+	economy.billing_period_hours = float(ec_floats["billing_period_hours"])
+	economy.hours_since_last_bill = float(ec_floats["hours_since_last_bill"])
+	economy.sat_bill_unpaid = bool(ec_unpaid["value"])
+	economy.sat_suspended_hours = float(ec_floats["sat_suspended_hours"])
+	economy.surface_stealth_risk_pct = float(ec_floats["surface_stealth_risk_pct"])
+	economy.stealth_decay_pct_per_hour = float(ec_floats["stealth_decay_pct_per_hour"])
+	economy.consumable_stocks = staged_stocks
+	economy.pending_deliveries = staged_deliveries
+	economy.completed_milestones = staged_milestones
+	economy.research_points = float(ec_floats["research_points"])
+	economy.research_rate_per_hour = float(ec_floats["research_rate_per_hour"])
+	economy.completed_freelance_count = int(ec_fc["value"])
+	economy.total_freelance_hours = float(ec_floats["total_freelance_hours"])
+	economy.completed_gig_count = int(ec_gc["value"])
+	economy.total_gig_hours = float(ec_floats["total_gig_hours"])
+
+	robots.from_save_dict(robots_val["raw_dict"])
+
+	# Apply layout and notify external listeners (WorldBuilder / ChunkedNavManager) while
+	# suppressing bonus re-application so saved capacities are NOT double-bonused.
+	_suppress_layout_bonus_sync = true
+	layout.apply_validated_save(layout_val, true)
+	_applied_bonuses = layout.compute_capacity_bonuses()
+	_suppress_layout_bonus_sync = false
+
+	# Re-index layout-owned corridor blocks without disturbing saved external blocks
+	_layout_blocked_robots.clear()
+	for rid in robots.get_robot_ids():
+		var r: Dictionary = robots.robots[rid]
+		var task := str(r.get("current_task", "idle"))
+		var cur_zone := str(r.get("zone", "central_atrium"))
+		var tgt_zone := str(r.get("target_zone", cur_zone))
+		var wants_route := (task != "idle") and (task != "follow_player") and (not tgt_zone.is_empty()) and (cur_zone != tgt_zone)
+		if bool(r.get("path_blocked", false)) and wants_route and layout.check_corridor_blocked(cur_zone, tgt_zone):
+			_layout_blocked_robots[rid] = true
+
+	return {"ok": true, "error": ""}
