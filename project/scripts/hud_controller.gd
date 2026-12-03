@@ -13,6 +13,9 @@ const MODAL_PANELS: Array[String] = [
 	"satellite_desk",
 	"gig",
 	"settings",
+	"bio_labs",
+	"kitchen",
+	"activities",
 ]
 
 const PANEL_ALIASES := {
@@ -33,7 +36,41 @@ const PANEL_ALIASES := {
 	"surface_gig": "gig",
 	"save": "settings",
 	"options": "settings",
+	"labs": "bio_labs",
+	"bio": "bio_labs",
+	"bioprinting": "bio_labs",
+	"bioprint_bench": "bio_labs",
+	"regen": "bio_labs",
+	"regen_bench": "bio_labs",
+	"womb": "bio_labs",
+	"womb_bench": "bio_labs",
+	"diaper": "bio_labs",
+	"diaper_bench": "bio_labs",
+	"bio_terminal": "bio_labs",
+	"galley": "kitchen",
+	"kitchen_counter": "kitchen",
+	"food": "kitchen",
+	"yard": "activities",
+	"recreation": "activities",
+	"animals": "activities",
+	"animal_pen": "activities",
+	"sports": "activities",
+	"sports_court": "activities",
+	"gym": "activities",
+	"gym_rack": "activities",
 }
+
+const WEATHER_OPTION_ITEMS: Array[Dictionary] = [
+	{"kind": "regime", "id": "clear", "label": "Clear"},
+	{"kind": "regime", "id": "cloudy", "label": "Cloudy"},
+	{"kind": "regime", "id": "convective_storm", "label": "Storm"},
+	{"kind": "regime", "id": "hurricane_squall", "label": "Squall"},
+	{"kind": "sequence", "id": "storm_3d_fl", "label": "3d FL Storm"},
+	{"kind": "sequence", "id": "heatwave_3d", "label": "3d Heatwave"},
+]
+
+const TTS_RATE_PRESETS: Array[float] = [0.8, 1.0, 1.25, 1.5]
+const TTS_RATE_LABELS: Array[String] = ["0.8x", "1.0x", "1.25x", "1.5x"]
 
 # Palette (Bell Labs Dark-Slate Aerospace UI)
 const COL_BG_DARK := Color(0.06, 0.09, 0.13, 0.92)
@@ -52,6 +89,8 @@ var player: PlayerController = null
 var build_mode: BuildModeController = null
 var quality_manager: QualityManager = null
 var main_ref: Node = null
+var voice_bridge: VoiceBridge = null
+var activity_entities: ActivityEntities3D = null
 
 var active_panel: String = ""
 var chat_log: Array[Dictionary] = []
@@ -141,6 +180,93 @@ var _chat_telemetry_label: Label = null
 var _chat_transcript: RichTextLabel = null
 var _chat_input: LineEdit = null
 
+# Voice / Keyboard controls (primary in RobotChatDrawer + mirrored in SettingsSavePanel)
+var _voice_kb_btn: Button = null
+var _voice_stt_chk: CheckButton = null
+var _voice_mic_btn: Button = null
+var _voice_tts_chk: CheckButton = null
+var _voice_stop_btn: Button = null
+var _voice_rate_opt: OptionButton = null
+var _voice_status_label: Label = null
+
+var _settings_voice_kb_btn: Button = null
+var _settings_voice_stt_chk: CheckButton = null
+var _settings_voice_mic_btn: Button = null
+var _settings_voice_tts_chk: CheckButton = null
+var _settings_voice_stop_btn: Button = null
+var _settings_voice_rate_opt: OptionButton = null
+var _settings_voice_status_label: Label = null
+var _provider_mode_opt: OptionButton = null
+var _provider_url_input: LineEdit = null
+var _provider_status_label: Label = null
+
+# BioLabsPanel controls
+var _bio_tabs: TabContainer = null
+var _bp_press_slider: HSlider = null
+var _bp_press_spin: SpinBox = null
+var _bp_temp_slider: HSlider = null
+var _bp_temp_spin: SpinBox = null
+var _bp_uv_slider: HSlider = null
+var _bp_uv_spin: SpinBox = null
+var _bp_hood_chk: CheckBox = null
+var _bp_readout_label: RichTextLabel = null
+var _bp_warnings_label: RichTextLabel = null
+
+var _regen_adapter_opt: OptionButton = null
+var _regen_adapter_ids: Array[String] = []
+var _regen_temp_slider: HSlider = null
+var _regen_temp_spin: SpinBox = null
+var _regen_co2_slider: HSlider = null
+var _regen_co2_spin: SpinBox = null
+var _regen_readout_label: RichTextLabel = null
+var _regen_warnings_label: RichTextLabel = null
+
+var _womb_red_chk: CheckBox = null
+var _womb_thresh_slider: HSlider = null
+var _womb_thresh_spin: SpinBox = null
+var _womb_hyst_slider: HSlider = null
+var _womb_hyst_spin: SpinBox = null
+var _womb_temp_slider: HSlider = null
+var _womb_temp_spin: SpinBox = null
+var _womb_readout_label: RichTextLabel = null
+var _womb_warnings_label: RichTextLabel = null
+
+var _diaper_concept_opt: OptionButton = null
+var _diaper_concept_ids: Array[String] = []
+var _diaper_force_slider: HSlider = null
+var _diaper_force_spin: SpinBox = null
+var _diaper_dryer_slider: HSlider = null
+var _diaper_dryer_spin: SpinBox = null
+var _diaper_cal_chk: CheckBox = null
+var _diaper_readout_label: RichTextLabel = null
+var _diaper_warnings_label: RichTextLabel = null
+
+# KitchenPanel controls
+var _kitchen_fridge_chk: CheckButton = null
+var _kitchen_readout_label: RichTextLabel = null
+var _kitchen_warnings_label: RichTextLabel = null
+var _kitchen_nutr_bar: ProgressBar = null
+var _kitchen_nutr_lbl: Label = null
+var _kitchen_hydr_bar: ProgressBar = null
+var _kitchen_hydr_lbl: Label = null
+var _kitchen_stam_bar: ProgressBar = null
+var _kitchen_stam_lbl: Label = null
+
+# ActivitiesPanel controls
+var _act_tabs: TabContainer = null
+var _animal_readout_labels: Dictionary = {}
+var _animal_shelter_chk: CheckBox = null
+var _animal_warnings_label: RichTextLabel = null
+var _sport_soccer_btn: Button = null
+var _sport_tennis_btn: Button = null
+var _sports_readout_label: RichTextLabel = null
+var _sports_power_spin: SpinBox = null
+var _gym_load_slider: HSlider = null
+var _gym_load_spin: SpinBox = null
+var _gym_reps_spin: SpinBox = null
+var _gym_readout_label: RichTextLabel = null
+var _gym_warnings_label: RichTextLabel = null
+
 # Workshop controls
 var _ws_robot_buttons: Dictionary = {}
 var _ws_dock_badge: Label = null
@@ -191,21 +317,49 @@ func setup(
 	p_player: PlayerController,
 	p_build_mode: BuildModeController,
 	p_quality_manager: QualityManager,
-	p_main: Node = null
+	p_main: Node = null,
+	p_voice_bridge: VoiceBridge = null,
+	p_activity_entities: ActivityEntities3D = null
 ) -> void:
 	sim = p_sim
 	player = p_player
 	build_mode = p_build_mode
 	quality_manager = p_quality_manager
 	main_ref = p_main
+	voice_bridge = p_voice_bridge
+	if voice_bridge == null and main_ref != null:
+		var mv: Variant = main_ref.get("voice_bridge")
+		if mv is VoiceBridge:
+			voice_bridge = mv as VoiceBridge
+	activity_entities = p_activity_entities
+	if activity_entities == null and main_ref != null:
+		var ma: Variant = main_ref.get("activity_entities")
+		if ma is ActivityEntities3D:
+			activity_entities = ma as ActivityEntities3D
 
 	_ensure_ui_built()
 	_connect_viewport_resize()
+	_connect_voice_bridge_signals()
 	_populate_catalog_driven_panels()
-	_sync_grow_controls_from_sim()
+	sync_controls_from_sim()
 	_detect_mobile_controls()
 	apply_responsive_mobile_layout()
 	refresh_hud()
+
+
+func _connect_voice_bridge_signals() -> void:
+	if voice_bridge == null:
+		return
+	if not voice_bridge.settings_changed.is_connected(_on_voice_settings_changed):
+		voice_bridge.settings_changed.connect(_on_voice_settings_changed)
+	if not voice_bridge.stt_state_changed.is_connected(_on_voice_stt_state_changed):
+		voice_bridge.stt_state_changed.connect(_on_voice_stt_state_changed)
+	if not voice_bridge.stt_interim_received.is_connected(_on_voice_stt_interim_received):
+		voice_bridge.stt_interim_received.connect(_on_voice_stt_interim_received)
+	if not voice_bridge.stt_final_received.is_connected(_on_voice_stt_final_received):
+		voice_bridge.stt_final_received.connect(_on_voice_stt_final_received)
+	if not voice_bridge.tts_state_changed.is_connected(_on_voice_tts_state_changed):
+		voice_bridge.tts_state_changed.connect(_on_voice_tts_state_changed)
 
 
 func _connect_viewport_resize() -> void:
@@ -397,6 +551,10 @@ func sync_controls_from_sim() -> void:
 		return
 	_sync_grow_controls_from_sim()
 	_rebuild_workshop_slots()
+	_sync_bio_labs_controls_from_sim()
+	_sync_kitchen_controls_from_sim()
+	_sync_activities_controls_from_sim()
+	sync_voice_controls_from_bridge()
 	refresh_hud()
 
 
@@ -461,8 +619,18 @@ func open_panel(panel_name: String) -> bool:
 		_sync_grow_controls_from_sim()
 	elif key == "workshop":
 		_rebuild_workshop_slots()
-	elif key == "settings" and _save_json_text != null and _save_json_text.text.strip_edges().is_empty() and sim != null:
-		_save_json_text.text = sim.serialize_save_json()
+	elif key == "bio_labs":
+		_sync_bio_labs_controls_from_sim()
+	elif key == "kitchen":
+		_sync_kitchen_controls_from_sim()
+	elif key == "activities":
+		_sync_activities_controls_from_sim()
+	elif key == "chat":
+		sync_voice_controls_from_bridge()
+	elif key == "settings":
+		sync_voice_controls_from_bridge()
+		if _save_json_text != null and _save_json_text.text.strip_edges().is_empty() and sim != null:
+			_save_json_text.text = sim.serialize_save_json()
 
 	refresh_hud()
 	panel_changed.emit(active_panel)
@@ -473,6 +641,48 @@ func open_satellite_research_tab() -> void:
 	open_panel("satellite_desk")
 	if _sat_tabs != null and _sat_tabs.get_tab_count() >= 3:
 		_sat_tabs.current_tab = 2
+
+
+func open_bio_labs_tab(tab_key: String) -> bool:
+	var ok := open_panel("bio_labs")
+	if not ok or _bio_tabs == null:
+		return ok
+	var clean := tab_key.strip_edges().to_lower()
+	var idx := 0
+	match clean:
+		"bioprinting", "bioprint", "bioprint_bench":
+			idx = 0
+		"regen", "virtual_cell", "regen_bench":
+			idx = 1
+		"womb", "artificial_womb", "womb_bench":
+			idx = 2
+		"diaper", "diaper_machine", "diaper_bench":
+			idx = 3
+		_:
+			idx = 0
+	if idx >= 0 and idx < _bio_tabs.get_tab_count():
+		_bio_tabs.current_tab = idx
+	return true
+
+
+func open_activities_tab(tab_key: String) -> bool:
+	var ok := open_panel("activities")
+	if not ok or _act_tabs == null:
+		return ok
+	var clean := tab_key.strip_edges().to_lower()
+	var idx := 0
+	match clean:
+		"animals", "animal_pen", "pen":
+			idx = 0
+		"sports", "sports_court", "court":
+			idx = 1
+		"gym", "gym_rack", "weightlifting":
+			idx = 2
+		_:
+			idx = 0
+	if idx >= 0 and idx < _act_tabs.get_tab_count():
+		_act_tabs.current_tab = idx
+	return true
 
 
 func close_all_panels() -> void:
@@ -492,6 +702,8 @@ func close_all_panels() -> void:
 		_chat_input.release_focus()
 	if _save_json_text != null and _save_json_text.has_focus():
 		_save_json_text.release_focus()
+	if _provider_url_input != null and _provider_url_input.has_focus():
+		_provider_url_input.release_focus()
 	if is_inside_tree():
 		var vp := get_viewport()
 		if vp != null:
@@ -585,10 +797,11 @@ func submit_chat_message(robot_id: String, text: String) -> Dictionary:
 	})
 
 	var res := sim.send_robot_message(rid, clean_text)
+	var reply_text := str(res.get("reply", ""))
 	chat_log.append({
 		"robot_id": rid,
 		"sender": r_name,
-		"text": str(res.get("reply", "")),
+		"text": reply_text,
 		"tool_called": str(res.get("tool_called", "")),
 		"timestamp_h": sim.clock.sim_hours,
 	})
@@ -596,7 +809,387 @@ func submit_chat_message(robot_id: String, text: String) -> Dictionary:
 		chat_log = chat_log.slice(chat_log.size() - 80)
 	_chat_log_version += 1
 
+	if voice_bridge != null and voice_bridge.tts_enabled:
+		voice_bridge.speak_reply(reply_text)
+
 	_refresh_chat_drawer()
+	state_mutated.emit()
+	refresh_hud()
+	return res
+
+
+# ==============================================================================
+# M2 Public Actions (Voice Controls, BioLabs, Kitchen, Surface Activities)
+# ==============================================================================
+
+func sync_voice_controls_from_bridge() -> void:
+	_ensure_ui_built()
+	var stt_on := voice_bridge.stt_enabled if voice_bridge != null else false
+	var tts_on := voice_bridge.tts_enabled if voice_bridge != null else false
+	var is_list := voice_bridge.is_listening if voice_bridge != null else false
+	var rate_v := voice_bridge.tts_rate if voice_bridge != null else 1.0
+	var status_txt := voice_bridge.status_message if voice_bridge != null else VoiceBridge.KEYBOARD_ONLY_STATUS
+	var kb_only := (not stt_on) and (not tts_on)
+
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+
+	var rate_idx := _nearest_tts_rate_index(rate_v)
+	for kb_btn in [_voice_kb_btn, _settings_voice_kb_btn]:
+		if kb_btn != null:
+			_style_chip_button(kb_btn, COL_EMERALD if kb_only else COL_BORDER, kb_only)
+	for stt_c in [_voice_stt_chk, _settings_voice_stt_chk]:
+		if stt_c != null:
+			stt_c.button_pressed = stt_on
+	for mic_b in [_voice_mic_btn, _settings_voice_mic_btn]:
+		if mic_b != null:
+			mic_b.disabled = not stt_on
+			mic_b.text = "Stop Mic" if is_list else "Speak [Mic]"
+			_style_chip_button(mic_b, COL_AMBER if is_list else (COL_CYAN if stt_on else COL_BORDER), is_list)
+	for tts_c in [_voice_tts_chk, _settings_voice_tts_chk]:
+		if tts_c != null:
+			tts_c.button_pressed = tts_on
+	for r_opt in [_voice_rate_opt, _settings_voice_rate_opt]:
+		if r_opt != null and rate_idx >= 0 and rate_idx < r_opt.item_count:
+			r_opt.select(rate_idx)
+	for s_lbl in [_voice_status_label, _settings_voice_status_label]:
+		if s_lbl != null:
+			s_lbl.text = status_txt
+			s_lbl.add_theme_color_override("font_color", COL_EMERALD if kb_only else (COL_AMBER if is_list else COL_CYAN))
+
+	if voice_bridge != null:
+		if _provider_mode_opt != null:
+			var pm_idx := 1 if voice_bridge.provider_mode == "local_loopback_llm" else 0
+			_provider_mode_opt.select(pm_idx)
+		if _provider_url_input != null and not _provider_url_input.has_focus():
+			_provider_url_input.text = voice_bridge.local_endpoint_url
+
+	_syncing_ui = prev_sync
+
+
+static func _nearest_tts_rate_index(rate_val: float) -> int:
+	var best_idx := 1
+	var best_diff := 999.0
+	for i in range(TTS_RATE_PRESETS.size()):
+		var diff := absf(TTS_RATE_PRESETS[i] - rate_val)
+		if diff < best_diff:
+			best_diff = diff
+			best_idx = i
+	return best_idx
+
+
+func apply_bioprint_controls(pressure_kpa: float, temp_c: float, uv_mw: float, hood_on: bool) -> void:
+	if sim == null:
+		return
+	sim.bio_labs.set_bioprint_controls(pressure_kpa, temp_c, uv_mw, hood_on)
+	_sync_bio_labs_controls_from_sim()
+	show_toast("Bioprint set: %.0f kPa, %.1f C, %.0f mW/cm2, Hood %s" % [
+		float(sim.bio_labs.bioprinting["nozzle_pressure_kpa"]),
+		float(sim.bio_labs.bioprinting["printhead_temp_c"]),
+		float(sim.bio_labs.bioprinting["uv_crosslink_mw_cm2"]),
+		"ON" if bool(sim.bio_labs.bioprinting["sterile_hood_on"]) else "OFF",
+	], false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func start_bioprint_batch(construct_id: String = "vascular_scaffold_01") -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable"}
+	var res := sim.bio_labs.start_bioprint_batch(construct_id)
+	if bool(res.get("ok", false)):
+		show_toast("Started bioprint batch: %s." % construct_id, false)
+		state_mutated.emit()
+	else:
+		show_toast("Bioprint batch blocked: %s." % str(res.get("reason", "error")), true)
+	refresh_hud()
+	return res
+
+
+func sterilize_bioprinter() -> void:
+	if sim == null:
+		return
+	sim.bio_labs.sterilize_bioprinter(sim.hazards)
+	_sync_bio_labs_controls_from_sim()
+	show_toast("Bioprinter sterile hood purged (sterility 100%).", false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func apply_regen_controls(adapter_id: String, temp_c: float, co2_pct: float) -> void:
+	if sim == null:
+		return
+	sim.bio_labs.set_regen_controls(adapter_id, temp_c, co2_pct)
+	_sync_bio_labs_controls_from_sim()
+	show_toast("Regen bench set: %s | %.1f C | %.1f%% CO2" % [
+		str(sim.bio_labs.regen["selected_adapter"]),
+		float(sim.bio_labs.regen["incubator_temp_c"]),
+		float(sim.bio_labs.regen["incubator_co2_pct"]),
+	], false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func start_regen_assay() -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable"}
+	var res := sim.bio_labs.start_regen_assay(sim.economy)
+	if bool(res.get("ok", false)):
+		show_toast("Started virtual-cell assay (%s)." % str(res.get("adapter_id", "")), false)
+		state_mutated.emit()
+	else:
+		show_toast("Regen assay unavailable: %s." % str(res.get("reason", "error")), true)
+	refresh_hud()
+	return res
+
+
+func refresh_regen_media() -> void:
+	if sim == null:
+		return
+	sim.bio_labs.refresh_culture_media(sim.hazards)
+	show_toast("Regen culture media refreshed (100% freshness, contamination cleared).", false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func apply_womb_controls(redundancy_on: bool, threshold_v: float, hysteresis: float, perfusate_temp_c: float) -> void:
+	if sim == null:
+		return
+	sim.bio_labs.set_womb_controls(redundancy_on, threshold_v, hysteresis, perfusate_temp_c)
+	_sync_bio_labs_controls_from_sim()
+	show_toast("Womb bench set: Redundancy %s | Thresh %.2f | Hyst %.2f | %.1f C" % [
+		"ON" if bool(sim.bio_labs.womb["redundancy_enabled"]) else "OFF",
+		float(sim.bio_labs.womb["failover_threshold_v"]),
+		float(sim.bio_labs.womb["hysteresis_band"]),
+		float(sim.bio_labs.womb["perfusate_temp_c"]),
+	], false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func reset_womb_latch() -> void:
+	if sim == null:
+		return
+	sim.bio_labs.reset_womb_latch(sim.hazards)
+	show_toast("Synthetic womb failover fault latch reset.", false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func apply_diaper_controls(concept_id: String, force_n: float, dryer_temp_c: float, sensors_calibrated: bool) -> void:
+	if sim == null:
+		return
+	sim.bio_labs.set_diaper_controls(concept_id, force_n, dryer_temp_c, sensors_calibrated)
+	_sync_bio_labs_controls_from_sim()
+	show_toast("Diaper bench set: %s | %.0f N | %.1f C | Cal=%s" % [
+		str(sim.bio_labs.diaper["selected_concept"]),
+		float(sim.bio_labs.diaper["actuator_force_n"]),
+		float(sim.bio_labs.diaper["dryer_temp_c"]),
+		"ON" if bool(sim.bio_labs.diaper["sensors_calibrated"]) else "OFF",
+	], false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func run_diaper_test_cycle() -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable"}
+	var res := sim.run_diaper_test_cycle()
+	if bool(res.get("passed", false)):
+		show_toast("Diaper cycle PASSED (%s, +%.0f RP)." % [
+			str(res.get("concept_id", "")),
+			float(res.get("research_points_gained", 0.0)),
+		], false)
+	elif bool(res.get("jammed", false)):
+		show_toast("Diaper cycle FAULT/JAM (%s): %s." % [
+			str(res.get("concept_id", "")),
+			str(res.get("reason", "fault")),
+		], true)
+	else:
+		show_toast("Diaper cycle skipped: %s." % str(res.get("reason", "error")), true)
+	state_mutated.emit()
+	refresh_hud()
+	return res
+
+
+func clear_diaper_jam() -> void:
+	if sim == null:
+		return
+	sim.bio_labs.clear_diaper_jam(sim.hazards)
+	show_toast("Diaper prototype bench jam cleared.", false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func restock_diaper_cartridges(count: int = 24) -> void:
+	if sim == null:
+		return
+	sim.bio_labs.restock_diaper_cartridges(count)
+	show_toast("Restocked +%d diaper test cartridges (total %d)." % [
+		count,
+		int(sim.bio_labs.diaper["cartridge_supplies"]),
+	], false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func set_kitchen_fridge_enabled(enabled: bool) -> void:
+	if sim == null:
+		return
+	sim.kitchen.fridge_enabled = enabled
+	_sync_kitchen_controls_from_sim()
+	show_toast("Kitchen cold-chain fridge set %s." % ("ON" if enabled else "OFF (spoilage risk)"), not enabled)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func cook_meals(count: int) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable"}
+	var res := sim.cook_meals(count)
+	if bool(res.get("ok", false)):
+		show_toast("Cooked %d meal(s) (stock: %.1f)." % [
+			int(res.get("meals_cooked", 0)),
+			float(res.get("prepared_meals", sim.kitchen.prepared_meals)),
+		], false)
+		state_mutated.emit()
+	else:
+		show_toast("Cooking failed: %s." % str(res.get("reason", "error")), true)
+	refresh_hud()
+	return res
+
+
+func consume_meal() -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable"}
+	var res := sim.consume_meal()
+	if bool(res.get("ok", false)):
+		show_toast("Meal consumed (Nutr %.0f%%, Stam %.0f%%)." % [
+			sim.kitchen.crew_nutrition_pct,
+			sim.kitchen.crew_stamina_pct,
+		], false)
+		state_mutated.emit()
+	else:
+		show_toast("No prepared meals available to eat.", true)
+	refresh_hud()
+	return res
+
+
+func discard_spoiled_food() -> float:
+	if sim == null:
+		return 0.0
+	var kg := sim.kitchen.discard_spoiled_food(sim.hazards)
+	show_toast("Discarded %.1f kg spoiled food." % kg, false)
+	state_mutated.emit()
+	refresh_hud()
+	return kg
+
+
+func train_animal(animal_id: String, drill: String) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable"}
+	var res := sim.recreation.train_animal(animal_id, drill)
+	if bool(res.get("ok", false)):
+		show_toast("Trained %s (%s): obedience %.0f%%." % [
+			animal_id,
+			drill,
+			float(res.get("obedience_pct", 0.0)),
+		], false)
+		state_mutated.emit()
+	else:
+		show_toast("Animal drill failed: %s." % str(res.get("reason", "error")), true)
+	refresh_hud()
+	return res
+
+
+func feed_animals() -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable"}
+	var res := sim.feed_animals()
+	if bool(res.get("ok", false)):
+		show_toast("Fed %d companion animal(s) (%.2f kg food used)." % [
+			int(res.get("animals_fed", 0)),
+			float(res.get("food_kg_used", 0.0)),
+		], false)
+		state_mutated.emit()
+	else:
+		show_toast("Unable to feed animals: %s." % str(res.get("reason", "insufficient_food")), true)
+	refresh_hud()
+	return res
+
+
+func toggle_animal_shelter(sheltered: bool) -> void:
+	if sim == null:
+		return
+	sim.recreation.toggle_pen_shelter(sheltered)
+	_sync_activities_controls_from_sim()
+	show_toast("Animal pen shelter set %s." % ("ON (protected)" if sheltered else "OFF (open yard)"), not sheltered)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func set_sport_mode(mode: String) -> bool:
+	if sim == null:
+		return false
+	var ok := sim.recreation.set_sport_mode(mode)
+	if ok:
+		show_toast("Sports court switched to %s." % mode.capitalize(), false)
+		state_mutated.emit()
+		refresh_hud()
+	return ok
+
+
+func kick_sports_ball(power: float = 10.0) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable"}
+	var res: Dictionary
+	if activity_entities != null:
+		res = activity_entities.kick_ball(Vector3(0.0, 0.28, -1.0), power, false)
+	else:
+		res = sim.recreation.record_kick(power, false)
+	if bool(res.get("ok", false)):
+		show_toast("Kicked %s ball (power %.1f, rallies %d)." % [
+			str(sim.recreation.sports["mode"]),
+			power,
+			int(sim.recreation.sports["rallies_completed"]),
+		], false)
+		state_mutated.emit()
+	refresh_hud()
+	return res
+
+
+func set_gym_barbell_load(load_kg: float) -> void:
+	if sim == null:
+		return
+	sim.recreation.set_barbell_load_kg(load_kg)
+	_sync_activities_controls_from_sim()
+	show_toast("Barbell load set to %.0f kg." % float(sim.recreation.gym["barbell_load_kg"]), false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func perform_gym_lift_set(load_kg: float, reps: int) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable"}
+	sim.recreation.set_barbell_load_kg(load_kg)
+	var res := sim.perform_lift_set(reps)
+	if activity_entities != null:
+		activity_entities.trigger_lift_animation()
+	_sync_activities_controls_from_sim()
+	if bool(res.get("overloaded", false)):
+		show_toast("OVERLOAD STRAIN at %.0f kg x %d reps (fatigue %.0f%%)!" % [
+			float(res.get("barbell_load_kg", load_kg)),
+			reps,
+			float(res.get("player_fatigue_pct", 0.0)),
+		], true)
+	elif bool(res.get("ok", false)):
+		show_toast("Completed lift set: %.0f kg x %d reps (strength %.1f)." % [
+			float(res.get("barbell_load_kg", load_kg)),
+			int(res.get("reps_completed_delta", reps)),
+			float(res.get("player_strength_index", 100.0)),
+		], false)
+	else:
+		show_toast("Lift set failed: %s." % str(res.get("reason", "invalid_reps")), true)
 	state_mutated.emit()
 	refresh_hud()
 	return res
@@ -879,6 +1472,12 @@ func refresh_hud() -> void:
 			_refresh_gig_modal()
 		"settings":
 			_refresh_settings_panel()
+		"bio_labs":
+			_refresh_bio_labs_panel()
+		"kitchen":
+			_refresh_kitchen_panel()
+		"activities":
+			_refresh_activities_panel()
 	_syncing_ui = false
 
 
@@ -902,9 +1501,22 @@ func _refresh_top_bar() -> void:
 		_style_top_chip_button(btn, COL_AMBER if is_cur else COL_BORDER, is_cur)
 
 	if _weather_option != null:
-		var w_idx := WeatherEngine.VALID_REGIMES.find(sim.weather.regime)
-		if w_idx >= 0 and _weather_option.selected != w_idx:
-			_weather_option.select(w_idx)
+		var target_w_idx := -1
+		var seq_id := sim.weather.active_sequence_id
+		if not seq_id.is_empty():
+			for wi in range(WEATHER_OPTION_ITEMS.size()):
+				var witem: Dictionary = WEATHER_OPTION_ITEMS[wi]
+				if str(witem["kind"]) == "sequence" and str(witem["id"]) == seq_id:
+					target_w_idx = wi
+					break
+		if target_w_idx < 0:
+			for wi in range(WEATHER_OPTION_ITEMS.size()):
+				var witem: Dictionary = WEATHER_OPTION_ITEMS[wi]
+				if str(witem["kind"]) == "regime" and str(witem["id"]) == sim.weather.regime:
+					target_w_idx = wi
+					break
+		if target_w_idx >= 0 and _weather_option.selected != target_w_idx:
+			_weather_option.select(target_w_idx)
 
 	if _lbl_cash != null:
 		_lbl_cash.text = "$%.0f (-$%.0f/mo)" % [sim.economy.cash_usd, sim.economy.monthly_net_burn_usd()]
@@ -1284,13 +1896,274 @@ func _refresh_build_bar() -> void:
 
 
 func _refresh_settings_panel() -> void:
-	if quality_manager == null:
+	if quality_manager != null:
+		for tier in _settings_quality_buttons.keys():
+			var btn := _settings_quality_buttons[tier] as Button
+			if btn != null:
+				var is_cur := (str(tier) == quality_manager.current_tier)
+				_style_chip_button(btn, COL_EMERALD if is_cur else COL_BORDER, is_cur)
+	sync_voice_controls_from_bridge()
+
+
+func _refresh_bio_labs_panel() -> void:
+	if sim == null:
 		return
-	for tier in _settings_quality_buttons.keys():
-		var btn := _settings_quality_buttons[tier] as Button
-		if btn != null:
-			var is_cur := (str(tier) == quality_manager.current_tier)
-			_style_chip_button(btn, COL_EMERALD if is_cur else COL_BORDER, is_cur)
+	var bl := sim.bio_labs
+	var bp: Dictionary = bl.bioprinting
+	if _bp_readout_label != null:
+		var viab := float(bp.get("cell_viability_pct", 0.0))
+		var ster := float(bp.get("sterility_pct", 0.0))
+		var v_col := "#22c55e" if viab >= 75.0 else ("#f59e0b" if viab >= 50.0 else "#ef4444")
+		var s_col := "#22c55e" if ster >= 75.0 else ("#f59e0b" if ster >= 65.0 else "#ef4444")
+		var batch := str(bp.get("active_batch", ""))
+		_bp_readout_label.text = (
+			"[b]Bioprinting Telemetry[/b]\n"
+			+ "Active Batch: [color=#38bdf8]%s[/color] (%.1f%%)   |   Completed: %d   |   Failed: %d\n"
+			+ "Cell Viability: [color=%s]%.1f%%[/color]   |   Hood Sterility: [color=%s]%.1f%%[/color] (Hood: %s)\n"
+			+ "Nozzle: %.0f kPa   |   Printhead: %.1f C   |   UV Crosslink: %.0f mW/cm2"
+		) % [
+			_escape_bbcode(batch if not batch.is_empty() else "idle"),
+			float(bp.get("progress_pct", 0.0)),
+			int(bp.get("completed_constructs", 0)),
+			int(bp.get("failed_constructs", 0)),
+			v_col, viab,
+			s_col, ster,
+			"ON" if bool(bp.get("sterile_hood_on", true)) else "OFF",
+			float(bp.get("nozzle_pressure_kpa", 65.0)),
+			float(bp.get("printhead_temp_c", 37.0)),
+			float(bp.get("uv_crosslink_mw_cm2", 18.0)),
+		]
+	if _bp_warnings_label != null:
+		_bp_warnings_label.text = _format_zone_hazard_bbcode(
+			["bioprinting_lab"],
+			["bioprint_"],
+			"No active bioprinting hazards. Parameters editable without safety lockouts."
+		)
+
+	var rg: Dictionary = bl.regen
+	if _regen_readout_label != null:
+		var contam := bool(rg.get("contaminated", false))
+		var fresh := float(rg.get("media_freshness_pct", 100.0))
+		var c_col := "#ef4444" if contam else "#22c55e"
+		_regen_readout_label.text = (
+			"[b]Regen / Virtual-Cell Telemetry[/b]\n"
+			+ "Adapter: [color=#38bdf8]%s[/color]   |   Assay: %s (%.1f%%)   |   Completed Assays: %d\n"
+			+ "Incubator: %.1f C   |   CO2: %.1f%%   |   Media Freshness: %.0f%%   |   Culture: [color=%s]%s[/color]"
+		) % [
+			_escape_bbcode(str(rg.get("selected_adapter", "cellgemma"))),
+			"ACTIVE" if bool(rg.get("assay_active", false)) else "IDLE",
+			float(rg.get("assay_progress_pct", 0.0)),
+			int(rg.get("completed_assays", 0)),
+			float(rg.get("incubator_temp_c", 37.0)),
+			float(rg.get("incubator_co2_pct", 5.0)),
+			fresh,
+			c_col,
+			"CONTAMINATED" if contam else "CLEAN",
+		]
+	if _regen_warnings_label != null:
+		_regen_warnings_label.text = _format_zone_hazard_bbcode(
+			["regen_lab"],
+			["regen_"],
+			"No active regen incubator hazards. Offline dry-run metadata only."
+		)
+
+	var wb: Dictionary = bl.womb
+	if _womb_readout_label != null:
+		var latched := bool(wb.get("fault_latched", false))
+		var svc := float(wb.get("service_fraction", 1.0))
+		var s_col := "#ef4444" if latched else ("#f59e0b" if svc < 0.85 else "#22c55e")
+		_womb_readout_label.text = (
+			"[b]Synthetic Power-Bus Failover Telemetry[/b]\n"
+			+ "Service Fraction: [color=%s]%.3f[/color]   |   Fault Latched: [color=%s]%s[/color]\n"
+			+ "Redundancy: %s   |   Threshold: %.2f pu   |   Hysteresis: %.2f   |   Perfusate: %.1f C"
+		) % [
+			s_col, svc,
+			"#ef4444" if latched else "#22c55e",
+			"YES (RESET REQUIRED)" if latched else "NO",
+			"ON" if bool(wb.get("redundancy_enabled", true)) else "OFF",
+			float(wb.get("failover_threshold_v", 0.85)),
+			float(wb.get("hysteresis_band", 0.05)),
+			float(wb.get("perfusate_temp_c", 37.0)),
+		]
+	if _womb_warnings_label != null:
+		_womb_warnings_label.text = _format_zone_hazard_bbcode(
+			[],
+			["womb_"],
+			"No active synthetic failover bus faults. Dimensionless power-bus model only."
+		)
+
+	var dp: Dictionary = bl.diaper
+	if _diaper_readout_label != null:
+		var jammed := bool(dp.get("jammed", false))
+		var j_col := "#ef4444" if jammed else "#22c55e"
+		_diaper_readout_label.text = (
+			"[b]Diaper Machine Prototype Telemetry[/b]\n"
+			+ "Concept: [color=#38bdf8]%s[/color]   |   Status: [color=%s]%s[/color]   |   Cartridges: %d\n"
+			+ "Force: %.1f N   |   Dryer: %.1f C   |   Sensors Calibrated: %s   |   Cycles: %d passed / %d faulted"
+		) % [
+			_escape_bbcode(str(dp.get("selected_concept", "M01_gantry"))),
+			j_col,
+			"JAMMED (CLEAR REQUIRED)" if jammed else "READY",
+			int(dp.get("cartridge_supplies", 0)),
+			float(dp.get("actuator_force_n", 18.0)),
+			float(dp.get("dryer_temp_c", 38.0)),
+			"YES" if bool(dp.get("sensors_calibrated", true)) else "NO",
+			int(dp.get("cycles_passed", 0)),
+			int(dp.get("cycles_faulted", 0)),
+		]
+	if _diaper_warnings_label != null:
+		_diaper_warnings_label.text = _format_zone_hazard_bbcode(
+			[],
+			["diaper_"],
+			"No active mechanical bench faults. Zero artificial safety lockouts."
+		)
+
+
+func _refresh_kitchen_panel() -> void:
+	if sim == null:
+		return
+	var k := sim.kitchen
+	if _kitchen_fridge_chk != null:
+		_kitchen_fridge_chk.button_pressed = k.fridge_enabled
+		_kitchen_fridge_chk.text = "Fridge ON" if k.fridge_enabled else "Fridge OFF"
+
+	if _kitchen_readout_label != null:
+		var f_col := "#22c55e" if (k.fridge_enabled and k.fridge_temp_c <= 8.0) else ("#f59e0b" if k.fridge_temp_c < 14.0 else "#ef4444")
+		var sp_col := "#ef4444" if k.spoiled_food_kg > 0.1 else "#22c55e"
+		_kitchen_readout_label.text = (
+			"[b]Galley Inventory & Cold-Chain Telemetry[/b]\n"
+			+ "Raw Pantry Food: [color=#38bdf8]%.2f kg[/color]   |   Hydroponic Harvest: [color=#22c55e]%.2f kg[/color]\n"
+			+ "Prepared Meals: [color=#38bdf8]%.1f[/color] (Cooked: %d / Eaten: %d)   |   Spoiled Food: [color=%s]%.2f kg[/color]\n"
+			+ "Fridge Temp: [color=%s]%.1f C (%s)[/color]   |   Galley Draw: %.2f kW"
+		) % [
+			k.raw_food_kg,
+			sim.hydro.harvested_food_kg,
+			k.prepared_meals,
+			k.meals_cooked_total,
+			k.meals_consumed_total,
+			sp_col, k.spoiled_food_kg,
+			f_col, k.fridge_temp_c,
+			"COOLING ON" if k.fridge_enabled else "COOLING OFF",
+			k.compute_electrical_load_kw(),
+		]
+
+	_update_vital_bar(_kitchen_nutr_bar, _kitchen_nutr_lbl, "Crew Nutrition", k.crew_nutrition_pct)
+	_update_vital_bar(_kitchen_hydr_bar, _kitchen_hydr_lbl, "Crew Hydration", k.crew_hydration_pct)
+	_update_vital_bar(_kitchen_stam_bar, _kitchen_stam_lbl, "Crew Stamina", k.crew_stamina_pct)
+
+	if _kitchen_warnings_label != null:
+		_kitchen_warnings_label.text = _format_zone_hazard_bbcode(
+			["kitchen"],
+			["kitchen_", "crew_"],
+			"Cold-chain nominal and crew vitals stable. Fridge toggle has zero lockouts."
+		)
+
+
+func _update_vital_bar(bar: ProgressBar, lbl: Label, title: String, pct: float) -> void:
+	var val := clampf(pct, 0.0, 100.0)
+	var col := COL_RED if val < 25.0 else (COL_AMBER if val < 55.0 else COL_EMERALD)
+	if lbl != null:
+		lbl.text = "%s: %.0f%%" % [title, val]
+		lbl.add_theme_color_override("font_color", col)
+	if bar != null:
+		bar.value = val
+		bar.add_theme_stylebox_override("fill", _make_panel_style(col, col, 3, 0))
+
+
+func _refresh_activities_panel() -> void:
+	if sim == null:
+		return
+	var rec := sim.recreation
+	for a in rec.animals:
+		var aid := str(a.get("id", ""))
+		var lbl := _animal_readout_labels.get(aid, null) as Label
+		if lbl != null:
+			lbl.text = "%s (%s) | Obedience: %.0f%% | Hunger: %.0f%% | Hydration: %.0f%% | Health: %.0f%% | Mood: %.0f%% | %s | Last: %s" % [
+				str(a.get("name", aid)),
+				str(a.get("species", "")).replace("_", " "),
+				float(a.get("obedience_pct", 0.0)),
+				float(a.get("hunger_pct", 0.0)),
+				float(a.get("hydration_pct", 0.0)),
+				float(a.get("health_pct", 0.0)),
+				float(a.get("mood_pct", 0.0)),
+				"SHELTERED" if bool(a.get("sheltered", true)) else "OPEN YARD",
+				str(a.get("last_command", "idle")),
+			]
+	if _animal_shelter_chk != null:
+		_animal_shelter_chk.button_pressed = rec.is_pen_sheltered()
+	if _animal_warnings_label != null:
+		_animal_warnings_label.text = _format_zone_hazard_bbcode(
+			["animal_pen"],
+			["animal_"],
+			"Companions healthy. Open-yard exposure during storms or heatwaves triggers live hazards."
+		)
+
+	var sp: Dictionary = rec.sports
+	var cur_mode := str(sp.get("mode", "soccer"))
+	if _sport_soccer_btn != null:
+		_style_chip_button(_sport_soccer_btn, COL_EMERALD if cur_mode == "soccer" else COL_BORDER, cur_mode == "soccer")
+	if _sport_tennis_btn != null:
+		_style_chip_button(_sport_tennis_btn, COL_EMERALD if cur_mode == "tennis" else COL_BORDER, cur_mode == "tennis")
+	if _sports_readout_label != null:
+		_sports_readout_label.text = (
+			"[b]Surface Sports Court Telemetry[/b]\n"
+			+ "Active Sport: [color=#38bdf8]%s[/color]   |   Score: Player [color=#22c55e]%d[/color] - [color=#f59e0b]%d[/color] Robot\n"
+			+ "Rallies Completed: %d   |   Total Kicks: %d   |   Last Kick Power: %.1f"
+		) % [
+			cur_mode.to_upper(),
+			int(sp.get("player_score", 0)),
+			int(sp.get("robot_score", 0)),
+			int(sp.get("rallies_completed", 0)),
+			int(sp.get("total_kicks", 0)),
+			float(sp.get("last_kick_power", 0.0)),
+		]
+
+	var gm: Dictionary = rec.gym
+	if _gym_readout_label != null:
+		var strain := bool(gm.get("strain_warning_active", false))
+		var fat := float(gm.get("player_fatigue_pct", 0.0))
+		var f_col := "#ef4444" if (strain or fat >= 75.0) else ("#f59e0b" if fat >= 45.0 else "#22c55e")
+		var pairs := ActivityEntities3D.compute_plate_pairs(float(gm.get("barbell_load_kg", 60.0)))
+		_gym_readout_label.text = (
+			"[b]Weightlifting Rack Telemetry[/b]\n"
+			+ "Barbell Load: [color=#38bdf8]%.0f kg[/color] (%d plate pairs)   |   Total Reps: %d\n"
+			+ "Strength Index: %.1f   |   Fatigue: [color=%s]%.0f%%[/color]   |   Crew Stamina: %.0f%%   |   Strain: [color=%s]%s[/color]"
+		) % [
+			float(gm.get("barbell_load_kg", 60.0)),
+			pairs,
+			int(gm.get("reps_completed", 0)),
+			float(gm.get("player_strength_index", 100.0)),
+			f_col, fat,
+			sim.kitchen.crew_stamina_pct,
+			"#ef4444" if strain else "#22c55e",
+			"OVERLOAD WARNING" if strain else "NOMINAL",
+		]
+	if _gym_warnings_label != null:
+		_gym_warnings_label.text = _format_zone_hazard_bbcode(
+			["gym_rack"],
+			["gym_"],
+			"No active weightlifting strain warnings. Excessive loads execute without lockouts."
+		)
+
+
+func _format_zone_hazard_bbcode(zones: Array, id_prefixes: Array, clear_msg: String) -> String:
+	var lines: PackedStringArray = []
+	for hz in sim.hazards.list_active():
+		var h_zone := str(hz.get("zone", ""))
+		var h_id := str(hz.get("id", ""))
+		var matched := zones.has(h_zone)
+		if not matched:
+			for pref in id_prefixes:
+				if h_id.begins_with(str(pref)):
+					matched = true
+					break
+		if matched:
+			var sev := str(hz.get("severity", "amber")).to_upper()
+			var col := "#ef4444" if sev == "RED" else "#f59e0b"
+			lines.append("[color=%s][lb]%s] %s[/color]" % [col, _escape_bbcode(sev), _escape_bbcode(str(hz.get("message", h_id)))])
+	if lines.is_empty():
+		return "[color=#22c55e]%s[/color]" % _escape_bbcode(clear_msg)
+	return "\n".join(lines)
 
 
 # ==============================================================================
@@ -1453,9 +2326,9 @@ func _style_chip_button(btn: Button, accent: Color, active_state: bool) -> void:
 
 func _style_top_chip_button(btn: Button, accent: Color, active_state: bool) -> void:
 	var bg := Color(accent.r * 0.25, accent.g * 0.25, accent.b * 0.25, 0.95) if active_state else Color(0.11, 0.16, 0.22, 0.92)
-	btn.add_theme_stylebox_override("normal", _make_panel_style(bg, accent, 5, 2 if active_state else 1, 6, 3))
-	btn.add_theme_stylebox_override("hover", _make_panel_style(Color(0.17, 0.24, 0.34, 0.98), COL_CYAN, 5, 1, 6, 3))
-	btn.add_theme_stylebox_override("pressed", _make_panel_style(Color(0.08, 0.13, 0.20, 0.98), COL_EMERALD, 5, 1, 6, 3))
+	btn.add_theme_stylebox_override("normal", _make_panel_style(bg, accent, 5, 2 if active_state else 1, 4, 2))
+	btn.add_theme_stylebox_override("hover", _make_panel_style(Color(0.17, 0.24, 0.34, 0.98), COL_CYAN, 5, 1, 4, 2))
+	btn.add_theme_stylebox_override("pressed", _make_panel_style(Color(0.08, 0.13, 0.20, 0.98), COL_EMERALD, 5, 1, 4, 2))
 
 
 func _build_top_telemetry_bar() -> void:
@@ -1530,7 +2403,7 @@ func _build_top_telemetry_bar() -> void:
 	# Row 2: Compact Time Speed, Weather, Mode Badges & Quick Console Launchers (fits single row at 1280px)
 	var row2 := HFlowContainer.new()
 	row2.name = "ControlsRow"
-	row2.add_theme_constant_override("h_separation", 4)
+	row2.add_theme_constant_override("h_separation", 3)
 	row2.add_theme_constant_override("v_separation", 3)
 	vbox.add_child(row2)
 
@@ -1544,7 +2417,7 @@ func _build_top_telemetry_bar() -> void:
 		var skey := str(spec["key"])
 		var b := Button.new()
 		b.text = str(spec["label"])
-		b.add_theme_font_size_override("font_size", 11)
+		b.add_theme_font_size_override("font_size", 10)
 		_configure_non_modal_button(b)
 		_style_top_chip_button(b, COL_BORDER, false)
 		b.pressed.connect(_on_speed_button_pressed.bind(skey))
@@ -1553,7 +2426,7 @@ func _build_top_telemetry_bar() -> void:
 
 	var btn_ff6 := Button.new()
 	btn_ff6.text = "+6h"
-	btn_ff6.add_theme_font_size_override("font_size", 11)
+	btn_ff6.add_theme_font_size_override("font_size", 10)
 	_configure_non_modal_button(btn_ff6)
 	_style_top_chip_button(btn_ff6, COL_BORDER, false)
 	btn_ff6.pressed.connect(_on_fast_forward_pressed.bind(6.0, true))
@@ -1561,7 +2434,7 @@ func _build_top_telemetry_bar() -> void:
 
 	var btn_ff24 := Button.new()
 	btn_ff24.text = "+24h"
-	btn_ff24.add_theme_font_size_override("font_size", 11)
+	btn_ff24.add_theme_font_size_override("font_size", 10)
 	_configure_non_modal_button(btn_ff24)
 	_style_top_chip_button(btn_ff24, COL_BORDER, false)
 	btn_ff24.pressed.connect(_on_fast_forward_pressed.bind(24.0, true))
@@ -1570,7 +2443,7 @@ func _build_top_telemetry_bar() -> void:
 	var btn_skip := Button.new()
 	btn_skip.text = "Skip"
 	btn_skip.tooltip_text = "Skip forward until next critical red hazard (up to 72h)"
-	btn_skip.add_theme_font_size_override("font_size", 11)
+	btn_skip.add_theme_font_size_override("font_size", 10)
 	_configure_non_modal_button(btn_skip)
 	_style_top_chip_button(btn_skip, COL_BORDER, false)
 	btn_skip.pressed.connect(_on_fast_forward_pressed.bind(72.0, true))
@@ -1578,18 +2451,15 @@ func _build_top_telemetry_bar() -> void:
 
 	_weather_option = OptionButton.new()
 	_weather_option.name = "WeatherSelector"
-	_weather_option.add_theme_font_size_override("font_size", 11)
+	_weather_option.add_theme_font_size_override("font_size", 10)
+	_weather_option.fit_to_longest_item = false
+	_weather_option.custom_minimum_size = Vector2(92.0, 0.0)
+	_weather_option.clip_text = true
+	_weather_option.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_configure_non_modal_button(_weather_option)
-	_weather_option.add_theme_stylebox_override("normal", _make_panel_style(Color(0.11, 0.16, 0.22, 0.92), COL_BORDER, 5, 1, 6, 3))
-	var weather_labels := {
-		"clear": "Clear",
-		"cloudy": "Cloudy",
-		"convective_storm": "Storm",
-		"hurricane_squall": "Squall",
-	}
-	for reg in WeatherEngine.VALID_REGIMES:
-		var rkey := str(reg)
-		_weather_option.add_item(str(weather_labels.get(rkey, rkey.replace("_", " ").capitalize())))
+	_weather_option.add_theme_stylebox_override("normal", _make_panel_style(Color(0.11, 0.16, 0.22, 0.92), COL_BORDER, 5, 1, 4, 2))
+	for witem in WEATHER_OPTION_ITEMS:
+		_weather_option.add_item(str(witem["label"]))
 	_weather_option.item_selected.connect(_on_weather_selected)
 	row2.add_child(_weather_option)
 
@@ -1597,7 +2467,7 @@ func _build_top_telemetry_bar() -> void:
 	_btn_camera.name = "CameraModeButton"
 	_btn_camera.text = "[V] 3rd"
 	_btn_camera.tooltip_text = "Toggle 3rd-person / 1st-person camera [V]"
-	_btn_camera.add_theme_font_size_override("font_size", 11)
+	_btn_camera.add_theme_font_size_override("font_size", 10)
 	_configure_non_modal_button(_btn_camera)
 	_style_top_chip_button(_btn_camera, COL_BORDER, false)
 	_btn_camera.pressed.connect(func() -> void:
@@ -1611,7 +2481,7 @@ func _build_top_telemetry_bar() -> void:
 	_btn_build = Button.new()
 	_btn_build.name = "BuildModeButton"
 	_btn_build.text = "[B] Build"
-	_btn_build.add_theme_font_size_override("font_size", 11)
+	_btn_build.add_theme_font_size_override("font_size", 10)
 	_configure_non_modal_button(_btn_build)
 	_style_top_chip_button(_btn_build, COL_BORDER, false)
 	_btn_build.pressed.connect(func() -> void:
@@ -1627,15 +2497,18 @@ func _build_top_telemetry_bar() -> void:
 	for pspec in [
 		{"id": "grow", "label": "Grow"},
 		{"id": "chat", "label": "Chat"},
-		{"id": "workshop", "label": "Workshop"},
-		{"id": "satellite_desk", "label": "Sat Desk"},
+		{"id": "workshop", "label": "Shop"},
+		{"id": "satellite_desk", "label": "Sat"},
 		{"id": "gig", "label": "Gigs"},
+		{"id": "bio_labs", "label": "Labs"},
+		{"id": "kitchen", "label": "Kitchen"},
+		{"id": "activities", "label": "Yard"},
 	]:
 		var pid := str(pspec["id"])
 		var pb := Button.new()
 		pb.name = "QuickBtn_%s" % pid
 		pb.text = str(pspec["label"])
-		pb.add_theme_font_size_override("font_size", 11)
+		pb.add_theme_font_size_override("font_size", 10)
 		_configure_non_modal_button(pb)
 		_style_top_chip_button(pb, COL_BORDER, false)
 		pb.pressed.connect(func() -> void:
@@ -1650,8 +2523,8 @@ func _build_top_telemetry_bar() -> void:
 	_btn_quality_badge = Button.new()
 	_btn_quality_badge.name = "SettingsSaveButton"
 	_btn_quality_badge.text = "[Esc] MED"
-	_btn_quality_badge.tooltip_text = "Quality Settings, JSON Save/Load & Controls [Esc]"
-	_btn_quality_badge.add_theme_font_size_override("font_size", 11)
+	_btn_quality_badge.tooltip_text = "Quality Settings, Voice, JSON Save/Load & Controls [Esc]"
+	_btn_quality_badge.add_theme_font_size_override("font_size", 10)
 	_configure_non_modal_button(_btn_quality_badge)
 	_style_top_chip_button(_btn_quality_badge, COL_BORDER, false)
 	_btn_quality_badge.pressed.connect(func() -> void:
@@ -2066,6 +2939,9 @@ func _build_modal_layer() -> void:
 	_build_satellite_desk_modal()
 	_build_gig_modal()
 	_build_settings_save_modal()
+	_build_bio_labs_modal()
+	_build_kitchen_modal()
+	_build_activities_modal()
 
 
 func _create_modal_shell(node_name: String, panel_key: String, title_text: String, accent: Color, width_px: float, height_px: float) -> VBoxContainer:
@@ -2270,8 +3146,104 @@ func _add_slider_spin_row(grid: GridContainer, label_text: String, min_v: float,
 	return {"slider": sl, "spin": sp}
 
 
+func _build_voice_control_strip(parent_box: VBoxContainer, is_settings_mirror: bool) -> void:
+	var prefix := "Settings" if is_settings_mirror else ""
+	var card := PanelContainer.new()
+	card.name = "%sVoiceControlStrip" % prefix
+	card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 8, 5))
+	parent_box.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 4)
+	card.add_child(vbox)
+
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 6)
+	row.add_theme_constant_override("v_separation", 4)
+	vbox.add_child(row)
+
+	var kb_btn := Button.new()
+	kb_btn.name = "%sKeyboardOnlyButton" % prefix
+	kb_btn.text = "Keyboard Only"
+	kb_btn.tooltip_text = "One-click preset: turn STT and TTS off and type on keyboard"
+	_style_chip_button(kb_btn, COL_EMERALD, true)
+	kb_btn.pressed.connect(_on_voice_keyboard_only_pressed)
+	row.add_child(kb_btn)
+
+	var stt_chk := CheckButton.new()
+	stt_chk.name = "%sSttToggleCheck" % prefix
+	stt_chk.text = "STT Mic"
+	stt_chk.button_pressed = false
+	stt_chk.toggled.connect(_on_voice_stt_toggled)
+	row.add_child(stt_chk)
+
+	var mic_btn := Button.new()
+	mic_btn.name = "%sMicSpeakButton" % prefix
+	mic_btn.text = "Speak [Mic]"
+	mic_btn.disabled = true
+	_style_chip_button(mic_btn, COL_BORDER, false)
+	mic_btn.pressed.connect(_on_voice_mic_pressed)
+	row.add_child(mic_btn)
+
+	var tts_chk := CheckButton.new()
+	tts_chk.name = "%sTtsToggleCheck" % prefix
+	tts_chk.text = "TTS Voice"
+	tts_chk.button_pressed = false
+	tts_chk.toggled.connect(_on_voice_tts_toggled)
+	row.add_child(tts_chk)
+
+	var stop_btn := Button.new()
+	stop_btn.name = "%sStopAudioButton" % prefix
+	stop_btn.text = "Stop Audio"
+	_style_chip_button(stop_btn, COL_BORDER, false)
+	stop_btn.pressed.connect(_on_voice_stop_audio_pressed)
+	row.add_child(stop_btn)
+
+	var rate_lbl := Label.new()
+	rate_lbl.text = "Rate:"
+	rate_lbl.add_theme_font_size_override("font_size", 12)
+	rate_lbl.add_theme_color_override("font_color", COL_MUTED)
+	row.add_child(rate_lbl)
+
+	var rate_opt := OptionButton.new()
+	rate_opt.name = "%sTtsRateOption" % prefix
+	for rlbl in TTS_RATE_LABELS:
+		rate_opt.add_item(rlbl)
+	rate_opt.select(1)
+	rate_opt.item_selected.connect(_on_voice_rate_selected)
+	row.add_child(rate_opt)
+
+	var status_lbl := Label.new()
+	status_lbl.name = "%sVoiceStatusLabel" % prefix
+	status_lbl.text = VoiceBridge.KEYBOARD_ONLY_STATUS
+	status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	status_lbl.add_theme_font_size_override("font_size", 12)
+	status_lbl.add_theme_color_override("font_color", COL_EMERALD)
+	vbox.add_child(status_lbl)
+
+	if is_settings_mirror:
+		_settings_voice_kb_btn = kb_btn
+		_settings_voice_stt_chk = stt_chk
+		_settings_voice_mic_btn = mic_btn
+		_settings_voice_tts_chk = tts_chk
+		_settings_voice_stop_btn = stop_btn
+		_settings_voice_rate_opt = rate_opt
+		_settings_voice_status_label = status_lbl
+	else:
+		_voice_kb_btn = kb_btn
+		_voice_stt_chk = stt_chk
+		_voice_mic_btn = mic_btn
+		_voice_tts_chk = tts_chk
+		_voice_stop_btn = stop_btn
+		_voice_rate_opt = rate_opt
+		_voice_status_label = status_lbl
+
+
 func _build_robot_chat_modal() -> void:
-	var outer := _create_modal_shell("RobotChatDrawer", "chat", "HUMANOID ROBOT DIALOGUE & TASK ROUTER", COL_CYAN, 740.0, 520.0)
+	var outer := _create_modal_shell("RobotChatDrawer", "chat", "HUMANOID ROBOT DIALOGUE & TASK ROUTER", COL_CYAN, 780.0, 540.0)
+
+	# Voice / Keyboard Toggle Strip (defaults strictly to Keyboard Only)
+	_build_voice_control_strip(outer, false)
 
 	# Robot selector row
 	var sel_row := HBoxContainer.new()
@@ -2299,10 +3271,10 @@ func _build_robot_chat_modal() -> void:
 	_chat_telemetry_label.add_theme_color_override("font_color", COL_MUTED)
 	outer.add_child(_chat_telemetry_label)
 
-	# Quick command chips
+	# Quick command chips (M1 + M2 lab/kitchen/weather queries)
 	var chips_grid := HFlowContainer.new()
 	chips_grid.add_theme_constant_override("h_separation", 6)
-	chips_grid.add_theme_constant_override("v_separation", 5)
+	chips_grid.add_theme_constant_override("v_separation", 4)
 	outer.add_child(chips_grid)
 
 	for chip in [
@@ -2314,6 +3286,9 @@ func _build_robot_chat_modal() -> void:
 		{"label": "Clean area", "cmd": "clean grow room"},
 		{"label": "Maintenance", "cmd": "maintenance"},
 		{"label": "Weightlifting", "cmd": "weightlifting"},
+		{"label": "Bioprint status", "cmd": "bioprint status"},
+		{"label": "Kitchen status", "cmd": "kitchen status"},
+		{"label": "Weather status", "cmd": "weather status"},
 		{"label": "Status", "cmd": "status"},
 	]:
 		var cmd_text := str(chip["cmd"])
@@ -2582,12 +3557,71 @@ func _build_gig_modal() -> void:
 
 
 func _build_settings_save_modal() -> void:
-	var outer := _create_modal_shell("SettingsSavePanel", "settings", "QUALITY, ATOMIC JSON SAVE / LOAD & CONTROLS", COL_CYAN, 780.0, 530.0)
+	var outer := _create_modal_shell("SettingsSavePanel", "settings", "QUALITY, VOICE, ATOMIC JSON SAVE / LOAD & CONTROLS", COL_CYAN, 800.0, 550.0)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer.add_child(scroll)
+
+	var body := VBoxContainer.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 6)
+	scroll.add_child(body)
+
+	# Mirrored Voice / Keyboard Toggle Strip
+	_build_voice_control_strip(body, true)
+
+	# Settings-only Local AI Provider Strip (strict loopback-only enforcement)
+	var prov_card := PanelContainer.new()
+	prov_card.name = "LocalProviderCard"
+	prov_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 8, 5))
+	body.add_child(prov_card)
+
+	var prov_vbox := VBoxContainer.new()
+	prov_vbox.add_theme_constant_override("separation", 4)
+	prov_card.add_child(prov_vbox)
+
+	var prov_row := HBoxContainer.new()
+	prov_row.add_theme_constant_override("separation", 6)
+	prov_vbox.add_child(prov_row)
+
+	var prov_lbl := Label.new()
+	prov_lbl.text = "Local AI Provider:"
+	prov_row.add_child(prov_lbl)
+
+	_provider_mode_opt = OptionButton.new()
+	_provider_mode_opt.name = "ProviderModeOption"
+	_provider_mode_opt.add_item("Offline Deterministic")
+	_provider_mode_opt.add_item("Local Loopback LLM")
+	_provider_mode_opt.select(0)
+	prov_row.add_child(_provider_mode_opt)
+
+	_provider_url_input = LineEdit.new()
+	_provider_url_input.name = "LocalEndpointInput"
+	_provider_url_input.text = VoiceBridge.DEFAULT_LOCAL_ENDPOINT_URL
+	_provider_url_input.placeholder_text = "http://127.0.0.1:11434 (loopback only)"
+	_provider_url_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	prov_row.add_child(_provider_url_input)
+
+	var prov_apply := Button.new()
+	prov_apply.name = "ApplyProviderButton"
+	prov_apply.text = "Apply Provider"
+	_style_chip_button(prov_apply, COL_CYAN, false)
+	prov_apply.pressed.connect(_on_apply_provider_pressed)
+	prov_row.add_child(prov_apply)
+
+	_provider_status_label = Label.new()
+	_provider_status_label.name = "ProviderStatusLabel"
+	_provider_status_label.text = "Provider: Offline Deterministic (zero remote calls; loopback-only enforced)."
+	_provider_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_provider_status_label.add_theme_font_size_override("font_size", 11)
+	_provider_status_label.add_theme_color_override("font_color", COL_MUTED)
+	prov_vbox.add_child(_provider_status_label)
 
 	# Quality tiers
 	var qrow := HBoxContainer.new()
 	qrow.add_theme_constant_override("separation", 8)
-	outer.add_child(qrow)
+	body.add_child(qrow)
 
 	var qlbl := Label.new()
 	qlbl.text = "Graphics Quality Tier:"
@@ -2613,7 +3647,7 @@ func _build_settings_save_modal() -> void:
 	# Save / Load action row
 	var srow := HBoxContainer.new()
 	srow.add_theme_constant_override("separation", 8)
-	outer.add_child(srow)
+	body.add_child(srow)
 
 	var btn_save_slot := Button.new()
 	btn_save_slot.text = "Save to Slot"
@@ -2652,29 +3686,747 @@ func _build_settings_save_modal() -> void:
 	_save_status_label.text = "Saves validate schema & bounds atomically before mutating live state."
 	_save_status_label.add_theme_font_size_override("font_size", 12)
 	_save_status_label.add_theme_color_override("font_color", COL_MUTED)
-	outer.add_child(_save_status_label)
+	body.add_child(_save_status_label)
 
 	_save_json_text = TextEdit.new()
 	_save_json_text.name = "SaveJsonText"
 	_save_json_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_save_json_text.custom_minimum_size = Vector2(0.0, 220.0)
-	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a living-settlement-sim/save/1 JSON payload here..."
-	outer.add_child(_save_json_text)
+	_save_json_text.custom_minimum_size = Vector2(0.0, 140.0)
+	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a living-settlement-sim/save/2 JSON payload here..."
+	body.add_child(_save_json_text)
 
 	# Controls & Disclaimers card
 	var info_card := PanelContainer.new()
-	info_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
-	outer.add_child(info_card)
+	info_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	body.add_child(info_card)
 
 	var info_lbl := Label.new()
 	info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	info_lbl.add_theme_font_size_override("font_size", 12)
+	info_lbl.add_theme_font_size_override("font_size", 11)
 	info_lbl.add_theme_color_override("font_color", COL_MUTED)
 	info_lbl.text = (
 		"Controls: WASD Move | Shift Sprint | Space Jump/Mantle | RMB Mouse Look | V 3rd/1st Cam | E Interact | T Robot Chat | B Build Mode (Q/R Rotate, [/] Scale, G Snap) | P Pause | Esc Settings/Close.\n"
 		+ "Disclaimer: Personal hobby & learning simulation built with AI-assisted development. Verified anchors come read-only from settlement-007 references; open-reference engineering estimates & illustrative biology models carry no real-world clinical, flight, electrical, or structural certification claims. Zero artificial safety lockouts: unsafe actions yield honest physical consequences."
 	)
 	info_card.add_child(info_lbl)
+
+
+func _build_bio_labs_modal() -> void:
+	var outer := _create_modal_shell("BioLabsPanel", "bio_labs", "BIO & PROTOTYPE LABS CONSOLE (NO SAFETY LOCKOUTS)", COL_CYAN, 820.0, 540.0)
+
+	_bio_tabs = TabContainer.new()
+	_bio_tabs.name = "BioLabsTabs"
+	_bio_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer.add_child(_bio_tabs)
+
+	# --- Tab 0: Bioprinting ---
+	var bp_scroll := ScrollContainer.new()
+	bp_scroll.name = "Bioprinting"
+	_bio_tabs.add_child(bp_scroll)
+	var bp_box := VBoxContainer.new()
+	bp_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bp_box.add_theme_constant_override("separation", 7)
+	bp_scroll.add_child(bp_box)
+
+	var bp_disc := Label.new()
+	bp_disc.text = "In-silico extrusion bioprinting workbench (non-clinical hobby simulation; zero safety lockouts)."
+	bp_disc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bp_disc.add_theme_font_size_override("font_size", 12)
+	bp_disc.add_theme_color_override("font_color", COL_MUTED)
+	bp_box.add_child(bp_disc)
+
+	var bp_grid := GridContainer.new()
+	bp_grid.columns = 3
+	bp_grid.add_theme_constant_override("h_separation", 10)
+	bp_grid.add_theme_constant_override("v_separation", 6)
+	bp_box.add_child(bp_grid)
+
+	var bp_p := _add_slider_spin_row(bp_grid, "Nozzle Pressure (kPa) [10..500]", 10.0, 500.0, 5.0, 65.0)
+	_bp_press_slider = bp_p["slider"]
+	_bp_press_spin = bp_p["spin"]
+	_bp_press_spin.name = "BioprintPressureSpin"
+
+	var bp_t := _add_slider_spin_row(bp_grid, "Printhead Temp (C) [15..120]", 15.0, 120.0, 0.5, 37.0)
+	_bp_temp_slider = bp_t["slider"]
+	_bp_temp_spin = bp_t["spin"]
+	_bp_temp_spin.name = "BioprintTempSpin"
+
+	var bp_u := _add_slider_spin_row(bp_grid, "UV Crosslink (mW/cm2) [0..300]", 0.0, 300.0, 2.0, 18.0)
+	_bp_uv_slider = bp_u["slider"]
+	_bp_uv_spin = bp_u["spin"]
+	_bp_uv_spin.name = "BioprintUvSpin"
+
+	var bp_act := HBoxContainer.new()
+	bp_act.add_theme_constant_override("separation", 8)
+	bp_box.add_child(bp_act)
+
+	_bp_hood_chk = CheckBox.new()
+	_bp_hood_chk.name = "BioprintHoodCheck"
+	_bp_hood_chk.text = "Sterile Hood ON"
+	_bp_hood_chk.button_pressed = true
+	bp_act.add_child(_bp_hood_chk)
+
+	var bp_apply := Button.new()
+	bp_apply.name = "BioprintApplyButton"
+	bp_apply.text = "Apply Bioprint"
+	_style_chip_button(bp_apply, COL_EMERALD, true)
+	bp_apply.pressed.connect(_on_bioprint_apply_pressed)
+	bp_act.add_child(bp_apply)
+
+	var bp_start := Button.new()
+	bp_start.name = "BioprintStartBatchButton"
+	bp_start.text = "Start Vascular Scaffold Batch"
+	_style_chip_button(bp_start, COL_CYAN, false)
+	bp_start.pressed.connect(func() -> void:
+		start_bioprint_batch("vascular_scaffold_01")
+	)
+	bp_act.add_child(bp_start)
+
+	var bp_ster := Button.new()
+	bp_ster.name = "BioprintSterilizeButton"
+	bp_ster.text = "Sterilize Hood"
+	bp_ster.pressed.connect(sterilize_bioprinter)
+	bp_act.add_child(bp_ster)
+
+	var bp_rc := PanelContainer.new()
+	bp_rc.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	bp_box.add_child(bp_rc)
+	_bp_readout_label = RichTextLabel.new()
+	_bp_readout_label.bbcode_enabled = true
+	_bp_readout_label.fit_content = true
+	_bp_readout_label.scroll_active = false
+	bp_rc.add_child(_bp_readout_label)
+
+	var bp_wc := PanelContainer.new()
+	bp_wc.add_theme_stylebox_override("panel", _make_panel_style(Color(0.11, 0.08, 0.08, 0.92), COL_AMBER, 6, 1, 10, 6))
+	bp_box.add_child(bp_wc)
+	_bp_warnings_label = RichTextLabel.new()
+	_bp_warnings_label.bbcode_enabled = true
+	_bp_warnings_label.fit_content = true
+	_bp_warnings_label.scroll_active = false
+	bp_wc.add_child(_bp_warnings_label)
+
+	# --- Tab 1: Regen / Virtual Cell ---
+	var rg_scroll := ScrollContainer.new()
+	rg_scroll.name = "Regen / Virtual Cell"
+	_bio_tabs.add_child(rg_scroll)
+	var rg_box := VBoxContainer.new()
+	rg_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rg_box.add_theme_constant_override("separation", 7)
+	rg_scroll.add_child(rg_box)
+
+	var rg_disc := Label.new()
+	rg_disc.text = "Offline dry-run virtual-cell adapter metadata only; weights and remote endpoints are not executed. Zero clinical claims."
+	rg_disc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rg_disc.add_theme_font_size_override("font_size", 12)
+	rg_disc.add_theme_color_override("font_color", COL_MUTED)
+	rg_box.add_child(rg_disc)
+
+	var rg_ad_row := HBoxContainer.new()
+	rg_ad_row.add_theme_constant_override("separation", 8)
+	rg_box.add_child(rg_ad_row)
+
+	var rg_ad_lbl := Label.new()
+	rg_ad_lbl.text = "Virtual-Cell Adapter:"
+	rg_ad_row.add_child(rg_ad_lbl)
+
+	_regen_adapter_opt = OptionButton.new()
+	_regen_adapter_opt.name = "RegenAdapterOption"
+	_regen_adapter_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rg_ad_row.add_child(_regen_adapter_opt)
+
+	var rg_grid := GridContainer.new()
+	rg_grid.columns = 3
+	rg_grid.add_theme_constant_override("h_separation", 10)
+	rg_grid.add_theme_constant_override("v_separation", 6)
+	rg_box.add_child(rg_grid)
+
+	var rg_t := _add_slider_spin_row(rg_grid, "Incubator Temp (C) [20..60]", 20.0, 60.0, 0.5, 37.0)
+	_regen_temp_slider = rg_t["slider"]
+	_regen_temp_spin = rg_t["spin"]
+	_regen_temp_spin.name = "RegenTempSpin"
+
+	var rg_c := _add_slider_spin_row(rg_grid, "Incubator CO2 (%) [0..25]", 0.0, 25.0, 0.5, 5.0)
+	_regen_co2_slider = rg_c["slider"]
+	_regen_co2_spin = rg_c["spin"]
+	_regen_co2_spin.name = "RegenCo2Spin"
+
+	var rg_act := HBoxContainer.new()
+	rg_act.add_theme_constant_override("separation", 8)
+	rg_box.add_child(rg_act)
+
+	var rg_apply := Button.new()
+	rg_apply.name = "RegenApplyButton"
+	rg_apply.text = "Apply Regen"
+	_style_chip_button(rg_apply, COL_EMERALD, true)
+	rg_apply.pressed.connect(_on_regen_apply_pressed)
+	rg_act.add_child(rg_apply)
+
+	var rg_start := Button.new()
+	rg_start.name = "RegenStartAssayButton"
+	rg_start.text = "Run Virtual-Cell Assay"
+	_style_chip_button(rg_start, COL_CYAN, false)
+	rg_start.pressed.connect(func() -> void:
+		start_regen_assay()
+	)
+	rg_act.add_child(rg_start)
+
+	var rg_ref := Button.new()
+	rg_ref.name = "RegenRefreshMediaButton"
+	rg_ref.text = "Refresh Media"
+	rg_ref.pressed.connect(refresh_regen_media)
+	rg_act.add_child(rg_ref)
+
+	var rg_rc := PanelContainer.new()
+	rg_rc.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	rg_box.add_child(rg_rc)
+	_regen_readout_label = RichTextLabel.new()
+	_regen_readout_label.bbcode_enabled = true
+	_regen_readout_label.fit_content = true
+	_regen_readout_label.scroll_active = false
+	rg_rc.add_child(_regen_readout_label)
+
+	var rg_wc := PanelContainer.new()
+	rg_wc.add_theme_stylebox_override("panel", _make_panel_style(Color(0.11, 0.08, 0.08, 0.92), COL_AMBER, 6, 1, 10, 6))
+	rg_box.add_child(rg_wc)
+	_regen_warnings_label = RichTextLabel.new()
+	_regen_warnings_label.bbcode_enabled = true
+	_regen_warnings_label.fit_content = true
+	_regen_warnings_label.scroll_active = false
+	rg_wc.add_child(_regen_warnings_label)
+
+	# --- Tab 2: Artificial Womb (Synthetic Failover & Hysteresis Bench) ---
+	var wb_scroll := ScrollContainer.new()
+	wb_scroll.name = "Artificial Womb"
+	_bio_tabs.add_child(wb_scroll)
+	var wb_box := VBoxContainer.new()
+	wb_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wb_box.add_theme_constant_override("separation", 7)
+	wb_scroll.add_child(wb_box)
+
+	var wb_disc := Label.new()
+	wb_disc.name = "WombDisclaimerLabel"
+	wb_disc.text = "Synthetic Failover & Hysteresis Bench - No Clinical Claims (dimensionless power-bus simulation only)."
+	wb_disc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	wb_disc.add_theme_font_size_override("font_size", 12)
+	wb_disc.add_theme_color_override("font_color", COL_AMBER)
+	wb_box.add_child(wb_disc)
+
+	var wb_grid := GridContainer.new()
+	wb_grid.columns = 3
+	wb_grid.add_theme_constant_override("h_separation", 10)
+	wb_grid.add_theme_constant_override("v_separation", 6)
+	wb_box.add_child(wb_grid)
+
+	var wb_th := _add_slider_spin_row(wb_grid, "Failover Threshold (pu) [0.1..1.0]", 0.1, 1.0, 0.02, 0.85)
+	_womb_thresh_slider = wb_th["slider"]
+	_womb_thresh_spin = wb_th["spin"]
+	_womb_thresh_spin.name = "WombThresholdSpin"
+
+	var wb_hy := _add_slider_spin_row(wb_grid, "Hysteresis Band [0.0..0.5]", 0.0, 0.5, 0.01, 0.05)
+	_womb_hyst_slider = wb_hy["slider"]
+	_womb_hyst_spin = wb_hy["spin"]
+	_womb_hyst_spin.name = "WombHysteresisSpin"
+
+	var wb_tp := _add_slider_spin_row(wb_grid, "Perfusate Temp (C) [25..50]", 25.0, 50.0, 0.5, 37.0)
+	_womb_temp_slider = wb_tp["slider"]
+	_womb_temp_spin = wb_tp["spin"]
+	_womb_temp_spin.name = "WombTempSpin"
+
+	var wb_act := HBoxContainer.new()
+	wb_act.add_theme_constant_override("separation", 8)
+	wb_box.add_child(wb_act)
+
+	_womb_red_chk = CheckBox.new()
+	_womb_red_chk.name = "WombRedundancyCheck"
+	_womb_red_chk.text = "Bus Redundancy ON"
+	_womb_red_chk.button_pressed = true
+	wb_act.add_child(_womb_red_chk)
+
+	var wb_apply := Button.new()
+	wb_apply.name = "WombApplyButton"
+	wb_apply.text = "Apply Womb"
+	_style_chip_button(wb_apply, COL_EMERALD, true)
+	wb_apply.pressed.connect(_on_womb_apply_pressed)
+	wb_act.add_child(wb_apply)
+
+	var wb_reset := Button.new()
+	wb_reset.name = "WombResetLatchButton"
+	wb_reset.text = "Reset Failover Latch"
+	_style_chip_button(wb_reset, COL_AMBER, false)
+	wb_reset.pressed.connect(reset_womb_latch)
+	wb_act.add_child(wb_reset)
+
+	var wb_rc := PanelContainer.new()
+	wb_rc.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	wb_box.add_child(wb_rc)
+	_womb_readout_label = RichTextLabel.new()
+	_womb_readout_label.bbcode_enabled = true
+	_womb_readout_label.fit_content = true
+	_womb_readout_label.scroll_active = false
+	wb_rc.add_child(_womb_readout_label)
+
+	var wb_wc := PanelContainer.new()
+	wb_wc.add_theme_stylebox_override("panel", _make_panel_style(Color(0.11, 0.08, 0.08, 0.92), COL_AMBER, 6, 1, 10, 6))
+	wb_box.add_child(wb_wc)
+	_womb_warnings_label = RichTextLabel.new()
+	_womb_warnings_label.bbcode_enabled = true
+	_womb_warnings_label.fit_content = true
+	_womb_warnings_label.scroll_active = false
+	wb_wc.add_child(_womb_warnings_label)
+
+	# --- Tab 3: Diaper Machine (M01-M09 Open-Reference Concept Bench) ---
+	var dp_scroll := ScrollContainer.new()
+	dp_scroll.name = "Diaper Machine"
+	_bio_tabs.add_child(dp_scroll)
+	var dp_box := VBoxContainer.new()
+	dp_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dp_box.add_theme_constant_override("separation", 7)
+	dp_scroll.add_child(dp_box)
+
+	var dp_disc := Label.new()
+	dp_disc.text = "Open-reference M01-M09 mechanical concept bench - simulation only, zero physical safety or pediatric certification."
+	dp_disc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dp_disc.add_theme_font_size_override("font_size", 12)
+	dp_disc.add_theme_color_override("font_color", COL_MUTED)
+	dp_box.add_child(dp_disc)
+
+	var dp_con_row := HBoxContainer.new()
+	dp_con_row.add_theme_constant_override("separation", 8)
+	dp_box.add_child(dp_con_row)
+
+	var dp_con_lbl := Label.new()
+	dp_con_lbl.text = "Concept Architecture:"
+	dp_con_row.add_child(dp_con_lbl)
+
+	_diaper_concept_opt = OptionButton.new()
+	_diaper_concept_opt.name = "DiaperConceptOption"
+	_diaper_concept_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dp_con_row.add_child(_diaper_concept_opt)
+
+	var dp_grid := GridContainer.new()
+	dp_grid.columns = 3
+	dp_grid.add_theme_constant_override("h_separation", 10)
+	dp_grid.add_theme_constant_override("v_separation", 6)
+	dp_box.add_child(dp_grid)
+
+	var dp_f := _add_slider_spin_row(dp_grid, "Actuator Force (N) [5..250]", 5.0, 250.0, 1.0, 18.0)
+	_diaper_force_slider = dp_f["slider"]
+	_diaper_force_spin = dp_f["spin"]
+	_diaper_force_spin.name = "DiaperForceSpin"
+
+	var dp_d := _add_slider_spin_row(dp_grid, "Dryer Temp (C) [20..90]", 20.0, 90.0, 0.5, 38.0)
+	_diaper_dryer_slider = dp_d["slider"]
+	_diaper_dryer_spin = dp_d["spin"]
+	_diaper_dryer_spin.name = "DiaperDryerSpin"
+
+	var dp_act := HFlowContainer.new()
+	dp_act.add_theme_constant_override("h_separation", 8)
+	dp_act.add_theme_constant_override("v_separation", 4)
+	dp_box.add_child(dp_act)
+
+	_diaper_cal_chk = CheckBox.new()
+	_diaper_cal_chk.name = "DiaperCalibratedCheck"
+	_diaper_cal_chk.text = "Sensors Calibrated"
+	_diaper_cal_chk.button_pressed = true
+	dp_act.add_child(_diaper_cal_chk)
+
+	var dp_apply := Button.new()
+	dp_apply.name = "DiaperApplyButton"
+	dp_apply.text = "Apply Diaper"
+	_style_chip_button(dp_apply, COL_EMERALD, true)
+	dp_apply.pressed.connect(_on_diaper_apply_pressed)
+	dp_act.add_child(dp_apply)
+
+	var dp_run := Button.new()
+	dp_run.name = "DiaperRunCycleButton"
+	dp_run.text = "Run Test Cycle"
+	_style_chip_button(dp_run, COL_CYAN, false)
+	dp_run.pressed.connect(_on_diaper_run_cycle_pressed)
+	dp_act.add_child(dp_run)
+
+	var dp_clr := Button.new()
+	dp_clr.name = "DiaperClearJamButton"
+	dp_clr.text = "Clear Jam"
+	_style_chip_button(dp_clr, COL_AMBER, false)
+	dp_clr.pressed.connect(clear_diaper_jam)
+	dp_act.add_child(dp_clr)
+
+	var dp_rst := Button.new()
+	dp_rst.name = "DiaperRestockButton"
+	dp_rst.text = "Restock Cartridges"
+	dp_rst.pressed.connect(restock_diaper_cartridges.bind(24))
+	dp_act.add_child(dp_rst)
+
+	var dp_rc := PanelContainer.new()
+	dp_rc.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	dp_box.add_child(dp_rc)
+	_diaper_readout_label = RichTextLabel.new()
+	_diaper_readout_label.bbcode_enabled = true
+	_diaper_readout_label.fit_content = true
+	_diaper_readout_label.scroll_active = false
+	dp_rc.add_child(_diaper_readout_label)
+
+	var dp_wc := PanelContainer.new()
+	dp_wc.add_theme_stylebox_override("panel", _make_panel_style(Color(0.11, 0.08, 0.08, 0.92), COL_AMBER, 6, 1, 10, 6))
+	dp_box.add_child(dp_wc)
+	_diaper_warnings_label = RichTextLabel.new()
+	_diaper_warnings_label.bbcode_enabled = true
+	_diaper_warnings_label.fit_content = true
+	_diaper_warnings_label.scroll_active = false
+	dp_wc.add_child(_diaper_warnings_label)
+
+
+func _build_kitchen_modal() -> void:
+	var outer := _create_modal_shell("KitchenPanel", "kitchen", "COLONY KITCHEN & COLD-CHAIN GALLEY (NO SAFETY LOCKOUTS)", COL_EMERALD, 740.0, 500.0)
+
+	var read_card := PanelContainer.new()
+	read_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	outer.add_child(read_card)
+
+	_kitchen_readout_label = RichTextLabel.new()
+	_kitchen_readout_label.bbcode_enabled = true
+	_kitchen_readout_label.fit_content = true
+	_kitchen_readout_label.scroll_active = false
+	read_card.add_child(_kitchen_readout_label)
+
+	var act_row := HFlowContainer.new()
+	act_row.add_theme_constant_override("h_separation", 8)
+	act_row.add_theme_constant_override("v_separation", 6)
+	outer.add_child(act_row)
+
+	_kitchen_fridge_chk = CheckButton.new()
+	_kitchen_fridge_chk.name = "KitchenFridgeCheck"
+	_kitchen_fridge_chk.text = "Fridge ON"
+	_kitchen_fridge_chk.button_pressed = true
+	_kitchen_fridge_chk.toggled.connect(_on_kitchen_fridge_toggled)
+	act_row.add_child(_kitchen_fridge_chk)
+
+	var cook2_btn := Button.new()
+	cook2_btn.name = "KitchenCook2Button"
+	cook2_btn.text = "Cook 2 Meals"
+	_style_chip_button(cook2_btn, COL_EMERALD, true)
+	cook2_btn.pressed.connect(func() -> void:
+		cook_meals(2)
+	)
+	act_row.add_child(cook2_btn)
+
+	var cook4_btn := Button.new()
+	cook4_btn.name = "KitchenCook4Button"
+	cook4_btn.text = "Cook 4 Meals"
+	_style_chip_button(cook4_btn, COL_EMERALD, false)
+	cook4_btn.pressed.connect(func() -> void:
+		cook_meals(4)
+	)
+	act_row.add_child(cook4_btn)
+
+	var eat_btn := Button.new()
+	eat_btn.name = "KitchenEatMealButton"
+	eat_btn.text = "Eat Meal"
+	_style_chip_button(eat_btn, COL_CYAN, true)
+	eat_btn.pressed.connect(func() -> void:
+		consume_meal()
+	)
+	act_row.add_child(eat_btn)
+
+	var disc_btn := Button.new()
+	disc_btn.name = "KitchenDiscardSpoiledButton"
+	disc_btn.text = "Discard Spoiled"
+	disc_btn.pressed.connect(func() -> void:
+		discard_spoiled_food()
+	)
+	act_row.add_child(disc_btn)
+
+	var vitals_card := PanelContainer.new()
+	vitals_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	outer.add_child(vitals_card)
+
+	var v_grid := GridContainer.new()
+	v_grid.columns = 2
+	v_grid.add_theme_constant_override("h_separation", 12)
+	v_grid.add_theme_constant_override("v_separation", 6)
+	vitals_card.add_child(v_grid)
+
+	_kitchen_nutr_lbl = Label.new()
+	_kitchen_nutr_lbl.name = "CrewNutritionLabel"
+	_kitchen_nutr_lbl.text = "Crew Nutrition: 95%"
+	_kitchen_nutr_lbl.custom_minimum_size = Vector2(170.0, 0.0)
+	v_grid.add_child(_kitchen_nutr_lbl)
+	_kitchen_nutr_bar = ProgressBar.new()
+	_kitchen_nutr_bar.name = "CrewNutritionBar"
+	_kitchen_nutr_bar.max_value = 100.0
+	_kitchen_nutr_bar.value = 95.0
+	_kitchen_nutr_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_kitchen_nutr_bar.custom_minimum_size = Vector2(0.0, 18.0)
+	v_grid.add_child(_kitchen_nutr_bar)
+
+	_kitchen_hydr_lbl = Label.new()
+	_kitchen_hydr_lbl.name = "CrewHydrationLabel"
+	_kitchen_hydr_lbl.text = "Crew Hydration: 95%"
+	_kitchen_hydr_lbl.custom_minimum_size = Vector2(170.0, 0.0)
+	v_grid.add_child(_kitchen_hydr_lbl)
+	_kitchen_hydr_bar = ProgressBar.new()
+	_kitchen_hydr_bar.name = "CrewHydrationBar"
+	_kitchen_hydr_bar.max_value = 100.0
+	_kitchen_hydr_bar.value = 95.0
+	_kitchen_hydr_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_kitchen_hydr_bar.custom_minimum_size = Vector2(0.0, 18.0)
+	v_grid.add_child(_kitchen_hydr_bar)
+
+	_kitchen_stam_lbl = Label.new()
+	_kitchen_stam_lbl.name = "CrewStaminaLabel"
+	_kitchen_stam_lbl.text = "Crew Stamina: 95%"
+	_kitchen_stam_lbl.custom_minimum_size = Vector2(170.0, 0.0)
+	v_grid.add_child(_kitchen_stam_lbl)
+	_kitchen_stam_bar = ProgressBar.new()
+	_kitchen_stam_bar.name = "CrewStaminaBar"
+	_kitchen_stam_bar.max_value = 100.0
+	_kitchen_stam_bar.value = 95.0
+	_kitchen_stam_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_kitchen_stam_bar.custom_minimum_size = Vector2(0.0, 18.0)
+	v_grid.add_child(_kitchen_stam_bar)
+
+	var warn_card := PanelContainer.new()
+	warn_card.add_theme_stylebox_override("panel", _make_panel_style(Color(0.11, 0.08, 0.08, 0.92), COL_AMBER, 6, 1, 10, 8))
+	outer.add_child(warn_card)
+
+	_kitchen_warnings_label = RichTextLabel.new()
+	_kitchen_warnings_label.bbcode_enabled = true
+	_kitchen_warnings_label.fit_content = true
+	_kitchen_warnings_label.scroll_active = false
+	warn_card.add_child(_kitchen_warnings_label)
+
+
+func _build_activities_modal() -> void:
+	var outer := _create_modal_shell("ActivitiesPanel", "activities", "SURFACE YARD ACTIVITIES: ANIMALS, SPORTS COURT & GYM", COL_AMBER, 800.0, 540.0)
+
+	_act_tabs = TabContainer.new()
+	_act_tabs.name = "ActivitiesTabs"
+	_act_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer.add_child(_act_tabs)
+
+	# --- Tab 0: Animal Training Pen ---
+	var an_scroll := ScrollContainer.new()
+	an_scroll.name = "Animal Training Pen"
+	_act_tabs.add_child(an_scroll)
+	var an_box := VBoxContainer.new()
+	an_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	an_box.add_theme_constant_override("separation", 8)
+	an_scroll.add_child(an_box)
+
+	var pen_bar := HBoxContainer.new()
+	pen_bar.add_theme_constant_override("separation", 10)
+	an_box.add_child(pen_bar)
+
+	var feed_btn := Button.new()
+	feed_btn.name = "FeedAnimalsButton"
+	feed_btn.text = "Feed Animals"
+	_style_chip_button(feed_btn, COL_EMERALD, true)
+	feed_btn.pressed.connect(func() -> void:
+		feed_animals()
+	)
+	pen_bar.add_child(feed_btn)
+
+	_animal_shelter_chk = CheckBox.new()
+	_animal_shelter_chk.name = "AnimalShelterCheck"
+	_animal_shelter_chk.text = "Shelter ON"
+	_animal_shelter_chk.button_pressed = true
+	_animal_shelter_chk.toggled.connect(_on_animal_shelter_toggled)
+	pen_bar.add_child(_animal_shelter_chk)
+
+	for aspec in [
+		{"id": "rover-01", "name": "Rover-01 (Border Collie)"},
+		{"id": "clover-02", "name": "Clover-02 (Dwarf Dairy Goat)"},
+	]:
+		var aid := str(aspec["id"])
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+		an_box.add_child(card)
+		var cvb := VBoxContainer.new()
+		cvb.add_theme_constant_override("separation", 5)
+		card.add_child(cvb)
+
+		var albl := Label.new()
+		albl.name = "AnimalStatus_%s" % aid
+		albl.text = str(aspec["name"])
+		albl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		albl.add_theme_font_size_override("font_size", 12)
+		cvb.add_child(albl)
+		_animal_readout_labels[aid] = albl
+
+		var drow := HBoxContainer.new()
+		drow.add_theme_constant_override("separation", 6)
+		cvb.add_child(drow)
+		for drill in RecreationAndAnimalsSim.VALID_DRILLS:
+			var d_str := str(drill)
+			var dbtn := Button.new()
+			dbtn.name = "TrainBtn_%s_%s" % [aid, d_str]
+			dbtn.text = d_str.capitalize()
+			_style_chip_button(dbtn, COL_CYAN, false)
+			dbtn.pressed.connect(func() -> void:
+				train_animal(aid, d_str)
+			)
+			drow.add_child(dbtn)
+
+	var an_wc := PanelContainer.new()
+	an_wc.add_theme_stylebox_override("panel", _make_panel_style(Color(0.11, 0.08, 0.08, 0.92), COL_AMBER, 6, 1, 10, 6))
+	an_box.add_child(an_wc)
+	_animal_warnings_label = RichTextLabel.new()
+	_animal_warnings_label.bbcode_enabled = true
+	_animal_warnings_label.fit_content = true
+	_animal_warnings_label.scroll_active = false
+	an_wc.add_child(_animal_warnings_label)
+
+	# --- Tab 1: Sports Court ---
+	var sp_scroll := ScrollContainer.new()
+	sp_scroll.name = "Sports Court"
+	_act_tabs.add_child(sp_scroll)
+	var sp_box := VBoxContainer.new()
+	sp_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sp_box.add_theme_constant_override("separation", 8)
+	sp_scroll.add_child(sp_box)
+
+	var mode_row := HBoxContainer.new()
+	mode_row.add_theme_constant_override("separation", 8)
+	sp_box.add_child(mode_row)
+
+	var mode_lbl := Label.new()
+	mode_lbl.text = "Court Sport Mode:"
+	mode_row.add_child(mode_lbl)
+
+	_sport_soccer_btn = Button.new()
+	_sport_soccer_btn.name = "SportModeSoccerButton"
+	_sport_soccer_btn.text = "Soccer"
+	_style_chip_button(_sport_soccer_btn, COL_EMERALD, true)
+	_sport_soccer_btn.pressed.connect(func() -> void:
+		set_sport_mode("soccer")
+	)
+	mode_row.add_child(_sport_soccer_btn)
+
+	_sport_tennis_btn = Button.new()
+	_sport_tennis_btn.name = "SportModeTennisButton"
+	_sport_tennis_btn.text = "Tennis"
+	_style_chip_button(_sport_tennis_btn, COL_BORDER, false)
+	_sport_tennis_btn.pressed.connect(func() -> void:
+		set_sport_mode("tennis")
+	)
+	mode_row.add_child(_sport_tennis_btn)
+
+	var kick_row := HBoxContainer.new()
+	kick_row.add_theme_constant_override("separation", 8)
+	sp_box.add_child(kick_row)
+
+	var pwr_lbl := Label.new()
+	pwr_lbl.text = "Kick Impulse (N-s) [2..24]:"
+	kick_row.add_child(pwr_lbl)
+
+	_sports_power_spin = SpinBox.new()
+	_sports_power_spin.name = "SportsKickPowerSpin"
+	_sports_power_spin.min_value = 2.0
+	_sports_power_spin.max_value = 24.0
+	_sports_power_spin.step = 1.0
+	_sports_power_spin.value = 10.0
+	kick_row.add_child(_sports_power_spin)
+
+	var kick_btn := Button.new()
+	kick_btn.name = "SportsKickButton"
+	kick_btn.text = "Kick Ball"
+	_style_chip_button(kick_btn, COL_CYAN, true)
+	kick_btn.pressed.connect(_on_sports_kick_pressed)
+	kick_row.add_child(kick_btn)
+
+	var rst_ball_btn := Button.new()
+	rst_ball_btn.name = "SportsResetBallButton"
+	rst_ball_btn.text = "Reset Ball"
+	rst_ball_btn.pressed.connect(func() -> void:
+		if activity_entities != null:
+			activity_entities.reset_ball_to_center()
+			show_toast("Sports ball reset to court center.", false)
+	)
+	kick_row.add_child(rst_ball_btn)
+
+	var sp_rc := PanelContainer.new()
+	sp_rc.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	sp_box.add_child(sp_rc)
+	_sports_readout_label = RichTextLabel.new()
+	_sports_readout_label.bbcode_enabled = true
+	_sports_readout_label.fit_content = true
+	_sports_readout_label.scroll_active = false
+	sp_rc.add_child(_sports_readout_label)
+
+	# --- Tab 2: Weightlifting Rack ---
+	var gm_scroll := ScrollContainer.new()
+	gm_scroll.name = "Weightlifting Rack"
+	_act_tabs.add_child(gm_scroll)
+	var gm_box := VBoxContainer.new()
+	gm_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gm_box.add_theme_constant_override("separation", 8)
+	gm_scroll.add_child(gm_box)
+
+	var gm_disc := Label.new()
+	gm_disc.text = "Zero artificial safety lockouts: excessive barbell loads trigger fatigue spikes and overload strain warnings."
+	gm_disc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	gm_disc.add_theme_font_size_override("font_size", 12)
+	gm_disc.add_theme_color_override("font_color", COL_MUTED)
+	gm_box.add_child(gm_disc)
+
+	var gm_grid := GridContainer.new()
+	gm_grid.columns = 3
+	gm_grid.add_theme_constant_override("h_separation", 10)
+	gm_grid.add_theme_constant_override("v_separation", 6)
+	gm_box.add_child(gm_grid)
+
+	var gm_l := _add_slider_spin_row(gm_grid, "Barbell Load (kg) [20..300]", 20.0, 300.0, 5.0, 60.0)
+	_gym_load_slider = gm_l["slider"]
+	_gym_load_spin = gm_l["spin"]
+	_gym_load_spin.name = "GymLoadSpin"
+
+	var gm_row := HBoxContainer.new()
+	gm_row.add_theme_constant_override("separation", 10)
+	gm_box.add_child(gm_row)
+
+	var reps_lbl := Label.new()
+	reps_lbl.text = "Reps [1..15]:"
+	gm_row.add_child(reps_lbl)
+
+	_gym_reps_spin = SpinBox.new()
+	_gym_reps_spin.name = "GymRepsSpin"
+	_gym_reps_spin.min_value = 1.0
+	_gym_reps_spin.max_value = 15.0
+	_gym_reps_spin.step = 1.0
+	_gym_reps_spin.value = 5.0
+	gm_row.add_child(_gym_reps_spin)
+
+	var set_load_btn := Button.new()
+	set_load_btn.name = "GymApplyLoadButton"
+	set_load_btn.text = "Set Load"
+	set_load_btn.pressed.connect(_on_gym_set_load_pressed)
+	gm_row.add_child(set_load_btn)
+
+	var lift_btn := Button.new()
+	lift_btn.name = "GymLiftSetButton"
+	lift_btn.text = "Lift Set"
+	_style_chip_button(lift_btn, COL_AMBER, true)
+	lift_btn.pressed.connect(_on_gym_lift_set_pressed)
+	gm_row.add_child(lift_btn)
+
+	var gm_rc := PanelContainer.new()
+	gm_rc.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	gm_box.add_child(gm_rc)
+	_gym_readout_label = RichTextLabel.new()
+	_gym_readout_label.bbcode_enabled = true
+	_gym_readout_label.fit_content = true
+	_gym_readout_label.scroll_active = false
+	gm_rc.add_child(_gym_readout_label)
+
+	var gm_wc := PanelContainer.new()
+	gm_wc.add_theme_stylebox_override("panel", _make_panel_style(Color(0.11, 0.08, 0.08, 0.92), COL_AMBER, 6, 1, 10, 6))
+	gm_box.add_child(gm_wc)
+	_gym_warnings_label = RichTextLabel.new()
+	_gym_warnings_label.bbcode_enabled = true
+	_gym_warnings_label.fit_content = true
+	_gym_warnings_label.scroll_active = false
+	gm_wc.add_child(_gym_warnings_label)
 
 
 # ==============================================================================
@@ -2688,6 +4440,37 @@ func _populate_catalog_driven_panels() -> void:
 	_populate_satellite_lists()
 	_populate_gig_list()
 	_rebuild_workshop_slots()
+	_populate_bio_labs_catalogs()
+
+
+func _populate_bio_labs_catalogs() -> void:
+	if sim == null:
+		return
+	if _regen_adapter_opt != null:
+		_regen_adapter_opt.clear()
+		_regen_adapter_ids = sim.bio_labs.get_regen_adapter_ids()
+		var cur_ad := str(sim.bio_labs.regen.get("selected_adapter", "cellgemma"))
+		var sel_idx := 0
+		for i in range(_regen_adapter_ids.size()):
+			var aid := _regen_adapter_ids[i]
+			_regen_adapter_opt.add_item("%s [dry-run metadata]" % aid)
+			if aid == cur_ad:
+				sel_idx = i
+		if _regen_adapter_opt.item_count > 0:
+			_regen_adapter_opt.select(sel_idx)
+
+	if _diaper_concept_opt != null:
+		_diaper_concept_opt.clear()
+		_diaper_concept_ids = sim.bio_labs.get_diaper_concept_ids()
+		var cur_c := str(sim.bio_labs.diaper.get("selected_concept", "M01_gantry"))
+		var c_idx := 0
+		for i in range(_diaper_concept_ids.size()):
+			var cid := _diaper_concept_ids[i]
+			_diaper_concept_opt.add_item(cid)
+			if cid == cur_c:
+				c_idx = i
+		if _diaper_concept_opt.item_count > 0:
+			_diaper_concept_opt.select(c_idx)
 
 
 func _populate_build_catalog_bar() -> void:
@@ -2992,6 +4775,86 @@ func _sync_grow_controls_from_sim() -> void:
 	_syncing_ui = false
 
 
+func _sync_bio_labs_controls_from_sim() -> void:
+	if sim == null or _bp_press_spin == null:
+		return
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	var bp: Dictionary = sim.bio_labs.bioprinting
+	_bp_press_spin.value = float(bp.get("nozzle_pressure_kpa", 65.0))
+	_bp_press_slider.value = _bp_press_spin.value
+	_bp_temp_spin.value = float(bp.get("printhead_temp_c", 37.0))
+	_bp_temp_slider.value = _bp_temp_spin.value
+	_bp_uv_spin.value = float(bp.get("uv_crosslink_mw_cm2", 18.0))
+	_bp_uv_slider.value = _bp_uv_spin.value
+	if _bp_hood_chk != null:
+		_bp_hood_chk.button_pressed = bool(bp.get("sterile_hood_on", true))
+
+	var rg: Dictionary = sim.bio_labs.regen
+	if _regen_adapter_opt != null and not _regen_adapter_ids.is_empty():
+		var ad_idx := _regen_adapter_ids.find(str(rg.get("selected_adapter", "cellgemma")))
+		if ad_idx >= 0:
+			_regen_adapter_opt.select(ad_idx)
+	if _regen_temp_spin != null:
+		_regen_temp_spin.value = float(rg.get("incubator_temp_c", 37.0))
+		_regen_temp_slider.value = _regen_temp_spin.value
+	if _regen_co2_spin != null:
+		_regen_co2_spin.value = float(rg.get("incubator_co2_pct", 5.0))
+		_regen_co2_slider.value = _regen_co2_spin.value
+
+	var wb: Dictionary = sim.bio_labs.womb
+	if _womb_red_chk != null:
+		_womb_red_chk.button_pressed = bool(wb.get("redundancy_enabled", true))
+	if _womb_thresh_spin != null:
+		_womb_thresh_spin.value = float(wb.get("failover_threshold_v", 0.85))
+		_womb_thresh_slider.value = _womb_thresh_spin.value
+	if _womb_hyst_spin != null:
+		_womb_hyst_spin.value = float(wb.get("hysteresis_band", 0.05))
+		_womb_hyst_slider.value = _womb_hyst_spin.value
+	if _womb_temp_spin != null:
+		_womb_temp_spin.value = float(wb.get("perfusate_temp_c", 37.0))
+		_womb_temp_slider.value = _womb_temp_spin.value
+
+	var dp: Dictionary = sim.bio_labs.diaper
+	if _diaper_concept_opt != null and not _diaper_concept_ids.is_empty():
+		var c_idx := _diaper_concept_ids.find(str(dp.get("selected_concept", "M01_gantry")))
+		if c_idx >= 0:
+			_diaper_concept_opt.select(c_idx)
+	if _diaper_force_spin != null:
+		_diaper_force_spin.value = float(dp.get("actuator_force_n", 18.0))
+		_diaper_force_slider.value = _diaper_force_spin.value
+	if _diaper_dryer_spin != null:
+		_diaper_dryer_spin.value = float(dp.get("dryer_temp_c", 38.0))
+		_diaper_dryer_slider.value = _diaper_dryer_spin.value
+	if _diaper_cal_chk != null:
+		_diaper_cal_chk.button_pressed = bool(dp.get("sensors_calibrated", true))
+	_syncing_ui = prev_sync
+
+
+func _sync_kitchen_controls_from_sim() -> void:
+	if sim == null or _kitchen_fridge_chk == null:
+		return
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	_kitchen_fridge_chk.button_pressed = sim.kitchen.fridge_enabled
+	_kitchen_fridge_chk.text = "Fridge ON" if sim.kitchen.fridge_enabled else "Fridge OFF"
+	_syncing_ui = prev_sync
+
+
+func _sync_activities_controls_from_sim() -> void:
+	if sim == null:
+		return
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	if _animal_shelter_chk != null:
+		_animal_shelter_chk.button_pressed = sim.recreation.is_pen_sheltered()
+	if _gym_load_spin != null:
+		_gym_load_spin.value = float(sim.recreation.gym.get("barbell_load_kg", 60.0))
+		if _gym_load_slider != null:
+			_gym_load_slider.value = _gym_load_spin.value
+	_syncing_ui = prev_sync
+
+
 func _detect_mobile_controls() -> void:
 	var is_touch := (
 		OS.has_feature("mobile")
@@ -3046,15 +4909,248 @@ func _on_weather_selected(index: int) -> void:
 		_weather_option.release_focus()
 	if _syncing_ui or sim == null:
 		return
-	if index < 0 or index >= WeatherEngine.VALID_REGIMES.size():
+	if index < 0 or index >= WEATHER_OPTION_ITEMS.size():
 		return
-	var regime := str(WeatherEngine.VALID_REGIMES[index])
-	if main_ref != null and main_ref.has_method("set_weather_regime"):
-		main_ref.call("set_weather_regime", regime)
+	var witem: Dictionary = WEATHER_OPTION_ITEMS[index]
+	var wkind := str(witem.get("kind", "regime"))
+	var wid := str(witem.get("id", "clear"))
+	if wkind == "sequence":
+		var started := false
+		if main_ref != null and main_ref.has_method("start_weather_sequence"):
+			started = bool(main_ref.call("start_weather_sequence", wid))
+		else:
+			started = sim.weather.start_sequence(wid, sim.clock.sim_hours)
+		if started:
+			show_toast("Started 72h weather sequence: %s." % str(witem.get("label", wid)), false)
 	else:
-		sim.weather.set_regime(regime)
+		if main_ref != null and main_ref.has_method("set_weather_regime"):
+			main_ref.call("set_weather_regime", wid)
+		else:
+			sim.weather.clear_sequence()
+			sim.weather.set_regime(wid)
 	state_mutated.emit()
 	refresh_hud()
+
+
+# --- M2 Voice / Keyboard & Provider Signal Handlers ---
+
+func _on_voice_keyboard_only_pressed() -> void:
+	if voice_bridge == null:
+		return
+	voice_bridge.set_keyboard_only_mode()
+	sync_voice_controls_from_bridge()
+	state_mutated.emit()
+
+
+func _on_voice_stt_toggled(pressed: bool) -> void:
+	if _syncing_ui or voice_bridge == null:
+		return
+	voice_bridge.set_stt_enabled(pressed)
+	sync_voice_controls_from_bridge()
+	state_mutated.emit()
+
+
+func _on_voice_mic_pressed() -> void:
+	if voice_bridge == null or not voice_bridge.stt_enabled:
+		return
+	if voice_bridge.is_listening:
+		voice_bridge.stop_listening()
+	else:
+		voice_bridge.start_listening()
+	sync_voice_controls_from_bridge()
+
+
+func _on_voice_tts_toggled(pressed: bool) -> void:
+	if _syncing_ui or voice_bridge == null:
+		return
+	voice_bridge.set_tts_enabled(pressed)
+	sync_voice_controls_from_bridge()
+	state_mutated.emit()
+
+
+func _on_voice_stop_audio_pressed() -> void:
+	if voice_bridge == null:
+		return
+	voice_bridge.stop_speaking()
+	sync_voice_controls_from_bridge()
+
+
+func _on_voice_rate_selected(index: int) -> void:
+	if _syncing_ui or voice_bridge == null:
+		return
+	if index < 0 or index >= TTS_RATE_PRESETS.size():
+		return
+	voice_bridge.set_tts_rate(TTS_RATE_PRESETS[index])
+	sync_voice_controls_from_bridge()
+	state_mutated.emit()
+
+
+func _on_apply_provider_pressed() -> void:
+	if voice_bridge == null or _provider_mode_opt == null or _provider_url_input == null:
+		return
+	var mode_id := "local_loopback_llm" if _provider_mode_opt.selected == 1 else "offline_deterministic"
+	var url_txt := _provider_url_input.text.strip_edges()
+	var res := voice_bridge.set_provider_mode(mode_id, url_txt if mode_id == "local_loopback_llm" else "")
+	if bool(res.get("ok", false)):
+		var ok_msg := "Provider set: %s (%s)." % [voice_bridge.provider_mode, voice_bridge.local_endpoint_url]
+		if _provider_status_label != null:
+			_provider_status_label.text = ok_msg
+			_provider_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		show_toast(ok_msg, false)
+		state_mutated.emit()
+	else:
+		var err_msg := "Rejected (%s): loopback-only URL enforced (127.0.0.1, localhost, or [::1])." % str(res.get("reason", "loopback_only_enforced"))
+		if _provider_status_label != null:
+			_provider_status_label.text = err_msg
+			_provider_status_label.add_theme_color_override("font_color", COL_RED)
+		show_toast(err_msg, true)
+	sync_voice_controls_from_bridge()
+
+
+func _on_voice_settings_changed(_settings: Dictionary) -> void:
+	sync_voice_controls_from_bridge()
+
+
+func _on_voice_stt_state_changed(_listening: bool, _status_text: String) -> void:
+	sync_voice_controls_from_bridge()
+
+
+func _on_voice_stt_interim_received(text: String) -> void:
+	var preview := "Hearing: %s..." % text.strip_edges()
+	for s_lbl in [_voice_status_label, _settings_voice_status_label]:
+		if s_lbl != null:
+			s_lbl.text = preview
+			s_lbl.add_theme_color_override("font_color", COL_AMBER)
+
+
+func _on_voice_stt_final_received(transcript: String) -> void:
+	var clean := transcript.strip_edges()
+	if clean.is_empty():
+		return
+	submit_chat_message(_selected_chat_robot, clean)
+	sync_voice_controls_from_bridge()
+
+
+func _on_voice_tts_state_changed(_speaking: bool, _text: String) -> void:
+	sync_voice_controls_from_bridge()
+
+
+# --- M2 BioLabs / Kitchen / Activities Signal Handlers ---
+
+func _on_bioprint_apply_pressed() -> void:
+	if sim == null:
+		return
+	for sb in [_bp_press_spin, _bp_temp_spin, _bp_uv_spin]:
+		if sb != null:
+			(sb as SpinBox).apply()
+	apply_bioprint_controls(
+		_bp_press_spin.value,
+		_bp_temp_spin.value,
+		_bp_uv_spin.value,
+		_bp_hood_chk.button_pressed
+	)
+
+
+func _on_regen_apply_pressed() -> void:
+	if sim == null:
+		return
+	for sb in [_regen_temp_spin, _regen_co2_spin]:
+		if sb != null:
+			(sb as SpinBox).apply()
+	var adapter_id := str(sim.bio_labs.regen.get("selected_adapter", "cellgemma"))
+	if _regen_adapter_opt != null and not _regen_adapter_ids.is_empty():
+		var idx := clampi(_regen_adapter_opt.selected, 0, _regen_adapter_ids.size() - 1)
+		adapter_id = _regen_adapter_ids[idx]
+	apply_regen_controls(adapter_id, _regen_temp_spin.value, _regen_co2_spin.value)
+
+
+func _on_womb_apply_pressed() -> void:
+	if sim == null:
+		return
+	for sb in [_womb_thresh_spin, _womb_hyst_spin, _womb_temp_spin]:
+		if sb != null:
+			(sb as SpinBox).apply()
+	apply_womb_controls(
+		_womb_red_chk.button_pressed,
+		_womb_thresh_spin.value,
+		_womb_hyst_spin.value,
+		_womb_temp_spin.value
+	)
+
+
+func _apply_diaper_inputs_to_sim() -> void:
+	if sim == null:
+		return
+	for sb in [_diaper_force_spin, _diaper_dryer_spin]:
+		if sb != null:
+			(sb as SpinBox).apply()
+	var concept_id := str(sim.bio_labs.diaper.get("selected_concept", "M01_gantry"))
+	if _diaper_concept_opt != null and not _diaper_concept_ids.is_empty():
+		var idx := clampi(_diaper_concept_opt.selected, 0, _diaper_concept_ids.size() - 1)
+		concept_id = _diaper_concept_ids[idx]
+	sim.bio_labs.set_diaper_controls(
+		concept_id,
+		_diaper_force_spin.value,
+		_diaper_dryer_spin.value,
+		_diaper_cal_chk.button_pressed
+	)
+
+
+func _on_diaper_apply_pressed() -> void:
+	if sim == null:
+		return
+	_apply_diaper_inputs_to_sim()
+	_sync_bio_labs_controls_from_sim()
+	show_toast("Diaper bench set: %s | %.0f N | %.1f C | Cal=%s" % [
+		str(sim.bio_labs.diaper["selected_concept"]),
+		float(sim.bio_labs.diaper["actuator_force_n"]),
+		float(sim.bio_labs.diaper["dryer_temp_c"]),
+		"ON" if bool(sim.bio_labs.diaper["sensors_calibrated"]) else "OFF",
+	], false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func _on_diaper_run_cycle_pressed() -> void:
+	if sim == null:
+		return
+	_apply_diaper_inputs_to_sim()
+	run_diaper_test_cycle()
+
+
+func _on_kitchen_fridge_toggled(pressed: bool) -> void:
+	if _syncing_ui or sim == null:
+		return
+	set_kitchen_fridge_enabled(pressed)
+
+
+func _on_animal_shelter_toggled(pressed: bool) -> void:
+	if _syncing_ui or sim == null:
+		return
+	toggle_animal_shelter(pressed)
+
+
+func _on_sports_kick_pressed() -> void:
+	if _sports_power_spin != null:
+		_sports_power_spin.apply()
+	var pwr := _sports_power_spin.value if _sports_power_spin != null else 10.0
+	kick_sports_ball(pwr)
+
+
+func _on_gym_set_load_pressed() -> void:
+	if _gym_load_spin != null:
+		_gym_load_spin.apply()
+		set_gym_barbell_load(_gym_load_spin.value)
+
+
+func _on_gym_lift_set_pressed() -> void:
+	if _gym_load_spin != null:
+		_gym_load_spin.apply()
+	if _gym_reps_spin != null:
+		_gym_reps_spin.apply()
+	var load_kg := _gym_load_spin.value if _gym_load_spin != null else 60.0
+	var reps := int(round(_gym_reps_spin.value)) if _gym_reps_spin != null else 5
+	perform_gym_lift_set(load_kg, reps)
 
 
 func _on_reset_breaker_pressed() -> void:

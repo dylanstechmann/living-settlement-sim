@@ -1,4 +1,4 @@
-[gd_scene load_steps=9 format=3]
+[gd_scene load_steps=11 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/quality_manager.gd" id="2_quality"]
@@ -8,6 +8,8 @@
 [ext_resource type="Script" path="res://scripts/consequence_vfx.gd" id="6_vfx"]
 [ext_resource type="Script" path="res://scripts/build_mode_controller.gd" id="7_build"]
 [ext_resource type="Script" path="res://scripts/hud_controller.gd" id="8_hud"]
+[ext_resource type="Script" path="res://scripts/voice_bridge.gd" id="9_voice"]
+[ext_resource type="Script" path="res://scripts/activity_entities_3d.gd" id="10_activities"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -29,6 +31,12 @@ script = ExtResource("5_player")
 [node name="DynamicItems" type="Node3D" parent="."]
 
 [node name="Robots" type="Node3D" parent="."]
+
+[node name="ActivityEntities3D" type="Node3D" parent="."]
+script = ExtResource("10_activities")
+
+[node name="VoiceBridge" type="Node" parent="."]
+script = ExtResource("9_voice")
 
 [node name="ConsequenceVfx" type="Node3D" parent="."]
 script = ExtResource("6_vfx")

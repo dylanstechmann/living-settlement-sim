@@ -28,6 +28,19 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     weatherRegime: "clear",
     playerPosition: [0, -7.9, 2],
     mobileHudVisible: false,
+    voiceSettings: {
+      stt_enabled: false,
+      tts_enabled: false,
+      tts_rate: 1.0,
+      provider_mode: "offline_deterministic",
+      local_endpoint_url: "http://127.0.0.1:11434"
+    },
+    lastTtsText: "",
+    ttsSpokenCount: 0,
+    weatherSequence: "",
+    bioLabsSummary: {},
+    kitchenSummary: {},
+    activitiesSummary: {},
     _applyState: function(state) {
       if (!state || typeof state !== "object") return;
       for (var k in state) {
@@ -59,7 +72,14 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         autonomyPct: this.autonomyPct,
         weatherRegime: this.weatherRegime,
         playerPosition: this.playerPosition,
-        mobileHudVisible: this.mobileHudVisible
+        mobileHudVisible: this.mobileHudVisible,
+        voiceSettings: this.voiceSettings,
+        lastTtsText: this.lastTtsText,
+        ttsSpokenCount: this.ttsSpokenCount,
+        weatherSequence: this.weatherSequence,
+        bioLabsSummary: this.bioLabsSummary,
+        kitchenSummary: this.kitchenSummary,
+        activitiesSummary: this.activitiesSummary
       };
     },
     openPanel: function(name) { return this._call("openPanel", [name]); },
@@ -82,7 +102,25 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     setWeather: function(regime) { return this._call("setWeather", [regime]); },
     setQuality: function(tier) { return this._call("setQuality", [tier]); },
     exportSaveJson: function() { return this._call("exportSaveJson", []); },
-    loadSaveJson: function(rawJson) { return this._call("loadSaveJson", [rawJson]); }
+    loadSaveJson: function(rawJson) { return this._call("loadSaveJson", [rawJson]); },
+    setVoiceSettings: function(sttEnabled, ttsEnabled, ttsRate) {
+      return arguments.length >= 3
+        ? this._call("setVoiceSettings", [sttEnabled, ttsEnabled, ttsRate])
+        : this._call("setVoiceSettings", [sttEnabled, ttsEnabled]);
+    },
+    setKeyboardOnlyMode: function() { return this._call("setKeyboardOnlyMode", []); },
+    simulateVoiceInput: function(text) { return this._call("simulateVoiceInput", [text]); },
+    startWeatherSequence: function(seqId) { return this._call("startWeatherSequence", [seqId]); },
+    setBioprintControls: function(pressureKpa, tempC, uvMw, hoodOn) {
+      return this._call("setBioprintControls", [pressureKpa, tempC, uvMw, hoodOn]);
+    },
+    runDiaperCycle: function(forceN, calibrated) {
+      return this._call("runDiaperCycle", [forceN, calibrated]);
+    },
+    cookMeals: function(count) { return this._call("cookMeals", [count]); },
+    trainAnimal: function(animalId, drill) { return this._call("trainAnimal", [animalId, drill]); },
+    kickBall: function(power) { return this._call("kickBall", [power]); },
+    performLift: function(loadKg, reps) { return this._call("performLift", [loadKg, reps]); }
   };
 })();
 """
@@ -94,6 +132,8 @@ var nav_manager: ChunkedNavManager = null
 var player: PlayerController = null
 var dynamic_items_root: Node3D = null
 var robots_root: Node3D = null
+var activity_entities: ActivityEntities3D = null
+var voice_bridge: VoiceBridge = null
 var consequence_vfx: ConsequenceVfx = null
 var build_mode: BuildModeController = null
 var hud: HudController = null
@@ -116,9 +156,21 @@ func _ready() -> void:
 	player = get_node_or_null("Player") as PlayerController
 	dynamic_items_root = get_node_or_null("DynamicItems") as Node3D
 	robots_root = get_node_or_null("Robots") as Node3D
+	activity_entities = get_node_or_null("ActivityEntities3D") as ActivityEntities3D
+	voice_bridge = get_node_or_null("VoiceBridge") as VoiceBridge
 	consequence_vfx = get_node_or_null("ConsequenceVfx") as ConsequenceVfx
 	build_mode = get_node_or_null("BuildModeController") as BuildModeController
 	hud = get_node_or_null("HudLayer") as HudController
+
+	if activity_entities == null:
+		activity_entities = ActivityEntities3D.new()
+		activity_entities.name = "ActivityEntities3D"
+		add_child(activity_entities)
+
+	if voice_bridge == null:
+		voice_bridge = VoiceBridge.new()
+		voice_bridge.name = "VoiceBridge"
+		add_child(voice_bridge)
 
 	if build_mode == null:
 		build_mode = BuildModeController.new()
@@ -147,8 +199,12 @@ func _ready() -> void:
 	if player != null:
 		player.ensure_initialized()
 
-	# 5. Spawn 3D articulated RobotVisual3D fleet
+	# 5. Spawn 3D articulated RobotVisual3D fleet & M2 ActivityEntities3D / VoiceBridge
 	_ensure_robot_visuals()
+	if activity_entities != null:
+		activity_entities.setup(sim, world_builder)
+	if voice_bridge != null:
+		voice_bridge.setup(sim)
 
 	# 6. Wire BuildModeController & ConsequenceVfx
 	if build_mode != null:
@@ -160,7 +216,7 @@ func _ready() -> void:
 
 	# 7. Wire HudController
 	if hud != null:
-		hud.setup(sim, player, build_mode, quality_manager, self)
+		hud.setup(sim, player, build_mode, quality_manager, self, voice_bridge, activity_entities)
 
 	# 8. Connect inter-subsystem signals
 	_connect_signals()
@@ -203,6 +259,12 @@ func _connect_signals() -> void:
 		if not hud.state_mutated.is_connected(_on_state_mutated):
 			hud.state_mutated.connect(_on_state_mutated)
 
+	if voice_bridge != null:
+		if not voice_bridge.settings_changed.is_connected(_on_voice_settings_changed):
+			voice_bridge.settings_changed.connect(_on_voice_settings_changed)
+		if not voice_bridge.tts_state_changed.is_connected(_on_voice_tts_state_changed):
+			voice_bridge.tts_state_changed.connect(_on_voice_tts_state_changed)
+
 
 func _unhandled_input(event: InputEvent) -> void:
 	if build_mode != null and build_mode.active and player != null and not player.is_ui_input_captured():
@@ -226,6 +288,9 @@ func _physics_process(delta: float) -> void:
 		var rv := robot_visuals[rid] as RobotVisual3D
 		if rv != null and is_instance_valid(rv):
 			rv.step_visual(safe_dt, p_pos, world_builder)
+
+	if activity_entities != null and is_instance_valid(activity_entities):
+		activity_entities.step_activities(safe_dt, p_pos, robot_visuals)
 
 
 func _process(delta: float) -> void:
@@ -335,12 +400,27 @@ func fast_forward_hours(hours: float, stop_on_event: bool = true) -> Dictionary:
 func set_weather_regime(regime: String) -> void:
 	if sim == null:
 		return
+	if WeatherEngine.VALID_REGIMES.has(regime):
+		sim.weather.clear_sequence()
 	sim.weather.set_regime(regime)
 	if consequence_vfx != null:
 		consequence_vfx.update_from_sim(0.016)
 	if hud != null:
 		hud.refresh_hud()
 	_push_js_bridge_state()
+
+
+func start_weather_sequence(seq_id: String) -> bool:
+	if sim == null:
+		return false
+	var ok := sim.weather.start_sequence(seq_id, sim.clock.sim_hours)
+	if ok:
+		if consequence_vfx != null:
+			consequence_vfx.update_from_sim(0.016)
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return ok
 
 
 func set_quality_tier(tier: String) -> Dictionary:
@@ -364,6 +444,10 @@ func load_save_json(raw_json: String) -> Dictionary:
 			var sync_bake := not nav_manager.should_use_async_bake(false)
 			nav_manager.bake_all_chunks(sync_bake)
 		reconcile_all_robots()
+		if voice_bridge != null:
+			voice_bridge.sync_from_sim()
+		if activity_entities != null:
+			activity_entities.setup(sim, world_builder)
 		if consequence_vfx != null:
 			consequence_vfx.update_from_sim(0.016)
 		if hud != null:
@@ -406,10 +490,24 @@ func _on_player_interact_requested(interactable: Dictionary) -> void:
 			hud.select_chat_robot("atlas-01")
 			hud.open_panel("chat")
 			hud.submit_chat_message("atlas-01", "report drone fabrication progress")
+		"bioprint_bench":
+			hud.open_bio_labs_tab("bioprinting")
+		"regen_bench":
+			hud.open_bio_labs_tab("regen")
+		"womb_bench":
+			hud.open_bio_labs_tab("womb")
+		"diaper_bench":
+			hud.open_bio_labs_tab("diaper")
 		"bio_terminal":
-			hud.open_satellite_research_tab()
+			hud.open_panel("bio_labs")
 		"kitchen_counter":
-			hud.open_panel("grow")
+			hud.open_panel("kitchen")
+		"animal_pen":
+			hud.open_activities_tab("animals")
+		"sports_court":
+			hud.open_activities_tab("sports")
+		"gym_rack":
+			hud.open_activities_tab("gym")
 		"utility_panel":
 			if sim != null and sim.power_water.breaker_tripped:
 				sim.power_water.reset_breaker(sim.hazards)
@@ -499,6 +597,14 @@ func _on_state_mutated() -> void:
 	_push_js_bridge_state()
 
 
+func _on_voice_settings_changed(_settings: Dictionary) -> void:
+	_push_js_bridge_state()
+
+
+func _on_voice_tts_state_changed(_speaking: bool, _text: String) -> void:
+	_push_js_bridge_state()
+
+
 # ==============================================================================
 # Pre-Flight Ruling T9 <-> T10: Deterministic Web JS Test Bridge
 # ==============================================================================
@@ -534,6 +640,46 @@ func get_bridge_state() -> Dictionary:
 	if player != null:
 		p_pos = player.global_position if player.is_inside_tree() else player.position
 
+	var voice_settings_out: Dictionary = {}
+	if voice_bridge != null:
+		voice_settings_out = voice_bridge.get_settings()
+	elif sim != null and sim.voice_settings is Dictionary:
+		voice_settings_out = sim.voice_settings.duplicate(true)
+
+	var bio_labs_summary_out: Dictionary = {}
+	var kitchen_summary_out: Dictionary = {}
+	var activities_summary_out: Dictionary = {}
+	if sim != null:
+		bio_labs_summary_out = {
+			"bioprinting": sim.bio_labs.bioprinting.duplicate(true),
+			"regen": sim.bio_labs.regen.duplicate(true),
+			"womb": sim.bio_labs.womb.duplicate(true),
+			"diaper": sim.bio_labs.diaper.duplicate(true),
+			"summary": sim.bio_labs.get_status_summary(),
+		}
+		kitchen_summary_out = {
+			"raw_food_kg": sim.kitchen.raw_food_kg,
+			"hydro_harvest_kg": sim.hydro.harvested_food_kg,
+			"prepared_meals": sim.kitchen.prepared_meals,
+			"spoiled_food_kg": sim.kitchen.spoiled_food_kg,
+			"fridge_temp_c": sim.kitchen.fridge_temp_c,
+			"fridge_enabled": sim.kitchen.fridge_enabled,
+			"crew_nutrition_pct": sim.kitchen.crew_nutrition_pct,
+			"crew_hydration_pct": sim.kitchen.crew_hydration_pct,
+			"crew_stamina_pct": sim.kitchen.crew_stamina_pct,
+			"meals_cooked_total": sim.kitchen.meals_cooked_total,
+			"meals_consumed_total": sim.kitchen.meals_consumed_total,
+			"summary": sim.kitchen.get_status_summary(),
+		}
+		activities_summary_out = {
+			"animals": sim.recreation.animals.duplicate(true),
+			"pen_sheltered": sim.recreation.is_pen_sheltered(),
+			"sports": sim.recreation.sports.duplicate(true),
+			"gym": sim.recreation.gym.duplicate(true),
+			"barbell_plate_pairs": activity_entities.barbell_plate_pairs if activity_entities != null else 0,
+			"summary": sim.recreation.get_status_summary(),
+		}
+
 	return {
 		"ready": is_ready,
 		"cameraMode": player.camera_mode if player != null else "third_person",
@@ -550,6 +696,13 @@ func get_bridge_state() -> Dictionary:
 		"weatherRegime": sim.weather.regime if sim != null else "clear",
 		"playerPosition": [p_pos.x, p_pos.y, p_pos.z],
 		"mobileHudVisible": hud.is_mobile_controls_visible() if hud != null else false,
+		"voiceSettings": voice_settings_out,
+		"lastTtsText": voice_bridge.last_tts_spoken_text if voice_bridge != null else "",
+		"ttsSpokenCount": voice_bridge.tts_spoken_count if voice_bridge != null else 0,
+		"weatherSequence": sim.weather.active_sequence_id if sim != null else "",
+		"bioLabsSummary": bio_labs_summary_out,
+		"kitchenSummary": kitchen_summary_out,
+		"activitiesSummary": activities_summary_out,
 	}
 
 
@@ -569,6 +722,21 @@ func _arg_float(args: Array, idx: int, fallback: float) -> float:
 				return f
 		elif tv == TYPE_STRING and str(v).is_valid_float():
 			return float(str(v))
+	return fallback
+
+
+func _arg_int(args: Array, idx: int, fallback: int) -> int:
+	if idx < args.size() and args[idx] != null:
+		var v: Variant = args[idx]
+		var tv := typeof(v)
+		if tv == TYPE_INT:
+			return int(v)
+		elif tv == TYPE_FLOAT:
+			var f := float(v)
+			if not is_nan(f) and not is_inf(f):
+				return int(round(f))
+		elif tv == TYPE_STRING and str(v).is_valid_float():
+			return int(round(float(str(v))))
 	return fallback
 
 
@@ -705,6 +873,131 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				result = hud.import_save_json(raw)
 			else:
 				result = load_save_json(raw)
+
+		"setVoiceSettings":
+			if voice_bridge != null:
+				if args.size() > 0 and args[0] != null:
+					voice_bridge.set_stt_enabled(bool(args[0]))
+				if args.size() > 1 and args[1] != null:
+					voice_bridge.set_tts_enabled(bool(args[1]))
+				if args.size() > 2 and args[2] != null:
+					voice_bridge.set_tts_rate(_arg_float(args, 2, voice_bridge.tts_rate))
+				if hud != null:
+					hud.sync_voice_controls_from_bridge()
+				result = voice_bridge.get_status_snapshot()
+			else:
+				result = {"ok": false, "reason": "voice_bridge_unavailable"}
+
+		"setKeyboardOnlyMode":
+			if voice_bridge != null:
+				result = voice_bridge.set_keyboard_only_mode()
+				if hud != null:
+					hud.sync_voice_controls_from_bridge()
+			else:
+				result = {"ok": false, "reason": "voice_bridge_unavailable"}
+
+		"simulateVoiceInput":
+			var spoken_txt := _arg_str(args, 0, "")
+			if voice_bridge != null:
+				var accepted := voice_bridge.simulate_stt_transcript(spoken_txt, true)
+				result = {
+					"ok": accepted,
+					"stt_enabled": voice_bridge.stt_enabled,
+					"transcript": spoken_txt,
+					"last_tts_text": voice_bridge.last_tts_spoken_text,
+					"tts_spoken_count": voice_bridge.tts_spoken_count,
+				}
+			else:
+				result = {"ok": false, "reason": "voice_bridge_unavailable"}
+
+		"startWeatherSequence":
+			var seq_id := _arg_str(args, 0, "storm_3d_fl")
+			var seq_ok := start_weather_sequence(seq_id)
+			result = {
+				"ok": seq_ok,
+				"active_sequence_id": sim.weather.active_sequence_id if sim != null else "",
+				"regime": sim.weather.regime if sim != null else "clear",
+			}
+
+		"setBioprintControls":
+			if sim != null:
+				var bp_press := _arg_float(args, 0, float(sim.bio_labs.bioprinting["nozzle_pressure_kpa"]))
+				var bp_temp := _arg_float(args, 1, float(sim.bio_labs.bioprinting["printhead_temp_c"]))
+				var bp_uv := _arg_float(args, 2, float(sim.bio_labs.bioprinting["uv_crosslink_mw_cm2"]))
+				var bp_hood := _arg_bool(args, 3, bool(sim.bio_labs.bioprinting["sterile_hood_on"]))
+				if hud != null:
+					hud.apply_bioprint_controls(bp_press, bp_temp, bp_uv, bp_hood)
+				else:
+					sim.bio_labs.set_bioprint_controls(bp_press, bp_temp, bp_uv, bp_hood)
+				if consequence_vfx != null:
+					consequence_vfx.update_from_sim(0.016)
+				var bp_out: Dictionary = sim.bio_labs.bioprinting.duplicate(true)
+				bp_out["ok"] = true
+				result = bp_out
+			else:
+				result = {"ok": false}
+
+		"runDiaperCycle":
+			if sim != null:
+				var dp_concept := str(sim.bio_labs.diaper["selected_concept"])
+				var dp_force := _arg_float(args, 0, float(sim.bio_labs.diaper["actuator_force_n"]))
+				var dp_dryer := float(sim.bio_labs.diaper["dryer_temp_c"])
+				var dp_cal := _arg_bool(args, 1, bool(sim.bio_labs.diaper["sensors_calibrated"]))
+				sim.bio_labs.set_diaper_controls(dp_concept, dp_force, dp_dryer, dp_cal)
+				if hud != null:
+					result = hud.run_diaper_test_cycle()
+				else:
+					result = sim.run_diaper_test_cycle()
+				if consequence_vfx != null:
+					consequence_vfx.update_from_sim(0.016)
+			else:
+				result = {"ok": false}
+
+		"cookMeals":
+			var meal_cnt := _arg_int(args, 0, 2)
+			if hud != null:
+				result = hud.cook_meals(meal_cnt)
+			elif sim != null:
+				result = sim.cook_meals(meal_cnt)
+			else:
+				result = {"ok": false}
+
+		"trainAnimal":
+			var aid := _arg_str(args, 0, "rover-01")
+			var drill := _arg_str(args, 1, "sit")
+			if hud != null:
+				result = hud.train_animal(aid, drill)
+			elif sim != null:
+				result = sim.recreation.train_animal(aid, drill)
+			else:
+				result = {"ok": false}
+
+		"kickBall":
+			var power := _arg_float(args, 0, 10.0)
+			if hud != null:
+				result = hud.kick_sports_ball(power)
+			elif activity_entities != null:
+				result = activity_entities.kick_ball(Vector3(0.0, 0.28, -1.0), power, false)
+			elif sim != null:
+				result = sim.recreation.record_kick(power, false)
+			else:
+				result = {"ok": false}
+
+		"performLift":
+			if sim != null:
+				var load_kg := _arg_float(args, 0, float(sim.recreation.gym["barbell_load_kg"]))
+				var reps := _arg_int(args, 1, 5)
+				if hud != null:
+					result = hud.perform_gym_lift_set(load_kg, reps)
+				else:
+					sim.recreation.set_barbell_load_kg(load_kg)
+					result = sim.perform_lift_set(reps)
+					if activity_entities != null:
+						activity_entities.trigger_lift_animation()
+				if consequence_vfx != null:
+					consequence_vfx.update_from_sim(0.016)
+			else:
+				result = {"ok": false}
 
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
