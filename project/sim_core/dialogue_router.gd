@@ -40,6 +40,10 @@ func _resolve_ctx(context: Dictionary) -> Dictionary:
 	var economy: ResearchEconomySim = null
 	var hazards: HazardEngine = null
 	var power_water: PowerWaterThermalSim = null
+	var bio_labs: BioLabsSim = null
+	var kitchen: KitchenSim = null
+	var recreation: RecreationAndAnimalsSim = null
+	var weather: WeatherEngine = null
 
 	if context.get("robots", null) is RobotFleetSim:
 		fleet = context["robots"]
@@ -82,6 +86,28 @@ func _resolve_ctx(context: Dictionary) -> Dictionary:
 	elif sim != null and sim is Object and sim.get("power_water") is PowerWaterThermalSim:
 		power_water = sim.get("power_water")
 
+	if context.get("bio_labs", null) is BioLabsSim:
+		bio_labs = context["bio_labs"]
+	elif sim != null and sim is Object and sim.get("bio_labs") is BioLabsSim:
+		bio_labs = sim.get("bio_labs")
+
+	if context.get("kitchen", null) is KitchenSim:
+		kitchen = context["kitchen"]
+	elif sim != null and sim is Object and sim.get("kitchen") is KitchenSim:
+		kitchen = sim.get("kitchen")
+
+	if context.get("recreation", null) is RecreationAndAnimalsSim:
+		recreation = context["recreation"]
+	elif context.get("rec", null) is RecreationAndAnimalsSim:
+		recreation = context["rec"]
+	elif sim != null and sim is Object and sim.get("recreation") is RecreationAndAnimalsSim:
+		recreation = sim.get("recreation")
+
+	if context.get("weather", null) is WeatherEngine:
+		weather = context["weather"]
+	elif sim != null and sim is Object and sim.get("weather") is WeatherEngine:
+		weather = sim.get("weather")
+
 	return {
 		"fleet": fleet,
 		"clock": clock,
@@ -90,6 +116,10 @@ func _resolve_ctx(context: Dictionary) -> Dictionary:
 		"economy": economy,
 		"hazards": hazards,
 		"power_water": power_water,
+		"bio_labs": bio_labs,
+		"kitchen": kitchen,
+		"recreation": recreation,
+		"weather": weather,
 	}
 
 
@@ -147,14 +177,41 @@ func parse_and_route(_robot_id: String, text: String, context: Dictionary = {}) 
 		or q.contains("metric")
 		or q.contains("how is")
 		or q.contains("how's")
+		or q.contains("how many")
 		or q.contains("what is")
 		or q.contains("what's")
 		or q.contains("status")
 		or q.contains("health")
+		or q.contains("forecast")
+		or q.contains("check")
+		or q.contains("summary")
+		or q.contains("telemetry")
 	)
 
 	# 1. Live lab metrics / telemetry queries (must take precedence over task assignment)
-	if is_query and (q.contains("drone") or q.contains("print") or q.contains("fab") or q.contains("spc")):
+	# M2 labs & activities checked before drone_fab ("print") so "bioprint" never routes to drone_fab
+	if is_query and (q.contains("bioprint") or q.contains("construct") or q.contains("viability") or q.contains("steril")):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "bioprinting"}}
+	if is_query and (q.contains("regen") or q.contains("virtual cell") or q.contains("virtual-cell") or q.contains("incubator") or q.contains("assay") or q.contains("longevity") or q.contains("adapter")):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "regen"}}
+	if (is_query and (q.contains("womb") or q.contains("failover") or q.contains("perfusate"))) or (q.contains("artificial womb") and not (q.contains("clean") or q.contains("repair") or q.contains("fix"))):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "womb"}}
+	if (is_query and (q.contains("diaper") or q.contains("care bench"))) or (q.contains("diaper machine") and not (q.contains("clean") or q.contains("repair") or q.contains("fix"))):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "diaper"}}
+	if is_query and (q.contains("kitchen") or q.contains("galley") or q.contains("meal") or q.contains("fridge") or q.contains("food") or q.contains("spoil") or q.contains("nutrition") or q.contains("stamina")):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "kitchen"}}
+	if is_query and (q.contains("animal") or q.contains("rover") or q.contains("clover") or q.contains("goat") or q.contains("collie") or q.contains("dog") or q.contains("animal pen") or q.contains("animal_pen")):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "animals"}}
+	if is_query and (q.contains("sports") or q.contains("soccer") or q.contains("tennis") or q.contains("court") or q.contains("score")):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "sports"}}
+	if is_query and (q.contains("gym") or q.contains("barbell") or q.contains("weight") or q.contains("lift") or q.contains("fatigue") or q.contains("strength") or q.contains("strain")):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "gym"}}
+	if is_query and q.contains("recreation"):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "recreation"}}
+	if q.contains("weather") or q.contains("forecast") or (is_query and (q.contains("storm") or q.contains("heatwave") or q.contains("squall") or q.contains("rainfall") or q.contains("raining") or q.contains(" rain"))):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "weather"}}
+
+	if is_query and not q.contains("bioprint") and (q.contains("drone") or q.contains("print") or q.contains("fab") or q.contains("spc")):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "drone_fab"}}
 	if is_query and (q.contains("grow") or q.contains("crop") or q.contains("hydro") or q.contains("plant") or q.contains("grime")):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "hydro"}}
@@ -256,6 +313,12 @@ func _extract_zone_from_text(q: String, fallback_zone: String) -> String:
 		return "satellite_desk"
 	if q.contains("surface") or q.contains("yard"):
 		return "surface_yard"
+	if q.contains("animal") or q.contains("animal_pen"):
+		return "animal_pen"
+	if q.contains("sports") or q.contains("court") or q.contains("soccer") or q.contains("tennis"):
+		return "sports_court"
+	if q.contains("gym") or q.contains("barbell"):
+		return "gym_rack"
 	return fallback_zone
 
 
@@ -264,10 +327,7 @@ func execute_tool(robot_id: String, tool_name: String, tool_args: Dictionary, co
 	var resolved := _resolve_ctx(context)
 	var fleet: RobotFleetSim = resolved["fleet"]
 	var clock: SimClock = resolved["clock"]
-	var drone_fab: DroneFabSim = resolved["drone_fab"]
-	var hydro: HydroponicCropSim = resolved["hydro"]
 	var economy: ResearchEconomySim = resolved["economy"]
-	var power_water: PowerWaterThermalSim = resolved["power_water"]
 
 	var robot_name := robot_id
 	if fleet != null:
@@ -281,7 +341,7 @@ func execute_tool(robot_id: String, tool_name: String, tool_args: Dictionary, co
 	match tool_name:
 		"report_lab_metrics":
 			var lab := str(tool_args.get("lab", "drone_fab"))
-			return _exec_report_lab_metrics(robot_name, lab, drone_fab, hydro, power_water, economy)
+			return _exec_report_lab_metrics(robot_name, lab, resolved)
 
 		"follow_player":
 			if fleet == null:
@@ -397,12 +457,408 @@ func execute_tool(robot_id: String, tool_name: String, tool_args: Dictionary, co
 func _exec_report_lab_metrics(
 	robot_name: String,
 	lab: String,
-	drone_fab: DroneFabSim,
-	hydro: HydroponicCropSim,
-	power_water: PowerWaterThermalSim,
-	economy: ResearchEconomySim
+	resolved: Dictionary
 ) -> Dictionary:
+	var clock: SimClock = resolved["clock"]
+	var drone_fab: DroneFabSim = resolved["drone_fab"]
+	var hydro: HydroponicCropSim = resolved["hydro"]
+	var power_water: PowerWaterThermalSim = resolved["power_water"]
+	var economy: ResearchEconomySim = resolved["economy"]
+	var bio_labs: BioLabsSim = resolved["bio_labs"]
+	var kitchen: KitchenSim = resolved["kitchen"]
+	var recreation: RecreationAndAnimalsSim = resolved["recreation"]
+	var weather: WeatherEngine = resolved["weather"]
+
 	match lab:
+		"bioprinting":
+			if bio_labs == null:
+				return {
+					"reply": "%s: Bioprinting Lab telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_bio_labs"},
+				}
+			var bp: Dictionary = bio_labs.bioprinting
+			var active_batch := str(bp.get("active_batch", ""))
+			var prog := float(bp.get("progress_pct", 0.0))
+			var viab := float(bp.get("cell_viability_pct", 0.0))
+			var ster := float(bp.get("sterility_pct", 0.0))
+			var hood_on := bool(bp.get("sterile_hood_on", true))
+			var comp := int(bp.get("completed_constructs", 0))
+			var fail_c := int(bp.get("failed_constructs", 0))
+			var bp_reply := ""
+			if not active_batch.is_empty():
+				bp_reply = "%s reporting Bioprinting Lab: printing %s at %.1f%% | Viability %.1f%% | Sterility %.1f%% (hood %s) | Completed: %d, Failed: %d." % [
+					robot_name,
+					active_batch,
+					prog,
+					viab,
+					ster,
+					"ON" if hood_on else "OFF",
+					comp,
+					fail_c,
+				]
+			else:
+				bp_reply = "%s reporting Bioprinting Lab: idle | Viability %.1f%% | Sterility %.1f%% (hood %s) | Completed: %d, Failed: %d." % [
+					robot_name,
+					viab,
+					ster,
+					"ON" if hood_on else "OFF",
+					comp,
+					fail_c,
+				]
+			return {
+				"reply": bp_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": "bioprinting",
+					"active_batch": active_batch,
+					"progress_pct": prog,
+					"cell_viability_pct": viab,
+					"sterility_pct": ster,
+					"sterile_hood_on": hood_on,
+					"completed_constructs": comp,
+					"failed_constructs": fail_c,
+				},
+			}
+
+		"regen":
+			if bio_labs == null:
+				return {
+					"reply": "%s: Regen Med / Virtual-Cell Lab telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_bio_labs"},
+				}
+			var rg: Dictionary = bio_labs.regen
+			var adapter := str(rg.get("selected_adapter", "cellgemma"))
+			var r_temp := float(rg.get("incubator_temp_c", 37.0))
+			var r_co2 := float(rg.get("incubator_co2_pct", 5.0))
+			var r_fresh := float(rg.get("media_freshness_pct", 100.0))
+			var r_active := bool(rg.get("assay_active", false))
+			var r_prog := float(rg.get("assay_progress_pct", 0.0))
+			var r_comp := int(rg.get("completed_assays", 0))
+			var r_contam := bool(rg.get("contaminated", false))
+			var assay_state := ("assay %.1f%%" % r_prog) if r_active else "idle"
+			var contam_tag := " [CONTAMINATED]" if r_contam else ""
+			var rg_reply := "%s reporting Regen Med / Virtual-Cell Lab: adapter %s (%s) | Incubator %.1f C, CO2 %.1f%% | Media %.1f%% | Completed assays: %d%s." % [
+				robot_name,
+				adapter,
+				assay_state,
+				r_temp,
+				r_co2,
+				r_fresh,
+				r_comp,
+				contam_tag,
+			]
+			return {
+				"reply": rg_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": "regen",
+					"selected_adapter": adapter,
+					"incubator_temp_c": r_temp,
+					"incubator_co2_pct": r_co2,
+					"media_freshness_pct": r_fresh,
+					"assay_active": r_active,
+					"assay_progress_pct": r_prog,
+					"completed_assays": r_comp,
+					"contaminated": r_contam,
+				},
+			}
+
+		"womb":
+			if bio_labs == null:
+				return {
+					"reply": "%s: Artificial Womb synthetic bus bench telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_bio_labs"},
+				}
+			var wb: Dictionary = bio_labs.womb
+			var red_on := bool(wb.get("redundancy_enabled", true))
+			var svc := float(wb.get("service_fraction", 1.0))
+			var perf_c := float(wb.get("perfusate_temp_c", 37.0))
+			var latched := bool(wb.get("fault_latched", false))
+			var thresh_v := float(wb.get("failover_threshold_v", 0.85))
+			var hyst := float(wb.get("hysteresis_band", 0.05))
+			var wb_reply := "%s reporting Artificial Womb (synthetic bus bench): redundancy %s | Service fraction %.2f | Perfusate %.1f C | Fault latched: %s." % [
+				robot_name,
+				"ON" if red_on else "OFF",
+				svc,
+				perf_c,
+				"YES" if latched else "NO",
+			]
+			return {
+				"reply": wb_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": "womb",
+					"synthetic_bench": true,
+					"redundancy_enabled": red_on,
+					"service_fraction": svc,
+					"perfusate_temp_c": perf_c,
+					"fault_latched": latched,
+					"failover_threshold_v": thresh_v,
+					"hysteresis_band": hyst,
+				},
+			}
+
+		"diaper":
+			if bio_labs == null:
+				return {
+					"reply": "%s: Diaper Machine Bench telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_bio_labs"},
+				}
+			var dp: Dictionary = bio_labs.diaper
+			var concept := str(dp.get("selected_concept", "M01_gantry"))
+			var force_n := float(dp.get("actuator_force_n", 18.0))
+			var dryer_c := float(dp.get("dryer_temp_c", 38.0))
+			var calib := bool(dp.get("sensors_calibrated", true))
+			var supplies := int(dp.get("cartridge_supplies", 0))
+			var passed := int(dp.get("cycles_passed", 0))
+			var faulted := int(dp.get("cycles_faulted", 0))
+			var jammed := bool(dp.get("jammed", false))
+			var jam_tag := " [JAMMED]" if jammed else ""
+			var dp_reply := "%s reporting Diaper Machine Bench: concept %s | Force %.1f N | Dryer %.1f C | Sensors %s | Cycles: %d passed / %d faulted | Cartridges: %d%s." % [
+				robot_name,
+				concept,
+				force_n,
+				dryer_c,
+				"calibrated" if calib else "UNCALIBRATED",
+				passed,
+				faulted,
+				supplies,
+				jam_tag,
+			]
+			return {
+				"reply": dp_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": "diaper",
+					"selected_concept": concept,
+					"actuator_force_n": force_n,
+					"dryer_temp_c": dryer_c,
+					"sensors_calibrated": calib,
+					"cartridge_supplies": supplies,
+					"cycles_passed": passed,
+					"cycles_faulted": faulted,
+					"jammed": jammed,
+				},
+			}
+
+		"kitchen":
+			if kitchen == null:
+				return {
+					"reply": "%s: Kitchen telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_kitchen"},
+				}
+			var kit_reply := "%s reporting Kitchen: %.1f prepared meals | Raw food %.1f kg | Fridge %.1f C (%s) | Spoiled %.1f kg | Crew nutrition %.0f%%, stamina %.0f%%." % [
+				robot_name,
+				kitchen.prepared_meals,
+				kitchen.raw_food_kg,
+				kitchen.fridge_temp_c,
+				"ON" if kitchen.fridge_enabled else "OFF",
+				kitchen.spoiled_food_kg,
+				kitchen.crew_nutrition_pct,
+				kitchen.crew_stamina_pct,
+			]
+			return {
+				"reply": kit_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": "kitchen",
+					"prepared_meals": kitchen.prepared_meals,
+					"raw_food_kg": kitchen.raw_food_kg,
+					"fridge_temp_c": kitchen.fridge_temp_c,
+					"fridge_enabled": kitchen.fridge_enabled,
+					"spoiled_food_kg": kitchen.spoiled_food_kg,
+					"crew_nutrition_pct": kitchen.crew_nutrition_pct,
+					"crew_hydration_pct": kitchen.crew_hydration_pct,
+					"crew_stamina_pct": kitchen.crew_stamina_pct,
+				},
+			}
+
+		"animals":
+			if recreation == null:
+				return {
+					"reply": "%s: Animal Pen telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_recreation"},
+				}
+			var a_parts: Array[String] = []
+			var a_data: Array[Dictionary] = []
+			for a in recreation.animals:
+				var a_name := str(a.get("name", a.get("id", "animal")))
+				var a_ob := float(a.get("obedience_pct", 0.0))
+				var a_hu := float(a.get("hunger_pct", 0.0))
+				var a_sh := bool(a.get("sheltered", true))
+				a_parts.append("%s (obedience %.0f%%, hunger %.0f%%, %s)" % [
+					a_name,
+					a_ob,
+					a_hu,
+					"sheltered" if a_sh else "unsheltered",
+				])
+				a_data.append(a.duplicate(true))
+			var all_sheltered := recreation.is_pen_sheltered()
+			var ani_reply := "%s reporting Animal Pen: %s | Pen shelter: %s." % [
+				robot_name,
+				", ".join(a_parts) if not a_parts.is_empty() else "none",
+				"sheltered" if all_sheltered else "unsheltered",
+			]
+			return {
+				"reply": ani_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": "animals",
+					"animals": a_data,
+					"all_sheltered": all_sheltered,
+				},
+			}
+
+		"sports":
+			if recreation == null:
+				return {
+					"reply": "%s: Sports Court telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_recreation"},
+				}
+			var sp: Dictionary = recreation.sports
+			var mode := str(sp.get("mode", "soccer"))
+			var p_score := int(sp.get("player_score", 0))
+			var r_score := int(sp.get("robot_score", 0))
+			var rallies := int(sp.get("rallies_completed", 0))
+			var kicks := int(sp.get("total_kicks", 0))
+			var sp_reply := "%s reporting Sports Court: mode %s | Score Player %d - Robot %d | Rallies: %d (kicks: %d)." % [
+				robot_name,
+				mode,
+				p_score,
+				r_score,
+				rallies,
+				kicks,
+			]
+			return {
+				"reply": sp_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": "sports",
+					"mode": mode,
+					"player_score": p_score,
+					"robot_score": r_score,
+					"rallies_completed": rallies,
+					"total_kicks": kicks,
+				},
+			}
+
+		"gym":
+			if recreation == null:
+				return {
+					"reply": "%s: Gym Rack telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_recreation"},
+				}
+			var gm: Dictionary = recreation.gym
+			var load_kg := float(gm.get("barbell_load_kg", 60.0))
+			var strength := float(gm.get("player_strength_index", 100.0))
+			var fatigue := float(gm.get("player_fatigue_pct", 0.0))
+			var reps := int(gm.get("reps_completed", 0))
+			var strain := bool(gm.get("strain_warning_active", false))
+			var strain_tag := " [STRAIN WARNING]" if strain else ""
+			var gm_reply := "%s reporting Gym Rack: barbell %.0f kg | Strength %.0f | Fatigue %.0f%% | Reps: %d%s." % [
+				robot_name,
+				load_kg,
+				strength,
+				fatigue,
+				reps,
+				strain_tag,
+			]
+			return {
+				"reply": gm_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": "gym",
+					"barbell_load_kg": load_kg,
+					"player_strength_index": strength,
+					"player_fatigue_pct": fatigue,
+					"reps_completed": reps,
+					"strain_warning_active": strain,
+				},
+			}
+
+		"recreation":
+			if recreation == null:
+				return {
+					"reply": "%s: Recreation & Animals telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_recreation"},
+				}
+			var ra_parts: Array[String] = []
+			var ra_data: Array[Dictionary] = []
+			for a in recreation.animals:
+				ra_parts.append("%s(ob %.0f%%,hunger %.0f%%,%s)" % [
+					str(a.get("name", a.get("id", "animal"))),
+					float(a.get("obedience_pct", 0.0)),
+					float(a.get("hunger_pct", 0.0)),
+					"sheltered" if bool(a.get("sheltered", true)) else "unsheltered",
+				])
+				ra_data.append(a.duplicate(true))
+			var rsp: Dictionary = recreation.sports
+			var rgm: Dictionary = recreation.gym
+			var r_strain_tag := ", STRAIN" if bool(rgm.get("strain_warning_active", false)) else ""
+			var rec_reply := "%s reporting Recreation & Animals: Animals [%s] | Sports %s %d-%d (rallies %d) | Gym %.0f kg (fatigue %.0f%%, reps %d%s)." % [
+				robot_name,
+				", ".join(ra_parts),
+				str(rsp.get("mode", "soccer")),
+				int(rsp.get("player_score", 0)),
+				int(rsp.get("robot_score", 0)),
+				int(rsp.get("rallies_completed", 0)),
+				float(rgm.get("barbell_load_kg", 60.0)),
+				float(rgm.get("player_fatigue_pct", 0.0)),
+				int(rgm.get("reps_completed", 0)),
+				r_strain_tag,
+			]
+			return {
+				"reply": rec_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": "recreation",
+					"animals": ra_data,
+					"all_sheltered": recreation.is_pen_sheltered(),
+					"sports": rsp.duplicate(true),
+					"gym": rgm.duplicate(true),
+				},
+			}
+
+		"weather":
+			if weather == null:
+				return {
+					"reply": "%s: Weather telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_weather"},
+				}
+			var seq := weather.get_sequence_status()
+			var hour_of_day := fposmod(clock.sim_hours, 24.0) if clock != null else 12.0
+			var ambient_c := weather.ambient_temp_c(hour_of_day)
+			var seq_active := bool(seq.get("active", false))
+			var seq_id := str(seq.get("sequence_id", ""))
+			var day_lbl := str(seq.get("day_label", ""))
+			var rem_h := float(seq.get("remaining_h", 0.0))
+			var delivery_delayed := weather.is_delivery_delayed()
+			var makeup_outage := bool(seq.get("water_makeup_outage", false)) or (power_water != null and power_water.water_makeup_outage)
+			var seq_text := ("%s (%s, %.1fh remaining)" % [seq_id, day_lbl, rem_h]) if seq_active else "none"
+			var w_reply := "%s reporting Weather: regime %s (%.1f C) | Sequence: %s | Delivery delay: %s | Water makeup outage: %s." % [
+				robot_name,
+				weather.regime,
+				ambient_c,
+				seq_text,
+				"YES" if delivery_delayed else "NO",
+				"YES" if makeup_outage else "NO",
+			]
+			return {
+				"reply": w_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": "weather",
+					"regime": weather.regime,
+					"ambient_temp_c": ambient_c,
+					"sequence_active": seq_active,
+					"sequence_id": seq_id,
+					"day_label": day_lbl,
+					"remaining_h": rem_h,
+					"delivery_delayed": delivery_delayed,
+					"water_makeup_outage": makeup_outage,
+				},
+			}
+
 		"drone_fab":
 			if drone_fab == null:
 				return {
