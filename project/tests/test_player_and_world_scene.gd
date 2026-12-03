@@ -6,6 +6,7 @@ func run(t: TestHarness) -> void:
 	_test_world_builder_zones_ao_multimesh_ladders_and_dynamic(t)
 	_test_chunked_nav_manager_dirty_only_rebake(t)
 	_test_player_controller_camera_movement_climb_mantle_and_ui_capture(t)
+	_test_fix_round_1_regressions(t)
 	_test_main_scene_instantiation(t)
 
 
@@ -65,10 +66,10 @@ func _test_quality_manager_tiers(t: TestHarness) -> void:
 	if not detail_nodes.is_empty():
 		t.assert_true((detail_nodes[0] as Node3D).visible, "high tier shows optional detail props")
 
-	wb.queue_free()
-	sun.queue_free()
-	env.queue_free()
-	qm.queue_free()
+	_free_node(wb)
+	_free_node(sun)
+	_free_node(env)
+	_free_node(qm)
 
 
 func _test_world_builder_zones_ao_multimesh_ladders_and_dynamic(t: TestHarness) -> void:
@@ -241,7 +242,7 @@ func _test_world_builder_zones_ao_multimesh_ladders_and_dynamic(t: TestHarness) 
 	layout.remove_item(iid)
 	t.assert_eq(wb.sync_dynamic_buildables(layout), 0, "removing item removes dynamic 3D node")
 
-	wb.queue_free()
+	_free_node(wb)
 
 
 func _test_chunked_nav_manager_dirty_only_rebake(t: TestHarness) -> void:
@@ -286,8 +287,8 @@ func _test_chunked_nav_manager_dirty_only_rebake(t: TestHarness) -> void:
 	t.assert_eq(nav.last_rebaked_chunks, ["-1_0"], "last_rebaked_chunks == ['-1_0']")
 	t.assert_eq(nav.rebaked_chunk_count, 2, "cumulative rebaked_chunk_count == 2")
 
-	nav.queue_free()
-	wb.queue_free()
+	_free_node(nav)
+	_free_node(wb)
 
 
 func _test_player_controller_camera_movement_climb_mantle_and_ui_capture(t: TestHarness) -> void:
@@ -401,9 +402,10 @@ func _test_player_controller_camera_movement_climb_mantle_and_ui_capture(t: Test
 	t.assert_eq(signal_hits["build"], 1, "B hotkey emitted build_mode_toggle_requested")
 	player.toggle_camera_mode()  # return to third_person
 
-	# Ladder climbing: climb underground -> surface shaft at (0, -8..0, 8)
-	player.set_grounded_override(false)
+	# Ladder climbing: climb underground -> surface shaft at (0.7, -7.8, 8.0) facing rungs (+X)
+	player.set_grounded_override(true)
 	player.position = Vector3(0.7, -7.8, 8.0)
+	player.look_at_horizontal(Vector3(1.12, -7.8, 8.0))
 	player.velocity = Vector3.ZERO
 	var y_before_climb := player.position.y
 	for _i in range(10):
@@ -419,7 +421,8 @@ func _test_player_controller_camera_movement_climb_mantle_and_ui_capture(t: Test
 	t.assert_false(player.is_climbing, "player dismounts cleanly at top of shaft")
 
 	# Also verify climbing the exterior surface utility shed ladder onto flat roof (y = 0.0 -> 3.2 m)
-	player.position = Vector3(-7.5, 0.1, -0.6)
+	player.position = Vector3(-7.5, 0.1, -0.45)
+	player.look_at_horizontal(Vector3(-7.5, 0.1, -0.90))
 	player.velocity = Vector3.ZERO
 	for _i in range(25):
 		player.step_controller(0.1, {"move": Vector2(0.0, 1.0)})
@@ -470,8 +473,242 @@ func _test_player_controller_camera_movement_climb_mantle_and_ui_capture(t: Test
 	t.assert_true(not is_equal_approx(player.rotation.y, yaw_before), "virtual look delta rotates player yaw")
 	player.set_virtual_move_input(Vector2.ZERO)
 
+	_free_node(player)
+	_free_node(wb)
+
+
+func _test_fix_round_1_regressions(t: TestHarness) -> void:
+	var wb := WorldBuilder.new()
+	wb.auto_build_on_ready = false
+	t.tree.root.add_child(wb)
+	wb.build_initial_campus(null)
+
+	# 1) Critical #1 + Important #2: NavMesh border_size >= agent_radius, expanded AABB, real boundary stitch at x = 0.0
+	var nav := ChunkedNavManager.new()
+	nav.auto_bake_deferred = false
+	t.tree.root.add_child(nav)
+	nav.setup_chunks(wb, Vector3(-40.0, -10.0, -40.0), Vector3(40.0, 6.0, 40.0))
+
+	var reg0 := nav.get_chunk_region("0_0")
+	var reg_m1 := nav.get_chunk_region("-1_0")
+	t.assert_true(reg0 != null and reg_m1 != null, "chunks 0_0 and -1_0 exist")
+	if reg0 != null and reg_m1 != null:
+		var nm0 := reg0.navigation_mesh
+		var nmm1 := reg_m1.navigation_mesh
+		t.assert_true(nm0.border_size >= nm0.agent_radius, "chunk 0_0 border_size >= agent_radius")
+		t.assert_near(nm0.filter_baking_aabb.position.x, -nm0.border_size, 1e-4, "chunk 0_0 AABB expanded west by border_size")
+		t.assert_near(nm0.filter_baking_aabb.size.x, ChunkedNavManager.CHUNK_SIZE_M + 2.0 * nm0.border_size, 1e-4, "chunk 0_0 AABB width includes 2 * border_size")
+		t.assert_false(nav.should_use_async_bake(true), "sync_for_test forces synchronous bake")
+		t.assert_false(nav.should_use_async_bake(false), "headless forces synchronous bake")
+
+		# Bake real Recast chunks via ChunkedNavManager.rebake_dirty_chunks(true) and verify x = 0.0 stitch + cross-chunk path!
+		nav.mark_chunks_dirty(["-1_0", "0_0", "-1_-1", "0_-1", "-2_0", "1_0"])
+		t.assert_eq(nav.rebake_dirty_chunks(true), 6, "rebakes 6 cross-campus corridor chunks")
+		t.assert_gt(float(nm0.get_polygon_count()), 0.0, "chunk 0_0 bakes walkable polygons")
+		t.assert_gt(float(nmm1.get_polygon_count()), 0.0, "chunk -1_0 bakes walkable polygons")
+		var min_x_0 := INF
+		for v in nm0.get_vertices():
+			min_x_0 = minf(min_x_0, v.x)
+		var max_x_m1 := -INF
+		for v in nmm1.get_vertices():
+			max_x_m1 = maxf(max_x_m1, v.x)
+		t.assert_near(min_x_0, 0.0, 0.25, "chunk 0_0 baked vertices reach shared x = 0.0 boundary")
+		t.assert_near(max_x_m1, 0.0, 0.25, "chunk -1_0 baked vertices reach shared x = 0.0 boundary")
+		t.assert_true((min_x_0 - max_x_m1) <= 0.25, "chunk boundary gap at x = 0.0 is within edge_connection_margin")
+
+		var map_rid := reg0.get_navigation_map()
+		var prev_async := NavigationServer3D.map_get_use_async_iterations(map_rid)
+		NavigationServer3D.map_set_use_async_iterations(map_rid, false)
+		NavigationServer3D.map_force_update(map_rid)
+		var atrium_path := NavigationServer3D.map_get_path(map_rid, Vector3(-4.0, -8.0, 2.0), Vector3(4.0, -8.0, 2.0), true)
+		t.assert_true(atrium_path.size() >= 2, "NavigationServer3D stitches path across x = 0.0 inside Central Atrium")
+		if not atrium_path.is_empty():
+			t.assert_true(atrium_path[atrium_path.size() - 1].distance_to(Vector3(4.0, -8.0, 2.0)) <= 1.0, "atrium cross-chunk path reaches (4, -8, 2)")
+		var cross_path := NavigationServer3D.map_get_path(map_rid, Vector3(-15.0, -8.0, 0.0), Vector3(15.0, -8.0, 0.0), true)
+		t.assert_true(cross_path.size() >= 2, "NavigationServer3D finds cross-chunk path from Grow Room to Robot Workshop")
+		if not cross_path.is_empty():
+			t.assert_true(cross_path[cross_path.size() - 1].distance_to(Vector3(15.0, -8.0, 0.0)) <= 1.2, "cross-chunk path reaches Robot Workshop")
+		NavigationServer3D.map_set_use_async_iterations(map_rid, prev_async)
+
+	# 2) Critical #2 + Important #4: Ladder climb-column capsule clearance, x = 0 non-abduction, & grounded downward descent
+	for lad in wb.get_ladders():
+		var lid := str(lad.get_meta("ladder_id", ""))
+		t.assert_true(lad.has_meta("ladder_climb_column"), "ladder exposes ladder_climb_column: " + lid)
+		var col_xz: Vector2 = lad.get_meta("ladder_climb_column", Vector2.ZERO)
+		var bot_y := float(lad.get_meta("ladder_bottom_y", 0.0))
+		var top_y := float(lad.get_meta("ladder_top_y", 0.0))
+		var clearance_root := wb.get_underground_root() if bot_y < -3.0 else wb.get_surface_root()
+		var sample_y := bot_y + 0.15
+		var blocked_sample := false
+		while sample_y <= top_y - 0.10:
+			if _capsule_intersects_any_static_box(clearance_root, Vector3(col_xz.x, sample_y, col_xz.y), PlayerController.CAPSULE_RADIUS_M, PlayerController.CAPSULE_HEIGHT_M):
+				blocked_sample = true
+				break
+			sample_y += 0.35
+		t.assert_false(blocked_sample, "ladder climb column clear for 0.42 m capsule along full height: " + lid)
+
+	var player := PlayerController.new()
+	t.tree.root.add_child(player)
+	player.ensure_initialized()
+
+	# Walking straight south down x = 0.0 through the shaft bay toward satellite_desk MUST NOT hijack onto shaft ladder
+	player.set_grounded_override(true)
+	player.position = Vector3(0.0, -8.0, 5.5)
+	player.rotation.y = PI  # face +Z south
+	player.velocity = Vector3.ZERO
+	var abducted := false
+	for _i in range(45):
+		player.step_controller(0.05, {"move": Vector2(0.0, 1.0)})
+		if player.is_climbing:
+			abducted = true
+			break
+	t.assert_false(abducted, "walking south along x = 0.0 does not accidentally grab SurfaceAccessShaftLadder")
+	t.assert_gt(player.position.z, 10.5, "walking south along x = 0.0 smoothly reaches satellite_desk")
+
+	# Grounded downward descent from top of SurfaceAccessShaftLadder (world (0.0, 0.05, 6.25)) using S
+	player.position = Vector3(0.0, 0.05, 6.25)
+	player.rotation.y = 0.0
+	player.velocity = Vector3.ZERO
+	player.set_grounded_override(true)
+	player.step_controller(0.05, {"move": Vector2(0.0, -1.0)})
+	t.assert_true(player.is_climbing, "pressing S while grounded at top of surface hatch engages ladder descent")
+	for _i in range(40):
+		player.step_controller(0.1, {"move": Vector2(0.0, -1.0)})
+		if not player.is_climbing:
+			break
+	t.assert_true(player.position.y <= -7.7, "descending surface shaft ladder reaches underground atrium floor")
+	t.assert_false(player.is_climbing, "dismounts cleanly at bottom of surface shaft ladder")
+
+	# Grounded downward descent from top of UtilityShedRoofLadder (world (-7.5, 3.22, -1.35)) using S
+	player.position = Vector3(-7.5, 3.22, -1.35)
+	player.velocity = Vector3.ZERO
+	player.set_grounded_override(true)
+	player.step_controller(0.05, {"move": Vector2(0.0, -1.0)})
+	t.assert_true(player.is_climbing, "pressing S while grounded on shed roof engages ladder descent")
+	for _i in range(25):
+		player.step_controller(0.1, {"move": Vector2(0.0, -1.0)})
+		if not player.is_climbing:
+			break
+	t.assert_true(player.position.y <= 0.25, "descending shed roof ladder reaches ground level")
+	t.assert_false(player.is_climbing, "dismounts cleanly at bottom of shed ladder")
+
+	# 3) Critical #3: Mezzanine stair railing clearance & walkable ramp slope <= 40 deg
+	var atrium := wb.get_zone_anchor("central_atrium")
+	var ramp := atrium.get_node_or_null("Mezzanine_StairRamp") as StaticBody3D
+	t.assert_true(ramp != null, "Mezzanine_StairRamp StaticBody3D exists")
+	if ramp != null:
+		t.assert_true(ramp.is_in_group("nav_source"), "Mezzanine_StairRamp is in nav_source group")
+		var slope_deg := float(ramp.get_meta("slope_deg", 90.0))
+		t.assert_true(slope_deg > 10.0 and slope_deg <= 40.0, "Mezzanine_StairRamp slope <= 40 deg (walkable)")
+		t.assert_true(slope_deg < rad_to_deg(player.floor_max_angle), "Mezzanine_StairRamp slope < player.floor_max_angle")
+	var step0 := atrium.get_node_or_null("Mezzanine_Step_0")
+	t.assert_true(step0 is MeshInstance3D, "visual stair steps are MeshInstance3D without jarring riser colliders")
+	# Top of stair landing at x = -6.55, z = -7.3, y = -3.7 (local y = +4.3) must NOT be blocked by Mezzanine_Railing
+	t.assert_false(
+		_point_inside_any_static_box(atrium, Vector3(-6.55, -3.7, -7.3)),
+		"Mezzanine_Railing leaves stair landing at z = -7.3 unobstructed"
+	)
+
+	# 4) Critical #4: Dynamic buildable mantle metadata on create, move, resize & group membership toggle
+	var layout := CampusLayoutModel.new()
+	var bench_res := layout.place_item("lab_workbench", "underground", Vector3(3.0, -8.0, 2.0), 0.0, Vector3.ONE, null)
+	t.assert_true(bool(bench_res.get("ok", false)), "place lab_workbench succeeds")
+	var bid := str(bench_res["instance_id"])
+	wb.sync_dynamic_buildables(layout)
+	var bnode := wb.get_dynamic_buildable_node(bid)
+	t.assert_true(bnode != null and bnode.is_in_group("mantle_ledge"), "0.95 m lab_workbench joins mantle_ledge group")
+	if bnode != null:
+		t.assert_near(float(bnode.get_meta("ledge_top_y", 0.0)), -7.05, 0.01, "dynamic buildable ledge_top_y == pos.y + size_m.y (-7.05)")
+		var stand_pos: Vector3 = bnode.get_meta("ledge_stand_pos", Vector3.ZERO)
+		t.assert_near(stand_pos.y, -7.02, 0.01, "dynamic buildable ledge_stand_pos.y == top_y + 0.03")
+
+		# Player mantling onto dynamic buildable lands at TRUE top (-7.02), not half-height (-7.52)
+		player.position = Vector3(3.0, -8.0, 3.1)
+		player.look_at_horizontal(Vector3(3.0, -8.0, 2.0))
+		player.velocity = Vector3.ZERO
+		t.assert_true(player.can_mantle(), "player can_mantle onto dynamic lab_workbench")
+		t.assert_true(player.try_mantle(), "player try_mantle onto dynamic lab_workbench succeeds")
+		for _i in range(8):
+			player.step_controller(0.05, {})
+		t.assert_near(player.position.y, -7.02, 0.05, "mantling dynamic buildable elevates player to true top_y")
+
+		# Move & resize within [0.7, 2.3] -> metadata updates
+		layout.move_or_resize_item(bid, Vector3(4.0, -8.0, 2.5), 0.0, Vector3(1.0, 1.6, 1.0))
+		wb.sync_dynamic_buildables(layout)
+		t.assert_true(bnode.is_in_group("mantle_ledge"), "resized 1.52 m workbench remains in mantle_ledge")
+		t.assert_near(float(bnode.get_meta("ledge_top_y", 0.0)), -6.48, 0.01, "resized dynamic buildable updates ledge_top_y")
+		var stand2: Vector3 = bnode.get_meta("ledge_stand_pos", Vector3.ZERO)
+		t.assert_near(stand2.x, 4.0, 0.01, "moved dynamic buildable updates ledge_stand_pos.x")
+		t.assert_near(stand2.y, -6.45, 0.01, "resized dynamic buildable updates ledge_stand_pos.y")
+
+		# Resize taller than 2.3 m -> removed from mantle_ledge group
+		layout.move_or_resize_item(bid, Vector3(4.0, -8.0, 2.5), 0.0, Vector3(1.0, 3.0, 1.0))
+		wb.sync_dynamic_buildables(layout)
+		t.assert_false(bnode.is_in_group("mantle_ledge"), "tall resized buildable (>2.3 m) removed from mantle_ledge")
+		t.assert_false(bnode.has_meta("ledge_top_y"), "tall resized buildable clears stale ledge_top_y")
+
+		# Resize back into [0.7, 2.3] -> re-added with fresh metadata
+		layout.move_or_resize_item(bid, Vector3(4.0, -8.0, 2.5), 0.0, Vector3(1.0, 1.2, 1.0))
+		wb.sync_dynamic_buildables(layout)
+		t.assert_true(bnode.is_in_group("mantle_ledge"), "re-shortened buildable re-joins mantle_ledge")
+		t.assert_near(float(bnode.get_meta("ledge_top_y", 0.0)), -6.86, 0.01, "re-shortened buildable sets accurate ledge_top_y")
+
+	# 5) Important #1: LineEdit.grab_focus() blocks WASD/Space/V/B/E/T even when ui_captures_input == false
+	player.set_ui_captures_input(false)
+	var le := LineEdit.new()
+	t.tree.root.add_child(le)
+	le.grab_focus()
+	t.assert_true(player.is_ui_input_captured(), "LineEdit.grab_focus() makes is_ui_input_captured() == true")
+	var cam_before := player.camera_mode
+	var pos_before := player.position
+	player.velocity = Vector3.ZERO
+	player.set_grounded_override(true)
+	player.step_controller(0.1, {"move": Vector2(0.0, 1.0), "jump_just_pressed": true})
+	t.assert_near(player.velocity.length(), 0.0, 1e-4, "LineEdit focus freezes player movement and jump velocity")
+	t.assert_near(player.position.distance_to(pos_before), 0.0, 1e-4, "LineEdit focus freezes player position")
+	for act in ["toggle_camera", "toggle_build", "interact", "open_chat", "jump"]:
+		var ev := InputEventAction.new()
+		ev.action = act
+		ev.pressed = true
+		t.assert_false(player.handle_hotkey_event(ev), "LineEdit focus blocks hotkey action " + act)
+	t.assert_eq(player.camera_mode, cam_before, "LineEdit focus prevents camera mode toggle")
+	le.release_focus()
+	t.assert_false(player.is_ui_input_captured(), "releasing LineEdit focus restores player controls")
+	_free_node(le)
+
+	# 6) Important #5: AvatarRig BoxMesh materials are WebGL 2 safe (vertex_color_use_as_albedo == false)
+	var avatar_rig := player.get_node_or_null("AvatarRig")
+	t.assert_true(avatar_rig != null, "AvatarRig exists")
+	if avatar_rig != null:
+		var checked_parts := 0
+		for ch in avatar_rig.get_children():
+			if ch is MeshInstance3D:
+				var mi := ch as MeshInstance3D
+				var mat := mi.get_active_material(0)
+				if mi.mesh is BoxMesh and mat is StandardMaterial3D:
+					t.assert_false((mat as StandardMaterial3D).vertex_color_use_as_albedo, "AvatarRig BoxMesh does not enable vertex_color_use_as_albedo: " + mi.name)
+					checked_parts += 1
+		t.assert_true(checked_parts >= 6, "checked all AvatarRig BoxMesh materials for WebGL 2 safety")
+
+	# 7) Important #3: Underground zero z-fighting & closed SW/SE vestibule ceilings
+	var floor_atrium := atrium.get_node_or_null("Floor_Atrium/CollisionShape3D") as CollisionShape3D
+	var sat_anchor := wb.get_zone_anchor("satellite_desk")
+	var floor_sat := sat_anchor.get_node_or_null("Floor_SatDesk/CollisionShape3D") as CollisionShape3D
+	t.assert_true(floor_atrium != null and floor_sat != null, "Floor_Atrium and Floor_SatDesk exist")
+	if floor_atrium != null and floor_sat != null:
+		var a_max_z := WorldBuilder.get_node_world_transform(floor_atrium).origin.z + (floor_atrium.shape as BoxShape3D).size.z * 0.5
+		var s_min_z := WorldBuilder.get_node_world_transform(floor_sat).origin.z - (floor_sat.shape as BoxShape3D).size.z * 0.5
+		t.assert_true(a_max_z <= s_min_z + 1e-4, "Floor_Atrium and Floor_SatDesk do not overlap in Z")
+	t.assert_true(atrium.get_node_or_null("Ceil_Vestibule_SW") != null, "Ceil_Vestibule_SW closes SW vestibule")
+	t.assert_true(atrium.get_node_or_null("Ceil_Vestibule_SE") != null, "Ceil_Vestibule_SE closes SE vestibule")
+	t.assert_true(atrium.get_node_or_null("Bulkhead_Vestibule_SW") != null, "Bulkhead_Vestibule_SW closes upper atrium drop")
+	t.assert_true(atrium.get_node_or_null("Bulkhead_Vestibule_SE") != null, "Bulkhead_Vestibule_SE closes upper atrium drop")
+	t.assert_true(wb.get_zone_anchor("kitchen").get_node_or_null("Wall_Kitchen_E_North") == null, "coplanar Wall_Kitchen_E_North removed")
+	t.assert_true(wb.get_zone_anchor("utility_core").get_node_or_null("Wall_Utility_W_North") == null, "coplanar Wall_Utility_W_North removed")
+
 	player.queue_free()
-	wb.queue_free()
+	_free_node(nav)
+	_free_node(wb)
 
 
 func _test_main_scene_instantiation(t: TestHarness) -> void:
@@ -511,7 +748,14 @@ func _test_main_scene_instantiation(t: TestHarness) -> void:
 		var p := player as PlayerController
 		t.assert_near(p.position.y, -7.9, 0.15, "Player spawns at underground atrium floor height")
 
-	main.queue_free()
+	_free_node(main)
+
+
+func _free_node(n: Node) -> void:
+	if n != null and is_instance_valid(n):
+		if n.get_parent() != null:
+			n.get_parent().remove_child(n)
+		n.free()
 
 
 func _count_nonzero_static_colliders(root_node: Node) -> int:
@@ -554,6 +798,33 @@ func _point_inside_any_static_box(root_node: Node, world_pt: Vector3) -> bool:
 					var local_pt := xf.affine_inverse() * world_pt
 					var half := box.size * 0.5
 					if absf(local_pt.x) < half.x - 0.02 and absf(local_pt.y) < half.y - 0.02 and absf(local_pt.z) < half.z - 0.02:
+						return true
+		for ch in cur.get_children():
+			stack.append(ch)
+	return false
+
+
+func _capsule_intersects_any_static_box(root_node: Node, feet_world: Vector3, radius: float, height: float) -> bool:
+	var y_min := feet_world.y + 0.05
+	var y_max := feet_world.y + height - 0.05
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is StaticBody3D:
+			for ch in cur.get_children():
+				if ch is CollisionShape3D and (ch as CollisionShape3D).shape is BoxShape3D:
+					var cs := ch as CollisionShape3D
+					var box := cs.shape as BoxShape3D
+					var xf := WorldBuilder.get_node_world_transform(cs)
+					var half := box.size * 0.5
+					# Axis-aligned / yawed box AABB test against capsule vertical interval and XZ circle
+					var box_y_min := xf.origin.y - half.y
+					var box_y_max := xf.origin.y + half.y
+					if box_y_max <= y_min or box_y_min >= y_max:
+						continue
+					var dx := maxf(0.0, absf(feet_world.x - xf.origin.x) - half.x)
+					var dz := maxf(0.0, absf(feet_world.z - xf.origin.z) - half.z)
+					if dx * dx + dz * dz < (radius - 0.01) * (radius - 0.01):
 						return true
 		for ch in cur.get_children():
 			stack.append(ch)

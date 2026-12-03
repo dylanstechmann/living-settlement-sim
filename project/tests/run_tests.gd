@@ -4,11 +4,24 @@ const TESTS_DIR := "res://tests"
 const HARNESS_SCRIPT := preload("res://tests/test_harness.gd")
 const SYNCED_FLAG := "--class-cache-synced"
 
+var _suites_executed: bool = false
+
 
 func _initialize() -> void:
 	if _maybe_refresh_class_cache_and_reexec():
+		_suites_executed = true
 		return
 
+
+func _process(_delta: float) -> bool:
+	if _suites_executed:
+		return true
+	_suites_executed = true
+	_run_all_suites()
+	return true
+
+
+func _run_all_suites() -> void:
 	var test_files := _discover_test_files()
 	if test_files.is_empty():
 		printerr("FAIL: no test_*.gd suites found under %s" % TESTS_DIR)

@@ -343,14 +343,22 @@ func _build_central_atrium() -> void:
 	var ao := float(spec["ao_strength"])
 	var rough := float(spec["roughness"])
 
-	# Floor covering x in [-9, 9], z in [-8.5, 11.2] (includes SW/SE vestibule strips)
-	_add_static_box(parent, "Floor_Atrium", Vector3(0.0, -0.2, 1.35), Vector3(18.0, 0.4, 19.7), floor_col, 0.62, 0.28, true)
+	# Floor covering x in [-9, 9], z in [-8.5, 9.5] plus non-overlapping SW/SE vestibule strips (z in [9.5, 11.2])
+	_add_static_box(parent, "Floor_Atrium", Vector3(0.0, -0.2, 0.5), Vector3(18.0, 0.4, 18.0), floor_col, 0.62, 0.28, true)
+	_add_static_box(parent, "Floor_Vestibule_SW", Vector3(-8.1, -0.2, 10.35), Vector3(1.8, 0.4, 1.7), floor_col, 0.62, 0.28, true)
+	_add_static_box(parent, "Floor_Vestibule_SE", Vector3(8.1, -0.2, 10.35), Vector3(1.8, 0.4, 1.7), floor_col, 0.62, 0.28, true)
 
 	# Vaulted Atrium Ceiling at y = -1.6 (local y = +6.4) with 2.4m x 2.4m cutout at (0, 8.0) for Surface Access Shaft
 	_add_static_box(parent, "Ceil_Atrium_North", Vector3(0.0, ATRIUM_HEIGHT_M + 0.18, -0.85), Vector3(18.2, 0.36, 15.3), ceil_col, 0.75, 0.32, false)
-	_add_static_box(parent, "Ceil_Atrium_South", Vector3(0.0, ATRIUM_HEIGHT_M + 0.18, 10.2), Vector3(18.2, 0.36, 2.0), ceil_col, 0.75, 0.32, false)
+	_add_static_box(parent, "Ceil_Atrium_South", Vector3(0.0, ATRIUM_HEIGHT_M + 0.18, 9.35), Vector3(18.2, 0.36, 0.30), ceil_col, 0.75, 0.32, false)
 	_add_static_box(parent, "Ceil_Atrium_ShaftWest", Vector3(-5.15, ATRIUM_HEIGHT_M + 0.18, 8.0), Vector3(7.9, 0.36, 2.4), ceil_col, 0.75, 0.32, false)
 	_add_static_box(parent, "Ceil_Atrium_ShaftEast", Vector3(5.15, ATRIUM_HEIGHT_M + 0.18, 8.0), Vector3(7.9, 0.36, 2.4), ceil_col, 0.75, 0.32, false)
+
+	# SW & SE vestibule ceilings at ROOM_HEIGHT_M (4.2 m) + upper bulkhead drop walls at z = 9.5 (no sky leak!)
+	_add_static_box(parent, "Ceil_Vestibule_SW", Vector3(-8.1, ROOM_HEIGHT_M + 0.18, 10.35), Vector3(1.8, 0.36, 1.7), ceil_col, 0.75, 0.32, false)
+	_add_static_box(parent, "Ceil_Vestibule_SE", Vector3(8.1, ROOM_HEIGHT_M + 0.18, 10.35), Vector3(1.8, 0.36, 1.7), ceil_col, 0.75, 0.32, false)
+	_add_lintel_x(parent, "Bulkhead_Vestibule_SW", -9.0, -7.2, 9.5, ROOM_HEIGHT_M, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_x(parent, "Bulkhead_Vestibule_SE", 7.2, 9.0, 9.5, ROOM_HEIGHT_M, ATRIUM_HEIGHT_M, wall_col, rough, ao)
 
 	# North wall (z = -8.5) with doorway at x in [-1.7, +1.7] (atrium_bio_wing)
 	_add_wall_x(parent, "Wall_Atrium_N_Left", -9.0, -1.7, -8.5, ATRIUM_HEIGHT_M, wall_col, rough, ao)
@@ -361,36 +369,69 @@ func _build_central_atrium() -> void:
 	_add_wall_z(parent, "Wall_Atrium_W_North", -8.5, -1.7, -9.0, ATRIUM_HEIGHT_M, wall_col, rough, ao)
 	_add_lintel_z(parent, "Lintel_Atrium_Grow", -1.7, 1.7, -9.0, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_z(parent, "Wall_Atrium_W_Mid", 1.7, 7.8, -9.0, ATRIUM_HEIGHT_M, wall_col, rough, ao)
-	_add_lintel_z(parent, "Lintel_Atrium_Kitchen", 7.8, 11.2, -9.0, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_z(parent, "Lintel_Atrium_Kitchen_N", 7.8, 9.5, -9.0, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_z(parent, "Lintel_Atrium_Kitchen_S", 9.5, 11.2, -9.0, 3.2, ROOM_HEIGHT_M, wall_col, rough, ao)
 
 	# East wall (x = +9.0) with openings at z in [-1.7, 1.7] (robot_workshop) and z in [7.8, 11.2] (utility_core)
 	_add_wall_z(parent, "Wall_Atrium_E_North", -8.5, -1.7, 9.0, ATRIUM_HEIGHT_M, wall_col, rough, ao)
 	_add_lintel_z(parent, "Lintel_Atrium_Workshop", -1.7, 1.7, 9.0, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_z(parent, "Wall_Atrium_E_Mid", 1.7, 7.8, 9.0, ATRIUM_HEIGHT_M, wall_col, rough, ao)
-	_add_lintel_z(parent, "Lintel_Atrium_Utility", 7.8, 11.2, 9.0, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_z(parent, "Lintel_Atrium_Utility_N", 7.8, 9.5, 9.0, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_z(parent, "Lintel_Atrium_Utility_S", 9.5, 11.2, 9.0, 3.2, ROOM_HEIGHT_M, wall_col, rough, ao)
 
 	# South wall (z = 9.5) for x in [-7.2, 7.2] with doorway at x in [-1.7, 1.7] (satellite_desk)
 	_add_wall_x(parent, "Wall_Atrium_S_Left", -7.2, -1.7, 9.5, ATRIUM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_x(parent, "Wall_Atrium_S_Right", 1.7, 7.2, 9.5, ATRIUM_HEIGHT_M, wall_col, rough, ao)
 	_add_lintel_x(parent, "Lintel_Atrium_Sat", -1.7, 1.7, 9.5, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
 
-	# SW and SE vestibule south back walls at z = 11.2
+	# SW and SE vestibule south back walls at z = 11.2 (flush with 4.2 m vestibule ceilings)
 	_add_wall_x(parent, "Wall_Vestibule_SW", -9.0, -7.2, 11.2, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_x(parent, "Wall_Vestibule_SE", 7.2, 9.0, 11.2, ROOM_HEIGHT_M, wall_col, rough, ao)
 
-	# Mezzanine Catwalk at y = -4.2 (local y = 3.8 m above floor) + walkable stairs along NW side
+	# Mezzanine Catwalk at y = -4.2 (local y = 3.8 m above floor) + walkable ramp stairs along NW side
 	var catwalk_col := Color.html("#52606e")
 	var rail_col := Color.html("#d49b2a")
 	_add_static_box(parent, "Mezzanine_WestDeck", Vector3(-7.6, 3.7, -1.2), Vector3(2.2, 0.22, 13.6), catwalk_col, 0.52, 0.4, true)
-	_add_static_box(parent, "Mezzanine_Railing", Vector3(-6.55, 4.35, -1.2), Vector3(0.08, 1.05, 13.6), rail_col, 0.45, 0.35, false)
+	# Railing starts south of the stair landing (z in [-6.5, +5.6]) so the top of the stairs at z in [-8.0, -6.6] is fully open!
+	_add_static_box(parent, "Mezzanine_Railing", Vector3(-6.55, 4.35, -0.45), Vector3(0.08, 1.05, 12.1), rail_col, 0.45, 0.35, false)
 
-	# Walkable step blocks rising from x = -2.6 (y = 0) up to x = -6.6 (y = 3.8) along z = -7.3
-	var stair_steps := 10
+	# Visual steps rising from x = -1.70 (y = 0.0) up to x = -6.48 (y = 3.82) along z = -7.3 (run = 4.78 m, slope = 38.63 deg)
+	var stair_x0 := -1.70
+	var stair_x1 := -6.48
+	var stair_rise := 3.82
+	var stair_run := absf(stair_x1 - stair_x0)
+	var stair_z := -7.3
+	var stair_w := 1.4
+	var stair_steps := 20
 	for i in range(stair_steps):
 		var frac := float(i + 1) / float(stair_steps)
-		var step_h := 3.8 * frac
-		var sx := lerpf(-2.6, -6.5, frac)
-		_add_static_box(parent, "Mezzanine_Step_%d" % i, Vector3(sx, step_h * 0.5, -7.3), Vector3(0.44, step_h, 1.4), catwalk_col, 0.56, 0.42, true)
+		var step_h := stair_rise * frac
+		var sx := lerpf(stair_x0, stair_x1, frac - 0.5 / float(stair_steps))
+		var tread_d := (stair_run / float(stair_steps)) + 0.02
+		_add_visual_box(parent, "Mezzanine_Step_%d" % i, Vector3(sx, step_h * 0.5, stair_z), Vector3(tread_d, step_h, stair_w), catwalk_col, 0.56, 0.42)
+
+	# Smooth walkable collision ramp matching the stair stringer top surface (slope = 38.66 deg <= 40 deg)
+	var ramp_len := sqrt(stair_run * stair_run + stair_rise * stair_rise)
+	var ramp_thick := 0.24
+	var slope_rad := atan2(stair_rise, stair_run)
+	var ramp_mid := Vector3((stair_x0 + stair_x1) * 0.5, stair_rise * 0.5, stair_z)
+	var ramp_normal := Vector3(sin(slope_rad), cos(slope_rad), 0.0)
+	var ramp_body := StaticBody3D.new()
+	ramp_body.name = "Mezzanine_StairRamp"
+	ramp_body.position = ramp_mid - ramp_normal * (ramp_thick * 0.5)
+	ramp_body.rotation = Vector3(0.0, 0.0, -slope_rad)
+	ramp_body.collision_layer = COLLISION_LAYER_WORLD
+	ramp_body.collision_mask = 0
+	ramp_body.add_to_group(NAV_SOURCE_GROUP)
+	ramp_body.add_to_group("mezzanine_stair_ramp")
+	ramp_body.set_meta("slope_deg", rad_to_deg(slope_rad))
+	var ramp_cs := CollisionShape3D.new()
+	ramp_cs.name = "CollisionShape3D"
+	var ramp_box := BoxShape3D.new()
+	ramp_box.size = Vector3(ramp_len, ramp_thick, stair_w)
+	ramp_cs.shape = ramp_box
+	ramp_body.add_child(ramp_cs)
+	parent.add_child(ramp_body)
 
 	# Central Bell Labs architectural floor ring & Atrium Info Pedestal (offset to z = -3.8 so spawn at z = +2.0 is wide open)
 	_add_static_box(parent, "Atrium_HoloTable_Base", Vector3(0.0, 0.48, -3.8), Vector3(2.2, 0.96, 1.2), Color.html("#354759"), 0.44, 0.42, true)
@@ -649,8 +690,8 @@ func _build_kitchen_quarters() -> void:
 	_add_wall_z(parent, "Wall_Kitchen_West", -5.0, 5.0, -6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_x(parent, "Wall_Kitchen_North", -6.0, 6.0, -5.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_x(parent, "Wall_Kitchen_South", -6.0, 6.0, 5.0, ROOM_HEIGHT_M, wall_col, rough, ao)
-	# East wall at local x = +6.0 with doorway opening at local z in [-4.2, -0.8] (world z in [7.8, 11.2])
-	_add_wall_z(parent, "Wall_Kitchen_E_North", -5.0, -4.2, 6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	# East wall at local x = +6.0: world z in [7.0, 7.8] is already covered by Wall_Atrium_W_Mid (no coplanar overlap);
+	# doorway spans local z in [-4.2, -0.8] (world z in [7.8, 11.2]), south wing spans local z in [-0.8, 5.0].
 	_add_wall_z(parent, "Wall_Kitchen_E_South", -0.8, 5.0, 6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 
 	# Galley counter, dining table & living bunk
@@ -724,8 +765,8 @@ func _build_utility_core() -> void:
 	_add_wall_z(parent, "Wall_Utility_East", -5.0, 5.0, 6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_x(parent, "Wall_Utility_North", -6.0, 6.0, -5.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_x(parent, "Wall_Utility_South", -6.0, 6.0, 5.0, ROOM_HEIGHT_M, wall_col, rough, ao)
-	# West wall at local x = -6.0 with doorway opening at local z in [-4.2, -0.8] (world z in [7.8, 11.2])
-	_add_wall_z(parent, "Wall_Utility_W_North", -5.0, -4.2, -6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	# West wall at local x = -6.0: world z in [7.0, 7.8] is already covered by Wall_Atrium_E_Mid (no coplanar overlap);
+	# doorway spans local z in [-4.2, -0.8] (world z in [7.8, 11.2]), south wing spans local z in [-0.8, 5.0].
 	_add_wall_z(parent, "Wall_Utility_W_South", -0.8, 5.0, -6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 
 	# Subsurface LiFePO4 battery bank & HVAC air scrubber units
@@ -806,18 +847,23 @@ func _build_vertical_access_shaft() -> void:
 		for sz in [-1.28, 1.28]:
 			_add_static_box(parent, "ShaftColumn_%.0f_%.0f" % [sx * 10.0, sz * 10.0], Vector3(sx, 2.2, sz), Vector3(0.18, 4.4, 0.18), Color.html("#4e5a66"), 0.48, 0.40, false)
 
-	# Climbable steel ladder mounted along inner east face (local x = 1.05, facing -X) spanning y = -8.0 .. 0.0
+	# Climbable steel ladder mounted along inner east face (local x = 1.12, facing -X) spanning y = -8.0 .. 0.0.
+	# Climber column at world (0.66, y, 8.0) keeps 0.42 m capsule cleanly clear of all 4 shaft collar walls
+	# while the trigger volume (x in [0.60, 1.16]) never abducts players walking south down the x = 0.0 atrium centerline.
 	_build_ladder_structure(
 		parent,
 		"SurfaceAccessShaftLadder",
 		"surface_shaft_ladder",
 		"Climb to Surface",
-		Vector3(1.02, 0.0, 0.0),
+		Vector3(1.12, 0.0, 0.0),
 		8.0,
 		Vector3(-1.0, 0.0, 0.0),
-		Vector3(0.0, 0.05, 5.9),
-		Vector3(-0.3, -8.0, 6.2),
-		"surface_shaft"
+		Vector3(0.0, 0.05, 6.25),
+		Vector3(0.0, -8.0, 6.25),
+		"surface_shaft",
+		0.46,
+		0.24,
+		Vector2(0.56, 0.86)
 	)
 
 	# Register top & bottom ladder interactables for HUD prompts
@@ -879,18 +925,23 @@ func _build_surface_parcel() -> void:
 	# Shed body (4.5 x 3.2 x 3.8 m matching assets-manifest surface_shed_module) with flat climbable roof at y = 3.2!
 	_add_static_box(shed_node, "Shed_Body", Vector3(0.0, 1.55, 0.0), Vector3(4.5, 3.1, 3.8), shed_col, 0.78, 0.45, true)
 	_add_static_box(shed_node, "Shed_FlatRoof", Vector3(0.0, 3.15, 0.0), Vector3(4.8, 0.10, 4.1), Color.html("#525e50"), 0.72, 0.32, true)
-	# Exterior Climbable Ladder on south face of utility shed (y = 0.0 -> 3.2 m)
+	# Exterior Climbable Ladder mounted outside the south roof overhang (eave ends at local z = +2.05;
+	# rungs sit on standoffs at local z = +2.12, climber column at local z = +2.58 -> world (-7.5, y, -0.42),
+	# leaving 0.11 m clear margin between the 0.42 m capsule and the roof eave across the full climb!).
 	_build_ladder_structure(
 		shed_node,
 		"UtilityShedRoofLadder",
 		"shed_roof_ladder",
 		"Climb Utility Shed Roof",
-		Vector3(0.0, 0.0, 2.02),
+		Vector3(0.0, 0.0, 2.12),
 		3.2,
 		Vector3(0.0, 0.0, 1.0),
-		Vector3(-7.5, 3.25, -3.5),
-		Vector3(-7.5, 0.0, -0.3),
-		"surface_yard"
+		Vector3(-7.5, 3.22, -1.35),
+		Vector3(-7.5, 0.0, -0.25),
+		"surface_yard",
+		0.46,
+		0.46,
+		Vector2(0.86, 0.60)
 	)
 	# Mantleable supply crate & step ledge next to utility shed so players can also parkour/mantle onto roof!
 	_add_mantle_crate(shed_node, "Shed_MantleCrate_Low", Vector3(2.9, 0.0, 0.8), Vector3(1.3, 1.15, 1.3), Color.html("#7c6a52"), Vector3(2.9, 0.0, 2.3))
@@ -1059,16 +1110,20 @@ func _build_ladder_structure(
 	climb_normal: Vector3,
 	world_top_exit: Vector3,
 	world_bottom_exit: Vector3,
-	zone_id: String
+	zone_id: String,
+	climb_column_offset: float = 0.46,
+	trigger_offset: float = 0.36,
+	trigger_footprint_xz: Vector2 = Vector2(0.75, 0.75)
 ) -> Area3D:
 	var holder := Node3D.new()
 	holder.name = node_name
 	holder.position = local_base_pos
 	parent.add_child(holder)
 
+	var normal_dir := climb_normal.normalized()
 	var rail_col := Color.html("#d49b2a")
 	var rung_col := Color.html("#8a95a1")
-	var side_axis := Vector3(0.0, 0.0, 1.0) if absf(climb_normal.x) > 0.5 else Vector3(1.0, 0.0, 0.0)
+	var side_axis := Vector3(0.0, 0.0, 1.0) if absf(normal_dir.x) > 0.5 else Vector3(1.0, 0.0, 0.0)
 
 	# 2 vertical rails
 	_add_visual_box(holder, "Rail_A", side_axis * -0.26 + Vector3(0.0, height_m * 0.5, 0.0), Vector3(0.08, height_m, 0.08), rail_col, 0.45, 0.35)
@@ -1076,7 +1131,7 @@ func _build_ladder_structure(
 
 	# Rungs every 0.40 m
 	var rung_count := maxi(3, int(floor(height_m / 0.40)))
-	var rung_size := Vector3(0.06, 0.05, 0.52) if absf(climb_normal.x) > 0.5 else Vector3(0.52, 0.05, 0.06)
+	var rung_size := Vector3(0.06, 0.05, 0.52) if absf(normal_dir.x) > 0.5 else Vector3(0.52, 0.05, 0.06)
 	for i in range(rung_count):
 		var ry := 0.32 + float(i) * (height_m - 0.5) / float(maxi(1, rung_count - 1))
 		_add_visual_box(holder, "Rung_%d" % i, Vector3(0.0, ry, 0.0), rung_size, rung_col, 0.42, 0.30)
@@ -1088,27 +1143,30 @@ func _build_ladder_structure(
 	area.collision_mask = 2
 	area.monitoring = true
 	area.monitorable = true
-	area.position = climb_normal * 0.38 + Vector3(0.0, height_m * 0.5, 0.0)
+	area.position = normal_dir * trigger_offset + Vector3(0.0, height_m * 0.5, 0.0)
 	area.add_to_group("ladder")
 
 	var cs := CollisionShape3D.new()
 	var box := BoxShape3D.new()
-	box.size = Vector3(1.15, height_m + 0.4, 1.15)
+	box.size = Vector3(trigger_footprint_xz.x, height_m + 0.45, trigger_footprint_xz.y)
 	cs.shape = box
 	area.add_child(cs)
 	holder.add_child(area)
 
-	var base_global_y := _to_world_approx(parent, local_base_pos).y
+	var base_world := _to_world_approx(parent, local_base_pos)
+	var base_global_y := base_world.y
+	var climb_col_world := base_world + normal_dir * climb_column_offset
 
 	area.set_meta("ladder_id", ladder_id)
 	area.set_meta("ladder_label", label)
 	area.set_meta("ladder_zone", zone_id)
 	area.set_meta("ladder_bottom_y", base_global_y)
 	area.set_meta("ladder_top_y", base_global_y + height_m)
-	area.set_meta("ladder_normal", climb_normal.normalized())
+	area.set_meta("ladder_normal", normal_dir)
+	area.set_meta("ladder_climb_column", Vector2(climb_col_world.x, climb_col_world.z))
 	area.set_meta("ladder_top_exit", world_top_exit)
 	area.set_meta("ladder_bottom_exit", world_bottom_exit)
-	area.set_meta("ladder_half_extents", Vector3(0.95, height_m * 0.5 + 0.35, 0.95))
+	area.set_meta("ladder_half_extents", Vector3(trigger_footprint_xz.x * 0.5 + 0.04, height_m * 0.5 + 0.35, trigger_footprint_xz.y * 0.5 + 0.04))
 
 	_ladders.append(area)
 	return area
@@ -1254,6 +1312,7 @@ func sync_dynamic_buildables(layout: CampusLayoutModel) -> int:
 		var prev_size: Vector3 = body.get_meta("size_m", Vector3.ZERO)
 		if prev_size.distance_to(size_m) > 1e-4:
 			_resize_dynamic_buildable_body(body, type_id, size_m)
+		_update_dynamic_buildable_mantle_meta(body, get_node_world_transform(body).origin, size_m)
 
 	return _dynamic_nodes.size()
 
@@ -1288,11 +1347,6 @@ func _create_dynamic_buildable_body(instance_id: String, type_id: String, size_m
 	cs.position = Vector3(0.0, size_m.y * 0.5, 0.0)
 	body.add_child(cs)
 
-	# Low climbable sheds or benches also expose mantle metadata automatically
-	if size_m.y >= 0.7 and size_m.y <= 2.3:
-		body.add_to_group("mantle_ledge")
-		body.set_meta("ledge_size", size_m)
-
 	return body
 
 
@@ -1307,6 +1361,27 @@ func _resize_dynamic_buildable_body(body: StaticBody3D, type_id: String, size_m:
 	if cs != null and cs.shape is BoxShape3D:
 		(cs.shape as BoxShape3D).size = size_m
 		cs.position = Vector3(0.0, size_m.y * 0.5, 0.0)
+	_update_dynamic_buildable_mantle_meta(body, get_node_world_transform(body).origin, size_m)
+
+
+func _update_dynamic_buildable_mantle_meta(body: StaticBody3D, world_base_pos: Vector3, size_m: Vector3) -> void:
+	var qualifies := (size_m.y >= 0.7 and size_m.y <= 2.3)
+	if qualifies:
+		if not body.is_in_group("mantle_ledge"):
+			body.add_to_group("mantle_ledge")
+		var top_y := world_base_pos.y + size_m.y
+		body.set_meta("ledge_size", size_m)
+		body.set_meta("ledge_top_y", top_y)
+		body.set_meta("ledge_stand_pos", Vector3(world_base_pos.x, top_y + 0.03, world_base_pos.z))
+	else:
+		if body.is_in_group("mantle_ledge"):
+			body.remove_from_group("mantle_ledge")
+		if body.has_meta("ledge_size"):
+			body.remove_meta("ledge_size")
+		if body.has_meta("ledge_top_y"):
+			body.remove_meta("ledge_top_y")
+		if body.has_meta("ledge_stand_pos"):
+			body.remove_meta("ledge_stand_pos")
 
 
 func _add_wall_x(parent: Node3D, wall_name: String, x0: float, x1: float, z: float, h: float, col: Color, rough: float, ao: float) -> StaticBody3D:

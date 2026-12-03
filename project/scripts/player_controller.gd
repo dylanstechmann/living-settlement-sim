@@ -247,7 +247,8 @@ func _build_procedural_avatar() -> Node3D:
 
 func _make_avatar_mat(col: Color, rough: float) -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
+	# BoxMesh primitives do not emit ARRAY_COLOR; keep vertex_color_use_as_albedo = false for WebGL 2 safety.
+	mat.vertex_color_use_as_albedo = false
 	mat.albedo_color = col
 	mat.roughness = rough
 	return mat
@@ -326,6 +327,30 @@ func is_avatar_visible() -> bool:
 	return _avatar_rig != null and _avatar_rig.visible
 
 
+func _get_active_viewport() -> Viewport:
+	if is_inside_tree():
+		return get_viewport()
+	var cur: Node = get_parent()
+	while cur != null:
+		if cur is Viewport:
+			return cur as Viewport
+		cur = cur.get_parent()
+	return null
+
+
+func _release_mouse_capture_if_needed() -> void:
+	if not _is_headless() and Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+
+
+func _get_horizontal_forward() -> Vector3:
+	var fwd := -_safe_world_transform(self).basis.z
+	fwd.y = 0.0
+	if fwd.length_squared() > 1e-6:
+		return fwd.normalized()
+	return Vector3.FORWARD
+
+
 ## Review Focus #5: UI hotkey isolation.
 ## When captured, PlayerController releases mouse capture, zeroes velocity,
 ## and completely ignores WASD, Space, V, B, E, T, P hotkeys.
@@ -341,8 +366,7 @@ func set_ui_captures_input(captured: bool) -> void:
 		_virtual_sprint = false
 		_virtual_jump_queued = false
 		_jump_buffer_timer = 0.0
-		if not _is_headless() and Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
-			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		_release_mouse_capture_if_needed()
 
 
 func set_ui_input_captured(captured: bool) -> void:
@@ -352,12 +376,11 @@ func set_ui_input_captured(captured: bool) -> void:
 func is_ui_input_captured() -> bool:
 	if _ui_captures_input:
 		return true
-	if is_inside_tree():
-		var vp := get_viewport()
-		if vp != null:
-			var focus_owner := vp.gui_get_focus_owner()
-			if focus_owner is LineEdit or focus_owner is TextEdit or focus_owner is CodeEdit:
-				return true
+	var vp := _get_active_viewport()
+	if vp != null:
+		var focus_owner := vp.gui_get_focus_owner()
+		if focus_owner is LineEdit or focus_owner is TextEdit or focus_owner is CodeEdit:
+			return true
 	return false
 
 
@@ -481,6 +504,7 @@ func handle_hotkey_event(event: InputEvent) -> bool:
 	if event == null:
 		return false
 	if is_ui_input_captured():
+		_release_mouse_capture_if_needed()
 		return false
 
 	if event is InputEventMouseMotion and not _is_headless():
@@ -587,6 +611,7 @@ func step_controller(dt: float, manual_input: Dictionary = {}) -> void:
 		return
 
 	if is_ui_input_captured():
+		_release_mouse_capture_if_needed()
 		velocity.x = 0.0
 		velocity.z = 0.0
 		if velocity.y > 0.0:
@@ -621,18 +646,29 @@ func step_controller(dt: float, manual_input: Dictionary = {}) -> void:
 		_step_climbing(dt, move, jump_just)
 		return
 
-	var nearby_ladder := _find_overlapping_ladder()
+	var grounded := is_grounded()
+	var nearby_ladder := _find_overlapping_ladder(move.y < -0.15)
 	if nearby_ladder != null:
-		var wants_climb := (move.y > 0.15) or (move.y < -0.15 and not is_grounded())
-		if wants_climb:
+		var my_pos := _get_world_pos()
+		var lad_normal: Vector3 = nearby_ladder.get_meta("ladder_normal", Vector3.BACK)
+		var top_y := float(nearby_ladder.get_meta("ladder_top_y", 0.0))
+		var near_top := absf(my_pos.y - top_y) <= 0.65
+		var facing_ladder := _get_horizontal_forward().dot(-lad_normal) > 0.30
+		var wants_climb_up := (move.y > 0.15) and ((not grounded) or facing_ladder)
+		var wants_climb_down := (move.y < -0.15) and ((not grounded) or near_top)
+		if wants_climb_up or wants_climb_down:
 			is_climbing = true
 			_active_ladder = nearby_ladder
 			velocity = Vector3.ZERO
+			# When stepping onto a ladder from its top landing to descend, immediately align into
+			# the clear vertical climb column just below the lip so the capsule never snags the rim.
+			if wants_climb_down and near_top:
+				var col_xz: Vector2 = nearby_ladder.get_meta("ladder_climb_column", Vector2(my_pos.x, my_pos.z))
+				_set_world_pos(Vector3(col_xz.x, minf(my_pos.y, top_y - 0.22), col_xz.y))
 			_step_climbing(dt, move, false)
 			return
 
 	# 3) Coyote time & jump / mantle trigger
-	var grounded := is_grounded()
 	if grounded:
 		_coyote_timer = COYOTE_TIME_S
 	else:
@@ -704,11 +740,21 @@ func _step_climbing(dt: float, move: Vector2, jump_just: bool) -> void:
 		return
 
 	var climb_input := move.y
-	velocity = Vector3(0.0, climb_input * CLIMB_SPEED, 0.0)
+	var start_pos := _get_world_pos()
+	var col_xz: Vector2 = _active_ladder.get_meta("ladder_climb_column", Vector2(start_pos.x, start_pos.z))
+	var pull_rate := minf(14.0, 1.0 / maxf(dt, 0.001))
+	var vx := (col_xz.x - start_pos.x) * pull_rate
+	var vz := (col_xz.y - start_pos.z) * pull_rate
+	velocity = Vector3(vx, climb_input * CLIMB_SPEED, vz)
 	if is_inside_tree() and Engine.is_in_physics_frame():
 		move_and_slide()
 	else:
-		_set_world_pos(_get_world_pos() + velocity * dt)
+		var blend := clampf(dt * 14.0, 0.0, 1.0)
+		_set_world_pos(Vector3(
+			lerpf(start_pos.x, col_xz.x, blend),
+			start_pos.y + climb_input * CLIMB_SPEED * dt,
+			lerpf(start_pos.z, col_xz.y, blend)
+		))
 
 	var cur_pos := _get_world_pos()
 	var top_y := float(_active_ladder.get_meta("ladder_top_y", 0.0))
@@ -733,20 +779,21 @@ func _step_climbing(dt: float, move: Vector2, jump_just: bool) -> void:
 		_active_ladder = null
 
 
-func _find_overlapping_ladder() -> Area3D:
+func _find_overlapping_ladder(allow_top_entry: bool = false) -> Area3D:
 	if _ladder_detector != null and is_inside_tree() and Engine.is_in_physics_frame():
 		for area in _ladder_detector.get_overlapping_areas():
 			if area is Area3D and area.is_in_group("ladder"):
 				return area as Area3D
 
-	var probe := _get_world_pos() + Vector3(0.0, 0.9, 0.0)
+	var my_pos := _get_world_pos()
+	var probe := my_pos + Vector3(0.0, 0.9, 0.0)
 	var best: Area3D = null
 	var best_d := INF
 	for node in _get_group_nodes(&"ladder"):
 		if not (node is Area3D):
 			continue
 		var area := node as Area3D
-		var half: Vector3 = area.get_meta("ladder_half_extents", Vector3(0.95, 2.0, 0.95))
+		var half: Vector3 = area.get_meta("ladder_half_extents", Vector3(0.45, 2.0, 0.45))
 		var area_pos := _safe_world_transform(area).origin
 		var diff := probe - area_pos
 		if absf(diff.x) <= half.x and absf(diff.y) <= half.y and absf(diff.z) <= half.z:
@@ -754,6 +801,17 @@ func _find_overlapping_ladder() -> Area3D:
 			if d < best_d:
 				best_d = d
 				best = area
+		elif allow_top_entry:
+			var top_y := float(area.get_meta("ladder_top_y", 0.0))
+			if absf(my_pos.y - top_y) <= 0.65:
+				var top_exit: Vector3 = area.get_meta("ladder_top_exit", Vector3(area_pos.x, top_y, area_pos.z))
+				var col_xz: Vector2 = area.get_meta("ladder_climb_column", Vector2(area_pos.x, area_pos.z))
+				var d_exit := Vector2(my_pos.x - top_exit.x, my_pos.z - top_exit.z).length()
+				var d_col := Vector2(my_pos.x - col_xz.x, my_pos.z - col_xz.y).length()
+				var d_top := minf(d_exit, d_col)
+				if d_top <= 1.45 and d_top < best_d:
+					best_d = d_top
+					best = area
 	return best
 
 

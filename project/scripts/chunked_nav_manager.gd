@@ -5,6 +5,7 @@ signal chunks_marked_dirty(chunk_keys: Array)
 signal chunks_rebaked(chunk_keys: Array)
 
 const CHUNK_SIZE_M := CampusLayoutModel.CHUNK_SIZE_M
+const NAV_BORDER_SIZE_M := 1.0
 const NAV_SOURCE_GROUP := &"nav_source"
 
 @export var auto_bake_deferred: bool = true
@@ -49,6 +50,11 @@ func setup_chunks(
 			add_child(region)
 			chunks[key] = region
 
+	if is_inside_tree() and OS.has_feature("web") and not OS.has_feature("threads"):
+		var world_3d := get_world_3d()
+		if world_3d != null:
+			NavigationServer3D.map_set_use_async_iterations(world_3d.navigation_map, false)
+
 	return chunks.size()
 
 
@@ -80,9 +86,10 @@ func _create_chunk_region(key: String, cx: int, cz: int, y_min: float, y_size: f
 	nav_mesh.agent_height = 1.75
 	nav_mesh.agent_max_climb = 0.50
 	nav_mesh.agent_max_slope = 45.0
+	nav_mesh.border_size = NAV_BORDER_SIZE_M
 	nav_mesh.filter_baking_aabb = AABB(
-		Vector3(float(cx) * CHUNK_SIZE_M, y_min, float(cz) * CHUNK_SIZE_M),
-		Vector3(CHUNK_SIZE_M, y_size, CHUNK_SIZE_M)
+		Vector3(float(cx) * CHUNK_SIZE_M - NAV_BORDER_SIZE_M, y_min, float(cz) * CHUNK_SIZE_M - NAV_BORDER_SIZE_M),
+		Vector3(CHUNK_SIZE_M + 2.0 * NAV_BORDER_SIZE_M, y_size, CHUNK_SIZE_M + 2.0 * NAV_BORDER_SIZE_M)
 	)
 	region.navigation_mesh = nav_mesh
 	region.set_meta("chunk_key", key)
@@ -129,6 +136,14 @@ func _process_deferred_dirty_chunks() -> void:
 		rebake_dirty_chunks(false)
 
 
+func should_use_async_bake(sync_for_test: bool = false) -> bool:
+	if sync_for_test or _is_headless():
+		return false
+	if OS.has_feature("web") and not OS.has_feature("threads"):
+		return false
+	return true
+
+
 func rebake_dirty_chunks(sync_for_test: bool = false) -> int:
 	if dirty_chunks.is_empty():
 		last_rebaked_chunks = []
@@ -136,7 +151,7 @@ func rebake_dirty_chunks(sync_for_test: bool = false) -> int:
 
 	var keys_to_bake := get_dirty_chunk_keys()
 	var baked_now: Array[String] = []
-	var use_async := (not sync_for_test) and (not _is_headless())
+	var use_async := should_use_async_bake(sync_for_test)
 
 	for key in keys_to_bake:
 		var region := get_chunk_region(key)
@@ -149,7 +164,11 @@ func rebake_dirty_chunks(sync_for_test: bool = false) -> int:
 
 		dirty_chunks.erase(key)
 		if region.is_inside_tree():
+			if not use_async:
+				NavigationServer3D.region_set_use_async_iterations(region.get_rid(), false)
 			region.bake_navigation_mesh(use_async)
+			if not use_async and region.navigation_mesh != null:
+				NavigationServer3D.region_set_navigation_mesh(region.get_rid(), region.navigation_mesh)
 		rebaked_chunk_count += 1
 		baked_now.append(key)
 
