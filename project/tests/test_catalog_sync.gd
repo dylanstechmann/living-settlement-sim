@@ -289,7 +289,11 @@ func run(t: TestHarness) -> void:
 	for asset_id in assets.keys():
 		var entry: Dictionary = assets[asset_id]
 		t.assert_true(entry.has("tier0_procedural") and entry["tier0_procedural"] is Dictionary, "tier0_procedural present on " + str(asset_id))
-		t.assert_true(entry.has("tier1_glb") and entry["tier1_glb"] == null, "tier1_glb is null on " + str(asset_id))
+		var tier1_val: Variant = entry.get("tier1_glb", null)
+		t.assert_true(
+			entry.has("tier1_glb") and (tier1_val == null or (tier1_val is String and (tier1_val as String).begins_with("res://assets/tier1/") and (tier1_val as String).ends_with(".glb"))),
+			"tier1_glb is null or valid res://assets/tier1/*.glb on " + str(asset_id)
+		)
 		var tier0: Dictionary = entry["tier0_procedural"]
 		for t0_key in ["size_m", "albedo_hex", "roughness", "ao_strength", "category"]:
 			t.assert_true(tier0.has(t0_key), "tier0_procedural %s missing %s" % [str(asset_id), t0_key])
@@ -330,6 +334,7 @@ func run(t: TestHarness) -> void:
 		"docs/superpowers/specs/2026-12-03-living-settlement-sim-design.md",
 		"docs/superpowers/plans/2026-12-03-milestone-1-vertical-slice.md",
 		"docs/superpowers/plans/2026-12-03-milestone-2-voice-labs-and-activities.md",
+		"docs/superpowers/plans/2026-12-03-milestone-3-pbr-assets-and-mujoco.md",
 	]:
 		var doc_path := repo_root.path_join(doc_rel)
 		var doc_text := FileAccess.get_file_as_string(doc_path)

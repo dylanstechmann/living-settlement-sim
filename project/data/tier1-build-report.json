@@ -1,0 +1,596 @@
+{
+  "asset_count": 20,
+  "assets": {
+    "air_scrubber_unit": {
+      "aabb_m": [
+        1.024,
+        1.8,
+        0.927
+      ],
+      "bytes": 50752,
+      "glb_res_path": "res://assets/tier1/air_scrubber_unit.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 348,
+        "lod1": 156,
+        "lod2": 80
+      },
+      "sha256": "8f72de9d80ac6dadb30250e63ccb8e99bc561ab5f3b5788df92e94242328e746",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        1.0,
+        1.8,
+        0.9
+      ]
+    },
+    "animal_pen_shelter": {
+      "aabb_m": [
+        4.2,
+        2.2463,
+        2.9779
+      ],
+      "bytes": 63512,
+      "glb_res_path": "res://assets/tier1/animal_pen_shelter.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 516,
+        "lod1": 168,
+        "lod2": 108
+      },
+      "sha256": "1de71d10375209aa6c7b70ff082f3381914c27b37cbfe17fc2ee02cf14fb076a",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        4.2,
+        2.2,
+        3.0
+      ]
+    },
+    "artificial_womb_bench": {
+      "aabb_m": [
+        2.6,
+        1.49,
+        1.2
+      ],
+      "bytes": 321232,
+      "glb_res_path": "res://assets/tier1/artificial_womb_bench.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 2948,
+        "lod1": 1354,
+        "lod2": 576
+      },
+      "sha256": "f70c529e389f5e6ab4503c1cc6a562208b932de6dc5880b136ef53c13ab73229",
+      "source_inputs": [
+        "bioprinting-workbench/assets/perfusion_chamber.glb",
+        "bioprinting-workbench/assets/perfusion_pump.glb"
+      ],
+      "source_provenance": "sibling_cad_import",
+      "target_size_m": [
+        2.6,
+        1.5,
+        1.2
+      ]
+    },
+    "battery_cabinet_20kwh": {
+      "aabb_m": [
+        1.015,
+        2.0,
+        0.833
+      ],
+      "bytes": 76588,
+      "glb_res_path": "res://assets/tier1/battery_cabinet_20kwh.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 568,
+        "lod1": 240,
+        "lod2": 72
+      },
+      "sha256": "1233182bcc4b1e02d952f33a1ce38bd07424e2b3c44419a08a10ca25e2320e77",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        1.0,
+        2.0,
+        0.8
+      ]
+    },
+    "bioprinting_bench": {
+      "aabb_m": [
+        2.4,
+        1.35,
+        1.1
+      ],
+      "bytes": 352336,
+      "glb_res_path": "res://assets/tier1/bioprinting_bench.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 2784,
+        "lod1": 1182,
+        "lod2": 502
+      },
+      "sha256": "52e421f15e8c7f08dbe0e05e1c195578f9d736b3226fadbd83cb2d2bfe40cff4",
+      "source_inputs": [
+        "bioprinting-workbench/assets/bioprinter.glb"
+      ],
+      "source_provenance": "sibling_cad_import",
+      "target_size_m": [
+        2.4,
+        1.35,
+        1.1
+      ]
+    },
+    "diaper_machine_m01_gantry": {
+      "aabb_m": [
+        1.8,
+        1.3,
+        1.022
+      ],
+      "bytes": 254684,
+      "glb_res_path": "res://assets/tier1/diaper_machine_m01_gantry.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 2866,
+        "lod1": 1234,
+        "lod2": 580
+      },
+      "sha256": "5dc38ef712d985beaa33f0eeb4b25551d46b351ba217129ba047d941755cf1a0",
+      "source_inputs": [
+        "diaper-changing-machines/cad-studies/m01-gantry/builds/baseline-e9dbe12ab861/assembly.glb"
+      ],
+      "source_provenance": "sibling_cad_import",
+      "target_size_m": [
+        1.8,
+        1.3,
+        1.0
+      ]
+    },
+    "drone_part_tag_enclosure": {
+      "aabb_m": [
+        0.0506,
+        0.0157,
+        0.0912
+      ],
+      "bytes": 156844,
+      "glb_res_path": "res://assets/tier1/drone_part_tag_enclosure.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 1400,
+        "lod1": 620,
+        "lod2": 260
+      },
+      "sha256": "9a057e8c77d341f6a8c54a9ad9baf50ea2f08c3e408f1a7331f58f0b16a8d4c9",
+      "source_inputs": [
+        "follow-me-drone-agent/_site/parts/tag_enclosure.glb"
+      ],
+      "source_provenance": "sibling_cad_import",
+      "target_size_m": [
+        0.051,
+        0.016,
+        0.091
+      ]
+    },
+    "drone_printer_r2": {
+      "aabb_m": [
+        0.8,
+        1.4,
+        0.813
+      ],
+      "bytes": 286876,
+      "glb_res_path": "res://assets/tier1/drone_printer_r2.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 2208,
+        "lod1": 1090,
+        "lod2": 484
+      },
+      "sha256": "07d9c87cd677871eb1ace1b1338391b5f6a1efc4f3ca3e2271a55843524e0635",
+      "source_inputs": [
+        "follow-me-drone-agent/_site/parts/tag_enclosure.glb",
+        "follow-me-drone-agent/_site/parts/thrust_stand.glb"
+      ],
+      "source_provenance": "sibling_cad_import",
+      "target_size_m": [
+        0.8,
+        1.4,
+        0.8
+      ]
+    },
+    "grow_led_bar": {
+      "aabb_m": [
+        2.2,
+        0.15,
+        0.4
+      ],
+      "bytes": 29740,
+      "glb_res_path": "res://assets/tier1/grow_led_bar.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 156,
+        "lod1": 96,
+        "lod2": 60
+      },
+      "sha256": "f9a2ca5166c6c99d2418bc4cd71fedf1a448d039e75267d4f8b586333f650301",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        2.2,
+        0.15,
+        0.4
+      ]
+    },
+    "hydro_rack_4tier": {
+      "aabb_m": [
+        2.4,
+        2.3,
+        0.9
+      ],
+      "bytes": 118684,
+      "glb_res_path": "res://assets/tier1/hydro_rack_4tier.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 944,
+        "lod1": 368,
+        "lod2": 252
+      },
+      "sha256": "83a8e5594a2b0bbcfabbae40bbac94c2bf9978df314f4764a1442541ee864219",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        2.4,
+        2.3,
+        0.9
+      ]
+    },
+    "kitchen_galley": {
+      "aabb_m": [
+        3.2,
+        1.1,
+        1.223
+      ],
+      "bytes": 58264,
+      "glb_res_path": "res://assets/tier1/kitchen_galley.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 388,
+        "lod1": 156,
+        "lod2": 120
+      },
+      "sha256": "96485e35669c8544cd07faad23ee9befedb13282add05c368ad6be598af744a7",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        3.2,
+        1.1,
+        1.2
+      ]
+    },
+    "lab_workbench": {
+      "aabb_m": [
+        2.2,
+        0.95,
+        1.0
+      ],
+      "bytes": 224812,
+      "glb_res_path": "res://assets/tier1/lab_workbench.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 2132,
+        "lod1": 944,
+        "lod2": 424
+      },
+      "sha256": "024c198745cdbda0be13435d99af5d90f69060e541d2a784f8e1870971172d91",
+      "source_inputs": [
+        "bioprinting-workbench/assets/microscope.glb"
+      ],
+      "source_provenance": "sibling_cad_import",
+      "target_size_m": [
+        2.2,
+        0.95,
+        1.0
+      ]
+    },
+    "partition_wall_4m": {
+      "aabb_m": [
+        4.0,
+        3.6,
+        0.25
+      ],
+      "bytes": 23660,
+      "glb_res_path": "res://assets/tier1/partition_wall_4m.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 120,
+        "lod1": 84,
+        "lod2": 36
+      },
+      "sha256": "e8101efba8cf6408a64c548b9fa4a95ca7bde8ba2de1943e29976b444ce2faa8",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        4.0,
+        3.6,
+        0.25
+      ]
+    },
+    "regen_incubator_bench": {
+      "aabb_m": [
+        2.2,
+        1.45,
+        1.022
+      ],
+      "bytes": 303052,
+      "glb_res_path": "res://assets/tier1/regen_incubator_bench.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 2348,
+        "lod1": 1000,
+        "lod2": 396
+      },
+      "sha256": "73495b012f7abf2edfb753fccac715e7297fdf5e9219e9b9f31cf94fe642a8e5",
+      "source_inputs": [
+        "bioprinting-workbench/assets/incubator.glb"
+      ],
+      "source_provenance": "sibling_cad_import",
+      "target_size_m": [
+        2.2,
+        1.45,
+        1.0
+      ]
+    },
+    "robot_charger_pad": {
+      "aabb_m": [
+        1.4,
+        0.18,
+        1.4
+      ],
+      "bytes": 32768,
+      "glb_res_path": "res://assets/tier1/robot_charger_pad.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 128,
+        "lod1": 96,
+        "lod2": 72
+      },
+      "sha256": "67ae674d9476434a0b6c7c15318228192264deacc45d79438601d02899a18afa",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        1.4,
+        0.18,
+        1.4
+      ]
+    },
+    "solar_panel_row_5kw": {
+      "aabb_m": [
+        4.8,
+        1.2855,
+        2.1986
+      ],
+      "bytes": 77708,
+      "glb_res_path": "res://assets/tier1/solar_panel_row_5kw.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 516,
+        "lod1": 312,
+        "lod2": 156
+      },
+      "sha256": "bcb057054d3de74a16f71552bf6b67313a626cdde7ce64f32ef740fc02076973",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        4.8,
+        1.3,
+        2.2
+      ]
+    },
+    "storage_shelf": {
+      "aabb_m": [
+        1.8,
+        2.1,
+        0.7
+      ],
+      "bytes": 75652,
+      "glb_res_path": "res://assets/tier1/storage_shelf.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 612,
+        "lod1": 168,
+        "lod2": 132
+      },
+      "sha256": "e95bbe9aa7be83697e7a6e4a01c96abb70dd96631a4d70de2fb35ad208b98c12",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        1.8,
+        2.1,
+        0.7
+      ]
+    },
+    "surface_shed_module": {
+      "aabb_m": [
+        4.52,
+        3.2,
+        3.84
+      ],
+      "bytes": 64260,
+      "glb_res_path": "res://assets/tier1/surface_shed_module.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 492,
+        "lod1": 144,
+        "lod2": 120
+      },
+      "sha256": "a1b1c8aa3fcd431d985d4e5ba17b5689dc79815209208d52622a74bac51ed93a",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        4.5,
+        3.2,
+        3.8
+      ]
+    },
+    "water_cistern_200l": {
+      "aabb_m": [
+        1.097,
+        1.4,
+        1.149
+      ],
+      "bytes": 70144,
+      "glb_res_path": "res://assets/tier1/water_cistern_200l.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 616,
+        "lod1": 280,
+        "lod2": 104
+      },
+      "sha256": "10a48de65530b41863968456513235f28ad4a628c0af5b6a7243c952ba930e38",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        1.1,
+        1.4,
+        1.1
+      ]
+    },
+    "weightlifting_rack": {
+      "aabb_m": [
+        1.6,
+        2.2,
+        1.3
+      ],
+      "bytes": 85628,
+      "glb_res_path": "res://assets/tier1/weightlifting_rack.glb",
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 664,
+        "lod1": 280,
+        "lod2": 208
+      },
+      "sha256": "ed7a768c2b74aba971fa67822173f08ca828948d2c7c0fe51cd24ee55a0c44a5",
+      "source_inputs": [
+        "assets_pipeline/build_assets.py"
+      ],
+      "source_provenance": "blender_bpy_pbr",
+      "target_size_m": [
+        1.6,
+        2.2,
+        1.3
+      ]
+    }
+  },
+  "blender_version": "4.0.2",
+  "budget_bytes": 3670016,
+  "lod_distances_m": [
+    0.0,
+    14.0,
+    28.0
+  ],
+  "schema": "living-settlement-sim/tier1-build-report/1",
+  "total_bytes": 2727196
+}

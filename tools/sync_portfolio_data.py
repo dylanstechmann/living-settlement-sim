@@ -24,6 +24,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BUNDLE_DIR = Path(__file__).resolve().parents[2] / "portfolio-settlement-007-2026-12-02"
 CATALOG_OUT = REPO_ROOT / "project" / "data" / "catalog.json"
 MANIFEST_OUT = REPO_ROOT / "project" / "data" / "assets-manifest.json"
+TIER1_DIR = REPO_ROOT / "project" / "assets" / "tier1"
+TIER1_REPORT_PATH = REPO_ROOT / "project" / "data" / "tier1-build-report.json"
+MAX_TIER1_PACK_BYTES = int(3.5 * 1024 * 1024)
+VALID_TIER1_PROVENANCE = {"sibling_cad_import", "blender_bpy_pbr"}
 
 VALID_PROVENANCE = {
     "verified_settlement_007",
@@ -1348,7 +1352,77 @@ def build_catalog(
     }
 
 
-def build_assets_manifest(catalog: dict[str, Any]) -> dict[str, Any]:
+def load_tier1_build_report() -> dict[str, dict[str, Any]]:
+    """Read and disk-verify project/data/tier1-build-report.json and all referenced .glb files."""
+    if not TIER1_REPORT_PATH.is_file():
+        return {}
+
+    raw_text = TIER1_REPORT_PATH.read_text(encoding="utf-8")
+    for forbidden in ("/" + "workspace/", "/" + "home/", "/" + "Users/", "C:\\"):
+        if forbidden in raw_text:
+            raise ValueError(f"Forbidden host path token {forbidden!r} found in tier1-build-report.json")
+
+    report = json.loads(raw_text)
+    if report.get("schema") != "living-settlement-sim/tier1-build-report/1":
+        raise ValueError(f"Unexpected tier1-build-report schema: {report.get('schema')!r}")
+
+    rep_assets = report.get("assets", {})
+    if not isinstance(rep_assets, dict):
+        raise ValueError("tier1-build-report.json 'assets' must be a dict")
+
+    verified: dict[str, dict[str, Any]] = {}
+    total_bytes = 0
+    for aid in sorted(rep_assets.keys()):
+        entry = rep_assets[aid]
+        glb_path = TIER1_DIR / f"{aid}.glb"
+        if not glb_path.is_file():
+            raise FileNotFoundError(f"Missing Tier-1 GLB referenced by build report: project/assets/tier1/{aid}.glb")
+
+        actual_bytes = glb_path.stat().st_size
+        actual_sha = sha256_file(glb_path)
+        rep_bytes = int(entry.get("bytes", -1))
+        rep_sha = str(entry.get("sha256", ""))
+        if actual_bytes != rep_bytes:
+            raise ValueError(f"Byte-size drift on {aid}.glb: disk={actual_bytes} vs report={rep_bytes}")
+        if actual_sha != rep_sha:
+            raise ValueError(f"SHA-256 drift on {aid}.glb: disk={actual_sha} vs report={rep_sha}")
+
+        lod_tris = entry.get("lod_tris", {})
+        t0 = int(lod_tris.get("lod0", 0))
+        t1 = int(lod_tris.get("lod1", 0))
+        t2 = int(lod_tris.get("lod2", 0))
+        if not (t0 >= t1 >= t2 > 0):
+            raise ValueError(f"Invalid lod_tris on {aid}: {lod_tris}")
+
+        lod_dists = [float(x) for x in entry.get("lod_distances_m", [0.0, 14.0, 28.0])]
+        if len(lod_dists) != 3 or not (lod_dists[0] == 0.0 and lod_dists[1] > lod_dists[0] and lod_dists[2] > lod_dists[1]):
+            raise ValueError(f"Invalid lod_distances_m on {aid}: {lod_dists}")
+
+        src_prov = str(entry.get("source_provenance", ""))
+        if src_prov not in VALID_TIER1_PROVENANCE:
+            raise ValueError(f"Invalid source_provenance on {aid}: {src_prov!r}")
+
+        total_bytes += actual_bytes
+        verified[aid] = {
+            "tier1_glb": f"res://assets/tier1/{aid}.glb",
+            "tier1_sha256": actual_sha,
+            "tier1_bytes": actual_bytes,
+            "lod_distances_m": lod_dists,
+            "lod_tris": {"lod0": t0, "lod1": t1, "lod2": t2},
+            "source_provenance": src_prov,
+        }
+
+    if total_bytes > MAX_TIER1_PACK_BYTES:
+        raise ValueError(f"Total Tier-1 GLB bytes ({total_bytes}) exceeds 3.5 MiB budget ({MAX_TIER1_PACK_BYTES})")
+
+    return verified
+
+
+def build_assets_manifest(
+    catalog: dict[str, Any],
+    tier1_assets: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    tier1_map = tier1_assets or {}
     buildable_style: dict[str, tuple[str, float, float]] = {
         "hydro_rack_4tier": ("#3a7d44", 0.58, 0.42),
         "battery_cabinet_20kwh": ("#3c4f65", 0.48, 0.38),
@@ -1410,6 +1484,10 @@ def build_assets_manifest(catalog: dict[str, Any]) -> dict[str, Any]:
         "animal_pen_shelter": ([4.2, 2.2, 3.0], "#7c654d", 0.78, 0.42),
         "sports_court_ball": ([0.24, 0.24, 0.24], "#f0f3f6", 0.45, 0.25),
         "weightlifting_rack": ([1.6, 2.2, 1.3], "#464e57", 0.46, 0.40),
+    }
+
+    fabricated_parts: dict[str, tuple[list[float], str, float, float]] = {
+        "drone_part_tag_enclosure": ([0.051, 0.016, 0.091], "#1f4bb8", 0.45, 0.34),
     }
 
     assets: dict[str, dict[str, Any]] = {}
@@ -1492,11 +1570,28 @@ def build_assets_manifest(catalog: dict[str, Any]) -> dict[str, Any]:
             "tier1_glb": None,
         }
 
+    for part_id, (size_m, hex_col, rough, ao) in fabricated_parts.items():
+        assets[part_id] = {
+            "tier0_procedural": {
+                "size_m": size_m,
+                "albedo_hex": hex_col,
+                "roughness": rough,
+                "ao_strength": ao,
+                "category": "drone_part",
+            },
+            "tier1_glb": None,
+        }
+
+    for aid, t1_meta in tier1_map.items():
+        if aid not in assets:
+            raise ValueError(f"tier1-build-report references unknown manifest asset_id: {aid}")
+        assets[aid].update(t1_meta)
+
     return {
         "schema": "living-settlement-sim/assets-manifest/1",
         "description": (
-            "Tier-0 metric procedural asset registry with per-module baked AO defaults; "
-            "tier1_glb slots are reserved for Milestone 3 Blender/OpenSCAD PBR drop-ins."
+            "Tier-0 metric procedural asset registry and Milestone 3 Tier-1 Blender/CAD PBR .glb "
+            "drop-in manifest with deterministic SHA-256 checksums, baked vertex AO, and 3-tier LOD metadata."
         ),
         "assets": assets,
     }
@@ -1552,9 +1647,28 @@ def validate_outputs(catalog_text: str, manifest_text: str, catalog: dict[str, A
     for bench in catalog["lab_benches"]:
         if bench["id"] not in assets:
             raise ValueError(f"assets-manifest missing lab_bench {bench['id']}")
+    total_tier1_bytes = 0
     for aid, entry in assets.items():
-        if entry["tier1_glb"] is not None:
-            raise ValueError(f"Expected tier1_glb null on {aid}")
+        t1_glb = entry["tier1_glb"]
+        if t1_glb is None:
+            continue
+        expected_path = f"res://assets/tier1/{aid}.glb"
+        if t1_glb != expected_path:
+            raise ValueError(f"Unexpected tier1_glb path on {aid}: {t1_glb!r} != {expected_path!r}")
+        sha = str(entry.get("tier1_sha256", ""))
+        if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+            raise ValueError(f"Invalid tier1_sha256 on {aid}: {sha!r}")
+        t1_bytes = int(entry.get("tier1_bytes", 0))
+        if t1_bytes <= 0:
+            raise ValueError(f"Invalid tier1_bytes on {aid}: {t1_bytes}")
+        total_tier1_bytes += t1_bytes
+        lt = entry.get("lod_tris", {})
+        if not (int(lt.get("lod0", 0)) >= int(lt.get("lod1", 0)) >= int(lt.get("lod2", 0)) > 0):
+            raise ValueError(f"Invalid lod_tris on {aid}: {lt}")
+        if entry.get("source_provenance") not in VALID_TIER1_PROVENANCE:
+            raise ValueError(f"Invalid source_provenance on {aid}: {entry.get('source_provenance')!r}")
+    if total_tier1_bytes > MAX_TIER1_PACK_BYTES:
+        raise ValueError(f"Total Tier-1 pack bytes ({total_tier1_bytes}) exceeds budget ({MAX_TIER1_PACK_BYTES})")
 
 
 def render_json(payload: dict[str, Any]) -> str:
@@ -1581,6 +1695,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help="Optional path to read-only portfolio-settlement-007-2026-12-02 bundle directory.",
     )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Force pinned-offline verification mode (ignoring sibling portfolio bundle directory).",
+    )
     args = parser.parse_args(argv)
     if args.check:
         args.effective_mode = "check"
@@ -1596,7 +1715,7 @@ def main(argv: list[str]) -> int:
     explicit_bundle = args.bundle_dir is not None
     bundle_dir = args.bundle_dir if explicit_bundle else DEFAULT_BUNDLE_DIR
 
-    if bundle_dir.is_dir():
+    if (not args.offline) and bundle_dir.is_dir():
         anchors, sources, regen_adapters, storm_days = load_verified_anchors_from_bundle(bundle_dir)
         for k, pinned_val in PINNED_ANCHORS.items():
             if abs(float(anchors[k]) - float(pinned_val)) > 1e-6:
@@ -1634,8 +1753,9 @@ def main(argv: list[str]) -> int:
         storm_days = [dict(d) for d in PINNED_STORM_SEQUENCE_DAYS]
         source_mode = "pinned-offline"
 
+    tier1_assets = load_tier1_build_report()
     catalog = build_catalog(anchors, sources, regen_adapters, storm_days)
-    manifest = build_assets_manifest(catalog)
+    manifest = build_assets_manifest(catalog, tier1_assets)
     catalog_text = render_json(catalog)
     manifest_text = render_json(manifest)
     validate_outputs(catalog_text, manifest_text, catalog, manifest)
