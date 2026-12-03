@@ -862,6 +862,12 @@ func sync_voice_controls_from_bridge() -> void:
 	_syncing_ui = prev_sync
 
 
+func _format_provider_status_text() -> String:
+	if voice_bridge != null and voice_bridge.provider_mode == "local_loopback_llm":
+		return "Loopback seam saved (%s) - deterministic routing active in M2 (persisted for M4 live LLM transport)." % voice_bridge.local_endpoint_url
+	return "Provider: Offline Deterministic (zero remote calls; loopback-only enforced)."
+
+
 func _sync_provider_controls_from_bridge() -> void:
 	if voice_bridge == null:
 		return
@@ -872,6 +878,10 @@ func _sync_provider_controls_from_bridge() -> void:
 		_provider_mode_opt.select(pm_idx)
 	if _provider_url_input != null:
 		_provider_url_input.text = voice_bridge.local_endpoint_url
+	if _provider_status_label != null:
+		_provider_status_label.text = _format_provider_status_text()
+		var is_loopback := voice_bridge.provider_mode == "local_loopback_llm"
+		_provider_status_label.add_theme_color_override("font_color", COL_CYAN if is_loopback else COL_MUTED)
 	_syncing_ui = prev_sync
 
 
@@ -1612,6 +1622,8 @@ func _refresh_hazard_ticker() -> void:
 		)
 		var lbl := Label.new()
 		lbl.text = "[%s] [%s] %s" % [sev, zone, msg]
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lbl.custom_minimum_size = Vector2(336.0, 0.0)
 		lbl.add_theme_font_size_override("font_size", 12)
 		lbl.add_theme_color_override("font_color", Color(1.0, 0.85, 0.85) if is_red else Color(1.0, 0.92, 0.72))
 		chip.add_child(lbl)
@@ -2464,7 +2476,7 @@ func _build_top_telemetry_bar() -> void:
 	_weather_option.name = "WeatherSelector"
 	_weather_option.add_theme_font_size_override("font_size", 10)
 	_weather_option.fit_to_longest_item = false
-	_weather_option.custom_minimum_size = Vector2(92.0, 0.0)
+	_weather_option.custom_minimum_size = Vector2(108.0, 0.0)
 	_weather_option.clip_text = true
 	_weather_option.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_configure_non_modal_button(_weather_option)
@@ -3819,8 +3831,9 @@ func _build_bio_labs_modal() -> void:
 
 	# --- Tab 1: Regen / Virtual Cell ---
 	var rg_scroll := ScrollContainer.new()
-	rg_scroll.name = "Regen / Virtual Cell"
+	rg_scroll.name = "RegenTab"
 	_bio_tabs.add_child(rg_scroll)
+	_bio_tabs.set_tab_title(1, "Regen / Virtual Cell")
 	var rg_box := VBoxContainer.new()
 	rg_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rg_box.add_theme_constant_override("separation", 7)
@@ -5003,12 +5016,12 @@ func _on_apply_provider_pressed() -> void:
 	var url_txt := _provider_url_input.text.strip_edges()
 	var res := voice_bridge.set_provider_mode(mode_id, url_txt if mode_id == "local_loopback_llm" else "")
 	if bool(res.get("ok", false)):
-		var ok_msg := "Provider set: %s (%s)." % [voice_bridge.provider_mode, voice_bridge.local_endpoint_url]
+		_sync_provider_controls_from_bridge()
+		var ok_msg := _format_provider_status_text()
 		if _provider_status_label != null:
 			_provider_status_label.text = ok_msg
 			_provider_status_label.add_theme_color_override("font_color", COL_EMERALD)
 		show_toast(ok_msg, false)
-		_sync_provider_controls_from_bridge()
 		state_mutated.emit()
 	else:
 		var err_msg := "Rejected (%s): loopback-only URL enforced (127.0.0.1, localhost, or [::1])." % str(res.get("reason", "loopback_only_enforced"))

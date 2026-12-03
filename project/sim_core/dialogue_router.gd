@@ -194,9 +194,19 @@ func parse_and_route(_robot_id: String, text: String, context: Dictionary = {}) 
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "bioprinting"}}
 	if is_query and (q.contains("regen") or q.contains("virtual cell") or q.contains("virtual-cell") or q.contains("incubator") or q.contains("assay") or q.contains("longevity") or q.contains("adapter")):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "regen"}}
-	if (is_query and (q.contains("womb") or q.contains("failover") or q.contains("perfusate"))) or (q.contains("artificial womb") and not (q.contains("clean") or q.contains("repair") or q.contains("fix"))):
+	var is_lab_action := (
+		q.contains("clean")
+		or q.contains("scrub")
+		or q.contains("sanitize")
+		or q.contains("wash")
+		or q.contains("repair")
+		or q.contains("fix")
+		or q.contains("maint")
+		or q.contains("calibrat")
+	)
+	if (is_query and (q.contains("womb") or q.contains("failover") or q.contains("perfusate"))) or (q.contains("artificial womb") and not is_lab_action):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "womb"}}
-	if (is_query and (q.contains("diaper") or q.contains("care bench"))) or (q.contains("diaper machine") and not (q.contains("clean") or q.contains("repair") or q.contains("fix"))):
+	if (is_query and (q.contains("diaper") or q.contains("care bench"))) or (q.contains("diaper machine") and not is_lab_action):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "diaper"}}
 	if is_query and (q.contains("kitchen") or q.contains("galley") or q.contains("meal") or q.contains("fridge") or q.contains("food") or q.contains("spoil") or q.contains("nutrition") or q.contains("stamina")):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "kitchen"}}
@@ -303,7 +313,7 @@ func _extract_zone_from_text(q: String, fallback_zone: String) -> String:
 		return "bioprinting_lab"
 	if q.contains("regen"):
 		return "regen_lab"
-	if q.contains("bio"):
+	if q.contains("bio") or q.contains("womb") or q.contains("diaper"):
 		return "bio_wing"
 	if q.contains("utility"):
 		return "utility_core"

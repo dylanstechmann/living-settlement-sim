@@ -289,6 +289,7 @@
         'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance !== 'undefined'
       );
       let activeRecognition = null;
+      let activeUtterance = null;
       let activeSpeakToken = 0;
 
       function safeVoiceCallback(cb) {
@@ -468,20 +469,24 @@
             };
             utterance.onend = () => {
               if (myToken !== activeSpeakToken) return;
+              activeUtterance = null;
               this.isSpeaking = false;
               safeVoiceCallback(this._onTtsState, false, strText);
             };
             utterance.onerror = () => {
               if (myToken !== activeSpeakToken) return;
+              activeUtterance = null;
               this.isSpeaking = false;
               safeVoiceCallback(this._onTtsState, false, strText);
             };
 
+            activeUtterance = utterance;
             this.isSpeaking = true;
             window.speechSynthesis.speak(utterance);
             return true;
           } catch (_) {
             if (myToken === activeSpeakToken) {
+              activeUtterance = null;
               this.isSpeaking = false;
               safeVoiceCallback(this._onTtsState, false, strText);
             }
@@ -491,6 +496,7 @@
 
         stopSpeaking() {
           activeSpeakToken += 1;
+          activeUtterance = null;
           this.isSpeaking = false;
           if (this.ttsSupported) {
             try {

@@ -49,7 +49,7 @@ jobs:
           GODOT_BIN="$(bash tools/install_godot.sh)"
           echo "bin=${GODOT_BIN}" >> "$GITHUB_OUTPUT"
 
-      - name: Import Godot project & run headless test suites (9 suites)
+      - name: Import Godot project & run headless test suites (15 suites)
         run: |
           "${{ steps.godot.outputs.bin }}" --headless --path ./project --import --quit
           "${{ steps.godot.outputs.bin }}" --headless --path ./project --script res://tests/run_tests.gd

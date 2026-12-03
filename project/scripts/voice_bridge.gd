@@ -409,19 +409,28 @@ func speak_reply(text: String) -> bool:
 
 	if OS.has_feature("web"):
 		var voice_obj: Variant = _get_web_voice_interface()
+		var web_spoken := false
 		if voice_obj != null and bool(voice_obj.ttsSupported):
 			_wire_web_callbacks()
 			var spoken: Variant = voice_obj.speak(clean_text, tts_rate)
-			if spoken is bool and not spoken:
+			web_spoken = (spoken is bool and spoken)
+		if not web_spoken and not _is_headless():
+			if is_speaking:
 				is_speaking = false
 				tts_state_changed.emit(false, clean_text)
-	elif not _is_headless() and DisplayServer.has_feature(DisplayServer.FEATURE_TEXT_TO_SPEECH):
-		var voices := DisplayServer.tts_get_voices()
-		if voices.size() > 0:
-			var voice_id := _pick_native_voice_id(voices)
-			if not voice_id.is_empty():
-				DisplayServer.tts_stop()
-				DisplayServer.tts_speak(clean_text, voice_id, 50, 1.0, tts_rate)
+	elif not _is_headless():
+		var native_spoken := false
+		if DisplayServer.has_feature(DisplayServer.FEATURE_TEXT_TO_SPEECH):
+			var voices := DisplayServer.tts_get_voices()
+			if not voices.is_empty():
+				var voice_id := _pick_native_voice_id(voices)
+				if not voice_id.is_empty():
+					DisplayServer.tts_stop()
+					DisplayServer.tts_speak(clean_text, voice_id, 50, 1.0, tts_rate)
+					native_spoken = true
+		if not native_spoken:
+			is_speaking = false
+			tts_state_changed.emit(false, clean_text)
 
 	return true
 

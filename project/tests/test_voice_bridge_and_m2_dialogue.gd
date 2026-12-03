@@ -1,6 +1,11 @@
 extends RefCounted
 
 
+class _NonHeadlessVoiceBridge extends VoiceBridge:
+	func _is_headless() -> bool:
+		return false
+
+
 func run(t: TestHarness) -> void:
 	_test_voice_bridge_keyboard_only_defaults_and_toggles(t)
 	_test_voice_bridge_stt_dialogue_tts_roundtrip_and_save_sync(t)
@@ -8,6 +13,7 @@ func run(t: TestHarness) -> void:
 	_test_m2_dialogue_bio_labs_live_reports(t)
 	_test_m2_dialogue_kitchen_recreation_and_weather_reports(t)
 	_test_m1_dialogue_intents_preserved(t)
+	_test_final_review_dialogue_and_voice_regressions(t)
 
 
 func _assert_ascii_only(t: TestHarness, text: String, label: String) -> void:
@@ -529,3 +535,44 @@ func _test_m1_dialogue_intents_preserved(t: TestHarness) -> void:
 	var missing_bio := isolated_router.handle_message("atlas-01", "report bioprinting", {"robots": fleet_only})
 	t.assert_false(bool((missing_bio.get("tool_result", {}) as Dictionary).get("ok", true)), "missing bio_labs returns ok == false")
 	t.assert_contains(str(missing_bio.get("reply", "")).to_lower(), "not connected", "missing bio_labs returns clean ASCII error")
+
+
+func _test_final_review_dialogue_and_voice_regressions(t: TestHarness) -> void:
+	var sim := SettlementSim.new()
+
+	# 1) Calibration & maintenance commands for diaper machine / artificial womb route to maintenance in bio_wing
+	for cmd in ["calibrate diaper machine", "maintain artificial womb"]:
+		var res := sim.send_robot_message("atlas-01", cmd)
+		t.assert_eq(str(res.get("tool_called", "")), "assign_task", "'%s' routes to assign_task" % cmd)
+		var args: Dictionary = res.get("tool_args", {})
+		t.assert_eq(str(args.get("task_type", "")), "maintenance", "'%s' assigns maintenance task" % cmd)
+		t.assert_eq(str(args.get("target_zone", "")), "bio_wing", "'%s' targets bio_wing zone" % cmd)
+		_assert_ascii_only(t, str(res.get("reply", "")), cmd)
+
+	# Status queries for diaper machine / artificial womb still route to report_lab_metrics
+	var r_dp := sim.send_robot_message("atlas-01", "diaper machine status")
+	t.assert_eq(str(r_dp.get("tool_called", "")), "report_lab_metrics", "'diaper machine status' still routes to report_lab_metrics")
+	t.assert_eq(str((r_dp.get("tool_args", {}) as Dictionary).get("lab", "")), "diaper", "'diaper machine status' targets diaper lab")
+
+	var r_wb := sim.send_robot_message("atlas-01", "artificial womb status")
+	t.assert_eq(str(r_wb.get("tool_called", "")), "report_lab_metrics", "'artificial womb status' still routes to report_lab_metrics")
+	t.assert_eq(str((r_wb.get("tool_args", {}) as Dictionary).get("lab", "")), "womb", "'artificial womb status' targets womb lab")
+
+	# 2) Non-headless VoiceBridge without OS/browser TTS voices clears is_speaking instead of latching true
+	var nh_vb := _NonHeadlessVoiceBridge.new()
+	nh_vb.setup(sim)
+	var tts_events: Array = []
+	nh_vb.tts_state_changed.connect(func(speaking: bool, text: String) -> void:
+		tts_events.append({"speaking": speaking, "text": text})
+	)
+	nh_vb.set_tts_enabled(true)
+	t.assert_true(nh_vb.speak_reply("Atlas standing by."), "non-headless speak_reply records speech")
+	t.assert_eq(nh_vb.tts_spoken_count, 1, "non-headless speak_reply increments tts_spoken_count")
+	t.assert_eq(nh_vb.last_tts_spoken_text, "Atlas standing by.", "non-headless speak_reply records last_tts_spoken_text")
+	t.assert_false(nh_vb.is_speaking, "non-headless missing-voice fallback clears is_speaking instead of latching true")
+	t.assert_true(tts_events.size() >= 2, "non-headless missing-voice emits start and clear tts_state_changed events")
+	if not tts_events.is_empty():
+		var last_ev: Dictionary = tts_events[tts_events.size() - 1]
+		t.assert_false(bool(last_ev.get("speaking", true)), "final tts_state_changed event reports speaking == false")
+		t.assert_eq(str(last_ev.get("text", "")), "Atlas standing by.", "final tts_state_changed event carries spoken text")
+	nh_vb.free()

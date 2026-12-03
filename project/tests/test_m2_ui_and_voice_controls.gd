@@ -9,6 +9,7 @@ func run(t: TestHarness) -> void:
 	_test_m2_save_load_sync_and_physics_step(t)
 	_test_m2_extended_js_bridge_state_and_methods(t)
 	_test_fix_round_1_live_runtime_regressions(t)
+	_test_final_review_polish_regressions(t)
 
 
 func _spawn_main_scene(t: TestHarness) -> Node:
@@ -799,6 +800,115 @@ func _test_fix_round_1_live_runtime_regressions(t: TestHarness) -> void:
 		t.assert_true(dp_bridge is Dictionary and bool((dp_bridge as Dictionary).get("jammed", false)), "bridge runDiaperCycle(180, false) jams")
 		t.assert_near(dp_force.value, 180.0, 0.1, "DiaperForceSpin immediately synced to 180.0 after bridge runDiaperCycle")
 		t.assert_false(dp_cal.button_pressed, "DiaperCalibratedCheck immediately synced to false after bridge runDiaperCycle")
+
+	hud.close_all_panels()
+	_free_node(main)
+
+
+func _test_final_review_polish_regressions(t: TestHarness) -> void:
+	var main := _spawn_main_scene(t)
+	if not (main is SettlementMain):
+		_free_node(main)
+		return
+	var sm := main as SettlementMain
+	var hud: HudController = sm.hud
+	var vb: VoiceBridge = sm.voice_bridge
+
+	# 1) BioLabsTabs tab 1 title renders cleanly as "Regen / Virtual Cell" without Godot '/' -> '_' sanitization
+	var bio_tabs := hud.find_child("BioLabsTabs", true, false) as TabContainer
+	t.assert_true(bio_tabs != null and bio_tabs.get_tab_count() == 4, "BioLabsTabs has 4 tabs")
+	if bio_tabs != null:
+		t.assert_eq(bio_tabs.get_tab_title(0), "Bioprinting", "BioLabsTabs tab 0 title is 'Bioprinting'")
+		t.assert_eq(bio_tabs.get_tab_title(1), "Regen / Virtual Cell", "BioLabsTabs tab 1 title is exact 'Regen / Virtual Cell'")
+		t.assert_eq(bio_tabs.get_tab_title(2), "Artificial Womb", "BioLabsTabs tab 2 title is 'Artificial Womb'")
+		t.assert_eq(bio_tabs.get_tab_title(3), "Diaper Machine", "BioLabsTabs tab 3 title is 'Diaper Machine'")
+
+	# 2) HazardTicker labels word-wrap inside bounded width without overflowing behind centered modals
+	sm.sim.hazards.raise_hazard(
+		"test_long_m2_hazard",
+		"amber",
+		"bio_wing",
+		"Extended synthetic M2 bio wing alert text that must wrap cleanly inside the top-left hazard ticker box without stretching horizontally behind open modals",
+		sm.sim.clock.sim_hours
+	)
+	hud.refresh_hud()
+	var ticker := hud.find_child("HazardTicker", true, false) as Control
+	t.assert_true(ticker != null and ticker.visible, "HazardTicker stays visible when hazards active")
+	if ticker != null:
+		var wrapped_labels := 0
+		var stack: Array[Node] = [ticker]
+		while not stack.is_empty():
+			var cur: Node = stack.pop_back()
+			if cur is Label:
+				var lbl := cur as Label
+				if lbl.text.begins_with("[AMBER] [bio_wing]"):
+					wrapped_labels += 1
+					t.assert_eq(lbl.autowrap_mode, TextServer.AUTOWRAP_WORD_SMART, "HazardTicker item label uses AUTOWRAP_WORD_SMART")
+					t.assert_true(lbl.custom_minimum_size.x >= 336.0 and lbl.custom_minimum_size.x <= 360.0, "HazardTicker item label enforces wrapped width (got %.1f)" % lbl.custom_minimum_size.x)
+			for ch in cur.get_children():
+				stack.append(ch)
+		t.assert_eq(wrapped_labels, 1, "found wrapped HazardTicker label for active long hazard")
+		var ticker_min_w := ticker.get_combined_minimum_size().x
+		t.assert_true(ticker_min_w <= 400.0, "HazardTicker minimum width stays bounded <= 400px (got %.1f)" % ticker_min_w)
+
+	# 3) SettingsSavePanel ProviderStatusLabel clarifies M2 deterministic routing & updates cleanly on save/2 restore
+	hud.open_panel("settings")
+	var prov_opt := hud.find_child("ProviderModeOption", true, false) as OptionButton
+	var url_in := hud.find_child("LocalEndpointInput", true, false) as LineEdit
+	var prov_btn := hud.find_child("ApplyProviderButton", true, false) as Button
+	var prov_lbl := hud.find_child("ProviderStatusLabel", true, false) as Label
+	t.assert_true(
+		prov_opt != null and url_in != null and prov_btn != null and prov_lbl != null,
+		"Settings provider controls exist for save-restore status test"
+	)
+	if prov_opt != null and url_in != null and prov_btn != null and prov_lbl != null:
+		var default_save := sm.sim.serialize_save_json()
+		prov_opt.select(1)
+		url_in.text = "http://127.0.0.1:8088/v1"
+		prov_btn.pressed.emit()
+		t.assert_eq(vb.provider_mode, "local_loopback_llm", "Apply commits local_loopback_llm")
+		t.assert_contains(prov_lbl.text, "http://127.0.0.1:8088/v1", "ProviderStatusLabel includes saved loopback URL")
+		t.assert_contains(prov_lbl.text.to_lower(), "deterministic routing active in m2", "ProviderStatusLabel clarifies deterministic routing remains active in M2")
+		_assert_pure_ascii_text(t, prov_lbl.text, "ProviderStatusLabel(loopback apply)")
+
+		var loopback_save := sm.sim.serialize_save_json()
+
+		# Switch back to offline_deterministic via UI
+		prov_opt.select(0)
+		prov_btn.pressed.emit()
+		t.assert_eq(vb.provider_mode, "offline_deterministic", "Apply restores offline_deterministic")
+		t.assert_contains(prov_lbl.text, "Offline Deterministic", "ProviderStatusLabel resets to Offline Deterministic")
+
+		# Restore saved local_loopback_llm via load_save_json -> ProviderStatusLabel must update without clicking Apply
+		var load_lb := sm.load_save_json(loopback_save)
+		t.assert_true(bool(load_lb.get("ok", false)), "load_save_json restores local_loopback_llm save")
+		t.assert_eq(prov_opt.selected, 1, "load_save_json selects Local Loopback LLM option")
+		t.assert_eq(url_in.text, "http://127.0.0.1:8088/v1", "load_save_json restores custom loopback URL")
+		t.assert_contains(prov_lbl.text, "http://127.0.0.1:8088/v1", "ProviderStatusLabel refreshed with restored loopback URL after load_save_json")
+		t.assert_contains(prov_lbl.text.to_lower(), "deterministic routing active in m2", "ProviderStatusLabel refreshed with M2 deterministic status after load_save_json")
+		_assert_pure_ascii_text(t, prov_lbl.text, "ProviderStatusLabel(loopback restore)")
+
+		# Restore default offline_deterministic save -> ProviderStatusLabel resets cleanly
+		var load_def := sm.load_save_json(default_save)
+		t.assert_true(bool(load_def.get("ok", false)), "load_save_json restores offline_deterministic save")
+		t.assert_eq(prov_opt.selected, 0, "load_save_json selects Offline Deterministic option")
+		t.assert_contains(prov_lbl.text, "Offline Deterministic", "ProviderStatusLabel refreshed back to Offline Deterministic on save restore")
+
+	# 4) WeatherSelector widened to >= 108px while ControlsRow & TopTelemetryBar still fit 1280x720
+	var w_opt := hud.find_child("WeatherSelector", true, false) as OptionButton
+	t.assert_true(w_opt != null, "WeatherSelector exists for width check")
+	if w_opt != null:
+		t.assert_true(w_opt.custom_minimum_size.x >= 108.0, "WeatherSelector custom_minimum_size.x >= 108.0 (got %.1f)" % w_opt.custom_minimum_size.x)
+	var top_bar := hud.find_child("TopTelemetryBar", true, false) as Control
+	var controls_row := top_bar.find_child("ControlsRow", true, false) as Control if top_bar != null else null
+	var sum_w := 0.0
+	if controls_row != null:
+		for ch in controls_row.get_children():
+			if ch is Control:
+				sum_w += (ch as Control).get_combined_minimum_size().x + 4.0
+	t.assert_true(sum_w <= 1220.0, "widened WeatherSelector keeps ControlsRow <= 1220px (got %.1f)" % sum_w)
+	var bar_h := maxf(top_bar.size.y, top_bar.get_combined_minimum_size().y) if top_bar != null else 999.0
+	t.assert_true(bar_h <= 92.0, "widened WeatherSelector keeps TopTelemetryBar height <= 92px (got %.1f)" % bar_h)
 
 	hud.close_all_panels()
 	_free_node(main)
