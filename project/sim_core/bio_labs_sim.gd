@@ -442,11 +442,12 @@ func compute_electrical_load_kw() -> float:
 	var uv := _sanitize_nonneg(bioprinting.get("uv_crosslink_mw_cm2", 18.0), 18.0)
 	bio_kw += minf(1.5, uv * 0.002)
 
-	var regen_kw := regen_base * (1.0 if bool(regen.get("assay_active", false)) else 0.55)
+	var regen_kw := regen_base * (1.0 if bool(regen.get("assay_active", false)) else 0.28)
 	var r_temp := _sanitize_finite(regen.get("incubator_temp_c", 37.0), 37.0)
 	regen_kw += absf(r_temp - 22.0) * 0.008
 
-	var womb_kw := womb_base if bool(womb.get("redundancy_enabled", true)) else womb_base * 0.78
+	var womb_standby := 0.35 if bool(womb.get("redundancy_enabled", true)) else 0.25
+	var womb_kw := womb_base * womb_standby
 	if bool(womb.get("fault_latched", false)):
 		womb_kw *= 0.35
 
@@ -771,7 +772,7 @@ func _step_womb(
 	else:
 		_clear(hazards, "womb_thermal_bus_drift")
 
-	return 0.5 * dt_h if float(womb["service_fraction"]) >= _womb_min_service_fraction else 0.0
+	return 0.5 * dt_h if (dip_triggered and float(womb["service_fraction"]) >= _womb_min_service_fraction) else 0.0
 
 
 func get_status_summary() -> String:

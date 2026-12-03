@@ -1,7 +1,12 @@
 class_name SettlementSim
 extends RefCounted
 
-const SAVE_SCHEMA := "living-settlement-sim/save/1"
+const SAVE_SCHEMA := "living-settlement-sim/save/2"
+const SAVE_SCHEMA_V1 := "living-settlement-sim/save/1"
+const SUPPORTED_SAVE_SCHEMAS: Array[String] = [
+	"living-settlement-sim/save/1",
+	"living-settlement-sim/save/2",
+]
 const BASE_FACILITY_LOAD_KW := 0.8
 const DOMESTIC_WATER_L_PER_H := 0.5
 const MAX_SUBSTEP_H := 0.25
@@ -18,7 +23,20 @@ const REQUIRED_SAVE_SECTIONS: Array[String] = [
 	"layout",
 ]
 
+const REQUIRED_SAVE_V2_SECTIONS: Array[String] = [
+	"weather_sequence",
+	"bio_labs",
+	"kitchen",
+	"recreation",
+	"voice_settings",
+	"telemetry_cache",
+]
+
 const VALID_HYDRO_TINTS: Array[String] = ["healthy", "stressed", "wilted", "burned"]
+const VALID_VOICE_PROVIDER_MODES: Array[String] = [
+	"offline_deterministic",
+	"local_loopback_llm",
+]
 
 var clock: SimClock
 var weather: WeatherEngine
@@ -30,6 +48,10 @@ var economy: ResearchEconomySim
 var robots: RobotFleetSim
 var dialogue: DialogueRouter
 var layout: CampusLayoutModel
+var bio_labs: BioLabsSim
+var kitchen: KitchenSim
+var recreation: RecreationAndAnimalsSim
+var voice_settings: Dictionary = {}
 
 var last_power_self_frac: float = 1.0
 var last_water_self_frac: float = 1.0
@@ -39,6 +61,17 @@ var last_step_summary: Dictionary = {}
 var _applied_bonuses: Dictionary = {}
 var _layout_blocked_robots: Dictionary = {}
 var _suppress_layout_bonus_sync: bool = false
+var _weather_sequence_drove_makeup: bool = false
+
+
+func _default_voice_settings() -> Dictionary:
+	return {
+		"stt_enabled": false,
+		"tts_enabled": false,
+		"tts_rate": 1.0,
+		"provider_mode": "offline_deterministic",
+		"local_endpoint_url": "http://127.0.0.1:11434",
+	}
 
 
 func _init() -> void:
@@ -52,6 +85,10 @@ func _init() -> void:
 	robots = RobotFleetSim.new()
 	dialogue = DialogueRouter.new()
 	layout = CampusLayoutModel.new()
+	bio_labs = BioLabsSim.new()
+	kitchen = KitchenSim.new()
+	recreation = RecreationAndAnimalsSim.new()
+	voice_settings = _default_voice_settings()
 
 	_applied_bonuses = layout.compute_capacity_bonuses()
 	layout.layout_changed.connect(_on_layout_changed)
@@ -141,6 +178,31 @@ func remove_buildable(instance_id: String) -> Dictionary:
 
 func send_robot_message(robot_id: String, text: String) -> Dictionary:
 	return dialogue.handle_message(robot_id, text, {"sim": self})
+
+
+func run_diaper_test_cycle() -> Dictionary:
+	var res := bio_labs.run_diaper_test_cycle(hazards, clock.sim_hours)
+	var rp := maxf(0.0, float(res.get("research_points_gained", 0.0)))
+	if rp > 0.0:
+		economy.research_points += rp
+	return res
+
+
+func perform_lift_set(reps: int) -> Dictionary:
+	return recreation.perform_lift_set(reps, kitchen, hazards, clock.sim_hours)
+
+
+func cook_meals(count: int) -> Dictionary:
+	var p_frac := 0.0 if power_water.breaker_tripped else 1.0
+	return kitchen.cook_meals(count, hydro, p_frac)
+
+
+func consume_meal() -> Dictionary:
+	return kitchen.consume_meal(economy)
+
+
+func feed_animals() -> Dictionary:
+	return recreation.feed_animals(kitchen)
 
 
 func get_closed_loop_autonomy_pct() -> float:
@@ -262,21 +324,37 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 	var bonuses := sync_layout_bonuses()
 	_sync_robot_corridor_blocks(now_h)
 
+	# Multi-day weather sequence propagation (Review Focus #5):
+	# Drive power_water.water_makeup_outage ONLY while a sequence is active, preserving manual overrides otherwise.
+	var had_active_seq := not weather.active_sequence_id.is_empty()
+	var weather_seq_res := weather.step_sequence(now_h)
+	if bool(weather_seq_res.get("active", false)):
+		power_water.water_makeup_outage = bool(weather_seq_res.get("water_makeup_outage", false))
+		_weather_sequence_drove_makeup = true
+	elif had_active_seq or _weather_sequence_drove_makeup:
+		power_water.water_makeup_outage = false
+		_weather_sequence_drove_makeup = false
+
 	var hour_of_day := fposmod(now_h, 24.0)
 	var hydro_kw := hydro.compute_electrical_load_kw(hour_of_day, dt_h)
 	var drone_kw := drone_fab.compute_electrical_load_kw()
 	var robot_charge_kw := robots.compute_charging_load_kw(dt_h)
 	var econ_kw := economy.compute_electrical_load_kw()
+	var bio_kw := bio_labs.compute_electrical_load_kw()
+	var kitchen_kw := kitchen.compute_electrical_load_kw()
 	var aux_kw := float(bonuses.get("aux_power_kw", 0.0))
 
 	var hydro_water_l := hydro.compute_water_demand_l(dt_h)
+	var bio_water_l := bio_labs.compute_water_demand_l(dt_h)
+	var kitchen_water_l := kitchen.compute_water_demand_l(dt_h)
+	var rec_water_l := recreation.compute_water_demand_l(dt_h)
 	var loads := {
-		"base_kw": BASE_FACILITY_LOAD_KW + aux_kw,
+		"base_kw": BASE_FACILITY_LOAD_KW + aux_kw + kitchen_kw,
 		"hydro_kw": hydro_kw,
 		"drone_kw": drone_kw,
 		"robot_kw": robot_charge_kw,
-		"lab_kw": econ_kw,
-		"water_l": hydro_water_l + DOMESTIC_WATER_L_PER_H * dt_h,
+		"lab_kw": econ_kw + bio_kw,
+		"water_l": hydro_water_l + bio_water_l + kitchen_water_l + rec_water_l + DOMESTIC_WATER_L_PER_H * dt_h,
 	}
 
 	var pw_res := power_water.step_hours(dt_h, loads, weather, hazards, now_h)
@@ -289,8 +367,25 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 	var tend_boost := float(robot_res.get("drone_tending_boost", 0.0))
 	var drone_res := drone_fab.step_hours(dt_h, power_frac, tend_boost, hazards, now_h)
 
-	var total_research_bonus := float(robot_res.get("research_rate_bonus", 0.0)) + float(bonuses.get("research_rate_bonus", 0.0))
+	var robot_bio_boost := float(robot_res.get("research_rate_bonus", 0.0))
+	var bio_res := bio_labs.step_hours(dt_h, power_frac, water_frac, robot_bio_boost, hazards, now_h)
+
+	var robot_kitchen_h := float(robot_res.get("kitchen_work_h", 0.0))
+	var kitchen_res := kitchen.step_hours(dt_h, power_frac, water_frac, hydro, economy, robot_kitchen_h, hazards, now_h)
+
+	var robot_animal_h := float(robot_res.get("animal_training_h", 0.0))
+	var robot_sports_h := float(robot_res.get("recreation_h", 0.0))
+	var robot_gym_h := float(robot_res.get("strength_training_h", 0.0))
+	var rec_res := recreation.step_hours(dt_h, weather, kitchen, robot_animal_h, robot_sports_h, robot_gym_h, hazards, now_h)
+
+	var total_research_bonus := robot_bio_boost + float(bonuses.get("research_rate_bonus", 0.0))
 	var econ_res := economy.step_hours(dt_h, now_h, weather, hazards, power_frac, total_research_bonus)
+
+	var bio_rp := maxf(0.0, float(bio_res.get("research_points_gained", 0.0)))
+	if bio_rp > 0.0:
+		economy.research_points += bio_rp
+		econ_res["research_points"] = economy.research_points
+		econ_res["research_points_gained"] = float(econ_res.get("research_points_gained", 0.0)) + bio_rp
 
 	# Credit delivered physical consumables into their owning subsystems
 	var delivered_units: Dictionary = econ_res.get("delivered_units", {})
@@ -324,10 +419,14 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 	last_food_self_frac = clampf((float(hydro.rack_count) / 4.0) * (hydro.crop_health_pct / 100.0), 0.0, 1.0)
 
 	return {
+		"weather_sequence": weather_seq_res,
 		"power_water": pw_res,
 		"hydro": hydro_res,
 		"robots": robot_res,
 		"drone_fab": drone_res,
+		"bio_labs": bio_res,
+		"kitchen": kitchen_res,
+		"recreation": rec_res,
 		"economy": econ_res,
 		"autonomy_pct": get_closed_loop_autonomy_pct(),
 	}
@@ -405,6 +504,12 @@ func serialize_save_json() -> String:
 		},
 		"weather": {
 			"regime": str(weather.regime),
+		},
+		"weather_sequence": {
+			"active_sequence_id": str(weather.active_sequence_id),
+			"sequence_start_h": float(weather.sequence_start_h),
+			"sequence_elapsed_h": float(weather.sequence_elapsed_h),
+			"sequence_duration_h": float(weather.sequence_duration_h),
 		},
 		"hazards": {
 			"active_hazards": saved_hazards,
@@ -492,9 +597,29 @@ func serialize_save_json() -> String:
 		},
 		"robots": robots.to_save_dict(),
 		"layout": layout.to_save_dict(),
+		"bio_labs": bio_labs.to_save_dict(),
+		"kitchen": kitchen.to_save_dict(),
+		"recreation": recreation.to_save_dict(),
+		"voice_settings": _serialize_voice_settings(),
+		"telemetry_cache": {
+			"last_power_self_frac": float(last_power_self_frac),
+			"last_water_self_frac": float(last_water_self_frac),
+			"last_food_self_frac": float(last_food_self_frac),
+		},
 	}
 
 	return JSON.stringify(payload, "  ", true)
+
+
+func _serialize_voice_settings() -> Dictionary:
+	var defaults := _default_voice_settings()
+	return {
+		"stt_enabled": bool(voice_settings.get("stt_enabled", defaults["stt_enabled"])),
+		"tts_enabled": bool(voice_settings.get("tts_enabled", defaults["tts_enabled"])),
+		"tts_rate": float(voice_settings.get("tts_rate", defaults["tts_rate"])),
+		"provider_mode": str(voice_settings.get("provider_mode", defaults["provider_mode"])),
+		"local_endpoint_url": str(voice_settings.get("local_endpoint_url", defaults["local_endpoint_url"])),
+	}
 
 
 func _serialize_drone_job(job: Dictionary) -> Dictionary:
@@ -681,12 +806,22 @@ func load_save_json(raw_json: String) -> Dictionary:
 	var root: Dictionary = parser.data
 	if not root.has("schema") or typeof(root["schema"]) != TYPE_STRING:
 		return {"ok": false, "error": "Missing or invalid 'schema' field"}
-	if str(root["schema"]) != SAVE_SCHEMA:
-		return {"ok": false, "error": "Unsupported save schema '%s' (expected '%s')" % [str(root["schema"]), SAVE_SCHEMA]}
+	var schema_str := str(root["schema"])
+	if not SUPPORTED_SAVE_SCHEMAS.has(schema_str):
+		return {
+			"ok": false,
+			"error": "Unsupported save schema '%s' (expected '%s' or '%s')" % [schema_str, SAVE_SCHEMA_V1, SAVE_SCHEMA],
+		}
+	var is_v2 := (schema_str == SAVE_SCHEMA)
 
 	for sec in REQUIRED_SAVE_SECTIONS:
 		if not root.has(sec) or not (root[sec] is Dictionary):
 			return {"ok": false, "error": "Missing or invalid required section '%s'" % sec}
+
+	if is_v2:
+		for sec_v2 in REQUIRED_SAVE_V2_SECTIONS:
+			if not root.has(sec_v2) or not (root[sec_v2] is Dictionary):
+				return {"ok": false, "error": "Missing or invalid required save/2 section '%s'" % sec_v2}
 
 	# --- 1. Validate clock ---
 	var d_clock: Dictionary = root["clock"]
@@ -987,8 +1122,105 @@ func load_save_json(raw_json: String) -> Dictionary:
 	if not bool(layout_val.get("ok", false)):
 		return {"ok": false, "error": str(layout_val.get("error", "invalid layout section"))}
 
+	# --- 10-15. Validate M2 sections (save/2) or prepare safe defaults (save/1 migration) ---
+	var staged_weather_dict: Dictionary = {}
+	var staged_bio_dict: Dictionary = {}
+	var staged_kitchen_dict: Dictionary = {}
+	var staged_rec_dict: Dictionary = {}
+	var staged_voice: Dictionary = _default_voice_settings()
+	var staged_power_self := 0.0 if bool(pw_bools["breaker_tripped"]) else 1.0
+	var staged_water_self := 0.0 if float(pw_floats["water_cistern_l"]) <= 1e-6 else 1.0
+	var staged_food_self := clampf(
+		(float(hy_racks["value"]) / 4.0) * (float(hy_floats["crop_health_pct"]) / 100.0),
+		0.0,
+		1.0
+	)
+
+	if is_v2:
+		# 10. Validate weather_sequence
+		var d_wseq: Dictionary = root["weather_sequence"]
+		var ws_id := _req_str(d_wseq, "active_sequence_id", "weather_sequence")
+		var ws_start := _req_float(d_wseq, "sequence_start_h", 0.0, 1e12, "weather_sequence")
+		var ws_elapsed := _req_float(d_wseq, "sequence_elapsed_h", 0.0, 1e12, "weather_sequence")
+		var ws_dur := _req_float(d_wseq, "sequence_duration_h", 0.0, 1e12, "weather_sequence")
+		if not ws_id["ok"] or not ws_start["ok"] or not ws_elapsed["ok"] or not ws_dur["ok"]:
+			return {"ok": false, "error": "Invalid fields in weather_sequence"}
+		var seq_id_str := str(ws_id["value"])
+		if not seq_id_str.is_empty() and float(ws_elapsed["value"]) > float(ws_dur["value"]) + 1e-3:
+			return {"ok": false, "error": "weather_sequence.sequence_elapsed_h exceeds sequence_duration_h"}
+		staged_weather_dict = {
+			"regime": str(w_regime["value"]),
+			"active_sequence_id": seq_id_str,
+			"sequence_start_h": float(ws_start["value"]),
+			"sequence_elapsed_h": float(ws_elapsed["value"]),
+			"sequence_duration_h": float(ws_dur["value"]),
+		}
+		var staged_weather := WeatherEngine.new()
+		if not staged_weather.from_save_dict(staged_weather_dict):
+			return {"ok": false, "error": "weather_sequence failed WeatherEngine validation"}
+
+		# 11. Validate bio_labs (isolated dry-run)
+		var staged_bio := BioLabsSim.new()
+		if not staged_bio.from_save_dict(root["bio_labs"]):
+			return {"ok": false, "error": "bio_labs section failed BioLabsSim validation"}
+		staged_bio_dict = staged_bio.to_save_dict()
+
+		# 12. Validate kitchen (isolated dry-run)
+		var staged_kitchen := KitchenSim.new()
+		if not staged_kitchen.from_save_dict(root["kitchen"]):
+			return {"ok": false, "error": "kitchen section failed KitchenSim validation"}
+		staged_kitchen_dict = staged_kitchen.to_save_dict()
+
+		# 13. Validate recreation (isolated dry-run)
+		var staged_rec := RecreationAndAnimalsSim.new()
+		if not staged_rec.from_save_dict(root["recreation"]):
+			return {"ok": false, "error": "recreation section failed RecreationAndAnimalsSim validation"}
+		staged_rec_dict = staged_rec.to_save_dict()
+
+		# 14. Validate voice_settings
+		var d_vs: Dictionary = root["voice_settings"]
+		var vs_stt := _req_bool(d_vs, "stt_enabled", "voice_settings")
+		var vs_tts := _req_bool(d_vs, "tts_enabled", "voice_settings")
+		var vs_rate := _req_float(d_vs, "tts_rate", 0.25, 4.0, "voice_settings")
+		var vs_mode := _req_str(d_vs, "provider_mode", "voice_settings")
+		var vs_url := _req_str(d_vs, "local_endpoint_url", "voice_settings")
+		if not vs_stt["ok"] or not vs_tts["ok"] or not vs_rate["ok"] or not vs_mode["ok"] or not vs_url["ok"]:
+			return {"ok": false, "error": "Invalid fields in voice_settings"}
+		if not VALID_VOICE_PROVIDER_MODES.has(str(vs_mode["value"])):
+			return {"ok": false, "error": "voice_settings.provider_mode must be one of %s" % str(VALID_VOICE_PROVIDER_MODES)}
+		staged_voice = {
+			"stt_enabled": bool(vs_stt["value"]),
+			"tts_enabled": bool(vs_tts["value"]),
+			"tts_rate": float(vs_rate["value"]),
+			"provider_mode": str(vs_mode["value"]),
+			"local_endpoint_url": str(vs_url["value"]),
+		}
+
+		# 15. Validate telemetry_cache
+		var d_tc: Dictionary = root["telemetry_cache"]
+		var tc_p := _req_float(d_tc, "last_power_self_frac", 0.0, 1.0, "telemetry_cache")
+		var tc_w := _req_float(d_tc, "last_water_self_frac", 0.0, 1.0, "telemetry_cache")
+		var tc_f := _req_float(d_tc, "last_food_self_frac", 0.0, 1.0, "telemetry_cache")
+		if not tc_p["ok"] or not tc_w["ok"] or not tc_f["ok"]:
+			return {"ok": false, "error": "Invalid fields in telemetry_cache"}
+		staged_power_self = float(tc_p["value"])
+		staged_water_self = float(tc_w["value"])
+		staged_food_self = float(tc_f["value"])
+	else:
+		# Clean save/1 -> save/2 migration defaults
+		staged_weather_dict = {
+			"regime": str(w_regime["value"]),
+			"active_sequence_id": "",
+			"sequence_start_h": 0.0,
+			"sequence_elapsed_h": 0.0,
+			"sequence_duration_h": 0.0,
+		}
+		staged_bio_dict = BioLabsSim.new().to_save_dict()
+		staged_kitchen_dict = KitchenSim.new().to_save_dict()
+		staged_rec_dict = RecreationAndAnimalsSim.new().to_save_dict()
+
 	# ==========================================================================
-	# ALL 9 SECTIONS VALIDATED — ATOMIC COMMIT BEGINS HERE
+	# ALL SECTIONS VALIDATED — ATOMIC COMMIT BEGINS HERE
 	# ==========================================================================
 
 	clock.sim_hours = float(c_hours["value"])
@@ -996,7 +1228,8 @@ func load_save_json(raw_json: String) -> Dictionary:
 	clock.paused = bool(c_paused["value"])
 	clock._last_nonzero_speed = c_last_nz
 
-	weather.set_regime(str(w_regime["value"]))
+	weather.from_save_dict(staged_weather_dict)
+	_weather_sequence_drove_makeup = not weather.active_sequence_id.is_empty()
 
 	hazards.active_hazards = staged_hazards
 
@@ -1078,6 +1311,17 @@ func load_save_json(raw_json: String) -> Dictionary:
 	economy.total_gig_hours = float(ec_floats["total_gig_hours"])
 
 	robots.from_save_dict(robots_val["raw_dict"])
+
+	# Commit M2 subsystems in place to preserve external object references
+	bio_labs.from_save_dict(staged_bio_dict)
+	kitchen.from_save_dict(staged_kitchen_dict)
+	recreation.from_save_dict(staged_rec_dict)
+	voice_settings.clear()
+	for vk in staged_voice.keys():
+		voice_settings[vk] = staged_voice[vk]
+	last_power_self_frac = staged_power_self
+	last_water_self_frac = staged_water_self
+	last_food_self_frac = staged_food_self
 
 	# Apply layout and notify external listeners (WorldBuilder / ChunkedNavManager) while
 	# suppressing bonus re-application so saved capacities are NOT double-bonused.

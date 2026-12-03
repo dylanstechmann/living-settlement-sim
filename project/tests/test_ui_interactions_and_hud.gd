@@ -362,7 +362,7 @@ func _test_build_bar_settings_corrupt_save_and_mobile_hud(t: TestHarness) -> voi
 	# Export save, reject corrupt JSON without touching live state, then restore valid save
 	sm.sim.hydro.target_temp_c = 27.5
 	var saved_json := hud.export_save_json()
-	t.assert_true(saved_json.contains("living-settlement-sim/save/1"), "export_save_json emits schema header")
+	t.assert_true(saved_json.contains(SettlementSim.SAVE_SCHEMA), "export_save_json emits schema header")
 
 	var cash_before_corrupt := sm.sim.economy.cash_usd
 	var bad_load := hud.import_save_json("{broken")
@@ -465,7 +465,7 @@ func _test_web_js_bridge_state_and_methods(t: TestHarness) -> void:
 	t.assert_true((sm.get_bridge_state()["activeHazards"] as Array).size() > 0, "bridge activeHazards populated after 44 C + 6h")
 
 	var exported := str(sm.invoke_bridge_method("exportSaveJson", []))
-	t.assert_true(exported.contains("living-settlement-sim/save/1"), "bridge exportSaveJson returns valid save")
+	t.assert_true(exported.contains(SettlementSim.SAVE_SCHEMA), "bridge exportSaveJson returns valid save")
 	var bad_bridge_load: Variant = sm.invoke_bridge_method("loadSaveJson", ["{not-json"])
 	t.assert_true(bad_bridge_load is Dictionary and not bool((bad_bridge_load as Dictionary).get("ok", true)), "bridge loadSaveJson rejects corrupt JSON")
 	var ok_bridge_load: Variant = sm.invoke_bridge_method("loadSaveJson", [exported])
