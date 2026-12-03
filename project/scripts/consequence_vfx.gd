@@ -3,6 +3,8 @@ extends Node3D
 
 const BASE_FOG_DENSITY := 0.0035
 const BASE_SUN_ENERGY := 1.35
+const HEATWAVE_SUN_COLOR := Color(1.0, 0.82, 0.58)
+const HEATWAVE_ENERGY_BOOST := 1.18
 const RAIN_DROP_COUNT := 180
 const RAIN_MIN_Y := 0.3
 const RAIN_MAX_Y := 14.5
@@ -22,17 +24,17 @@ const HAZARD_ZONE_BEACON_MAP := {
 	"drone_lab": "drone_lab",
 	"bio_wing": "bio_wing",
 	"bio_lab": "bio_wing",
-	"bioprinting_lab": "bio_wing",
-	"regen_lab": "bio_wing",
+	"bioprinting_lab": "bioprinting_lab",
+	"regen_lab": "regen_lab",
 	"utility_core": "utility_core",
 	"surface_yard": "surface_yard",
 	"surface": "surface_yard",
-	"animal_pen": "surface_yard",
+	"animal_pen": "animal_pen",
 	"sports_court": "surface_yard",
-	"gym_rack": "surface_yard",
+	"gym_rack": "gym_rack",
 	"drone_pad": "surface_yard",
 	"gig_gate": "surface_yard",
-	"kitchen": "central_atrium",
+	"kitchen": "kitchen",
 	"satellite_desk": "central_atrium",
 	"comms_lab": "central_atrium",
 	"surface_shaft": "central_atrium",
@@ -208,6 +210,9 @@ func update_from_sim(dt: float = 0.016) -> Dictionary:
 			"rain_intensity": 0.0,
 			"active_beacon_zones": {},
 			"blackout_active": false,
+			"heatwave_active": false,
+			"bio_hazard_active": false,
+			"kitchen_spoilage_active": false,
 		}
 
 	_ensure_vfx_nodes()
@@ -224,16 +229,21 @@ func update_from_sim(dt: float = 0.016) -> Dictionary:
 	# 3) Plant canopy material albedo tint (healthy -> stressed -> wilted -> burned)
 	var canopy_color := _update_plant_canopy()
 
-	# 4) Surface storm rain & SunLight / sky dimming
+	# 4) Surface storm rain, heatwave golden-amber tint & SunLight / sky modulation
 	var rain_intensity := clampf(sim.weather.rain_intensity(), 0.0, 1.0)
 	var storm_rain_active := rain_intensity > 0.0
-	_update_storm_rain_and_sun(safe_dt, rain_intensity)
+	var hod := fposmod(sim.clock.hour_of_day, 24.0)
+	var ambient_c := sim.weather.ambient_temp_c(hod)
+	var heatwave_active := (sim.weather.active_sequence_id == "heatwave_3d") or (ambient_c >= 38.0)
+	_update_storm_rain_and_sun(safe_dt, rain_intensity, heatwave_active)
 
 	# 5) Grow-room humidity haze & environment fog density
-	var humidity_fog_density := _update_humidity_and_fog(rain_intensity)
+	var humidity_fog_density := _update_humidity_and_fog(rain_intensity, heatwave_active)
 
-	# 6) Per-zone hazard warning beacons
+	# 6) Per-zone hazard warning beacons + M2 bio-lab & kitchen cold-chain LEDs
 	var active_beacon_zones := _update_hazard_beacons()
+	var bio_hazard_active := _update_bio_bench_lights()
+	var kitchen_spoilage_active := _update_kitchen_fridge_light()
 
 	return {
 		"led_energy": led_energy,
@@ -243,6 +253,9 @@ func update_from_sim(dt: float = 0.016) -> Dictionary:
 		"rain_intensity": rain_intensity,
 		"active_beacon_zones": active_beacon_zones,
 		"blackout_active": blackout_active,
+		"heatwave_active": heatwave_active,
+		"bio_hazard_active": bio_hazard_active,
+		"kitchen_spoilage_active": kitchen_spoilage_active,
 	}
 
 
@@ -296,7 +309,7 @@ func _update_plant_canopy() -> Color:
 	return col
 
 
-func _update_humidity_and_fog(rain_intensity: float) -> float:
+func _update_humidity_and_fog(rain_intensity: float, heatwave_active: bool = false) -> float:
 	var rh := clampf(sim.hydro.actual_rh_pct, 0.0, 100.0)
 	var humidity_excess := clampf((rh - 78.0) / 20.0, 0.0, 1.0)
 	var fog_density := BASE_FOG_DENSITY + humidity_excess * 0.022 + rain_intensity * 0.012
@@ -313,6 +326,8 @@ func _update_humidity_and_fog(rain_intensity: float) -> float:
 		var base_fog_col := Color(0.65, 0.72, 0.78)
 		if rain_intensity > 0.0:
 			base_fog_col = base_fog_col.lerp(Color(0.38, 0.44, 0.52), rain_intensity * 0.75)
+		elif heatwave_active:
+			base_fog_col = base_fog_col.lerp(Color(0.92, 0.78, 0.58), 0.55)
 		elif humidity_excess > 0.0:
 			base_fog_col = base_fog_col.lerp(Color(0.72, 0.84, 0.80), humidity_excess * 0.5)
 		env.fog_light_color = base_fog_col
@@ -320,7 +335,7 @@ func _update_humidity_and_fog(rain_intensity: float) -> float:
 	return fog_density
 
 
-func _update_storm_rain_and_sun(dt: float, rain_intensity: float) -> void:
+func _update_storm_rain_and_sun(dt: float, rain_intensity: float, heatwave_active: bool = false) -> void:
 	if _rain_multimesh != null and is_instance_valid(_rain_multimesh):
 		var active := rain_intensity > 0.0
 		_rain_multimesh.visible = active
@@ -349,10 +364,15 @@ func _update_storm_rain_and_sun(dt: float, rain_intensity: float) -> void:
 		var diurnal := sin(PI * (hod - 6.0) / 12.0) if (hod > 6.0 and hod < 18.0) else 0.0
 		var day_factor := lerpf(0.18, 1.0, clampf(diurnal, 0.0, 1.0))
 		var regime_fac := clampf(sim.weather.regime_solar_factor(), 0.1, 1.0)
-		sun.light_energy = BASE_SUN_ENERGY * day_factor * regime_fac
+		var base_energy := BASE_SUN_ENERGY * day_factor * regime_fac
 		var clear_col := Color(1.0, 0.96, 0.88)
 		var storm_col := Color(0.68, 0.76, 0.88)
-		sun.light_color = clear_col.lerp(storm_col, 1.0 - regime_fac)
+		if heatwave_active and rain_intensity <= 0.0:
+			sun.light_energy = base_energy * HEATWAVE_ENERGY_BOOST
+			sun.light_color = HEATWAVE_SUN_COLOR.lerp(storm_col, 1.0 - regime_fac)
+		else:
+			sun.light_energy = base_energy
+			sun.light_color = clear_col.lerp(storm_col, 1.0 - regime_fac)
 
 	var w_env := world_builder.get_world_environment()
 	if w_env != null and w_env.environment != null and w_env.environment.sky != null:
@@ -360,8 +380,12 @@ func _update_storm_rain_and_sun(dt: float, rain_intensity: float) -> void:
 		if sky_mat is ProceduralSkyMaterial:
 			var psm := sky_mat as ProceduralSkyMaterial
 			var regime_fac := clampf(sim.weather.regime_solar_factor(), 0.1, 1.0)
-			psm.sky_top_color = Color(0.24, 0.45, 0.72).lerp(Color(0.16, 0.21, 0.28), 1.0 - regime_fac)
-			psm.sky_horizon_color = Color(0.68, 0.77, 0.86).lerp(Color(0.36, 0.41, 0.48), 1.0 - regime_fac)
+			if heatwave_active and rain_intensity <= 0.0:
+				psm.sky_top_color = Color(0.28, 0.44, 0.66).lerp(Color(0.16, 0.21, 0.28), 1.0 - regime_fac)
+				psm.sky_horizon_color = Color(0.94, 0.77, 0.56).lerp(Color(0.36, 0.41, 0.48), 1.0 - regime_fac)
+			else:
+				psm.sky_top_color = Color(0.24, 0.45, 0.72).lerp(Color(0.16, 0.21, 0.28), 1.0 - regime_fac)
+				psm.sky_horizon_color = Color(0.68, 0.77, 0.86).lerp(Color(0.36, 0.41, 0.48), 1.0 - regime_fac)
 
 
 func _update_hazard_beacons() -> Dictionary:
@@ -398,3 +422,108 @@ func _update_hazard_beacons() -> Dictionary:
 			mat.emission_energy_multiplier = 0.25
 
 	return zone_severity
+
+
+func _apply_led_severity(
+	mat: StandardMaterial3D,
+	severity: String,
+	nominal_col: Color,
+	nominal_energy: float
+) -> void:
+	if mat == null:
+		return
+	var amber_pulse := 0.5 + 0.5 * sin(_pulse_time * 4.5)
+	var red_pulse := 0.5 + 0.5 * sin(_pulse_time * 10.5)
+	mat.emission_enabled = true
+	if severity == "red":
+		mat.emission = Color(1.0, 0.14, 0.10)
+		mat.emission_energy_multiplier = lerpf(2.2, 4.8, red_pulse)
+	elif severity == "amber":
+		mat.emission = Color(1.0, 0.66, 0.12)
+		mat.emission_energy_multiplier = lerpf(1.4, 3.0, amber_pulse)
+	else:
+		mat.emission = nominal_col
+		mat.emission_energy_multiplier = nominal_energy
+
+
+func _update_bio_bench_lights() -> bool:
+	var bp_sev := ""
+	if sim.hazards.has_hazard("bioprint_viability_collapse") or float(sim.bio_labs.bioprinting.get("cell_viability_pct", 100.0)) < 50.0:
+		bp_sev = "red"
+	elif sim.hazards.has_hazard("bioprint_sterility_breach") or float(sim.bio_labs.bioprinting.get("sterility_pct", 100.0)) < 65.0:
+		bp_sev = "amber"
+
+	var regen_sev := ""
+	if sim.hazards.has_hazard("regen_culture_contaminated") or bool(sim.bio_labs.regen.get("contaminated", false)):
+		regen_sev = "red"
+	elif sim.hazards.has_hazard("regen_media_stale") or float(sim.bio_labs.regen.get("media_freshness_pct", 100.0)) < 30.0:
+		regen_sev = "amber"
+
+	var womb_sev := ""
+	if sim.hazards.has_hazard("womb_bus_failover_fault") or bool(sim.bio_labs.womb.get("fault_latched", false)):
+		womb_sev = "red"
+	elif sim.hazards.has_hazard("womb_thermal_bus_drift"):
+		womb_sev = "amber"
+
+	var diaper_sev := ""
+	if (
+		sim.hazards.has_hazard("diaper_pinch_force_hazard")
+		or sim.hazards.has_hazard("diaper_dryer_overheat")
+		or bool(sim.bio_labs.diaper.get("jammed", false))
+	):
+		diaper_sev = "red"
+
+	var severities := {
+		"bioprinting_lab": bp_sev,
+		"regen_lab": regen_sev,
+		"womb_bench": womb_sev,
+		"diaper_bench": diaper_sev,
+	}
+	var nominal_colors := {
+		"bioprinting_lab": Color(0.16, 0.88, 0.92),
+		"regen_lab": Color(0.18, 0.88, 0.62),
+		"womb_bench": Color(0.24, 0.80, 0.96),
+		"diaper_bench": Color(0.22, 0.86, 0.68),
+	}
+
+	var any_bio_hazard := (not bp_sev.is_empty()) or (not regen_sev.is_empty()) or (not womb_sev.is_empty()) or (not diaper_sev.is_empty())
+	if not any_bio_hazard:
+		for entry in sim.hazards.active_hazards.values():
+			var rz := str(entry.get("zone", "")).strip_edges().to_lower()
+			if rz == "bio_wing" or rz == "bioprinting_lab" or rz == "regen_lab" or rz == "bio_lab":
+				any_bio_hazard = true
+				break
+
+	for bkey in severities.keys():
+		var mat := world_builder.bio_bench_materials.get(bkey, null) as StandardMaterial3D
+		if mat == null:
+			continue
+		var nom_energy := 0.85
+		if bkey == "bioprinting_lab" and not str(sim.bio_labs.bioprinting.get("active_batch", "")).is_empty():
+			nom_energy = 1.25
+		elif bkey == "regen_lab" and bool(sim.bio_labs.regen.get("assay_active", false)):
+			nom_energy = 1.25
+		_apply_led_severity(mat, str(severities[bkey]), nominal_colors[bkey], nom_energy)
+
+	return any_bio_hazard
+
+
+func _update_kitchen_fridge_light() -> bool:
+	var has_spoil_hazard := sim.hazards.has_hazard("kitchen_spoilage")
+	var spoilage_active := has_spoil_hazard or sim.kitchen.fridge_temp_c > 8.0
+	var sev := ""
+	if has_spoil_hazard:
+		var h_entry: Dictionary = sim.hazards.active_hazards["kitchen_spoilage"]
+		sev = "red" if str(h_entry.get("severity", "amber")) == "red" else "amber"
+	if sim.kitchen.fridge_temp_c >= 14.0:
+		sev = "red"
+	elif sev.is_empty() and (sim.kitchen.fridge_temp_c > 8.0 or not sim.kitchen.fridge_enabled):
+		sev = "amber"
+
+	_apply_led_severity(
+		world_builder.kitchen_fridge_material,
+		sev,
+		Color(0.18, 0.78, 0.92),
+		0.85
+	)
+	return spoilage_active
