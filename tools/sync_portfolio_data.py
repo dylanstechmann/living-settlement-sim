@@ -971,8 +971,14 @@ def build_assets_manifest(catalog: dict[str, Any]) -> dict[str, Any]:
 
 
 def validate_outputs(catalog_text: str, manifest_text: str, catalog: dict[str, Any], manifest: dict[str, Any]) -> None:
+    forbidden_tokens = (
+        "/" + "workspace/",
+        "/" + "home/",
+        "/" + "Users/",
+        "C:\\",
+    )
     for label, text in (("catalog.json", catalog_text), ("assets-manifest.json", manifest_text)):
-        for forbidden in ("/workspace/", "/home/", "/Users/", "C:\\"):
+        for forbidden in forbidden_tokens:
             if forbidden in text:
                 raise ValueError(f"Forbidden host path token {forbidden!r} found in {label}")
 

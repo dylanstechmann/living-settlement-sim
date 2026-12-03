@@ -8,7 +8,7 @@
 
 **Tech Stack:** Godot `4.7.2-stable` (MIT) + Jolt Physics (`physics/3d/physics_engine="Jolt Physics"`), pure GDScript, `gl_compatibility` (WebGL 2.0) for web + Forward+ Vulkan for native desktop, `coi-serviceworker` (MIT) + dual `Web_MT` / `Web_ST` static boot shell, Python 3.12 (read-only portfolio sync), Playwright Chromium (automated web verification), GitHub Actions & GitHub Pages.
 
-**Spec:** [living_settlement_sim_design.md](file:///home/vscode/.gemini/antigravity/brain/11b82b61-0de2-40af-9c95-9e69b1bd5574/living_settlement_sim_design.md) *(copied into `docs/superpowers/specs/2026-12-03-living-settlement-sim-design.md` in Task 1; Milestones 2–4 will each receive dedicated follow-up plans building on Milestone 1's interfaces)*.
+**Spec:** [2026-12-03-living-settlement-sim-design.md](../specs/2026-12-03-living-settlement-sim-design.md) *(Milestones 2–4 will each receive dedicated follow-up plans building on Milestone 1's interfaces)*.
 
 ---
 
@@ -17,9 +17,9 @@
 - **100% open-source software & zero backend compute:** MIT license for `living-settlement-sim` code; zero GitHub server runtime, zero external network calls or CDN fetches at runtime; 100% client-side in browser (`https://dylanstechmann.github.io/living-settlement-sim/`) and local native desktop.
 - **Engine & language pins:** Godot `4.7.2-stable`, pure GDScript (no C#), `physics/3d/physics_engine="Jolt Physics"`, `StandardMaterial3D` / portable Godot shaders only (zero raw WebGL-only GLSL hacks so future upstream Godot WebGPU works cleanly).
 - **No artificial lockouts:** Warning signs and alarms must clearly report hazards (amber caution → red critical) without clamping or prohibiting unsafe player settings; physical/biological/financial failure consequences must actually execute.
-- **Hybrid anchored provenance:** Every item in `project/data/catalog.json` must carry an explicit `provenance` tag (`verified_settlement_007`, `open_reference_estimate`, or `illustrative_biology_model`) and never mutate any frozen sibling repo under `/workspace/`.
+- **Hybrid anchored provenance:** Every item in `project/data/catalog.json` must carry an explicit `provenance` tag (`verified_settlement_007`, `open_reference_estimate`, or `illustrative_biology_model`) and never mutate any frozen sibling repository.
 - **Weak-device & iOS Safari discipline:** Automatic dual MT/ST static boot shell (`window.crossOriginIsolated` + 1-reload guard falling back cleanly to single-threaded WASM-SIMD on iOS Safari), `< 512 MB` RAM target on Low/Medium, `MultiMeshInstance3D` instancing, per-module baked/vertex AO (no static world lightmaps that break under freeform building), and 16 m × 16 m chunked async navmesh rebakes.
-- **Personal hobby & learning framing (`/workspace/AGENTS.md`):** Keep AI-assisted development visible, credit upstream open-source tools/repos, never leak `/workspace/` or `/home/vscode/` host paths into committed artifacts, and run `secrets-guard` / secret checks before every push.
+- **Personal hobby & learning framing (workspace `AGENTS.md`):** Keep AI-assisted development visible, credit upstream open-source tools/repos, never leak absolute host or home-directory paths into committed artifacts, and run `secrets-guard` / secret checks before every push.
 
 ---
 
@@ -102,29 +102,29 @@ living-settlement-sim/
 ### Task 1: Repository Bootstrap, Synced Portfolio Data (`catalog.json`), Godot 4.7.2 + Jolt Config & Headless Test Harness
 
 **Files:**
-- Create: `/workspace/living-settlement-sim/LICENSE`
-- Create: `/workspace/living-settlement-sim/README.md`
-- Create: `/workspace/living-settlement-sim/.gitignore`
-- Create: `/workspace/living-settlement-sim/docs/superpowers/specs/2026-12-03-living-settlement-sim-design.md`
-- Create: `/workspace/living-settlement-sim/docs/superpowers/plans/2026-12-03-milestone-1-vertical-slice.md`
-- Create: `/workspace/living-settlement-sim/tools/sync_portfolio_data.py`
-- Create: `/workspace/living-settlement-sim/project/tools.lock.json`
-- Create: `/workspace/living-settlement-sim/project/project.godot`
-- Create: `/workspace/living-settlement-sim/project/data/catalog.json`
-- Create: `/workspace/living-settlement-sim/project/data/assets-manifest.json`
-- Create: `/workspace/living-settlement-sim/project/tests/test_harness.gd`
-- Create: `/workspace/living-settlement-sim/project/tests/run_tests.gd`
-- Test: `/workspace/living-settlement-sim/project/tests/test_catalog_sync.gd`
+- Create: `LICENSE`
+- Create: `README.md`
+- Create: `.gitignore`
+- Create: `docs/superpowers/specs/2026-12-03-living-settlement-sim-design.md`
+- Create: `docs/superpowers/plans/2026-12-03-milestone-1-vertical-slice.md`
+- Create: `tools/sync_portfolio_data.py`
+- Create: `project/tools.lock.json`
+- Create: `project/project.godot`
+- Create: `project/data/catalog.json`
+- Create: `project/data/assets-manifest.json`
+- Create: `project/tests/test_harness.gd`
+- Create: `project/tests/run_tests.gd`
+- Test: `project/tests/test_catalog_sync.gd`
 
 **Interfaces:**
-- Consumes: Read-only sibling JSONs under `/workspace/portfolio-settlement-007-2026-12-02/artifacts/` (`rural-fl-multiday-storm-and-30d-nutrient-ledger.json`, `drone-r3-spc-batch-and-lip-trade.json`, `deep-space-o2-pyrolysis-bosch-trade.json`, `oce-workshop-campaign-energy-and-bom-rollup.json`).
+- Consumes: Read-only sibling JSONs under `../portfolio-settlement-007-2026-12-02/artifacts/` (`rural-fl-multiday-storm-and-30d-nutrient-ledger.json`, `drone-r3-spc-batch-and-lip-trade.json`, `deep-space-o2-pyrolysis-bosch-trade.json`, `oce-workshop-campaign-energy-and-bom-rollup.json`).
 - Produces:
   - `project/data/catalog.json` schema (`living-settlement-sim/catalog/1`) with top-level keys `verified_anchors`, `consumables`, `robot_parts`, `buildables`, `research_milestones`, `freelance_contracts`, `gig_outings` (every entry has `id`, `provenance`, `unit_cost_usd`, `mass_kg`, `power_kw`, `material_class`).
   - `project/data/assets-manifest.json` schema (`living-settlement-sim/assets-manifest/1`) mapping every buildable/room/robot asset ID to `tier0_procedural` (`size_m`, `albedo_hex`, `roughness`, `ao_strength`, `category`) and `tier1_glb: null`.
   - `TestHarness` (`project/tests/test_harness.gd`): `assert_true(cond, msg)`, `assert_eq(a, b, msg)`, `assert_near(a, b, eps, msg)`, `assert_gt(a, b, msg)`, `assert_contains(haystack, needle, msg)`.
-  - Headless test command: `/home/vscode/.cache/godot/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64 --headless --path /workspace/living-settlement-sim/project --script res://tests/run_tests.gd` (exits `0` on all pass, `1` on any failure).
+  - Headless test command: `"$GODOT_BIN" --headless --path project --script res://tests/run_tests.gd` (where `$GODOT_BIN` points to pinned Godot `4.7.2-stable`; exits `0` on all pass, `1` on any failure).
 
-- [ ] **Step 1: Initialize `/workspace/living-settlement-sim` git repository and write `test_harness.gd`, `run_tests.gd`, and failing `test_catalog_sync.gd`**
+- [ ] **Step 1: Initialize the `living-settlement-sim` git repository and write `test_harness.gd`, `run_tests.gd`, and failing `test_catalog_sync.gd`**
   Initialize `git init -b main`, add MIT `LICENSE`, `.gitignore`, copy spec & plan into `docs/superpowers/`, and create `project/tests/test_catalog_sync.gd`:
 
 ```gdscript
@@ -146,25 +146,26 @@ func run(t: TestHarness) -> void:
 		for item in cat[group_key]:
 			t.assert_true(item.get("provenance", "") in ["verified_settlement_007", "open_reference_estimate", "illustrative_biology_model"], "valid provenance tag on " + str(item.get("id")))
 			t.assert_true(item.has("unit_cost_usd") and float(item["unit_cost_usd"]) >= 0.0, "non-negative USD price")
-	t.assert_true(not cat_text.contains("/workspace/") and not cat_text.contains("/home/vscode/"), "zero host path leaks")
+	var forbidden_ws := "/" + "workspace/"
+	var forbidden_home := "/" + "home/" + "vscode/"
+	t.assert_true(not cat_text.contains(forbidden_ws) and not cat_text.contains(forbidden_home), "zero host path leaks")
 ```
 
 - [ ] **Step 2: Run headless test runner to verify `test_catalog_sync.gd` fails**
-  Run: `GODOT_BIN=/home/vscode/.cache/godot/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64 "$GODOT_BIN" --headless --path /workspace/living-settlement-sim/project --script res://tests/run_tests.gd`
+  Run: `"$GODOT_BIN" --headless --path project --script res://tests/run_tests.gd`
   Expected: FAIL (`catalog.json` missing / Jolt setting not configured yet).
 
 - [ ] **Step 3: Create `project/project.godot`, `project/tools.lock.json`, `tools/sync_portfolio_data.py`, and emit `catalog.json` + `assets-manifest.json`**
   - Configure `project/project.godot` with `config/name="Living Settlement Sim"`, `physics/3d/physics_engine="Jolt Physics"`, `rendering/renderer/rendering_method="forward_plus"`, `rendering/renderer/rendering_method.mobile="gl_compatibility"`, `rendering/renderer/rendering_method.web="gl_compatibility"`, `run/main_scene="res://scenes/main.tscn"`, and full input map (`move_forward`, `move_back`, `move_left`, `move_right`, `jump`, `sprint`, `interact`, `toggle_camera`, `toggle_build`, `toggle_pause`, `open_chat`).
-  - Implement `tools/sync_portfolio_data.py` (supports `emit` and `--check`, portable repo-relative provenance strings only, zero `/workspace/` paths in outputs) reading verified `settlement-007` anchors and assembling deterministic `project/data/catalog.json` and `project/data/assets-manifest.json`.
+  - Implement `tools/sync_portfolio_data.py` (supports `emit` and `--check`, portable repo-relative provenance strings only, zero absolute host paths in outputs) reading verified `settlement-007` anchors and assembling deterministic `project/data/catalog.json` and `project/data/assets-manifest.json`.
   - Write `project/tools.lock.json` pinning Godot `4.7.2-stable` (`linux_x86_64` SHA-256 `cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4`, `export_templates` SHA-256 `f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011` extracting `web_nothreads_*`, `web_*`, `linux_release.x86_64`, `windows_release_x86_64.exe`, `macos.zip`, and `version.txt`).
 
 - [ ] **Step 4: Run sync check and headless Godot test runner to verify PASS**
-  Run: `python3 -B /workspace/living-settlement-sim/tools/sync_portfolio_data.py --check && /home/vscode/.cache/godot/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64 --headless --path /workspace/living-settlement-sim/project --script res://tests/run_tests.gd`
+  Run: `python3 -B tools/sync_portfolio_data.py --check && "$GODOT_BIN" --headless --path project --script res://tests/run_tests.gd`
   Expected: `OK` + `PASS: test_catalog_sync.gd`.
 
 - [ ] **Step 5: Commit**
   ```bash
-  cd /workspace/living-settlement-sim
   git add LICENSE README.md .gitignore docs/ tools/sync_portfolio_data.py project/
   git commit -m "feat: bootstrap living-settlement-sim repo, Jolt config, catalog sync, and headless test runner"
   ```
@@ -196,7 +197,7 @@ func run(t: TestHarness) -> void:
   - `SimClock.fast_forward(24.0, cb)` stops early when `cb` returns `"interrupt"` on an alarm.
 
 - [ ] **Step 2: Run headless tests to confirm FAIL**
-  Run: `/home/vscode/.cache/godot/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64 --headless --path /workspace/living-settlement-sim/project --script res://tests/run_tests.gd`
+  Run: `"$GODOT_BIN" --headless --path project --script res://tests/run_tests.gd`
   Expected: FAIL (`sim_clock.gd` / `power_water_thermal_sim.gd` missing).
 
 - [ ] **Step 3: Implement `sim_clock.gd`, `weather_engine.gd`, `hazard_engine.gd`, and `power_water_thermal_sim.gd`**
@@ -485,7 +486,7 @@ func run(t: TestHarness) -> void:
 - [ ] **Step 2: Run headless tests to verify FAIL**
 - [ ] **Step 3: Implement `project/scripts/hud_controller.gd`, `project/scripts/main.gd`, and wire `project/scenes/main.tscn`**
 - [ ] **Step 4: Run full headless Godot test suite to verify ALL 9 test suites PASS**
-  Run: `/home/vscode/.cache/godot/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64 --headless --path /workspace/living-settlement-sim/project --script res://tests/run_tests.gd`
+  Run: `"$GODOT_BIN" --headless --path project --script res://tests/run_tests.gd`
   Expected: `9/9` test suites PASS, exit code `0`.
 
 - [ ] **Step 5: Commit**
@@ -506,7 +507,7 @@ func run(t: TestHarness) -> void:
 - Create: `web/index.html`
 - Create: `web/coi-serviceworker.js`
 - Create: `.github/workflows/ci-and-pages.yml`
-- Modify: `/workspace/dylanstechmann/README.md` (add live `living-settlement-sim` link alongside `settlement-007` playground!)
+- Modify: `../dylanstechmann/README.md` (add live `living-settlement-sim` link alongside `settlement-007` playground!)
 
 **Interfaces:**
 - Consumes: `project/project.godot`, `project/tools.lock.json`, `window.__LIVING_SETTLEMENT__` JS bridge (Task 9).
@@ -525,13 +526,13 @@ func run(t: TestHarness) -> void:
 
 - [ ] **Step 3: Implement `project/export_presets.cfg`, `tools/install_godot.sh`, `web/coi-serviceworker.js`, `web/index.html`, `tools/export_all.sh`, and `.github/workflows/ci-and-pages.yml`**
   - `web/index.html` checks `/iPhone|iPad|iPod/i.test(navigator.userAgent)` OR `sessionStorage.getItem('coiReloaded') === '1'` when `!window.crossOriginIsolated` → immediately boots `st/index.html` (no infinite loop!); registers `coi-serviceworker.js` once on non-iOS desktop browsers and boots `mt/index.html` once `window.crossOriginIsolated === true` (with manual `?mode=st` / `?mode=mt` query override for testing!).
-  - `tools/install_godot.sh` checks/extracts `web_nothreads_*`, `web_*` (threaded), `linux_release.x86_64`, `windows_release_x86_64.exe`, and `macos.zip` from pinned `4.7.2-stable` templates into `/home/vscode/.cache/godot/4.7.2-stable/templates/`.
+  - `tools/install_godot.sh` checks/extracts `web_nothreads_*`, `web_*` (threaded), `linux_release.x86_64`, `windows_release_x86_64.exe`, and `macos.zip` from pinned `4.7.2-stable` templates into `$HOME/.cache/godot/4.7.2-stable/templates/`.
   - `tools/export_all.sh` runs `sync_portfolio_data.py --check`, headless Godot tests, exports `Web_ST` → `builds/web/st/`, `Web_MT` → `builds/web/mt/`, copies `web/index.html` + `web/coi-serviceworker.js` + `.nojekyll`, and optionally exports Linux/Windows/macOS desktop zips into `builds/desktop/`.
 
 - [ ] **Step 4: Export dual MT/ST WebAssembly + Linux desktop test build and verify with Playwright Chromium**
-  Run: `bash /workspace/living-settlement-sim/tools/export_all.sh --target web && node /workspace/living-settlement-sim/tools/verify_web.cjs --dist /workspace/living-settlement-sim/builds/web`
-  Expected: `status: "ok"`, both `st` (iOS/plain-HTTP) and `mt` (isolated multi-threaded) verified with `0` console/page/external errors! Also run `bash /workspace/living-settlement-sim/tools/export_all.sh --target linux` to confirm native desktop export compiles cleanly.
+  Run: `bash tools/export_all.sh --target web && node tools/verify_web.cjs --dist builds/web`
+  Expected: `status: "ok"`, both `st` (iOS/plain-HTTP) and `mt` (isolated multi-threaded) verified with `0` console/page/external errors! Also run `bash tools/export_all.sh --target linux` to confirm native desktop export compiles cleanly.
 
 - [ ] **Step 5: Commit, create public GitHub repo `dylanstechmann/living-settlement-sim`, push `main`, enable GitHub Pages, and add the link to `dylanstechmann/README.md`**
-  - Verify `secrets-guard` clean across all tracked files (`0` findings, `0` `/workspace/` or `/home/vscode/` leaks, `builds/` gitignored).
-  - Run `gh repo create dylanstechmann/living-settlement-sim --public --description ...`, `git push -u origin main`, enable GitHub Pages via Actions (`ci-and-pages.yml`), and add the live URL (`https://dylanstechmann.github.io/living-settlement-sim/`) to `/workspace/dylanstechmann/README.md` (commit & push `dylanstechmann`).
+  - Verify `secrets-guard` clean across all tracked files (`0` findings, `0` absolute host path leaks, `builds/` gitignored).
+  - Run `gh repo create dylanstechmann/living-settlement-sim --public --description ...`, `git push -u origin main`, enable GitHub Pages via Actions (`ci-and-pages.yml`), and add the live URL (`https://dylanstechmann.github.io/living-settlement-sim/`) to `../dylanstechmann/README.md` (commit & push `dylanstechmann`).

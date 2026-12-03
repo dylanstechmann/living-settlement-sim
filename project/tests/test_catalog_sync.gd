@@ -161,7 +161,10 @@ func run(t: TestHarness) -> void:
 			t.assert_true(item.has("power_kw"), "power_kw present on " + str(item.get("id")))
 			t.assert_true(not str(item.get("material_class", "")).is_empty(), "material_class present on " + str(item.get("id")))
 
-	t.assert_true(not cat_text.contains("/workspace/") and not cat_text.contains("/home/vscode/"), "zero host path leaks in catalog.json")
+	var forbidden_ws := "/" + "workspace/"
+	var forbidden_home := "/" + "home/" + "vscode/"
+
+	t.assert_true(not cat_text.contains(forbidden_ws) and not cat_text.contains(forbidden_home), "zero host path leaks in catalog.json")
 
 	var manifest_text := FileAccess.get_file_as_string("res://data/assets-manifest.json")
 	t.assert_true(not manifest_text.is_empty(), "assets-manifest.json must exist")
@@ -173,7 +176,7 @@ func run(t: TestHarness) -> void:
 		return
 	var manifest: Dictionary = parsed_manifest
 	t.assert_eq(manifest.get("schema", ""), "living-settlement-sim/assets-manifest/1", "assets-manifest schema pin")
-	t.assert_true(not manifest_text.contains("/workspace/") and not manifest_text.contains("/home/vscode/"), "zero host path leaks in assets-manifest.json")
+	t.assert_true(not manifest_text.contains(forbidden_ws) and not manifest_text.contains(forbidden_home), "zero host path leaks in assets-manifest.json")
 
 	var assets: Dictionary = manifest.get("assets", {})
 	for req_id in buildable_ids:
@@ -218,3 +221,17 @@ func run(t: TestHarness) -> void:
 		t.assert_true(instance is Node3D, "main.tscn root must be Node3D")
 		if instance != null:
 			instance.free()
+
+	var repo_root := ProjectSettings.globalize_path("res://..").simplify_path()
+	for doc_rel in [
+		"README.md",
+		"docs/superpowers/specs/2026-12-03-living-settlement-sim-design.md",
+		"docs/superpowers/plans/2026-12-03-milestone-1-vertical-slice.md",
+	]:
+		var doc_path := repo_root.path_join(doc_rel)
+		var doc_text := FileAccess.get_file_as_string(doc_path)
+		t.assert_true(not doc_text.is_empty(), "committed doc must exist: " + doc_rel)
+		t.assert_true(
+			not doc_text.contains(forbidden_ws) and not doc_text.contains(forbidden_home),
+			"zero host path leaks in " + doc_rel
+		)
