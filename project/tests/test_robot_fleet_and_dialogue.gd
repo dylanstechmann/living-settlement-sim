@@ -23,6 +23,7 @@ func run(t: TestHarness) -> void:
 	_test_weightlifting_no_lockout_and_overheat_consequences(t)
 	_test_grow_room_cleaning_tending_and_dialogue_routing(t)
 	_test_path_blocked_charging_and_resilience(t)
+	_test_cumulative_realtime_drone_maintenance(t)
 
 
 func _test_initial_fleet_and_catalog_specs(t: TestHarness) -> void:
@@ -413,3 +414,55 @@ func _test_path_blocked_charging_and_resilience(t: TestHarness) -> void:
 	t.assert_true(restored.from_save_dict(saved), "from_save_dict succeeds on valid save")
 	t.assert_near(float(restored.robots["atlas-01"]["battery_wh"]), snap_bat, 1e-4, "battery_wh preserved across save/load")
 	t.assert_eq(str(restored.robots["atlas-01"]["current_task"]), "recharge", "current_task preserved across save/load")
+
+
+func _test_cumulative_realtime_drone_maintenance(t: TestHarness) -> void:
+	# Regression test: real-time small ticks (0.02h << 0.25h) must accumulate maintenance work
+	# and complete DroneFabSim maintenance cleanly once cumulative effective work reaches 0.25h.
+	var fleet := RobotFleetSim.new()
+	var drone_fab := DroneFabSim.new()
+	var hazards := HazardEngine.new()
+
+	drone_fab.maintenance_needed = true
+	hazards.raise_hazard("drone_printer_maintenance", "amber", "drone_lab", "Calibration needed", 0.0)
+
+	# Place atlas-01 directly in drone_lab so each 0.02h tick contributes exact 0.02h effective work
+	fleet.set_robot_zone("atlas-01", "drone_lab")
+	fleet.assign_task("atlas-01", "maintenance", "drone_lab")
+
+	# 12 ticks * 0.02h = 0.24h (< 0.25h threshold): maintenance must remain needed
+	for i in range(12):
+		fleet.step_hours(0.02, 1.0, null, drone_fab, hazards, float(i + 1) * 0.02)
+	t.assert_true(drone_fab.maintenance_needed, "drone maintenance still needed before 0.25h cumulative work (0.24h)")
+	t.assert_near(float(fleet.robots["atlas-01"]["maintenance_work_h"]), 0.24, 1e-4, "cumulative maintenance_work_h == 0.24h")
+	t.assert_true(hazards.has_hazard("drone_printer_maintenance"), "maintenance hazard still active at 0.24h")
+
+	# Save/load mid-maintenance preserves maintenance_work_h
+	var mid_save := fleet.to_save_dict()
+	var restored := RobotFleetSim.new()
+	t.assert_true(restored.from_save_dict(mid_save), "mid-maintenance save restores cleanly")
+	t.assert_near(float(restored.robots["atlas-01"]["maintenance_work_h"]), 0.24, 1e-4, "maintenance_work_h preserved across save/load")
+
+	# 13th tick crosses 0.26h >= 0.25h on restored fleet -> completes maintenance & resets accumulator
+	restored.step_hours(0.02, 1.0, null, drone_fab, hazards, 0.26)
+	t.assert_false(drone_fab.maintenance_needed, "drone maintenance completes across small ticks at >= 0.25h cumulative")
+	t.assert_false(hazards.has_hazard("drone_printer_maintenance"), "drone_printer_maintenance hazard cleared")
+	t.assert_near(float(restored.robots["atlas-01"]["maintenance_work_h"]), 0.0, 1e-4, "maintenance_work_h resets to 0.0 after completion")
+
+	# Also verify 30 x 0.02h real-time ticks starting from another zone (travel + work) clears maintenance
+	var fleet2 := RobotFleetSim.new()
+	var drone_fab2 := DroneFabSim.new()
+	var haz2 := HazardEngine.new()
+	drone_fab2.maintenance_needed = true
+	fleet2.set_robot_zone("atlas-01", "central_atrium")
+	fleet2.assign_task("atlas-01", "maintenance", "drone_lab")
+	for i in range(30):
+		fleet2.step_hours(0.02, 1.0, null, drone_fab2, haz2, float(i + 1) * 0.02)
+	t.assert_false(drone_fab2.maintenance_needed, "30 x 0.02h real-time ticks including travel clears drone maintenance")
+
+	# Switching away from maintenance resets partial maintenance_work_h
+	drone_fab2.maintenance_needed = true
+	fleet2.step_hours(0.10, 1.0, null, drone_fab2, haz2, 0.70)
+	t.assert_near(float(fleet2.robots["atlas-01"]["maintenance_work_h"]), 0.10, 1e-4, "partial maintenance accumulated")
+	fleet2.assign_task("atlas-01", "idle")
+	t.assert_near(float(fleet2.robots["atlas-01"]["maintenance_work_h"]), 0.0, 1e-4, "switching away from maintenance resets accumulator")

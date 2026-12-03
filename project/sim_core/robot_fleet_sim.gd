@@ -11,6 +11,7 @@ const OVERHEAT_RED_C := 90.0
 const MAX_TEMP_C := 125.0
 const CHARGER_RATE_KW := 1.5
 const CHARGER_EFFICIENCY := 0.92
+const DRONE_MAINTENANCE_WORK_H := 0.25
 
 const TASK_TYPES: Array[String] = [
 	"idle",
@@ -317,6 +318,7 @@ func _make_robot(id: String, display_name: String, start_zone: String, parts: Di
 		"charging_enabled": true,
 		"under_equipped_task": false,
 		"strain_mult": 1.0,
+		"maintenance_work_h": 0.0,
 	}
 
 
@@ -702,6 +704,7 @@ func assign_task(robot_id: String, task_type: String, target_zone: String = "") 
 	r["current_task"] = task_type
 	r["target_zone"] = resolved_target
 	r["task_progress_pct"] = 0.0
+	r["maintenance_work_h"] = 0.0
 	r["under_equipped_task"] = bool(fit["under_equipped"])
 	r["strain_mult"] = float(fit["strain_mult"])
 
@@ -759,6 +762,7 @@ func command_follow(robot_id: String, clock: SimClock = null) -> Dictionary:
 	r["current_task"] = "follow_player"
 	r["target_zone"] = ""
 	r["task_progress_pct"] = 0.0
+	r["maintenance_work_h"] = 0.0
 	r["docked_at_workshop"] = false
 	r["under_equipped_task"] = false
 	r["strain_mult"] = 1.0
@@ -789,6 +793,7 @@ func command_stay(robot_id: String) -> Dictionary:
 	r["current_task"] = "idle"
 	r["target_zone"] = cur_zone
 	r["task_progress_pct"] = 0.0
+	r["maintenance_work_h"] = 0.0
 	r["under_equipped_task"] = false
 	r["strain_mult"] = 1.0
 	r["state"] = "docked" if is_docked_at_workshop(robot_id) else "idle"
@@ -815,6 +820,7 @@ func on_fast_forward_started() -> Array[String]:
 			r["current_task"] = "idle"
 			r["target_zone"] = cur_zone
 			r["task_progress_pct"] = 0.0
+			r["maintenance_work_h"] = 0.0
 			r["under_equipped_task"] = false
 			r["strain_mult"] = 1.0
 			r["docked_at_workshop"] = (cur_zone == "robot_workshop")
@@ -939,6 +945,7 @@ func step_hours(
 		r["battery_wh"] = clampf(_sanitize_nonneg(r.get("battery_wh", max_bat), max_bat), 0.0, max_bat)
 		r["motor_temp_c"] = clampf(_sanitize_finite(r.get("motor_temp_c", 28.0), 28.0), -20.0, MAX_TEMP_C)
 		r["wear_pct"] = clampf(_sanitize_nonneg(r.get("wear_pct", 0.0), 0.0), 0.0, 100.0)
+		r["maintenance_work_h"] = _sanitize_nonneg(r.get("maintenance_work_h", 0.0), 0.0)
 		var speed_mps := maxf(0.4, _sanitize_nonneg(r.get("speed_mps", BASE_WALK_SPEED_MPS), BASE_WALK_SPEED_MPS))
 		var draw_kw := maxf(0.05, _sanitize_nonneg(r.get("draw_kw", 0.46), 0.46))
 		var heat_factor := clampf(_sanitize_finite(r.get("motor_heat_factor", 1.0), 1.0), 0.25, 3.0)
@@ -947,6 +954,8 @@ func step_hours(
 		if not TASK_SPECS.has(task):
 			task = "idle"
 			r["current_task"] = "idle"
+		if task != "maintenance":
+			r["maintenance_work_h"] = 0.0
 		var spec: Dictionary = TASK_SPECS[task]
 
 		# Sync path_blocked hazard each step even if set externally without passing HazardEngine
@@ -1136,10 +1145,18 @@ func step_hours(
 				if cur_zone in ["regen_lab", "bio_wing"] and effective_h > 0.0:
 					research_rate_bonus += 0.25 * eff * (effective_h / safe_dt)
 			"maintenance":
-				maintenance_work_h += effective_h * eff
-				if drone_fab != null and drone_fab.maintenance_needed and cur_zone in ["drone_lab", "utility_core"] and effective_h >= 0.25:
-					drone_fab.perform_maintenance(hazards)
-				elif cur_zone == "robot_workshop" and effective_h > 0.0:
+				var maint_delta := effective_h * eff
+				maintenance_work_h += maint_delta
+				if drone_fab != null and drone_fab.maintenance_needed and cur_zone in ["drone_lab", "utility_core"]:
+					var accum := _sanitize_nonneg(r.get("maintenance_work_h", 0.0), 0.0) + maint_delta
+					if accum >= DRONE_MAINTENANCE_WORK_H - 1e-6:
+						drone_fab.perform_maintenance(hazards)
+						r["maintenance_work_h"] = 0.0
+					else:
+						r["maintenance_work_h"] = accum
+				else:
+					r["maintenance_work_h"] = 0.0
+				if cur_zone == "robot_workshop" and effective_h > 0.0:
 					for other_id in robots.keys():
 						if other_id != rid and is_docked_at_workshop(str(other_id)):
 							robots[other_id]["wear_pct"] = maxf(0.0, float(robots[other_id]["wear_pct"]) - 12.0 * eff * effective_h)
@@ -1254,6 +1271,7 @@ func to_save_dict() -> Dictionary:
 			"path_blocked_reason": str(r.get("path_blocked_reason", "")),
 			"docked_at_workshop": bool(r.get("docked_at_workshop", false)),
 			"charging_enabled": bool(r.get("charging_enabled", true)),
+			"maintenance_work_h": _sanitize_nonneg(r.get("maintenance_work_h", 0.0), 0.0),
 		}
 	return {
 		"robots": saved_robots,
@@ -1308,6 +1326,7 @@ func from_save_dict(data: Dictionary) -> bool:
 		r["path_blocked_reason"] = str(e.get("path_blocked_reason", ""))
 		r["docked_at_workshop"] = bool(e.get("docked_at_workshop", zone_str == "robot_workshop"))
 		r["charging_enabled"] = bool(e.get("charging_enabled", true))
+		r["maintenance_work_h"] = _sanitize_nonneg(e.get("maintenance_work_h", 0.0), 0.0)
 		next_robots[rid] = r
 
 	var next_spares: Dictionary = {}
