@@ -1,0 +1,310 @@
+{
+  "benches": [
+    {
+      "actuator_control_map": [
+        {
+          "actuator": "left_jaw_motor",
+          "input": "command_force_n",
+          "offset": 0.0,
+          "scale": 1.0
+        },
+        {
+          "actuator": "right_jaw_motor",
+          "input": "command_force_n",
+          "offset": 0.0,
+          "scale": 1.0
+        }
+      ],
+      "actuator_names": [
+        "left_jaw_motor",
+        "right_jaw_motor"
+      ],
+      "anchor_zone": "bioprinting_lab",
+      "compliance_joint_name": null,
+      "contact_area_m2": 0.0008,
+      "contact_gain": 1.0077,
+      "description": "Twin opposing soft-silicone robot gripper fingers grasping a compliant vascularized hydrogel construct (0.045 kg, 60 x 24 x 30 mm) on a sterile Petri cradle; calibrated for illustrative extrusion-bioprinting soft contact.",
+      "effective_damping_ns_per_m": 57.6471,
+      "effective_stiffness_n_per_m": 3323.1923,
+      "force_aggregation_mode": "bilateral_average",
+      "hazard_id": "mujoco_bioprint_crush",
+      "hazard_label": "Hydrogel Vascular Rupture",
+      "hazard_threshold_n": 12.0,
+      "id": "bioprint_gripper_bench",
+      "joint_names": [
+        "left_jaw_slide",
+        "right_jaw_slide",
+        "hydrogel_y_slide"
+      ],
+      "max_command_n": 100.0,
+      "mjcf_xml": "<mujoco model=\"bioprint_gripper_bench\">\n  <compiler angle=\"radian\" autolimits=\"true\"/>\n  <option timestep=\"0.002\" gravity=\"0 0 -9.81\" integrator=\"implicitfast\" cone=\"elliptic\" impratio=\"10\"/>\n\n  <default>\n    <default class=\"bioprint_gripper_bench\">\n      <joint damping=\"85.0\" armature=\"10.0\" frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n      <default class=\"visual\">\n        <geom group=\"2\" contype=\"0\" conaffinity=\"0\" density=\"0\" mass=\"0\"/>\n      </default>\n      <default class=\"collision\">\n        <geom group=\"3\" contype=\"1\" conaffinity=\"1\" condim=\"4\" margin=\"0\" gap=\"0\"\n              friction=\"0.85 0.02 0.005\" solref=\"0.025 1\" solimp=\"0.85 0.95 0.002\"\n              rgba=\"0.2 0.7 0.9 0.45\"/>\n      </default>\n      <default class=\"site_anchor\">\n        <site group=\"4\"/>\n      </default>\n    </default>\n  </default>\n\n  <asset>\n    <material name=\"mat_bench_steel\" rgba=\"0.62 0.66 0.70 1.0\" metallic=\"0.7\" roughness=\"0.35\"/>\n    <material name=\"mat_rail_anodized\" rgba=\"0.22 0.27 0.34 1.0\" metallic=\"0.5\" roughness=\"0.42\"/>\n    <material name=\"mat_petri_glass\" rgba=\"0.78 0.88 0.94 0.55\" metallic=\"0.0\" roughness=\"0.15\"/>\n    <material name=\"mat_finger_alu\" rgba=\"0.42 0.48 0.56 1.0\" metallic=\"0.6\" roughness=\"0.38\"/>\n    <material name=\"mat_silicone_pad\" rgba=\"0.24 0.74 0.72 1.0\" metallic=\"0.0\" roughness=\"0.65\"/>\n    <material name=\"mat_hydrogel_vascular\" rgba=\"0.88 0.36 0.46 0.85\" metallic=\"0.0\" roughness=\"0.25\"/>\n    <material name=\"mat_vascular_channel\" rgba=\"0.68 0.14 0.24 1.0\" metallic=\"0.0\" roughness=\"0.30\"/>\n  </asset>\n\n  <worldbody>\n    <geom name=\"bench_floor\" class=\"visual\" type=\"plane\" size=\"0.45 0.45 0.05\"\n          pos=\"0 0 0\" rgba=\"0.14 0.17 0.21 1.0\"/>\n\n    <!-- Semantic root body at exact zero transform, static bench frame (no freejoint) -->\n    <body name=\"bioprint_gripper_bench_root\" pos=\"0 0 0\" quat=\"1 0 0 0\"\n          childclass=\"bioprint_gripper_bench\">\n      <!-- Stainless sterile bench tabletop plinth (bottom flush at z=0.000, top at z=0.030) -->\n      <geom name=\"bench_plinth_vis\" class=\"visual\" type=\"box\"\n            pos=\"0 0 0.015\" size=\"0.140 0.110 0.015\" material=\"mat_bench_steel\"/>\n      <geom name=\"bench_plinth_col\" class=\"collision\" type=\"box\"\n            pos=\"0 0 0.015\" size=\"0.140 0.110 0.015\" mass=\"3.20\"\n            rgba=\"0.20 0.75 0.35 0.50\"/>\n\n      <!-- Petri dish cradle stage (top at z=0.038) -->\n      <geom name=\"petri_cradle_vis\" class=\"visual\" type=\"box\"\n            pos=\"0 0 0.034\" size=\"0.055 0.045 0.004\" material=\"mat_petri_glass\"/>\n      <geom name=\"petri_cradle_col\" class=\"collision\" type=\"box\"\n            pos=\"0 0 0.034\" size=\"0.055 0.045 0.004\" mass=\"0.18\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n\n      <!-- Overhead gripper linear rail bridge (positioned clear of +X front view) -->\n      <geom name=\"rail_column_back_vis\" class=\"visual\" type=\"box\"\n            pos=\"-0.095 0 0.080\" size=\"0.015 0.095 0.050\" material=\"mat_rail_anodized\"/>\n      <geom name=\"rail_column_back_col\" class=\"collision\" type=\"box\"\n            pos=\"-0.095 0 0.080\" size=\"0.015 0.095 0.050\" mass=\"0.65\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"rail_crossbar_vis\" class=\"visual\" type=\"box\"\n            pos=\"0 0 0.118\" size=\"0.022 0.095 0.012\" material=\"mat_rail_anodized\"/>\n      <geom name=\"rail_crossbar_col\" class=\"collision\" type=\"box\"\n            pos=\"0 0 0.118\" size=\"0.022 0.095 0.012\" mass=\"0.45\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n\n      <site name=\"cradle_center_site\" class=\"site_anchor\" type=\"box\"\n            pos=\"0 0 0.053\" size=\"0.032 0.014 0.016\" rgba=\"0.15 0.80 0.85 0.30\"/>\n\n      <!-- Left (+Y) sliding soft-silicone gripper finger (1.0 mm rest clearance at qpos0) -->\n      <body name=\"left_jaw\" pos=\"0 0.0130 0.053\">\n        <joint name=\"left_jaw_slide\" type=\"slide\" axis=\"0 -1 0\" range=\"-0.030 0.012\"\n               damping=\"85.0\" armature=\"10.0\" frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n        <geom name=\"left_jaw_carrier_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0.020 0.032\" size=\"0.016 0.008 0.032\" material=\"mat_finger_alu\"/>\n        <geom name=\"left_jaw_carrier_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0.020 0.032\" size=\"0.016 0.008 0.032\" mass=\"0.14\"\n              rgba=\"0.95 0.55 0.15 0.50\"/>\n        <geom name=\"left_jaw_backing_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0.016 0\" size=\"0.020 0.004 0.011\" material=\"mat_finger_alu\"/>\n        <geom name=\"left_jaw_backing_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0.016 0\" size=\"0.020 0.004 0.011\" mass=\"0.06\"\n              rgba=\"0.95 0.55 0.15 0.50\"/>\n        <geom name=\"left_jaw_pad_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0.006 0\" size=\"0.020 0.006 0.010\" material=\"mat_silicone_pad\"/>\n        <geom name=\"left_jaw_pad_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0.006 0\" size=\"0.020 0.006 0.010\" mass=\"0.025\"\n              solref=\"0.025 1\" solimp=\"0.85 0.95 0.002\" friction=\"0.85 0.02 0.005\"\n              rgba=\"0.90 0.80 0.15 0.55\"/>\n        <site name=\"left_pad_touch_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0 0.003 0\" size=\"0.021 0.007 0.011\" rgba=\"0.95 0.25 0.25 0.35\"/>\n      </body>\n\n      <!-- Right (-Y) sliding soft-silicone gripper finger (1.0 mm rest clearance at qpos0) -->\n      <body name=\"right_jaw\" pos=\"0 -0.0130 0.053\">\n        <joint name=\"right_jaw_slide\" type=\"slide\" axis=\"0 1 0\" range=\"-0.030 0.012\"\n               damping=\"85.0\" armature=\"10.0\" frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n        <geom name=\"right_jaw_carrier_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 -0.020 0.032\" size=\"0.016 0.008 0.032\" material=\"mat_finger_alu\"/>\n        <geom name=\"right_jaw_carrier_col\" class=\"collision\" type=\"box\"\n              pos=\"0 -0.020 0.032\" size=\"0.016 0.008 0.032\" mass=\"0.14\"\n              rgba=\"0.95 0.55 0.15 0.50\"/>\n        <geom name=\"right_jaw_backing_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 -0.016 0\" size=\"0.020 0.004 0.011\" material=\"mat_finger_alu\"/>\n        <geom name=\"right_jaw_backing_col\" class=\"collision\" type=\"box\"\n              pos=\"0 -0.016 0\" size=\"0.020 0.004 0.011\" mass=\"0.06\"\n              rgba=\"0.95 0.55 0.15 0.50\"/>\n        <geom name=\"right_jaw_pad_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 -0.006 0\" size=\"0.020 0.006 0.010\" material=\"mat_silicone_pad\"/>\n        <geom name=\"right_jaw_pad_col\" class=\"collision\" type=\"box\"\n              pos=\"0 -0.006 0\" size=\"0.020 0.006 0.010\" mass=\"0.025\"\n              solref=\"0.025 1\" solimp=\"0.85 0.95 0.002\" friction=\"0.85 0.02 0.005\"\n              rgba=\"0.90 0.80 0.15 0.55\"/>\n        <site name=\"right_pad_touch_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0 -0.003 0\" size=\"0.021 0.007 0.011\" rgba=\"0.95 0.25 0.25 0.35\"/>\n      </body>\n\n      <!-- Compliant hydrogel vascular construct (0.045 kg, 60 x 24 x 30 mm, flush on cradle z=0.038) -->\n      <body name=\"hydrogel_construct\" pos=\"0 0 0.053\">\n        <joint name=\"hydrogel_y_slide\" type=\"slide\" axis=\"0 1 0\" range=\"-0.006 0.006\"\n               stiffness=\"40.0\" damping=\"18.0\" armature=\"10.0\" frictionloss=\"0.02\"\n               solreflimit=\"0.005 1\"/>\n        <geom name=\"hydrogel_construct_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.030 0.012 0.015\" material=\"mat_hydrogel_vascular\"/>\n        <geom name=\"hydrogel_vessel_a_vis\" class=\"visual\" type=\"capsule\"\n              fromto=\"-0.024 -0.004 0.003 0.024 -0.004 0.003\" size=\"0.0022\"\n              material=\"mat_vascular_channel\"/>\n        <geom name=\"hydrogel_vessel_b_vis\" class=\"visual\" type=\"capsule\"\n              fromto=\"-0.024 0.004 -0.003 0.024 0.004 -0.003\" size=\"0.0022\"\n              material=\"mat_vascular_channel\"/>\n        <geom name=\"hydrogel_construct_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.030 0.012 0.015\" mass=\"0.045\"\n              solref=\"0.025 1\" solimp=\"0.85 0.95 0.002\" friction=\"0.85 0.02 0.005\"\n              rgba=\"0.90 0.80 0.15 0.55\"/>\n        <site name=\"hydrogel_force_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.031 0.013 0.016\" rgba=\"0.15 0.80 0.85 0.30\"/>\n      </body>\n    </body>\n  </worldbody>\n\n  <contact>\n    <exclude name=\"root_left_jaw_exclude\" body1=\"bioprint_gripper_bench_root\" body2=\"left_jaw\"/>\n    <exclude name=\"root_right_jaw_exclude\" body1=\"bioprint_gripper_bench_root\" body2=\"right_jaw\"/>\n    <exclude name=\"root_hydrogel_exclude\" body1=\"bioprint_gripper_bench_root\" body2=\"hydrogel_construct\"/>\n  </contact>\n\n  <actuator>\n    <motor name=\"left_jaw_motor\" joint=\"left_jaw_slide\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"0 250\" forcelimited=\"true\" forcerange=\"-250 250\"/>\n    <motor name=\"right_jaw_motor\" joint=\"right_jaw_slide\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"0 250\" forcelimited=\"true\" forcerange=\"-250 250\"/>\n  </actuator>\n\n  <sensor>\n    <touch name=\"left_pad_touch\" site=\"left_pad_touch_site\"/>\n    <touch name=\"right_pad_touch\" site=\"right_pad_touch_site\"/>\n    <force name=\"hydrogel_reaction_force\" site=\"hydrogel_force_site\"/>\n  </sensor>\n</mujoco>\n",
+      "nominal_command_n": 4.0,
+      "nominal_target_mm": 24.0,
+      "overload_command_n": 90.0,
+      "primary_contact_body": null,
+      "primary_touch_sensor_indices": [
+        0,
+        1
+      ],
+      "provenance": "illustrative_biology_model",
+      "rupture_threshold_n": 12.0,
+      "sensor_names": [
+        "left_pad_touch",
+        "right_pad_touch",
+        "hydrogel_reaction_force"
+      ],
+      "specimen_mass_kg": 0.045,
+      "substeps_per_tick": 25,
+      "timestep_s": 0.002,
+      "title": "Bioprint Soft-Silicone Gripper Bench",
+      "unclamped_max_command_n": 200.0,
+      "verified_reference": {
+        "nominal": {
+          "active_contacts": 8,
+          "all_finite": true,
+          "command_force_n": 4.0,
+          "compression_mm": 1.2129,
+          "contact_pressure_kpa": 5.0384,
+          "hazard_triggered": false,
+          "peak_force_n": 6.9652,
+          "steady_force_n": 4.0307,
+          "steps_run": 500
+        },
+        "overload": {
+          "active_contacts": 8,
+          "all_finite": true,
+          "command_force_n": 90.0,
+          "compression_mm": 11.0073,
+          "contact_pressure_kpa": 79.1363,
+          "hazard_triggered": true,
+          "peak_force_n": 96.1465,
+          "steady_force_n": 63.309,
+          "steps_run": 500
+        },
+        "rest": {
+          "active_contacts": 0,
+          "all_finite": true,
+          "command_force_n": 0.0,
+          "compression_mm": 0.0,
+          "contact_pressure_kpa": 0.0,
+          "hazard_triggered": false,
+          "peak_force_n": 0.0,
+          "steady_force_n": 0.0,
+          "steps_run": 500
+        }
+      },
+      "workpiece_body_name": "hydrogel_construct",
+      "xml_path": "soft_contact/benches/bioprint_gripper_bench/model.xml",
+      "xml_sha256": "840962700ad8e680f838f9799f4d9d90c8715acb498ec25f355032ab788ca9b5"
+    },
+    {
+      "actuator_control_map": [
+        {
+          "actuator": "gantry_x_servo",
+          "clamp_max": 0.18,
+          "clamp_min": -0.18,
+          "input": "command_position_mm",
+          "offset": 0.0,
+          "scale": 0.001
+        },
+        {
+          "actuator": "head_z_motor",
+          "input": "command_force_n",
+          "offset": 0.0,
+          "scale": 1.0
+        }
+      ],
+      "actuator_names": [
+        "gantry_x_servo",
+        "head_z_motor"
+      ],
+      "anchor_zone": "bio_wing",
+      "compliance_joint_name": "phantom_z_compliance",
+      "contact_area_m2": 0.006,
+      "contact_gain": 0.9761,
+      "description": "M01 overhead linear gantry (600 x 400 x 360 mm frame, 360 mm X travel anchored to m01.json) pressing a compliant silicone wipe/clamp pad onto a 2.8 kg soft anthropometric foam test phantom.",
+      "effective_damping_ns_per_m": 340.2987,
+      "effective_stiffness_n_per_m": 10339.571,
+      "force_aggregation_mode": "total_workpiece_normal",
+      "gantry_travel_mm": 360.0,
+      "hazard_id": "mujoco_diaper_pinch",
+      "hazard_label": "Soft-Tissue Pinch Hazard",
+      "hazard_threshold_n": 35.0,
+      "id": "diaper_soft_actuator_bench",
+      "joint_names": [
+        "gantry_x_slide",
+        "head_z_slide",
+        "phantom_z_compliance"
+      ],
+      "max_command_n": 100.0,
+      "mjcf_xml": "<mujoco model=\"diaper_soft_actuator_bench\">\n  <compiler angle=\"radian\" autolimits=\"true\"/>\n  <option timestep=\"0.002\" gravity=\"0 0 -9.81\" integrator=\"implicitfast\" cone=\"elliptic\" impratio=\"10\"/>\n\n  <default>\n    <default class=\"diaper_soft_actuator_bench\">\n      <joint damping=\"35.0\" armature=\"4.0\" frictionloss=\"0.15\" solreflimit=\"0.005 1\"/>\n      <default class=\"visual\">\n        <geom group=\"2\" contype=\"0\" conaffinity=\"0\" density=\"0\" mass=\"0\"/>\n      </default>\n      <default class=\"collision\">\n        <geom group=\"3\" contype=\"1\" conaffinity=\"1\" condim=\"4\" margin=\"0\" gap=\"0\"\n              friction=\"0.75 0.02 0.005\" solref=\"0.030 1\" solimp=\"0.82 0.94 0.003\"\n              rgba=\"0.2 0.7 0.9 0.45\"/>\n      </default>\n      <default class=\"site_anchor\">\n        <site group=\"4\"/>\n      </default>\n    </default>\n  </default>\n\n  <asset>\n    <material name=\"mat_gantry_alu\" rgba=\"0.70 0.74 0.78 1.0\" metallic=\"0.75\" roughness=\"0.32\"/>\n    <material name=\"mat_rail_chrome\" rgba=\"0.84 0.86 0.90 1.0\" metallic=\"0.90\" roughness=\"0.18\"/>\n    <material name=\"mat_deck_slate\" rgba=\"0.28 0.32 0.38 1.0\" metallic=\"0.15\" roughness=\"0.60\"/>\n    <material name=\"mat_carriage_dark\" rgba=\"0.20 0.25 0.32 1.0\" metallic=\"0.45\" roughness=\"0.45\"/>\n    <material name=\"mat_silicone_wipe\" rgba=\"0.30 0.76 0.82 1.0\" metallic=\"0.0\" roughness=\"0.62\"/>\n    <material name=\"mat_foam_phantom\" rgba=\"0.86 0.78 0.68 1.0\" metallic=\"0.0\" roughness=\"0.78\"/>\n  </asset>\n\n  <worldbody>\n    <geom name=\"bench_floor\" class=\"visual\" type=\"plane\" size=\"0.80 0.80 0.05\"\n          pos=\"0 0 0\" rgba=\"0.14 0.17 0.21 1.0\"/>\n\n    <!-- Semantic root body at exact zero transform, M01 600x400x360 mm gantry frame (no freejoint) -->\n    <body name=\"diaper_soft_actuator_bench_root\" pos=\"0 0 0\" quat=\"1 0 0 0\"\n          childclass=\"diaper_soft_actuator_bench\">\n      <!-- Padded changing bench deck plinth (600 x 400 x 30 mm, bottom flush z=0.000, top z=0.030) -->\n      <geom name=\"gantry_deck_vis\" class=\"visual\" type=\"box\"\n            pos=\"0 0 0.015\" size=\"0.300 0.200 0.015\" material=\"mat_deck_slate\"/>\n      <geom name=\"gantry_deck_col\" class=\"collision\" type=\"box\"\n            pos=\"0 0 0.015\" size=\"0.300 0.200 0.015\" mass=\"8.50\"\n            rgba=\"0.20 0.75 0.35 0.50\"/>\n\n      <!-- M01 20x20 mm aluminum extrusion corner columns (height to z=0.360) -->\n      <geom name=\"column_fl_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.290 0.190 0.195\" size=\"0.010 0.010 0.165\" material=\"mat_gantry_alu\"/>\n      <geom name=\"column_fl_col\" class=\"collision\" type=\"box\"\n            pos=\"0.290 0.190 0.195\" size=\"0.010 0.010 0.165\" mass=\"0.35\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"column_fr_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.290 -0.190 0.195\" size=\"0.010 0.010 0.165\" material=\"mat_gantry_alu\"/>\n      <geom name=\"column_fr_col\" class=\"collision\" type=\"box\"\n            pos=\"0.290 -0.190 0.195\" size=\"0.010 0.010 0.165\" mass=\"0.35\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"column_bl_vis\" class=\"visual\" type=\"box\"\n            pos=\"-0.290 0.190 0.195\" size=\"0.010 0.010 0.165\" material=\"mat_gantry_alu\"/>\n      <geom name=\"column_bl_col\" class=\"collision\" type=\"box\"\n            pos=\"-0.290 0.190 0.195\" size=\"0.010 0.010 0.165\" mass=\"0.35\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"column_br_vis\" class=\"visual\" type=\"box\"\n            pos=\"-0.290 -0.190 0.195\" size=\"0.010 0.010 0.165\" material=\"mat_gantry_alu\"/>\n      <geom name=\"column_br_col\" class=\"collision\" type=\"box\"\n            pos=\"-0.290 -0.190 0.195\" size=\"0.010 0.010 0.165\" mass=\"0.35\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n\n      <!-- Overhead perimeter beams & twin 12 mm guide rails spaced 160 mm (y = +/-0.080) -->\n      <geom name=\"top_beam_left_vis\" class=\"visual\" type=\"box\"\n            pos=\"0 0.190 0.350\" size=\"0.300 0.010 0.010\" material=\"mat_gantry_alu\"/>\n      <geom name=\"top_beam_left_col\" class=\"collision\" type=\"box\"\n            pos=\"0 0.190 0.350\" size=\"0.300 0.010 0.010\" mass=\"0.55\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"top_beam_right_vis\" class=\"visual\" type=\"box\"\n            pos=\"0 -0.190 0.350\" size=\"0.300 0.010 0.010\" material=\"mat_gantry_alu\"/>\n      <geom name=\"top_beam_right_col\" class=\"collision\" type=\"box\"\n            pos=\"0 -0.190 0.350\" size=\"0.300 0.010 0.010\" mass=\"0.55\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"guide_rail_left_vis\" class=\"visual\" type=\"capsule\"\n            fromto=\"-0.280 0.080 0.340 0.280 0.080 0.340\" size=\"0.006\"\n            material=\"mat_rail_chrome\"/>\n      <geom name=\"guide_rail_left_col\" class=\"collision\" type=\"capsule\"\n            fromto=\"-0.280 0.080 0.340 0.280 0.080 0.340\" size=\"0.006\" mass=\"0.40\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"guide_rail_right_vis\" class=\"visual\" type=\"capsule\"\n            fromto=\"-0.280 -0.080 0.340 0.280 -0.080 0.340\" size=\"0.006\"\n            material=\"mat_rail_chrome\"/>\n      <geom name=\"guide_rail_right_col\" class=\"collision\" type=\"capsule\"\n            fromto=\"-0.280 -0.080 0.340 0.280 -0.080 0.340\" size=\"0.006\" mass=\"0.40\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n\n      <site name=\"gantry_workspace_site\" class=\"site_anchor\" type=\"box\"\n            pos=\"0 0 0.180\" size=\"0.180 0.100 0.060\" rgba=\"0.15 0.80 0.85 0.30\"/>\n\n      <!-- M01 Overhead Linear Carriage (360 mm X travel: -0.18 to +0.18 m) -->\n      <body name=\"gantry_carriage\" pos=\"0 0 0.330\">\n        <joint name=\"gantry_x_slide\" type=\"slide\" axis=\"1 0 0\" range=\"-0.18 0.18\"\n               damping=\"22.0\" armature=\"2.0\" frictionloss=\"0.20\" solreflimit=\"0.005 1\"/>\n        <geom name=\"carriage_plate_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.050 0.100 0.004\" material=\"mat_carriage_dark\"/>\n        <geom name=\"carriage_plate_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.050 0.100 0.004\" mass=\"1.20\"\n              rgba=\"0.95 0.55 0.15 0.50\"/>\n\n        <!-- Vertical Soft-Actuator Press Head (gravity-counterbalanced spring return, 1.5 mm rest gap) -->\n        <body name=\"press_head\" pos=\"0 0 -0.1765\">\n          <joint name=\"head_z_slide\" type=\"slide\" axis=\"0 0 -1\" range=\"-0.020 0.080\"\n                 stiffness=\"120.0\" springref=\"-0.0286125\" damping=\"150.0\" armature=\"10.0\"\n                 frictionloss=\"0.15\" solreflimit=\"0.005 1\"/>\n          <geom name=\"press_rod_vis\" class=\"visual\" type=\"cylinder\"\n                pos=\"0 0 0.082\" size=\"0.012 0.072\" material=\"mat_rail_chrome\"/>\n          <geom name=\"press_rod_col\" class=\"collision\" type=\"cylinder\"\n                pos=\"0 0 0.082\" size=\"0.012 0.072\" mass=\"0.25\"\n                rgba=\"0.95 0.55 0.15 0.50\"/>\n          <geom name=\"wipe_clamp_pad_vis\" class=\"visual\" type=\"box\"\n                pos=\"0 0 -0.006\" size=\"0.050 0.030 0.006\" material=\"mat_silicone_wipe\"/>\n          <geom name=\"wipe_clamp_pad_col\" class=\"collision\" type=\"box\"\n                pos=\"0 0 -0.006\" size=\"0.050 0.030 0.006\" mass=\"0.10\"\n                solref=\"0.030 1\" solimp=\"0.82 0.94 0.003\" friction=\"0.75 0.02 0.005\"\n                rgba=\"0.90 0.80 0.15 0.55\"/>\n          <site name=\"clamp_pad_touch_site\" class=\"site_anchor\" type=\"box\"\n                pos=\"0 0 -0.006\" size=\"0.052 0.032 0.008\" rgba=\"0.95 0.25 0.25 0.35\"/>\n        </body>\n      </body>\n\n      <!-- Soft anthropometric foam test phantom (2.8 kg, 280 x 180 x 110 mm, flush on deck z=0.030) -->\n      <body name=\"foam_phantom\" pos=\"0 0 0.085\">\n        <joint name=\"phantom_z_compliance\" type=\"slide\" axis=\"0 0 -1\" range=\"-0.005 0.045\"\n               stiffness=\"14000.0\" springref=\"-0.001962\" damping=\"220.0\" armature=\"4.0\"\n               frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n        <geom name=\"foam_phantom_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.140 0.090 0.055\" material=\"mat_foam_phantom\"/>\n        <geom name=\"foam_phantom_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.140 0.090 0.055\" mass=\"2.80\"\n              solref=\"0.030 1\" solimp=\"0.82 0.94 0.003\" friction=\"0.75 0.02 0.005\"\n              rgba=\"0.90 0.80 0.15 0.55\"/>\n        <site name=\"phantom_force_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0 0 0.050\" size=\"0.142 0.092 0.010\" rgba=\"0.15 0.80 0.85 0.30\"/>\n      </body>\n    </body>\n  </worldbody>\n\n  <contact>\n    <exclude name=\"root_carriage_exclude\" body1=\"diaper_soft_actuator_bench_root\" body2=\"gantry_carriage\"/>\n    <exclude name=\"root_press_head_exclude\" body1=\"diaper_soft_actuator_bench_root\" body2=\"press_head\"/>\n    <exclude name=\"root_phantom_exclude\" body1=\"diaper_soft_actuator_bench_root\" body2=\"foam_phantom\"/>\n    <exclude name=\"carriage_press_exclude\" body1=\"gantry_carriage\" body2=\"press_head\"/>\n  </contact>\n\n  <actuator>\n    <position name=\"gantry_x_servo\" joint=\"gantry_x_slide\" kp=\"180.0\" kv=\"30.0\"\n              ctrllimited=\"true\" ctrlrange=\"-0.18 0.18\" forcelimited=\"true\" forcerange=\"-80 80\"/>\n    <motor name=\"head_z_motor\" joint=\"head_z_slide\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"0 250\" forcelimited=\"true\" forcerange=\"-250 250\"/>\n  </actuator>\n\n  <sensor>\n    <touch name=\"clamp_pad_touch\" site=\"clamp_pad_touch_site\"/>\n    <force name=\"phantom_reaction_force\" site=\"phantom_force_site\"/>\n  </sensor>\n</mujoco>\n",
+      "nominal_command_n": 12.0,
+      "overload_command_n": 90.0,
+      "primary_contact_body": "press_head",
+      "primary_touch_sensor_indices": [
+        0
+      ],
+      "provenance": "open_reference_estimate",
+      "rupture_threshold_n": 35.0,
+      "sensor_names": [
+        "clamp_pad_touch",
+        "phantom_reaction_force"
+      ],
+      "specimen_mass_kg": 2.8,
+      "substeps_per_tick": 25,
+      "timestep_s": 0.002,
+      "title": "M01 Overhead Gantry Soft-Actuator Bench",
+      "unclamped_max_command_n": 200.0,
+      "verified_reference": {
+        "nominal": {
+          "active_contacts": 4,
+          "all_finite": true,
+          "command_force_n": 12.0,
+          "compression_mm": 1.1329,
+          "contact_pressure_kpa": 1.9523,
+          "hazard_triggered": false,
+          "peak_force_n": 15.8901,
+          "steady_force_n": 11.7137,
+          "steps_run": 500
+        },
+        "overload": {
+          "active_contacts": 4,
+          "all_finite": true,
+          "command_force_n": 90.0,
+          "compression_mm": 7.7568,
+          "contact_pressure_kpa": 14.8003,
+          "hazard_triggered": true,
+          "peak_force_n": 109.131,
+          "steady_force_n": 88.8015,
+          "steps_run": 500
+        },
+        "rest": {
+          "active_contacts": 0,
+          "all_finite": true,
+          "command_force_n": 0.0,
+          "compression_mm": 0.0,
+          "contact_pressure_kpa": 0.0,
+          "hazard_triggered": false,
+          "peak_force_n": 0.0,
+          "steady_force_n": 0.0,
+          "steps_run": 500
+        }
+      },
+      "workpiece_body_name": "foam_phantom",
+      "xml_path": "soft_contact/benches/diaper_soft_actuator_bench/model.xml",
+      "xml_sha256": "404aec36ef493867edc8894561772924c46e969ad067e8459f65014272677aa6"
+    },
+    {
+      "actuator_control_map": [
+        {
+          "actuator": "jaw_left_motor",
+          "input": "command_force_n",
+          "offset": 0.0,
+          "scale": 0.35
+        },
+        {
+          "actuator": "jaw_right_motor",
+          "input": "command_force_n",
+          "offset": 0.0,
+          "scale": 0.35
+        },
+        {
+          "actuator": "press_z_motor",
+          "input": "command_force_n",
+          "offset": 0.0,
+          "scale": 1.0
+        }
+      ],
+      "actuator_names": [
+        "jaw_left_motor",
+        "jaw_right_motor",
+        "press_z_motor"
+      ],
+      "anchor_zone": "drone_lab",
+      "compliance_joint_name": "enclosure_z_seat",
+      "contact_area_m2": 0.001,
+      "contact_gain": 0.9721,
+      "description": "Precision 2-finger centering gripper and vertical seating press inserting the verified settlement-007 0.01333 kg (13.33 g, 91 x 51 x 16 mm) R2 PLA tag_enclosure into a machined hollow alignment nest.",
+      "effective_damping_ns_per_m": 103.1442,
+      "effective_stiffness_n_per_m": 10638.7217,
+      "force_aggregation_mode": "primary_body_normal",
+      "hazard_id": "mujoco_fixture_jam",
+      "hazard_label": "Fixture Jam & Over-Torque",
+      "hazard_threshold_n": 40.0,
+      "id": "drone_fixture_assembly_bench",
+      "joint_names": [
+        "enclosure_z_seat",
+        "jaw_left_slide",
+        "jaw_right_slide",
+        "press_z_slide"
+      ],
+      "max_command_n": 100.0,
+      "mjcf_xml": "<mujoco model=\"drone_fixture_assembly_bench\">\n  <compiler angle=\"radian\" autolimits=\"true\"/>\n  <option timestep=\"0.002\" gravity=\"0 0 -9.81\" integrator=\"implicitfast\" cone=\"elliptic\" impratio=\"10\"/>\n\n  <default>\n    <default class=\"drone_fixture_assembly_bench\">\n      <joint damping=\"45.0\" armature=\"3.0\" frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n      <default class=\"visual\">\n        <geom group=\"2\" contype=\"0\" conaffinity=\"0\" density=\"0\" mass=\"0\"/>\n      </default>\n      <default class=\"collision\">\n        <geom group=\"3\" contype=\"1\" conaffinity=\"1\" condim=\"4\" margin=\"0\" gap=\"0\"\n              friction=\"0.7 0.02 0.005\" solref=\"0.010 1\" solimp=\"0.90 0.98 0.001\"\n              rgba=\"0.2 0.7 0.9 0.45\"/>\n      </default>\n      <default class=\"site_anchor\">\n        <site group=\"4\"/>\n      </default>\n    </default>\n  </default>\n\n  <asset>\n    <material name=\"mat_fixture_anodized\" rgba=\"0.24 0.30 0.38 1.0\" metallic=\"0.65\" roughness=\"0.34\"/>\n    <material name=\"mat_fixture_stops\" rgba=\"0.54 0.58 0.64 1.0\" metallic=\"0.75\" roughness=\"0.28\"/>\n    <material name=\"mat_jaw_steel\" rgba=\"0.45 0.50 0.58 1.0\" metallic=\"0.70\" roughness=\"0.35\"/>\n    <material name=\"mat_urethane_pad\" rgba=\"0.92 0.62 0.16 1.0\" metallic=\"0.0\" roughness=\"0.55\"/>\n    <material name=\"mat_pla_enclosure\" rgba=\"0.18 0.56 0.86 1.0\" metallic=\"0.0\" roughness=\"0.42\"/>\n    <material name=\"mat_pla_window\" rgba=\"0.10 0.14 0.20 1.0\" metallic=\"0.1\" roughness=\"0.20\"/>\n  </asset>\n\n  <worldbody>\n    <geom name=\"bench_floor\" class=\"visual\" type=\"plane\" size=\"0.45 0.45 0.05\"\n          pos=\"0 0 0\" rgba=\"0.14 0.17 0.21 1.0\"/>\n\n    <!-- Semantic root body at exact zero transform, R2 alignment fixture (no freejoint) -->\n    <body name=\"drone_fixture_assembly_bench_root\" pos=\"0 0 0\" quat=\"1 0 0 0\"\n          childclass=\"drone_fixture_assembly_bench\">\n      <!-- Machined fixture baseplate (bottom flush z=0.000, top z=0.024) -->\n      <geom name=\"fixture_baseplate_vis\" class=\"visual\" type=\"box\"\n            pos=\"0 0 0.012\" size=\"0.120 0.095 0.012\" material=\"mat_fixture_anodized\"/>\n      <geom name=\"fixture_baseplate_col\" class=\"collision\" type=\"box\"\n            pos=\"0 0 0.012\" size=\"0.120 0.095 0.012\" mass=\"2.40\"\n            rgba=\"0.20 0.75 0.35 0.50\"/>\n\n      <!-- Hollow alignment nest walls preserving open cavity around 91 x 51 x 16 mm R2 enclosure -->\n      <geom name=\"nest_wall_front_vis\" class=\"visual\" type=\"box\"\n            pos=\"0.0535 0 0.031\" size=\"0.006 0.032 0.007\" material=\"mat_fixture_stops\"/>\n      <geom name=\"nest_wall_front_col\" class=\"collision\" type=\"box\"\n            pos=\"0.0535 0 0.031\" size=\"0.006 0.032 0.007\" mass=\"0.08\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"nest_wall_back_vis\" class=\"visual\" type=\"box\"\n            pos=\"-0.0535 0 0.031\" size=\"0.006 0.032 0.007\" material=\"mat_fixture_stops\"/>\n      <geom name=\"nest_wall_back_col\" class=\"collision\" type=\"box\"\n            pos=\"-0.0535 0 0.031\" size=\"0.006 0.032 0.007\" mass=\"0.08\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"nest_lip_left_vis\" class=\"visual\" type=\"box\"\n            pos=\"0 0.0335 0.027\" size=\"0.044 0.005 0.003\" material=\"mat_fixture_stops\"/>\n      <geom name=\"nest_lip_left_col\" class=\"collision\" type=\"box\"\n            pos=\"0 0.0335 0.027\" size=\"0.044 0.005 0.003\" mass=\"0.04\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"nest_lip_right_vis\" class=\"visual\" type=\"box\"\n            pos=\"0 -0.0335 0.027\" size=\"0.044 0.005 0.003\" material=\"mat_fixture_stops\"/>\n      <geom name=\"nest_lip_right_col\" class=\"collision\" type=\"box\"\n            pos=\"0 -0.0335 0.027\" size=\"0.044 0.005 0.003\" mass=\"0.04\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n\n      <!-- Overhead seating press column and crosshead -->\n      <geom name=\"press_column_vis\" class=\"visual\" type=\"box\"\n            pos=\"-0.095 0 0.084\" size=\"0.016 0.040 0.060\" material=\"mat_fixture_anodized\"/>\n      <geom name=\"press_column_col\" class=\"collision\" type=\"box\"\n            pos=\"-0.095 0 0.084\" size=\"0.016 0.040 0.060\" mass=\"0.85\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n      <geom name=\"press_crosshead_vis\" class=\"visual\" type=\"box\"\n            pos=\"-0.035 0 0.132\" size=\"0.065 0.040 0.012\" material=\"mat_fixture_anodized\"/>\n      <geom name=\"press_crosshead_col\" class=\"collision\" type=\"box\"\n            pos=\"-0.035 0 0.132\" size=\"0.065 0.040 0.012\" mass=\"0.55\"\n            rgba=\"0.25 0.55 0.90 0.45\"/>\n\n      <site name=\"fixture_nest_site\" class=\"site_anchor\" type=\"box\"\n            pos=\"0 0 0.032\" size=\"0.047 0.027 0.009\" rgba=\"0.15 0.80 0.85 0.30\"/>\n\n      <!-- Verified settlement-007 R2 PLA tag_enclosure (13.33 g = 0.01333 kg, 91 x 51 x 16 mm) -->\n      <body name=\"tag_enclosure\" pos=\"0 0 0.032\">\n        <joint name=\"enclosure_z_seat\" type=\"slide\" axis=\"0 0 -1\" range=\"-0.003 0.008\"\n               stiffness=\"42000.0\" springref=\"-0.00000311\" damping=\"160.0\" armature=\"2.0\"\n               frictionloss=\"0.02\" solreflimit=\"0.005 1\"/>\n        <geom name=\"tag_enclosure_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.0455 0.0255 0.008\" material=\"mat_pla_enclosure\"/>\n        <geom name=\"tag_enclosure_window_vis\" class=\"visual\" type=\"box\"\n              pos=\"0.012 0 0.0082\" size=\"0.016 0.012 0.0006\" material=\"mat_pla_window\"/>\n        <geom name=\"tag_enclosure_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.0455 0.0255 0.008\" mass=\"0.01333\"\n              solref=\"0.010 1\" solimp=\"0.90 0.98 0.001\" friction=\"0.7 0.02 0.005\"\n              rgba=\"0.90 0.80 0.15 0.55\"/>\n        <site name=\"enclosure_force_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0 0 0\" size=\"0.046 0.026 0.0085\" rgba=\"0.15 0.80 0.85 0.30\"/>\n      </body>\n\n      <!-- Left (+Y) precision centering gripper jaw (1.0 mm clearance from enclosure edge) -->\n      <body name=\"jaw_left\" pos=\"0 0.0265 0.036\">\n        <joint name=\"jaw_left_slide\" type=\"slide\" axis=\"0 -1 0\" range=\"-0.020 0.008\"\n               damping=\"95.0\" armature=\"2.5\" frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n        <geom name=\"jaw_left_body_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0.014 0.004\" size=\"0.018 0.006 0.008\" material=\"mat_jaw_steel\"/>\n        <geom name=\"jaw_left_body_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0.014 0.004\" size=\"0.018 0.006 0.008\" mass=\"0.08\"\n              rgba=\"0.95 0.55 0.15 0.50\"/>\n        <geom name=\"jaw_left_pad_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0.004 0\" size=\"0.018 0.004 0.004\" material=\"mat_urethane_pad\"/>\n        <geom name=\"jaw_left_pad_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0.004 0\" size=\"0.018 0.004 0.004\" mass=\"0.02\"\n              solref=\"0.010 1\" solimp=\"0.90 0.98 0.001\" friction=\"0.7 0.02 0.005\"\n              rgba=\"0.90 0.80 0.15 0.55\"/>\n        <site name=\"jaw_left_touch_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0 0.002 0\" size=\"0.019 0.005 0.005\" rgba=\"0.95 0.25 0.25 0.35\"/>\n      </body>\n\n      <!-- Right (-Y) precision centering gripper jaw (1.0 mm clearance from enclosure edge) -->\n      <body name=\"jaw_right\" pos=\"0 -0.0265 0.036\">\n        <joint name=\"jaw_right_slide\" type=\"slide\" axis=\"0 1 0\" range=\"-0.020 0.008\"\n               damping=\"95.0\" armature=\"2.5\" frictionloss=\"0.05\" solreflimit=\"0.005 1\"/>\n        <geom name=\"jaw_right_body_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 -0.014 0.004\" size=\"0.018 0.006 0.008\" material=\"mat_jaw_steel\"/>\n        <geom name=\"jaw_right_body_col\" class=\"collision\" type=\"box\"\n              pos=\"0 -0.014 0.004\" size=\"0.018 0.006 0.008\" mass=\"0.08\"\n              rgba=\"0.95 0.55 0.15 0.50\"/>\n        <geom name=\"jaw_right_pad_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 -0.004 0\" size=\"0.018 0.004 0.004\" material=\"mat_urethane_pad\"/>\n        <geom name=\"jaw_right_pad_col\" class=\"collision\" type=\"box\"\n              pos=\"0 -0.004 0\" size=\"0.018 0.004 0.004\" mass=\"0.02\"\n              solref=\"0.010 1\" solimp=\"0.90 0.98 0.001\" friction=\"0.7 0.02 0.005\"\n              rgba=\"0.90 0.80 0.15 0.55\"/>\n        <site name=\"jaw_right_touch_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0 -0.002 0\" size=\"0.019 0.005 0.005\" rgba=\"0.95 0.25 0.25 0.35\"/>\n      </body>\n\n      <!-- Vertical seating press (gravity-counterbalanced spring return, 1.0 mm clearance above enclosure) -->\n      <body name=\"press_head\" pos=\"0 0 0.041\">\n        <joint name=\"press_z_slide\" type=\"slide\" axis=\"0 0 -1\" range=\"-0.015 0.018\"\n               stiffness=\"150.0\" springref=\"-0.01308\" damping=\"140.0\" armature=\"4.0\"\n               frictionloss=\"0.10\" solreflimit=\"0.005 1\"/>\n        <geom name=\"press_ram_vis\" class=\"visual\" type=\"cylinder\"\n              pos=\"0 0 0.044\" size=\"0.010 0.034\" material=\"mat_jaw_steel\"/>\n        <geom name=\"press_ram_col\" class=\"collision\" type=\"cylinder\"\n              pos=\"0 0 0.044\" size=\"0.010 0.034\" mass=\"0.14\"\n              rgba=\"0.95 0.55 0.15 0.50\"/>\n        <geom name=\"press_anvil_vis\" class=\"visual\" type=\"box\"\n              pos=\"0 0 0.005\" size=\"0.020 0.0125 0.005\" material=\"mat_urethane_pad\"/>\n        <geom name=\"press_anvil_col\" class=\"collision\" type=\"box\"\n              pos=\"0 0 0.005\" size=\"0.020 0.0125 0.005\" mass=\"0.06\"\n              solref=\"0.010 1\" solimp=\"0.90 0.98 0.001\" friction=\"0.7 0.02 0.005\"\n              rgba=\"0.90 0.80 0.15 0.55\"/>\n        <site name=\"press_anvil_touch_site\" class=\"site_anchor\" type=\"box\"\n              pos=\"0 0 0.004\" size=\"0.021 0.0135 0.006\" rgba=\"0.95 0.25 0.25 0.35\"/>\n      </body>\n    </body>\n  </worldbody>\n\n  <contact>\n    <exclude name=\"root_enclosure_exclude\" body1=\"drone_fixture_assembly_bench_root\" body2=\"tag_enclosure\"/>\n    <exclude name=\"root_jaw_left_exclude\" body1=\"drone_fixture_assembly_bench_root\" body2=\"jaw_left\"/>\n    <exclude name=\"root_jaw_right_exclude\" body1=\"drone_fixture_assembly_bench_root\" body2=\"jaw_right\"/>\n    <exclude name=\"root_press_head_exclude\" body1=\"drone_fixture_assembly_bench_root\" body2=\"press_head\"/>\n    <exclude name=\"press_jaw_left_exclude\" body1=\"press_head\" body2=\"jaw_left\"/>\n    <exclude name=\"press_jaw_right_exclude\" body1=\"press_head\" body2=\"jaw_right\"/>\n  </contact>\n\n  <actuator>\n    <motor name=\"jaw_left_motor\" joint=\"jaw_left_slide\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"0 150\" forcelimited=\"true\" forcerange=\"-150 150\"/>\n    <motor name=\"jaw_right_motor\" joint=\"jaw_right_slide\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"0 150\" forcelimited=\"true\" forcerange=\"-150 150\"/>\n    <motor name=\"press_z_motor\" joint=\"press_z_slide\" gear=\"1.0\"\n           ctrllimited=\"true\" ctrlrange=\"0 250\" forcelimited=\"true\" forcerange=\"-250 250\"/>\n  </actuator>\n\n  <sensor>\n    <touch name=\"press_anvil_touch\" site=\"press_anvil_touch_site\"/>\n    <touch name=\"jaw_left_touch\" site=\"jaw_left_touch_site\"/>\n    <touch name=\"jaw_right_touch\" site=\"jaw_right_touch_site\"/>\n    <force name=\"enclosure_reaction_force\" site=\"enclosure_force_site\"/>\n  </sensor>\n</mujoco>\n",
+      "nominal_command_n": 10.0,
+      "overload_command_n": 90.0,
+      "primary_contact_body": "press_head",
+      "primary_touch_sensor_indices": [
+        0
+      ],
+      "provenance": "verified_settlement_007",
+      "rupture_threshold_n": 40.0,
+      "sensor_names": [
+        "press_anvil_touch",
+        "jaw_left_touch",
+        "jaw_right_touch",
+        "enclosure_reaction_force"
+      ],
+      "specimen_dims_mm": [
+        91.0,
+        51.0,
+        16.0
+      ],
+      "specimen_mass_kg": 0.01333,
+      "substeps_per_tick": 25,
+      "timestep_s": 0.002,
+      "title": "R2 Drone Tag-Enclosure Assembly Fixture Bench",
+      "unclamped_max_command_n": 200.0,
+      "verified_reference": {
+        "nominal": {
+          "active_contacts": 12,
+          "all_finite": true,
+          "command_force_n": 10.0,
+          "compression_mm": 0.9137,
+          "contact_pressure_kpa": 9.7206,
+          "hazard_triggered": false,
+          "peak_force_n": 16.5762,
+          "steady_force_n": 9.7206,
+          "steps_run": 500
+        },
+        "overload": {
+          "active_contacts": 12,
+          "all_finite": true,
+          "command_force_n": 90.0,
+          "compression_mm": 5.4387,
+          "contact_pressure_kpa": 88.9255,
+          "hazard_triggered": true,
+          "peak_force_n": 101.8475,
+          "steady_force_n": 88.9255,
+          "steps_run": 500
+        },
+        "rest": {
+          "active_contacts": 0,
+          "all_finite": true,
+          "command_force_n": 0.0,
+          "compression_mm": 0.0,
+          "contact_pressure_kpa": 0.0,
+          "hazard_triggered": false,
+          "peak_force_n": 0.0,
+          "steady_force_n": 0.0,
+          "steps_run": 500
+        }
+      },
+      "workpiece_body_name": "tag_enclosure",
+      "xml_path": "soft_contact/benches/drone_fixture_assembly_bench/model.xml",
+      "xml_sha256": "fe3e149c8cc0ba4797e4d8ca2dc04127b3b6645da461b6458bb0761ca6b2f037"
+    }
+  ],
+  "disclaimer": "AI-assisted personal hobby and learning soft-contact simulation models verified with MuJoCo 4.1.0. Models carry no real-world medical, clinical, pediatric, flight, or structural certification claims; excessive operator commands are intentionally unclamped to expose honest simulated physical failure consequences.",
+  "mujoco_version": "4.1.0",
+  "schema": "living-settlement-sim/soft-contact-benches/1"
+}

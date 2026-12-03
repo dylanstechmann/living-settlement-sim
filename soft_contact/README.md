@@ -1,0 +1,72 @@
+# `soft_contact/` - MuJoCo 4.1.0 Soft-Contact Manipulation Benches
+
+Self-contained MuJoCo `4.1.0` MJCF focus benches, automated static + physics verification (`verify_mjcf.py`), optional loopback-only desktop Python sidecar (`mujoco_sidecar.py`), and native C++ `libmujoco` GDExtension scaffold (`gdextension/`) for `living-settlement-sim`.
+
+> **Hobby / AI-Assisted Framing & Simulation Disclaimer:** Developed as a personal hobby and learning simulation suite with AI-assisted authoring. Verified physical anchor masses and dimensions are carried over read-only from `settlement-007` and sibling open-reference CAD studies; illustrative biological and mechatronic soft-contact parameters carry zero real-world clinical, medical, pediatric, flight, or structural certification claims. Operator actuator force inputs are intentionally unclamped so unsafe commands expose honest simulated contact-force spikes and rupture/pinch/jam hazards.
+
+## Verified MuJoCo 4.1.0 Soft-Contact Benches
+
+All three models live under `soft_contact/benches/<bench_id>/model.xml` as 100% self-contained XML (zero external `.obj`, `.stl`, or `.png` file dependencies) so the exact verified XML string embedded in `project/data/soft-contact-benches.json` executes identically across Python `mujoco` `4.1.0`, native C++ `libmujoco`, and the browser `@mujoco/mujoco@4.1.0` WASM Web Worker.
+
+| Bench ID | Anchor Zone & Provenance | Specimen & Key Contact Parameters | Nominal Cmd / Threshold | Overload Hazard (`90 N`) |
+| --- | --- | --- | --- | --- |
+| `bioprint_gripper_bench` | `bioprinting_lab` (`illustrative_biology_model`) | Compliant hydrogel vascular construct (`0.045 kg`, `60 x 24 x 30 mm`), twin opposing sliding soft-silicone fingers (`left_jaw_slide`, `right_jaw_slide`), `solref="0.025 1"`, `solimp="0.85 0.95 0.002"`, `condim="4"` | `4.0 N` / `12.0 N` | `Hydrogel Vascular Rupture` (`mujoco_bioprint_crush`) |
+| `diaper_soft_actuator_bench` | `bio_wing` (`open_reference_estimate`) | M01 overhead linear gantry (`600 x 400 x 360 mm`, `gantry_x_slide` `360 mm` travel anchored to `m01.json`, `head_z_slide`), compliant silicone wipe/clamp pad on `2.8 kg` anthropometric foam test phantom, `solref="0.030 1"`, `solimp="0.82 0.94 0.003"`, `condim="4"` | `12.0 N` / `35.0 N` | `Soft-Tissue Pinch Hazard` (`mujoco_diaper_pinch`) |
+| `drone_fixture_assembly_bench` | `drone_lab` (`verified_settlement_007`) | Precision 2-finger centering gripper (`jaw_left_slide`, `jaw_right_slide`) + vertical seating press (`press_z_slide`) seating the `0.01333 kg` (`13.33 g`, `91 x 51 x 16 mm`) R2 PLA `tag_enclosure` into a hollow alignment nest, `solref="0.010 1"`, `solimp="0.90 0.98 0.001"`, `friction="0.7 0.02 0.005"`, `condim="4"` | `10.0 N` / `40.0 N` | `Fixture Jam & Over-Torque` (`mujoco_fixture_jam`) |
+
+### MJCF Standards Compliance
+
+Every `model.xml` is statically and dynamically verified by `soft_contact/verify_mjcf.py`:
+- SI units (`m`, `kg`, `s`, `N`), `+Z` up / `+X` front, `<compiler angle="radian" autolimits="true"/>`.
+- `<option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="10"/>`.
+- Semantic root body `<body name="<bench_id>_root" pos="0 0 0" quat="1 0 0 0">` with zero transform and no `<freejoint/>`.
+- Strict geom separation: `class="visual"` (`group="2"`, `contype="0"`, `conaffinity="0"`, `density="0"`, `mass="0"`), `class="collision"` (`group="3"`, `contype="1"`, `conaffinity="1"`, `condim="4"`, visible semi-transparent `rgba` alpha in `[0.35, 0.60]`, explicit positive mass & positive finite principal inertia), and `class="site_anchor"` (`group="4"`, visible semi-transparent `rgba` alpha in `[0.25, 0.50]`).
+- Zero initial interpenetration at `qpos0` (`ncon == 0`), plus 500-step (`1.0 s`) rest, nominal, `90 N` overload, and `200 N` unclamped sweeps with `0` `NaN`/`Inf` values and verified `<touch>` sensor parity against `mj_contactForce`.
+
+## 1. Re-Emit & Verify Benches (`verify_mjcf.py`)
+
+`soft_contact/verify_mjcf.py` uses PEP 723 inline script metadata (`mujoco>=4.1,<5`, `numpy>=1.26`), so `uv run` runs standalone locally and in CI:
+
+```bash
+# Re-verify all 3 MJCF models and regenerate project/data/soft-contact-benches.json
+uv run soft_contact/verify_mjcf.py emit
+
+# CI / deterministic byte-for-byte check (no file writes)
+uv run soft_contact/verify_mjcf.py --check
+```
+
+## 2. Optional Loopback-Only Desktop Python Sidecar (`mujoco_sidecar.py`)
+
+For local desktop development without compiling C++, run the opt-in loopback-only HTTP JSON sidecar:
+
+```bash
+uv run soft_contact/mujoco_sidecar.py --host 127.0.0.1 --port 8765
+```
+
+Security guardrail: `--host` strictly accepts only `127.0.0.1`, `localhost`, or `::1` and exits non-zero on any non-loopback address (such as `0.0.0.0`).
+
+Endpoints:
+- `GET /health` -> `{"ok": true, "backend": "mujoco_python_sidecar", "mujoco_version": "4.1.0", "benches": [...]}`
+- `POST /reset` -> `{"bench_id": "bioprint_gripper_bench"}`
+- `POST /step` -> `{"bench_id": "bioprint_gripper_bench", "command_force_n": 4.0, "command_position_mm": 0.0, "substeps": 25}`
+
+## 3. Native Desktop C++ GDExtension Scaffold (`gdextension/`)
+
+`soft_contact/gdextension/` provides an optional native Godot 4.x `godot-cpp` + `libmujoco` C++ GDExtension exposing `MuJoCoSoftContactNode` (`load_bench_xml`, `reset_bench`, `step_bench`, `get_last_telemetry`, `get_mujoco_version`, `is_bench_loaded`) with the exact same telemetry schema as the Python sidecar and browser WASM worker.
+
+To build natively on desktop:
+1. Check out `godot-cpp` matching Godot `4.7.x` and download the official Apache-2.0 MuJoCo `4.1.0` C SDK release (containing `include/mujoco/mujoco.h` and `lib/libmujoco.*`).
+2. Build with SCons:
+
+```bash
+cd soft_contact/gdextension
+scons platform=linux target=template_release arch=x86_64 \
+      godot_cpp_dir=path/to/godot-cpp \
+      mujoco_dir=path/to/mujoco-4.1.0
+```
+
+3. Ship the resulting `bin/libmujoco_soft_contact.<platform>.<target>.<arch>.<so|dll|dylib>` alongside `libmujoco` in a `.gdextension` manifest when packaging native desktop builds.
+
+## 4. Client-Side Browser Execution (`@mujoco/mujoco@4.1.0` WASM)
+
+In web builds, `living-settlement-sim` loads the exact same verified `mjcf_xml` and `actuator_control_map` from `project/data/soft-contact-benches.json` inside a lazy-loaded dedicated ES-module Web Worker (`web/mujoco-worker.js`) running self-hosted, SHA-256-pinned Apache-2.0 `@mujoco/mujoco@4.1.0` WASM -- with zero backend compute and automatic fallback to the calibrated analytical Kelvin-Voigt solver in `SoftContactSolverAdapter` when WASM is unavailable.

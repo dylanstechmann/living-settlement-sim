@@ -1,0 +1,105 @@
+#!/usr/bin/env python
+"""SCons build script for the optional native Godot 4.x libmujoco GDExtension.
+
+Example build (Linux x86_64):
+  scons platform=linux target=template_release arch=x86_64 \
+        godot_cpp_dir=../godot-cpp mujoco_dir=/opt/mujoco-4.1.0
+"""
+
+import os
+import sys
+
+opts = Variables()
+opts.Add(
+    PathVariable(
+        "godot_cpp_dir",
+        "Path to a checked-out and built godot-cpp repository (4.x branch)",
+        os.environ.get("GODOT_CPP_DIR", "godot-cpp"),
+        PathVariable.PathAccept,
+    )
+)
+opts.Add(
+    PathVariable(
+        "mujoco_dir",
+        "Path to extracted MuJoCo 4.1.x C SDK directory (containing include/ and lib/)",
+        os.environ.get("MUJOCO_DIR", "mujoco"),
+        PathVariable.PathAccept,
+    )
+)
+opts.Add(
+    EnumVariable(
+        "platform",
+        "Target platform",
+        "linux",
+        allowed_values=("linux", "windows", "macos"),
+    )
+)
+opts.Add(
+    EnumVariable(
+        "target",
+        "Godot build target",
+        "template_release",
+        allowed_values=("template_debug", "template_release"),
+    )
+)
+opts.Add(
+    EnumVariable(
+        "arch",
+        "Target CPU architecture",
+        "x86_64",
+        allowed_values=("x86_64", "arm64"),
+    )
+)
+
+env = Environment(variables=opts)
+Help(opts.GenerateHelpText(env))
+
+godot_cpp_dir = str(env["godot_cpp_dir"])
+mujoco_dir = str(env["mujoco_dir"])
+
+godot_sconscript = os.path.join(godot_cpp_dir, "SConstruct")
+if not os.path.isfile(godot_sconscript):
+    print(
+        f"ERROR: godot-cpp SConstruct not found at '{godot_sconscript}'.\n"
+        "Pass godot_cpp_dir=<path> (or set GODOT_CPP_DIR) to a Godot 4.x godot-cpp checkout.",
+        file=sys.stderr,
+    )
+    Exit(1)
+
+mujoco_header = os.path.join(mujoco_dir, "include", "mujoco", "mujoco.h")
+if not os.path.isfile(mujoco_header):
+    print(
+        f"ERROR: MuJoCo C header not found at '{mujoco_header}'.\n"
+        "Pass mujoco_dir=<path> (or set MUJOCO_DIR) to an extracted MuJoCo 4.1.x release.",
+        file=sys.stderr,
+    )
+    Exit(1)
+
+env = SConscript(godot_sconscript, exports={"env": env})
+env.Append(
+    CPPPATH=[
+        "src",
+        os.path.join(mujoco_dir, "include"),
+    ],
+    LIBPATH=[
+        os.path.join(mujoco_dir, "lib"),
+    ],
+    LIBS=["mujoco"],
+)
+
+if env["platform"] == "linux":
+    env.Append(CXXFLAGS=["-std=c++17", "-fPIC"], LINKFLAGS=["-Wl,-rpath,$ORIGIN"])
+elif env["platform"] == "macos":
+    env.Append(CXXFLAGS=["-std=c++17"], LINKFLAGS=["-Wl,-rpath,@loader_path"])
+elif env["platform"] == "windows":
+    env.Append(CXXFLAGS=["/std:c++17"])
+
+sources = Glob("src/*.cpp")
+target_name = "bin/libmujoco_soft_contact.{}.{}.{}{}".format(
+    env["platform"],
+    env["target"],
+    env["arch"],
+    env["SHLIBSUFFIX"],
+)
+library = env.SharedLibrary(target=target_name, source=sources)
+Default(library)

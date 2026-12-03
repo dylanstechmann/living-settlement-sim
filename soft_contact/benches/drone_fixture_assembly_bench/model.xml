@@ -1,0 +1,183 @@
+<mujoco model="drone_fixture_assembly_bench">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <default>
+    <default class="drone_fixture_assembly_bench">
+      <joint damping="45.0" armature="3.0" frictionloss="0.05" solreflimit="0.005 1"/>
+      <default class="visual">
+        <geom group="2" contype="0" conaffinity="0" density="0" mass="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" contype="1" conaffinity="1" condim="4" margin="0" gap="0"
+              friction="0.7 0.02 0.005" solref="0.010 1" solimp="0.90 0.98 0.001"
+              rgba="0.2 0.7 0.9 0.45"/>
+      </default>
+      <default class="site_anchor">
+        <site group="4"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="mat_fixture_anodized" rgba="0.24 0.30 0.38 1.0" metallic="0.65" roughness="0.34"/>
+    <material name="mat_fixture_stops" rgba="0.54 0.58 0.64 1.0" metallic="0.75" roughness="0.28"/>
+    <material name="mat_jaw_steel" rgba="0.45 0.50 0.58 1.0" metallic="0.70" roughness="0.35"/>
+    <material name="mat_urethane_pad" rgba="0.92 0.62 0.16 1.0" metallic="0.0" roughness="0.55"/>
+    <material name="mat_pla_enclosure" rgba="0.18 0.56 0.86 1.0" metallic="0.0" roughness="0.42"/>
+    <material name="mat_pla_window" rgba="0.10 0.14 0.20 1.0" metallic="0.1" roughness="0.20"/>
+  </asset>
+
+  <worldbody>
+    <geom name="bench_floor" class="visual" type="plane" size="0.45 0.45 0.05"
+          pos="0 0 0" rgba="0.14 0.17 0.21 1.0"/>
+
+    <!-- Semantic root body at exact zero transform, R2 alignment fixture (no freejoint) -->
+    <body name="drone_fixture_assembly_bench_root" pos="0 0 0" quat="1 0 0 0"
+          childclass="drone_fixture_assembly_bench">
+      <!-- Machined fixture baseplate (bottom flush z=0.000, top z=0.024) -->
+      <geom name="fixture_baseplate_vis" class="visual" type="box"
+            pos="0 0 0.012" size="0.120 0.095 0.012" material="mat_fixture_anodized"/>
+      <geom name="fixture_baseplate_col" class="collision" type="box"
+            pos="0 0 0.012" size="0.120 0.095 0.012" mass="2.40"
+            rgba="0.20 0.75 0.35 0.50"/>
+
+      <!-- Hollow alignment nest walls preserving open cavity around 91 x 51 x 16 mm R2 enclosure -->
+      <geom name="nest_wall_front_vis" class="visual" type="box"
+            pos="0.0535 0 0.031" size="0.006 0.032 0.007" material="mat_fixture_stops"/>
+      <geom name="nest_wall_front_col" class="collision" type="box"
+            pos="0.0535 0 0.031" size="0.006 0.032 0.007" mass="0.08"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="nest_wall_back_vis" class="visual" type="box"
+            pos="-0.0535 0 0.031" size="0.006 0.032 0.007" material="mat_fixture_stops"/>
+      <geom name="nest_wall_back_col" class="collision" type="box"
+            pos="-0.0535 0 0.031" size="0.006 0.032 0.007" mass="0.08"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="nest_lip_left_vis" class="visual" type="box"
+            pos="0 0.0335 0.027" size="0.044 0.005 0.003" material="mat_fixture_stops"/>
+      <geom name="nest_lip_left_col" class="collision" type="box"
+            pos="0 0.0335 0.027" size="0.044 0.005 0.003" mass="0.04"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="nest_lip_right_vis" class="visual" type="box"
+            pos="0 -0.0335 0.027" size="0.044 0.005 0.003" material="mat_fixture_stops"/>
+      <geom name="nest_lip_right_col" class="collision" type="box"
+            pos="0 -0.0335 0.027" size="0.044 0.005 0.003" mass="0.04"
+            rgba="0.25 0.55 0.90 0.45"/>
+
+      <!-- Overhead seating press column and crosshead -->
+      <geom name="press_column_vis" class="visual" type="box"
+            pos="-0.095 0 0.084" size="0.016 0.040 0.060" material="mat_fixture_anodized"/>
+      <geom name="press_column_col" class="collision" type="box"
+            pos="-0.095 0 0.084" size="0.016 0.040 0.060" mass="0.85"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="press_crosshead_vis" class="visual" type="box"
+            pos="-0.035 0 0.132" size="0.065 0.040 0.012" material="mat_fixture_anodized"/>
+      <geom name="press_crosshead_col" class="collision" type="box"
+            pos="-0.035 0 0.132" size="0.065 0.040 0.012" mass="0.55"
+            rgba="0.25 0.55 0.90 0.45"/>
+
+      <site name="fixture_nest_site" class="site_anchor" type="box"
+            pos="0 0 0.032" size="0.047 0.027 0.009" rgba="0.15 0.80 0.85 0.30"/>
+
+      <!-- Verified settlement-007 R2 PLA tag_enclosure (13.33 g = 0.01333 kg, 91 x 51 x 16 mm) -->
+      <body name="tag_enclosure" pos="0 0 0.032">
+        <joint name="enclosure_z_seat" type="slide" axis="0 0 -1" range="-0.003 0.008"
+               stiffness="42000.0" springref="-0.00000311" damping="160.0" armature="2.0"
+               frictionloss="0.02" solreflimit="0.005 1"/>
+        <geom name="tag_enclosure_vis" class="visual" type="box"
+              pos="0 0 0" size="0.0455 0.0255 0.008" material="mat_pla_enclosure"/>
+        <geom name="tag_enclosure_window_vis" class="visual" type="box"
+              pos="0.012 0 0.0082" size="0.016 0.012 0.0006" material="mat_pla_window"/>
+        <geom name="tag_enclosure_col" class="collision" type="box"
+              pos="0 0 0" size="0.0455 0.0255 0.008" mass="0.01333"
+              solref="0.010 1" solimp="0.90 0.98 0.001" friction="0.7 0.02 0.005"
+              rgba="0.90 0.80 0.15 0.55"/>
+        <site name="enclosure_force_site" class="site_anchor" type="box"
+              pos="0 0 0" size="0.046 0.026 0.0085" rgba="0.15 0.80 0.85 0.30"/>
+      </body>
+
+      <!-- Left (+Y) precision centering gripper jaw (1.0 mm clearance from enclosure edge) -->
+      <body name="jaw_left" pos="0 0.0265 0.036">
+        <joint name="jaw_left_slide" type="slide" axis="0 -1 0" range="-0.020 0.008"
+               damping="95.0" armature="2.5" frictionloss="0.05" solreflimit="0.005 1"/>
+        <geom name="jaw_left_body_vis" class="visual" type="box"
+              pos="0 0.014 0.004" size="0.018 0.006 0.008" material="mat_jaw_steel"/>
+        <geom name="jaw_left_body_col" class="collision" type="box"
+              pos="0 0.014 0.004" size="0.018 0.006 0.008" mass="0.08"
+              rgba="0.95 0.55 0.15 0.50"/>
+        <geom name="jaw_left_pad_vis" class="visual" type="box"
+              pos="0 0.004 0" size="0.018 0.004 0.004" material="mat_urethane_pad"/>
+        <geom name="jaw_left_pad_col" class="collision" type="box"
+              pos="0 0.004 0" size="0.018 0.004 0.004" mass="0.02"
+              solref="0.010 1" solimp="0.90 0.98 0.001" friction="0.7 0.02 0.005"
+              rgba="0.90 0.80 0.15 0.55"/>
+        <site name="jaw_left_touch_site" class="site_anchor" type="box"
+              pos="0 0.002 0" size="0.019 0.005 0.005" rgba="0.95 0.25 0.25 0.35"/>
+      </body>
+
+      <!-- Right (-Y) precision centering gripper jaw (1.0 mm clearance from enclosure edge) -->
+      <body name="jaw_right" pos="0 -0.0265 0.036">
+        <joint name="jaw_right_slide" type="slide" axis="0 1 0" range="-0.020 0.008"
+               damping="95.0" armature="2.5" frictionloss="0.05" solreflimit="0.005 1"/>
+        <geom name="jaw_right_body_vis" class="visual" type="box"
+              pos="0 -0.014 0.004" size="0.018 0.006 0.008" material="mat_jaw_steel"/>
+        <geom name="jaw_right_body_col" class="collision" type="box"
+              pos="0 -0.014 0.004" size="0.018 0.006 0.008" mass="0.08"
+              rgba="0.95 0.55 0.15 0.50"/>
+        <geom name="jaw_right_pad_vis" class="visual" type="box"
+              pos="0 -0.004 0" size="0.018 0.004 0.004" material="mat_urethane_pad"/>
+        <geom name="jaw_right_pad_col" class="collision" type="box"
+              pos="0 -0.004 0" size="0.018 0.004 0.004" mass="0.02"
+              solref="0.010 1" solimp="0.90 0.98 0.001" friction="0.7 0.02 0.005"
+              rgba="0.90 0.80 0.15 0.55"/>
+        <site name="jaw_right_touch_site" class="site_anchor" type="box"
+              pos="0 -0.002 0" size="0.019 0.005 0.005" rgba="0.95 0.25 0.25 0.35"/>
+      </body>
+
+      <!-- Vertical seating press (gravity-counterbalanced spring return, 1.0 mm clearance above enclosure) -->
+      <body name="press_head" pos="0 0 0.041">
+        <joint name="press_z_slide" type="slide" axis="0 0 -1" range="-0.015 0.018"
+               stiffness="150.0" springref="-0.01308" damping="140.0" armature="4.0"
+               frictionloss="0.10" solreflimit="0.005 1"/>
+        <geom name="press_ram_vis" class="visual" type="cylinder"
+              pos="0 0 0.044" size="0.010 0.034" material="mat_jaw_steel"/>
+        <geom name="press_ram_col" class="collision" type="cylinder"
+              pos="0 0 0.044" size="0.010 0.034" mass="0.14"
+              rgba="0.95 0.55 0.15 0.50"/>
+        <geom name="press_anvil_vis" class="visual" type="box"
+              pos="0 0 0.005" size="0.020 0.0125 0.005" material="mat_urethane_pad"/>
+        <geom name="press_anvil_col" class="collision" type="box"
+              pos="0 0 0.005" size="0.020 0.0125 0.005" mass="0.06"
+              solref="0.010 1" solimp="0.90 0.98 0.001" friction="0.7 0.02 0.005"
+              rgba="0.90 0.80 0.15 0.55"/>
+        <site name="press_anvil_touch_site" class="site_anchor" type="box"
+              pos="0 0 0.004" size="0.021 0.0135 0.006" rgba="0.95 0.25 0.25 0.35"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude name="root_enclosure_exclude" body1="drone_fixture_assembly_bench_root" body2="tag_enclosure"/>
+    <exclude name="root_jaw_left_exclude" body1="drone_fixture_assembly_bench_root" body2="jaw_left"/>
+    <exclude name="root_jaw_right_exclude" body1="drone_fixture_assembly_bench_root" body2="jaw_right"/>
+    <exclude name="root_press_head_exclude" body1="drone_fixture_assembly_bench_root" body2="press_head"/>
+    <exclude name="press_jaw_left_exclude" body1="press_head" body2="jaw_left"/>
+    <exclude name="press_jaw_right_exclude" body1="press_head" body2="jaw_right"/>
+  </contact>
+
+  <actuator>
+    <motor name="jaw_left_motor" joint="jaw_left_slide" gear="1.0"
+           ctrllimited="true" ctrlrange="0 150" forcelimited="true" forcerange="-150 150"/>
+    <motor name="jaw_right_motor" joint="jaw_right_slide" gear="1.0"
+           ctrllimited="true" ctrlrange="0 150" forcelimited="true" forcerange="-150 150"/>
+    <motor name="press_z_motor" joint="press_z_slide" gear="1.0"
+           ctrllimited="true" ctrlrange="0 250" forcelimited="true" forcerange="-250 250"/>
+  </actuator>
+
+  <sensor>
+    <touch name="press_anvil_touch" site="press_anvil_touch_site"/>
+    <touch name="jaw_left_touch" site="jaw_left_touch_site"/>
+    <touch name="jaw_right_touch" site="jaw_right_touch_site"/>
+    <force name="enclosure_reaction_force" site="enclosure_force_site"/>
+  </sensor>
+</mujoco>

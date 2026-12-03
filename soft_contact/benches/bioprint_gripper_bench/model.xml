@@ -1,0 +1,157 @@
+<mujoco model="bioprint_gripper_bench">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <default>
+    <default class="bioprint_gripper_bench">
+      <joint damping="85.0" armature="10.0" frictionloss="0.05" solreflimit="0.005 1"/>
+      <default class="visual">
+        <geom group="2" contype="0" conaffinity="0" density="0" mass="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" contype="1" conaffinity="1" condim="4" margin="0" gap="0"
+              friction="0.85 0.02 0.005" solref="0.025 1" solimp="0.85 0.95 0.002"
+              rgba="0.2 0.7 0.9 0.45"/>
+      </default>
+      <default class="site_anchor">
+        <site group="4"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="mat_bench_steel" rgba="0.62 0.66 0.70 1.0" metallic="0.7" roughness="0.35"/>
+    <material name="mat_rail_anodized" rgba="0.22 0.27 0.34 1.0" metallic="0.5" roughness="0.42"/>
+    <material name="mat_petri_glass" rgba="0.78 0.88 0.94 0.55" metallic="0.0" roughness="0.15"/>
+    <material name="mat_finger_alu" rgba="0.42 0.48 0.56 1.0" metallic="0.6" roughness="0.38"/>
+    <material name="mat_silicone_pad" rgba="0.24 0.74 0.72 1.0" metallic="0.0" roughness="0.65"/>
+    <material name="mat_hydrogel_vascular" rgba="0.88 0.36 0.46 0.85" metallic="0.0" roughness="0.25"/>
+    <material name="mat_vascular_channel" rgba="0.68 0.14 0.24 1.0" metallic="0.0" roughness="0.30"/>
+  </asset>
+
+  <worldbody>
+    <geom name="bench_floor" class="visual" type="plane" size="0.45 0.45 0.05"
+          pos="0 0 0" rgba="0.14 0.17 0.21 1.0"/>
+
+    <!-- Semantic root body at exact zero transform, static bench frame (no freejoint) -->
+    <body name="bioprint_gripper_bench_root" pos="0 0 0" quat="1 0 0 0"
+          childclass="bioprint_gripper_bench">
+      <!-- Stainless sterile bench tabletop plinth (bottom flush at z=0.000, top at z=0.030) -->
+      <geom name="bench_plinth_vis" class="visual" type="box"
+            pos="0 0 0.015" size="0.140 0.110 0.015" material="mat_bench_steel"/>
+      <geom name="bench_plinth_col" class="collision" type="box"
+            pos="0 0 0.015" size="0.140 0.110 0.015" mass="3.20"
+            rgba="0.20 0.75 0.35 0.50"/>
+
+      <!-- Petri dish cradle stage (top at z=0.038) -->
+      <geom name="petri_cradle_vis" class="visual" type="box"
+            pos="0 0 0.034" size="0.055 0.045 0.004" material="mat_petri_glass"/>
+      <geom name="petri_cradle_col" class="collision" type="box"
+            pos="0 0 0.034" size="0.055 0.045 0.004" mass="0.18"
+            rgba="0.25 0.55 0.90 0.45"/>
+
+      <!-- Overhead gripper linear rail bridge (positioned clear of +X front view) -->
+      <geom name="rail_column_back_vis" class="visual" type="box"
+            pos="-0.095 0 0.080" size="0.015 0.095 0.050" material="mat_rail_anodized"/>
+      <geom name="rail_column_back_col" class="collision" type="box"
+            pos="-0.095 0 0.080" size="0.015 0.095 0.050" mass="0.65"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="rail_crossbar_vis" class="visual" type="box"
+            pos="0 0 0.118" size="0.022 0.095 0.012" material="mat_rail_anodized"/>
+      <geom name="rail_crossbar_col" class="collision" type="box"
+            pos="0 0 0.118" size="0.022 0.095 0.012" mass="0.45"
+            rgba="0.25 0.55 0.90 0.45"/>
+
+      <site name="cradle_center_site" class="site_anchor" type="box"
+            pos="0 0 0.053" size="0.032 0.014 0.016" rgba="0.15 0.80 0.85 0.30"/>
+
+      <!-- Left (+Y) sliding soft-silicone gripper finger (1.0 mm rest clearance at qpos0) -->
+      <body name="left_jaw" pos="0 0.0130 0.053">
+        <joint name="left_jaw_slide" type="slide" axis="0 -1 0" range="-0.030 0.012"
+               damping="85.0" armature="10.0" frictionloss="0.05" solreflimit="0.005 1"/>
+        <geom name="left_jaw_carrier_vis" class="visual" type="box"
+              pos="0 0.020 0.032" size="0.016 0.008 0.032" material="mat_finger_alu"/>
+        <geom name="left_jaw_carrier_col" class="collision" type="box"
+              pos="0 0.020 0.032" size="0.016 0.008 0.032" mass="0.14"
+              rgba="0.95 0.55 0.15 0.50"/>
+        <geom name="left_jaw_backing_vis" class="visual" type="box"
+              pos="0 0.016 0" size="0.020 0.004 0.011" material="mat_finger_alu"/>
+        <geom name="left_jaw_backing_col" class="collision" type="box"
+              pos="0 0.016 0" size="0.020 0.004 0.011" mass="0.06"
+              rgba="0.95 0.55 0.15 0.50"/>
+        <geom name="left_jaw_pad_vis" class="visual" type="box"
+              pos="0 0.006 0" size="0.020 0.006 0.010" material="mat_silicone_pad"/>
+        <geom name="left_jaw_pad_col" class="collision" type="box"
+              pos="0 0.006 0" size="0.020 0.006 0.010" mass="0.025"
+              solref="0.025 1" solimp="0.85 0.95 0.002" friction="0.85 0.02 0.005"
+              rgba="0.90 0.80 0.15 0.55"/>
+        <site name="left_pad_touch_site" class="site_anchor" type="box"
+              pos="0 0.003 0" size="0.021 0.007 0.011" rgba="0.95 0.25 0.25 0.35"/>
+      </body>
+
+      <!-- Right (-Y) sliding soft-silicone gripper finger (1.0 mm rest clearance at qpos0) -->
+      <body name="right_jaw" pos="0 -0.0130 0.053">
+        <joint name="right_jaw_slide" type="slide" axis="0 1 0" range="-0.030 0.012"
+               damping="85.0" armature="10.0" frictionloss="0.05" solreflimit="0.005 1"/>
+        <geom name="right_jaw_carrier_vis" class="visual" type="box"
+              pos="0 -0.020 0.032" size="0.016 0.008 0.032" material="mat_finger_alu"/>
+        <geom name="right_jaw_carrier_col" class="collision" type="box"
+              pos="0 -0.020 0.032" size="0.016 0.008 0.032" mass="0.14"
+              rgba="0.95 0.55 0.15 0.50"/>
+        <geom name="right_jaw_backing_vis" class="visual" type="box"
+              pos="0 -0.016 0" size="0.020 0.004 0.011" material="mat_finger_alu"/>
+        <geom name="right_jaw_backing_col" class="collision" type="box"
+              pos="0 -0.016 0" size="0.020 0.004 0.011" mass="0.06"
+              rgba="0.95 0.55 0.15 0.50"/>
+        <geom name="right_jaw_pad_vis" class="visual" type="box"
+              pos="0 -0.006 0" size="0.020 0.006 0.010" material="mat_silicone_pad"/>
+        <geom name="right_jaw_pad_col" class="collision" type="box"
+              pos="0 -0.006 0" size="0.020 0.006 0.010" mass="0.025"
+              solref="0.025 1" solimp="0.85 0.95 0.002" friction="0.85 0.02 0.005"
+              rgba="0.90 0.80 0.15 0.55"/>
+        <site name="right_pad_touch_site" class="site_anchor" type="box"
+              pos="0 -0.003 0" size="0.021 0.007 0.011" rgba="0.95 0.25 0.25 0.35"/>
+      </body>
+
+      <!-- Compliant hydrogel vascular construct (0.045 kg, 60 x 24 x 30 mm, flush on cradle z=0.038) -->
+      <body name="hydrogel_construct" pos="0 0 0.053">
+        <joint name="hydrogel_y_slide" type="slide" axis="0 1 0" range="-0.006 0.006"
+               stiffness="40.0" damping="18.0" armature="10.0" frictionloss="0.02"
+               solreflimit="0.005 1"/>
+        <geom name="hydrogel_construct_vis" class="visual" type="box"
+              pos="0 0 0" size="0.030 0.012 0.015" material="mat_hydrogel_vascular"/>
+        <geom name="hydrogel_vessel_a_vis" class="visual" type="capsule"
+              fromto="-0.024 -0.004 0.003 0.024 -0.004 0.003" size="0.0022"
+              material="mat_vascular_channel"/>
+        <geom name="hydrogel_vessel_b_vis" class="visual" type="capsule"
+              fromto="-0.024 0.004 -0.003 0.024 0.004 -0.003" size="0.0022"
+              material="mat_vascular_channel"/>
+        <geom name="hydrogel_construct_col" class="collision" type="box"
+              pos="0 0 0" size="0.030 0.012 0.015" mass="0.045"
+              solref="0.025 1" solimp="0.85 0.95 0.002" friction="0.85 0.02 0.005"
+              rgba="0.90 0.80 0.15 0.55"/>
+        <site name="hydrogel_force_site" class="site_anchor" type="box"
+              pos="0 0 0" size="0.031 0.013 0.016" rgba="0.15 0.80 0.85 0.30"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude name="root_left_jaw_exclude" body1="bioprint_gripper_bench_root" body2="left_jaw"/>
+    <exclude name="root_right_jaw_exclude" body1="bioprint_gripper_bench_root" body2="right_jaw"/>
+    <exclude name="root_hydrogel_exclude" body1="bioprint_gripper_bench_root" body2="hydrogel_construct"/>
+  </contact>
+
+  <actuator>
+    <motor name="left_jaw_motor" joint="left_jaw_slide" gear="1.0"
+           ctrllimited="true" ctrlrange="0 250" forcelimited="true" forcerange="-250 250"/>
+    <motor name="right_jaw_motor" joint="right_jaw_slide" gear="1.0"
+           ctrllimited="true" ctrlrange="0 250" forcelimited="true" forcerange="-250 250"/>
+  </actuator>
+
+  <sensor>
+    <touch name="left_pad_touch" site="left_pad_touch_site"/>
+    <touch name="right_pad_touch" site="right_pad_touch_site"/>
+    <force name="hydrogel_reaction_force" site="hydrogel_force_site"/>
+  </sensor>
+</mujoco>

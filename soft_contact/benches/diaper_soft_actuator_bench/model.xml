@@ -1,0 +1,160 @@
+<mujoco model="diaper_soft_actuator_bench">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <default>
+    <default class="diaper_soft_actuator_bench">
+      <joint damping="35.0" armature="4.0" frictionloss="0.15" solreflimit="0.005 1"/>
+      <default class="visual">
+        <geom group="2" contype="0" conaffinity="0" density="0" mass="0"/>
+      </default>
+      <default class="collision">
+        <geom group="3" contype="1" conaffinity="1" condim="4" margin="0" gap="0"
+              friction="0.75 0.02 0.005" solref="0.030 1" solimp="0.82 0.94 0.003"
+              rgba="0.2 0.7 0.9 0.45"/>
+      </default>
+      <default class="site_anchor">
+        <site group="4"/>
+      </default>
+    </default>
+  </default>
+
+  <asset>
+    <material name="mat_gantry_alu" rgba="0.70 0.74 0.78 1.0" metallic="0.75" roughness="0.32"/>
+    <material name="mat_rail_chrome" rgba="0.84 0.86 0.90 1.0" metallic="0.90" roughness="0.18"/>
+    <material name="mat_deck_slate" rgba="0.28 0.32 0.38 1.0" metallic="0.15" roughness="0.60"/>
+    <material name="mat_carriage_dark" rgba="0.20 0.25 0.32 1.0" metallic="0.45" roughness="0.45"/>
+    <material name="mat_silicone_wipe" rgba="0.30 0.76 0.82 1.0" metallic="0.0" roughness="0.62"/>
+    <material name="mat_foam_phantom" rgba="0.86 0.78 0.68 1.0" metallic="0.0" roughness="0.78"/>
+  </asset>
+
+  <worldbody>
+    <geom name="bench_floor" class="visual" type="plane" size="0.80 0.80 0.05"
+          pos="0 0 0" rgba="0.14 0.17 0.21 1.0"/>
+
+    <!-- Semantic root body at exact zero transform, M01 600x400x360 mm gantry frame (no freejoint) -->
+    <body name="diaper_soft_actuator_bench_root" pos="0 0 0" quat="1 0 0 0"
+          childclass="diaper_soft_actuator_bench">
+      <!-- Padded changing bench deck plinth (600 x 400 x 30 mm, bottom flush z=0.000, top z=0.030) -->
+      <geom name="gantry_deck_vis" class="visual" type="box"
+            pos="0 0 0.015" size="0.300 0.200 0.015" material="mat_deck_slate"/>
+      <geom name="gantry_deck_col" class="collision" type="box"
+            pos="0 0 0.015" size="0.300 0.200 0.015" mass="8.50"
+            rgba="0.20 0.75 0.35 0.50"/>
+
+      <!-- M01 20x20 mm aluminum extrusion corner columns (height to z=0.360) -->
+      <geom name="column_fl_vis" class="visual" type="box"
+            pos="0.290 0.190 0.195" size="0.010 0.010 0.165" material="mat_gantry_alu"/>
+      <geom name="column_fl_col" class="collision" type="box"
+            pos="0.290 0.190 0.195" size="0.010 0.010 0.165" mass="0.35"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="column_fr_vis" class="visual" type="box"
+            pos="0.290 -0.190 0.195" size="0.010 0.010 0.165" material="mat_gantry_alu"/>
+      <geom name="column_fr_col" class="collision" type="box"
+            pos="0.290 -0.190 0.195" size="0.010 0.010 0.165" mass="0.35"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="column_bl_vis" class="visual" type="box"
+            pos="-0.290 0.190 0.195" size="0.010 0.010 0.165" material="mat_gantry_alu"/>
+      <geom name="column_bl_col" class="collision" type="box"
+            pos="-0.290 0.190 0.195" size="0.010 0.010 0.165" mass="0.35"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="column_br_vis" class="visual" type="box"
+            pos="-0.290 -0.190 0.195" size="0.010 0.010 0.165" material="mat_gantry_alu"/>
+      <geom name="column_br_col" class="collision" type="box"
+            pos="-0.290 -0.190 0.195" size="0.010 0.010 0.165" mass="0.35"
+            rgba="0.25 0.55 0.90 0.45"/>
+
+      <!-- Overhead perimeter beams & twin 12 mm guide rails spaced 160 mm (y = +/-0.080) -->
+      <geom name="top_beam_left_vis" class="visual" type="box"
+            pos="0 0.190 0.350" size="0.300 0.010 0.010" material="mat_gantry_alu"/>
+      <geom name="top_beam_left_col" class="collision" type="box"
+            pos="0 0.190 0.350" size="0.300 0.010 0.010" mass="0.55"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="top_beam_right_vis" class="visual" type="box"
+            pos="0 -0.190 0.350" size="0.300 0.010 0.010" material="mat_gantry_alu"/>
+      <geom name="top_beam_right_col" class="collision" type="box"
+            pos="0 -0.190 0.350" size="0.300 0.010 0.010" mass="0.55"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="guide_rail_left_vis" class="visual" type="capsule"
+            fromto="-0.280 0.080 0.340 0.280 0.080 0.340" size="0.006"
+            material="mat_rail_chrome"/>
+      <geom name="guide_rail_left_col" class="collision" type="capsule"
+            fromto="-0.280 0.080 0.340 0.280 0.080 0.340" size="0.006" mass="0.40"
+            rgba="0.25 0.55 0.90 0.45"/>
+      <geom name="guide_rail_right_vis" class="visual" type="capsule"
+            fromto="-0.280 -0.080 0.340 0.280 -0.080 0.340" size="0.006"
+            material="mat_rail_chrome"/>
+      <geom name="guide_rail_right_col" class="collision" type="capsule"
+            fromto="-0.280 -0.080 0.340 0.280 -0.080 0.340" size="0.006" mass="0.40"
+            rgba="0.25 0.55 0.90 0.45"/>
+
+      <site name="gantry_workspace_site" class="site_anchor" type="box"
+            pos="0 0 0.180" size="0.180 0.100 0.060" rgba="0.15 0.80 0.85 0.30"/>
+
+      <!-- M01 Overhead Linear Carriage (360 mm X travel: -0.18 to +0.18 m) -->
+      <body name="gantry_carriage" pos="0 0 0.330">
+        <joint name="gantry_x_slide" type="slide" axis="1 0 0" range="-0.18 0.18"
+               damping="22.0" armature="2.0" frictionloss="0.20" solreflimit="0.005 1"/>
+        <geom name="carriage_plate_vis" class="visual" type="box"
+              pos="0 0 0" size="0.050 0.100 0.004" material="mat_carriage_dark"/>
+        <geom name="carriage_plate_col" class="collision" type="box"
+              pos="0 0 0" size="0.050 0.100 0.004" mass="1.20"
+              rgba="0.95 0.55 0.15 0.50"/>
+
+        <!-- Vertical Soft-Actuator Press Head (gravity-counterbalanced spring return, 1.5 mm rest gap) -->
+        <body name="press_head" pos="0 0 -0.1765">
+          <joint name="head_z_slide" type="slide" axis="0 0 -1" range="-0.020 0.080"
+                 stiffness="120.0" springref="-0.0286125" damping="150.0" armature="10.0"
+                 frictionloss="0.15" solreflimit="0.005 1"/>
+          <geom name="press_rod_vis" class="visual" type="cylinder"
+                pos="0 0 0.082" size="0.012 0.072" material="mat_rail_chrome"/>
+          <geom name="press_rod_col" class="collision" type="cylinder"
+                pos="0 0 0.082" size="0.012 0.072" mass="0.25"
+                rgba="0.95 0.55 0.15 0.50"/>
+          <geom name="wipe_clamp_pad_vis" class="visual" type="box"
+                pos="0 0 -0.006" size="0.050 0.030 0.006" material="mat_silicone_wipe"/>
+          <geom name="wipe_clamp_pad_col" class="collision" type="box"
+                pos="0 0 -0.006" size="0.050 0.030 0.006" mass="0.10"
+                solref="0.030 1" solimp="0.82 0.94 0.003" friction="0.75 0.02 0.005"
+                rgba="0.90 0.80 0.15 0.55"/>
+          <site name="clamp_pad_touch_site" class="site_anchor" type="box"
+                pos="0 0 -0.006" size="0.052 0.032 0.008" rgba="0.95 0.25 0.25 0.35"/>
+        </body>
+      </body>
+
+      <!-- Soft anthropometric foam test phantom (2.8 kg, 280 x 180 x 110 mm, flush on deck z=0.030) -->
+      <body name="foam_phantom" pos="0 0 0.085">
+        <joint name="phantom_z_compliance" type="slide" axis="0 0 -1" range="-0.005 0.045"
+               stiffness="14000.0" springref="-0.001962" damping="220.0" armature="4.0"
+               frictionloss="0.05" solreflimit="0.005 1"/>
+        <geom name="foam_phantom_vis" class="visual" type="box"
+              pos="0 0 0" size="0.140 0.090 0.055" material="mat_foam_phantom"/>
+        <geom name="foam_phantom_col" class="collision" type="box"
+              pos="0 0 0" size="0.140 0.090 0.055" mass="2.80"
+              solref="0.030 1" solimp="0.82 0.94 0.003" friction="0.75 0.02 0.005"
+              rgba="0.90 0.80 0.15 0.55"/>
+        <site name="phantom_force_site" class="site_anchor" type="box"
+              pos="0 0 0.050" size="0.142 0.092 0.010" rgba="0.15 0.80 0.85 0.30"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude name="root_carriage_exclude" body1="diaper_soft_actuator_bench_root" body2="gantry_carriage"/>
+    <exclude name="root_press_head_exclude" body1="diaper_soft_actuator_bench_root" body2="press_head"/>
+    <exclude name="root_phantom_exclude" body1="diaper_soft_actuator_bench_root" body2="foam_phantom"/>
+    <exclude name="carriage_press_exclude" body1="gantry_carriage" body2="press_head"/>
+  </contact>
+
+  <actuator>
+    <position name="gantry_x_servo" joint="gantry_x_slide" kp="180.0" kv="30.0"
+              ctrllimited="true" ctrlrange="-0.18 0.18" forcelimited="true" forcerange="-80 80"/>
+    <motor name="head_z_motor" joint="head_z_slide" gear="1.0"
+           ctrllimited="true" ctrlrange="0 250" forcelimited="true" forcerange="-250 250"/>
+  </actuator>
+
+  <sensor>
+    <touch name="clamp_pad_touch" site="clamp_pad_touch_site"/>
+    <force name="phantom_reaction_force" site="phantom_force_site"/>
+  </sensor>
+</mujoco>
