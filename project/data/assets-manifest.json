@@ -519,6 +519,118 @@
         "category": "robot_rig"
       },
       "tier1_glb": null
+    },
+    "bioprinting_bench": {
+      "tier0_procedural": {
+        "size_m": [
+          2.4,
+          1.35,
+          1.1
+        ],
+        "albedo_hex": "#d8e2ec",
+        "roughness": 0.34,
+        "ao_strength": 0.36,
+        "category": "lab_bench"
+      },
+      "tier1_glb": null
+    },
+    "regen_incubator_bench": {
+      "tier0_procedural": {
+        "size_m": [
+          2.2,
+          1.45,
+          1.0
+        ],
+        "albedo_hex": "#c5ddd8",
+        "roughness": 0.38,
+        "ao_strength": 0.35,
+        "category": "lab_bench"
+      },
+      "tier1_glb": null
+    },
+    "artificial_womb_bench": {
+      "tier0_procedural": {
+        "size_m": [
+          2.6,
+          1.5,
+          1.2
+        ],
+        "albedo_hex": "#b8cde0",
+        "roughness": 0.32,
+        "ao_strength": 0.38,
+        "category": "lab_bench"
+      },
+      "tier1_glb": null
+    },
+    "diaper_machine_m01_gantry": {
+      "tier0_procedural": {
+        "size_m": [
+          1.8,
+          1.3,
+          1.0
+        ],
+        "albedo_hex": "#d7cfc2",
+        "roughness": 0.44,
+        "ao_strength": 0.4,
+        "category": "lab_bench"
+      },
+      "tier1_glb": null
+    },
+    "kitchen_galley": {
+      "tier0_procedural": {
+        "size_m": [
+          3.2,
+          1.1,
+          1.2
+        ],
+        "albedo_hex": "#c9d0d6",
+        "roughness": 0.36,
+        "ao_strength": 0.36,
+        "category": "lab_bench"
+      },
+      "tier1_glb": null
+    },
+    "animal_pen_shelter": {
+      "tier0_procedural": {
+        "size_m": [
+          4.2,
+          2.2,
+          3.0
+        ],
+        "albedo_hex": "#7c654d",
+        "roughness": 0.78,
+        "ao_strength": 0.42,
+        "category": "activity_prop"
+      },
+      "tier1_glb": null
+    },
+    "sports_court_ball": {
+      "tier0_procedural": {
+        "size_m": [
+          0.24,
+          0.24,
+          0.24
+        ],
+        "albedo_hex": "#f0f3f6",
+        "roughness": 0.45,
+        "ao_strength": 0.25,
+        "category": "activity_prop"
+      },
+      "tier1_glb": null
+    },
+    "weightlifting_rack": {
+      "tier0_procedural": {
+        "size_m": [
+          1.6,
+          2.2,
+          1.3
+        ],
+        "albedo_hex": "#464e57",
+        "roughness": 0.46,
+        "ao_strength": 0.4,
+        "category": "activity_prop"
+      },
+      "tier1_glb": null
     }
   }
 }

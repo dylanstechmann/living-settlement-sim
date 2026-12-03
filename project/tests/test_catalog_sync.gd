@@ -63,6 +63,39 @@ const REQUIRED_MILESTONE_IDS := [
 	"longevity_biomarker_pipeline",
 ]
 
+const REQUIRED_LAB_BENCH_IDS := [
+	"bioprinting_bench",
+	"regen_incubator_bench",
+	"artificial_womb_bench",
+	"diaper_machine_m01_gantry",
+	"kitchen_galley",
+]
+
+const REQUIRED_REGEN_ADAPTER_IDS := [
+	"cellgemma",
+	"arc-state-st",
+	"arc-state-se",
+	"arc-stack",
+	"tahoe-x1",
+	"luna",
+	"c2s-scale",
+	"omtx",
+	"bionemo-nim",
+	"fold-japanfold",
+]
+
+const REQUIRED_DIAPER_CONCEPT_IDS := [
+	"M01_gantry",
+	"M02_changepod",
+	"M03_robonanny",
+	"M09_neopod",
+]
+
+const REQUIRED_WEATHER_SEQUENCE_IDS := [
+	"storm_3d_fl",
+	"heatwave_3d",
+]
+
 
 func run(t: TestHarness) -> void:
 	t.assert_eq(ProjectSettings.get_setting("physics/3d/physics_engine"), "Jolt Physics", "Jolt physics must be active")
@@ -98,6 +131,19 @@ func run(t: TestHarness) -> void:
 	t.assert_near(float(anchors.get("drone_thrust_stand_petg_g", -1.0)), 36.16, 1e-4, "Drone thrust stand PETG g")
 	t.assert_near(float(anchors.get("oce_fab_hours_per_week", -1.0)), 80.652354, 1e-4, "OCE fab hours/week")
 	t.assert_near(float(anchors.get("o2_co2_ceiling_pct", -1.0)), 83.095825, 1e-4, "O2 CO2 ceiling pct")
+	t.assert_near(float(anchors.get("womb_mean_service_fraction", -1.0)), 0.973843, 1e-5, "Womb mean service fraction anchor")
+	t.assert_near(float(anchors.get("womb_min_service_fraction", -1.0)), 0.75, 1e-4, "Womb min service fraction anchor")
+	t.assert_near(float(anchors.get("womb_max_shortfall_ratio", -1.0)), 0.25, 1e-4, "Womb max shortfall ratio anchor")
+	t.assert_eq(int(anchors.get("fl_storm_day1_outage_hours", -1)), 4, "FL storm day 1 outage hours")
+	t.assert_eq(int(anchors.get("fl_storm_day2_outage_hours", -1)), 7, "FL storm day 2 outage hours")
+	t.assert_eq(int(anchors.get("regen_virtual_cell_adapter_count", -1)), 11, "Regen virtual cell adapter count")
+	t.assert_eq(int(anchors.get("bioprint_hypothesis_count", -1)), 2, "Bioprint hypothesis count")
+
+	var source_ids: Array[String] = []
+	for src_entry in cat.get("sources", []):
+		source_ids.append(str(src_entry.get("id", "")))
+	for req_src in ["rural_fl", "drone_r3", "deep_space_o2", "oce_workshop", "womb_audit", "bioprint_exchange", "regen_adapters"]:
+		t.assert_contains(source_ids, req_src, "source present: " + req_src)
 
 	t.assert_true(cat["consumables"].size() >= 8, "vitamins/supplements/peptides/reagents/fuel/salts present")
 	t.assert_true(cat["robot_parts"].size() >= 12, "modular robot parts present")
@@ -161,10 +207,64 @@ func run(t: TestHarness) -> void:
 			t.assert_true(item.has("power_kw"), "power_kw present on " + str(item.get("id")))
 			t.assert_true(not str(item.get("material_class", "")).is_empty(), "material_class present on " + str(item.get("id")))
 
+	# Milestone 2 additive catalog sections
+	t.assert_true(cat.has("lab_benches") and cat["lab_benches"] is Array, "lab_benches array present")
+	var lab_bench_ids: Array[String] = []
+	if cat.get("lab_benches", null) is Array:
+		for item in cat["lab_benches"]:
+			var bid := str(item.get("id", ""))
+			lab_bench_ids.append(bid)
+			for req_field in ["id", "name", "zone", "unit_cost_usd", "mass_kg", "power_kw", "provenance", "material_class", "disclaimer"]:
+				t.assert_true(item.has(req_field), "lab_bench %s missing %s" % [bid, req_field])
+			t.assert_true(item.get("provenance", "") in VALID_PROVENANCE, "valid provenance on lab_bench " + bid)
+			t.assert_true(float(item.get("unit_cost_usd", -1.0)) >= 0.0, "non-negative USD on lab_bench " + bid)
+			t.assert_true(float(item.get("mass_kg", -1.0)) >= 0.0, "non-negative mass_kg on lab_bench " + bid)
+			t.assert_true(not str(item.get("disclaimer", "")).is_empty(), "non-empty disclaimer on lab_bench " + bid)
+	for req_id in REQUIRED_LAB_BENCH_IDS:
+		t.assert_contains(lab_bench_ids, req_id, "lab_bench present: " + req_id)
+
+	t.assert_true(cat.has("regen_adapters") and cat["regen_adapters"] is Array, "regen_adapters array present")
+	var regen_adapter_ids: Array[String] = []
+	if cat.get("regen_adapters", null) is Array:
+		for item in cat["regen_adapters"]:
+			var aid := str(item.get("id", ""))
+			regen_adapter_ids.append(aid)
+			t.assert_eq(item.get("provenance", ""), "verified_settlement_007", "regen_adapter provenance: " + aid)
+			t.assert_false(bool(item.get("confirmatory_claim_allowed", true)), "regen_adapter dry-run boundary: " + aid)
+			t.assert_false(bool(item.get("clinical_or_cosmetic_intervention_authorized", true)), "regen_adapter non-clinical: " + aid)
+	for req_id in REQUIRED_REGEN_ADAPTER_IDS:
+		t.assert_contains(regen_adapter_ids, req_id, "regen_adapter present: " + req_id)
+
+	t.assert_true(cat.has("diaper_machine_concepts") and cat["diaper_machine_concepts"] is Array, "diaper_machine_concepts array present")
+	var diaper_ids: Array[String] = []
+	if cat.get("diaper_machine_concepts", null) is Array:
+		for item in cat["diaper_machine_concepts"]:
+			var did := str(item.get("id", ""))
+			diaper_ids.append(did)
+			t.assert_eq(item.get("provenance", ""), "open_reference_estimate", "diaper_concept provenance: " + did)
+			t.assert_true(not str(item.get("disclaimer", "")).is_empty(), "diaper_concept disclaimer: " + did)
+	for req_id in REQUIRED_DIAPER_CONCEPT_IDS:
+		t.assert_contains(diaper_ids, req_id, "diaper_concept present: " + req_id)
+
+	t.assert_true(cat.has("weather_sequences") and cat["weather_sequences"] is Array, "weather_sequences array present")
+	var weather_seq_ids: Array[String] = []
+	if cat.get("weather_sequences", null) is Array:
+		for item in cat["weather_sequences"]:
+			var sid := str(item.get("id", ""))
+			weather_seq_ids.append(sid)
+			t.assert_true(item.get("provenance", "") in VALID_PROVENANCE, "weather_sequence provenance: " + sid)
+			t.assert_near(float(item.get("duration_h", 0.0)), 72.0, 1e-4, "weather_sequence 72h duration: " + sid)
+			t.assert_true(item.has("days") and item["days"] is Array and (item["days"] as Array).size() == 3, "weather_sequence 3 days: " + sid)
+			if sid == "storm_3d_fl":
+				t.assert_eq(item.get("provenance", ""), "verified_settlement_007", "storm_3d_fl verified_settlement_007")
+	for req_id in REQUIRED_WEATHER_SEQUENCE_IDS:
+		t.assert_contains(weather_seq_ids, req_id, "weather_sequence present: " + req_id)
+
 	var forbidden_ws := "/" + "workspace/"
 	var forbidden_home := "/" + "home/" + "vscode/"
+	var forbidden_users := "/" + "Users/"
 
-	t.assert_true(not cat_text.contains(forbidden_ws) and not cat_text.contains(forbidden_home), "zero host path leaks in catalog.json")
+	t.assert_true(not cat_text.contains(forbidden_ws) and not cat_text.contains(forbidden_home) and not cat_text.contains(forbidden_users), "zero host path leaks in catalog.json")
 
 	var manifest_text := FileAccess.get_file_as_string("res://data/assets-manifest.json")
 	t.assert_true(not manifest_text.is_empty(), "assets-manifest.json must exist")
@@ -176,13 +276,15 @@ func run(t: TestHarness) -> void:
 		return
 	var manifest: Dictionary = parsed_manifest
 	t.assert_eq(manifest.get("schema", ""), "living-settlement-sim/assets-manifest/1", "assets-manifest schema pin")
-	t.assert_true(not manifest_text.contains(forbidden_ws) and not manifest_text.contains(forbidden_home), "zero host path leaks in assets-manifest.json")
+	t.assert_true(not manifest_text.contains(forbidden_ws) and not manifest_text.contains(forbidden_home) and not manifest_text.contains(forbidden_users), "zero host path leaks in assets-manifest.json")
 
 	var assets: Dictionary = manifest.get("assets", {})
 	for req_id in buildable_ids:
 		t.assert_true(assets.has(req_id), "assets-manifest covers buildable " + req_id)
 	for req_id in robot_part_ids:
 		t.assert_true(assets.has(req_id), "assets-manifest covers robot part " + req_id)
+	for req_id in lab_bench_ids:
+		t.assert_true(assets.has(req_id), "assets-manifest covers lab_bench " + req_id)
 	var room_count := 0
 	for asset_id in assets.keys():
 		var entry: Dictionary = assets[asset_id]
@@ -227,11 +329,12 @@ func run(t: TestHarness) -> void:
 		"README.md",
 		"docs/superpowers/specs/2026-12-03-living-settlement-sim-design.md",
 		"docs/superpowers/plans/2026-12-03-milestone-1-vertical-slice.md",
+		"docs/superpowers/plans/2026-12-03-milestone-2-voice-labs-and-activities.md",
 	]:
 		var doc_path := repo_root.path_join(doc_rel)
 		var doc_text := FileAccess.get_file_as_string(doc_path)
 		t.assert_true(not doc_text.is_empty(), "committed doc must exist: " + doc_rel)
 		t.assert_true(
-			not doc_text.contains(forbidden_ws) and not doc_text.contains(forbidden_home),
+			not doc_text.contains(forbidden_ws) and not doc_text.contains(forbidden_home) and not doc_text.contains(forbidden_users),
 			"zero host path leaks in " + doc_rel
 		)

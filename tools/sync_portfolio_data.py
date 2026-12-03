@@ -36,6 +36,9 @@ ARTIFACT_FILES = {
     "drone_r3": "drone-r3-spc-batch-and-lip-trade.json",
     "deep_space_o2": "deep-space-o2-pyrolysis-bosch-trade.json",
     "oce_workshop": "oce-workshop-campaign-energy-and-bom-rollup.json",
+    "womb_audit": "womb-transient-bus-failover-hysteresis-audit.json",
+    "bioprint_exchange": "bioprinting-virtual-cell-exchange-bundle.json",
+    "regen_adapters": "regen-virtual-cell-adapters.json",
 }
 
 # Pinned fallback constants used ONLY for standalone offline CI `--check`
@@ -71,6 +74,27 @@ PINNED_SOURCE_DIGESTS: dict[str, dict[str, str]] = {
         "schema": "open-construction-equipment/workshop-campaign-energy-and-bom-rollup/1",
         "sha256": "4b2221b61e673bebd2f29013f2be60845dbfebfa30656db1bb9b64c164360832",
     },
+    "womb_audit": {
+        "source_path": "portfolio-settlement-007-2026-12-02/artifacts/womb-transient-bus-failover-hysteresis-audit.json",
+        "repo": "artificial-womb-models",
+        "scenario_id": "settlement-007",
+        "schema": "dimensionless-transient-bus-failover-hysteresis-audit/1",
+        "sha256": "21dcbf709260176e50b2c28a685b7e61f672e88590b78b27f4ddb069e7589086",
+    },
+    "bioprint_exchange": {
+        "source_path": "portfolio-settlement-007-2026-12-02/artifacts/bioprinting-virtual-cell-exchange-bundle.json",
+        "repo": "bioprinting-workbench",
+        "scenario_id": "settlement-007",
+        "schema": "bioprinting-workbench/research-exchange/1",
+        "sha256": "3cff6b67dd222241d83042abe0577b2b644e0b4b9e0526278742db9d190d838e",
+    },
+    "regen_adapters": {
+        "source_path": "portfolio-settlement-007-2026-12-02/artifacts/regen-virtual-cell-adapters.json",
+        "repo": "regen-workbench",
+        "scenario_id": "settlement-007",
+        "schema": "regen-virtual-cell-adapters/1",
+        "sha256": "dfe708976c80548e7461a1fb339664057edce9e6729e2744d58c03ff7e8222bd",
+    },
 }
 
 PINNED_ANCHORS: dict[str, Any] = {
@@ -91,7 +115,184 @@ PINNED_ANCHORS: dict[str, Any] = {
     "drone_fit_gauge_pla_g": 4.68,
     "oce_fab_hours_per_week": 80.652354,
     "o2_co2_ceiling_pct": 83.095825,
+    "womb_mean_service_fraction": 0.973843,
+    "womb_min_service_fraction": 0.75,
+    "womb_max_shortfall_ratio": 0.25,
+    "fl_storm_day1_outage_hours": 4,
+    "fl_storm_day2_outage_hours": 7,
+    "regen_virtual_cell_adapter_count": 11,
+    "bioprint_hypothesis_count": 2,
 }
+
+PINNED_REGEN_ADAPTERS: list[dict[str, Any]] = [
+    {
+        "id": "cellgemma",
+        "name": "CellGemma Perturbation Screen (cellgemma-e4b)",
+        "foundation_models": ["cellgemma-e4b"],
+        "request_schema": "cellgemma-perturbation-request/1",
+        "providers": ["local_sglang", "nvidia_nim", "omtx"],
+        "loopback_http_allowed": True,
+        "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+        "confirmatory_claim_allowed": False,
+        "clinical_or_cosmetic_intervention_authorized": False,
+        "remote_execution_allowed": False,
+        "provenance": "verified_settlement_007",
+        "disclaimer": "Offline dry-run adapter metadata only; weights and remote endpoints are not executed.",
+    },
+    {
+        "id": "arc-state-st",
+        "name": "Arc State ST Transition Model",
+        "foundation_models": ["arc-state-st"],
+        "request_schema": "arc-state-st-request/1",
+        "providers": ["local_gpu", "cloud_https", "nvidia_nim"],
+        "loopback_http_allowed": True,
+        "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+        "confirmatory_claim_allowed": False,
+        "clinical_or_cosmetic_intervention_authorized": False,
+        "remote_execution_allowed": False,
+        "provenance": "verified_settlement_007",
+        "disclaimer": "Offline dry-run adapter metadata only; weights and remote endpoints are not executed.",
+    },
+    {
+        "id": "arc-state-se",
+        "name": "Arc State SE Embedding Model",
+        "foundation_models": ["arc-state-se"],
+        "request_schema": "arc-state-se-request/1",
+        "providers": ["local_gpu", "cloud_https", "nvidia_nim"],
+        "loopback_http_allowed": True,
+        "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+        "confirmatory_claim_allowed": False,
+        "clinical_or_cosmetic_intervention_authorized": False,
+        "remote_execution_allowed": False,
+        "provenance": "verified_settlement_007",
+        "disclaimer": "Offline dry-run adapter metadata only; weights and remote endpoints are not executed.",
+    },
+    {
+        "id": "arc-stack",
+        "name": "Arc Stack In-Context Cell Representation",
+        "foundation_models": ["arc-stack"],
+        "request_schema": "arc-stack-request/1",
+        "providers": ["local_gpu", "cloud_https"],
+        "loopback_http_allowed": True,
+        "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+        "confirmatory_claim_allowed": False,
+        "clinical_or_cosmetic_intervention_authorized": False,
+        "remote_execution_allowed": False,
+        "provenance": "verified_settlement_007",
+        "disclaimer": "Offline dry-run adapter metadata only; weights and remote endpoints are not executed.",
+    },
+    {
+        "id": "tahoe-x1",
+        "name": "Tahoe-x1 Perturbation Panel",
+        "foundation_models": ["tahoe-x1"],
+        "request_schema": "tahoe-x1-request/1",
+        "providers": ["local_gpu", "cloud_https", "nvidia_nim"],
+        "loopback_http_allowed": True,
+        "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+        "confirmatory_claim_allowed": False,
+        "clinical_or_cosmetic_intervention_authorized": False,
+        "remote_execution_allowed": False,
+        "provenance": "verified_settlement_007",
+        "disclaimer": "Offline dry-run adapter metadata only; weights and remote endpoints are not executed.",
+    },
+    {
+        "id": "luna",
+        "name": "LUNA 3D Spatial Prior (luna-epfl)",
+        "foundation_models": ["luna-epfl"],
+        "request_schema": "luna-spatial-request/1",
+        "providers": ["local_gpu", "cloud_https"],
+        "loopback_http_allowed": True,
+        "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+        "confirmatory_claim_allowed": False,
+        "clinical_or_cosmetic_intervention_authorized": False,
+        "remote_execution_allowed": False,
+        "provenance": "verified_settlement_007",
+        "disclaimer": "Offline dry-run adapter metadata only; weights and remote endpoints are not executed.",
+    },
+    {
+        "id": "c2s-scale",
+        "name": "C2S-Scale Cell Sentence Model",
+        "foundation_models": ["c2s-scale"],
+        "request_schema": "c2s-scale-request/1",
+        "providers": ["local_gpu", "cloud_https"],
+        "loopback_http_allowed": True,
+        "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+        "confirmatory_claim_allowed": False,
+        "clinical_or_cosmetic_intervention_authorized": False,
+        "remote_execution_allowed": False,
+        "provenance": "verified_settlement_007",
+        "disclaimer": "Offline dry-run adapter metadata only; weights and remote endpoints are not executed.",
+    },
+    {
+        "id": "bionemo-nim",
+        "name": "BioNeMo NIM Structure & Affinity (OpenFold3 / Boltz2)",
+        "foundation_models": ["nvidia-openfold3", "nvidia-boltz2"],
+        "request_schema": "bionemo-nim-request/1",
+        "providers": ["nvidia_nim"],
+        "loopback_http_allowed": False,
+        "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+        "confirmatory_claim_allowed": False,
+        "clinical_or_cosmetic_intervention_authorized": False,
+        "remote_execution_allowed": False,
+        "provenance": "verified_settlement_007",
+        "disclaimer": "Offline dry-run adapter metadata only; weights and remote endpoints are not executed.",
+    },
+    {
+        "id": "fold-japanfold",
+        "name": "JapanFold OpenFold3 Polymer Predictor",
+        "foundation_models": ["japanfold-openfold3"],
+        "request_schema": "japanfold-fasta/1",
+        "providers": ["japanfold_hosted_api"],
+        "loopback_http_allowed": False,
+        "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+        "confirmatory_claim_allowed": False,
+        "clinical_or_cosmetic_intervention_authorized": False,
+        "remote_execution_allowed": False,
+        "provenance": "verified_settlement_007",
+        "disclaimer": "Offline dry-run adapter metadata only; weights and remote endpoints are not executed.",
+    },
+    {
+        "id": "omtx",
+        "name": "OMTX Hosted Bio Screening Adapter",
+        "foundation_models": ["omtx-hosted-bio"],
+        "request_schema": "omtx-screen-request/1",
+        "providers": ["omtx"],
+        "loopback_http_allowed": False,
+        "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+        "confirmatory_claim_allowed": False,
+        "clinical_or_cosmetic_intervention_authorized": False,
+        "remote_execution_allowed": False,
+        "provenance": "verified_settlement_007",
+        "disclaimer": "Offline dry-run adapter metadata only; weights and remote endpoints are not executed.",
+    },
+]
+
+PINNED_STORM_SEQUENCE_DAYS: list[dict[str, Any]] = [
+    {
+        "day_index": 1,
+        "label": "storm-day-1",
+        "base_regime": "cloudy",
+        "outage_regime": "convective_storm",
+        "outage_intervals": [15, 16, 17, 18],
+        "makeup_outage_minutes": [1140, 1320],
+    },
+    {
+        "day_index": 2,
+        "label": "storm-day-2",
+        "base_regime": "cloudy",
+        "outage_regime": "hurricane_squall",
+        "outage_intervals": [12, 13, 14, 15, 16, 17, 18],
+        "makeup_outage_minutes": None,
+    },
+    {
+        "day_index": 3,
+        "label": "storm-day-3",
+        "base_regime": "cloudy",
+        "outage_regime": "convective_storm",
+        "outage_intervals": [15, 16, 17, 18],
+        "makeup_outage_minutes": None,
+    },
+]
 
 
 def sha256_file(path: Path) -> str:
@@ -102,7 +303,9 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def load_verified_anchors_from_bundle(bundle_dir: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
+def load_verified_anchors_from_bundle(
+    bundle_dir: Path,
+) -> tuple[dict[str, Any], list[dict[str, str]], list[dict[str, Any]], list[dict[str, Any]]]:
     artifacts_dir = bundle_dir / "artifacts"
     if not artifacts_dir.is_dir():
         raise FileNotFoundError(f"Artifacts directory not found under bundle: {bundle_dir.name}")
@@ -119,9 +322,9 @@ def load_verified_anchors_from_bundle(bundle_dir: Path) -> tuple[dict[str, Any],
             {
                 "id": key,
                 "source_path": f"portfolio-settlement-007-2026-12-02/artifacts/{filename}",
-                "repo": str(data.get("repo", PINNED_SOURCE_DIGESTS[key]["repo"])),
-                "scenario_id": str(data.get("scenario_id", "settlement-007")),
-                "schema": str(data.get("schema", PINNED_SOURCE_DIGESTS[key]["schema"])),
+                "repo": str(data.get("repo") or PINNED_SOURCE_DIGESTS[key]["repo"]),
+                "scenario_id": str(data.get("scenario_id") or PINNED_SOURCE_DIGESTS[key]["scenario_id"]),
+                "schema": str(data.get("schema") or data.get("schema_version") or PINNED_SOURCE_DIGESTS[key]["schema"]),
                 "sha256": sha256_file(fpath),
             }
         )
@@ -130,8 +333,13 @@ def load_verified_anchors_from_bundle(bundle_dir: Path) -> tuple[dict[str, Any],
     dr = loaded["drone_r3"]
     o2 = loaded["deep_space_o2"]
     oce = loaded["oce_workshop"]
+    womb = loaded["womb_audit"]
+    bioprint = loaded["bioprint_exchange"]
+    regen = loaded["regen_adapters"]
 
-    gov_summary = fl["multiday_storm_sequence_analysis"]["governing_day2_c_min_summary"]
+    multiday = fl["multiday_storm_sequence_analysis"]
+    gov_summary = multiday["governing_day2_c_min_summary"]
+    seq_days_raw = multiday["sequence_days"]
     hyb = fl["hybrid_generator_and_water_prefill_comparison"]
     water_targets = hyb["water_prefill_3day_governing_targets"]
     water_tank = hyb["water_tank_parameters"]
@@ -171,6 +379,72 @@ def load_verified_anchors_from_bundle(bundle_dir: Path) -> tuple[dict[str, Any],
         raise ValueError("Missing regime_c2_co2_stoich_ceiling_83p10pct in deep-space O2 artifact")
     o2_co2_ceiling_pct = float(o2_ceiling_regime["o2_recovery_pct"])
 
+    womb_agg = womb["evaluators"]["habitat_interface"]["aggregate"]
+    womb_mean_service = round(float(womb_agg["mean_service_fraction"]), 6)
+    womb_min_service = float(womb_agg["min_service_fraction"])
+    womb_max_shortfall = float(womb_agg["max_shortfall_ratio"])
+
+    storm_days_by_idx = {int(d["day_index"]): d for d in seq_days_raw}
+    fl_storm_day1_hours = len(storm_days_by_idx[1]["outage_intervals"])
+    fl_storm_day2_hours = len(storm_days_by_idx[2]["outage_intervals"])
+
+    storm_sequence_days: list[dict[str, Any]] = []
+    for day_entry in seq_days_raw:
+        day_idx = int(day_entry["day_index"])
+        storm_sequence_days.append(
+            {
+                "day_index": day_idx,
+                "label": str(day_entry["label"]),
+                "base_regime": "cloudy",
+                "outage_regime": "hurricane_squall" if day_idx == 2 else "convective_storm",
+                "outage_intervals": [int(h) for h in day_entry["outage_intervals"]],
+                "makeup_outage_minutes": (
+                    [int(m) for m in day_entry["makeup_outage_minutes"]]
+                    if day_entry.get("makeup_outage_minutes") is not None
+                    else None
+                ),
+            }
+        )
+
+    regen_raw_adapters = regen["adapters"]
+    regen_adapter_count = len(regen_raw_adapters)
+    bioprint_hypothesis_count = len(bioprint["hypotheses"])
+
+    # Group live adapter entries by adapter_id while preserving deterministic order & metadata
+    pinned_meta_by_id = {a["id"]: a for a in PINNED_REGEN_ADAPTERS}
+    grouped_adapters: dict[str, dict[str, Any]] = {}
+    for entry in regen_raw_adapters:
+        aid = str(entry["adapter_id"])
+        model_id = str(entry["foundation_model_id"])
+        if aid not in grouped_adapters:
+            pin = pinned_meta_by_id.get(aid, {})
+            grouped_adapters[aid] = {
+                "id": aid,
+                "name": str(pin.get("name", aid)),
+                "foundation_models": [model_id],
+                "request_schema": str(entry["request_schema"]),
+                "providers": list(entry["providers"]),
+                "loopback_http_allowed": bool(entry["loopback_http_allowed"]),
+                "evidence_tier_ceiling": str(entry["evidence_tier_ceiling"]),
+                "confirmatory_claim_allowed": bool(entry["confirmatory_claim_allowed"]),
+                "clinical_or_cosmetic_intervention_authorized": bool(
+                    entry["clinical_or_cosmetic_intervention_authorized"]
+                ),
+                "remote_execution_allowed": bool(regen.get("remote_execution_via_desk_allowed", False)),
+                "provenance": "verified_settlement_007",
+                "disclaimer": str(
+                    pin.get(
+                        "disclaimer",
+                        "Offline dry-run adapter metadata only; weights and remote endpoints are not executed.",
+                    )
+                ),
+            }
+        else:
+            if model_id not in grouped_adapters[aid]["foundation_models"]:
+                grouped_adapters[aid]["foundation_models"].append(model_id)
+
+    regen_adapters_list = list(grouped_adapters.values())
+
     anchors: dict[str, Any] = {
         "fl_day2_c_min_kwh": float(gov_summary["governing_day2_c_min_kwh"]),
         "fl_recommended_battery_kwh": 140.0 if gov_summary.get("pack_140kwh_survives_all_6_cases_day2_7h") else 136.0,
@@ -189,8 +463,15 @@ def load_verified_anchors_from_bundle(bundle_dir: Path) -> tuple[dict[str, Any],
         "drone_fit_gauge_pla_g": fit_gauge_pla_g,
         "oce_fab_hours_per_week": oce_fab_hours,
         "o2_co2_ceiling_pct": o2_co2_ceiling_pct,
+        "womb_mean_service_fraction": womb_mean_service,
+        "womb_min_service_fraction": womb_min_service,
+        "womb_max_shortfall_ratio": womb_max_shortfall,
+        "fl_storm_day1_outage_hours": fl_storm_day1_hours,
+        "fl_storm_day2_outage_hours": fl_storm_day2_hours,
+        "regen_virtual_cell_adapter_count": regen_adapter_count,
+        "bioprint_hypothesis_count": bioprint_hypothesis_count,
     }
-    return anchors, sources
+    return anchors, sources, regen_adapters_list, storm_sequence_days
 
 
 def build_consumables() -> list[dict[str, Any]]:
@@ -836,7 +1117,214 @@ def build_gig_outings() -> list[dict[str, Any]]:
     ]
 
 
-def build_catalog(anchors: dict[str, Any], sources: list[dict[str, str]]) -> dict[str, Any]:
+def build_lab_benches() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "bioprinting_bench",
+            "name": "Extrusion Bioprinting & UV Crosslinking Workbench",
+            "zone": "bioprinting_lab",
+            "size_m": [2.4, 1.35, 1.1],
+            "unit_cost_usd": 6400.0,
+            "mass_kg": 95.0,
+            "power_kw": 0.85,
+            "provenance": "illustrative_biology_model",
+            "material_class": "sterile_bioprinter",
+            "disclaimer": (
+                "In-silico and synthetic extrusion bioprinting workbench model; "
+                "claimsTissueViability=false, claimsPrintability=false, non-clinical hobby simulation only."
+            ),
+        },
+        {
+            "id": "regen_incubator_bench",
+            "name": "Regenerative Cell-Culture Incubator & Virtual-Cell Bench",
+            "zone": "regen_lab",
+            "size_m": [2.2, 1.45, 1.0],
+            "unit_cost_usd": 5800.0,
+            "mass_kg": 110.0,
+            "power_kw": 0.65,
+            "provenance": "illustrative_biology_model",
+            "material_class": "cell_culture_incubator",
+            "disclaimer": (
+                "Synthetic regenerative cell-culture and virtual-cell dry-run bench; "
+                "in_silico_or_synthetic_only with zero clinical or cosmetic intervention claims."
+            ),
+        },
+        {
+            "id": "artificial_womb_bench",
+            "name": "Synthetic Transient-Bus Failover & Hysteresis Womb Bench",
+            "zone": "bio_wing",
+            "size_m": [2.6, 1.5, 1.2],
+            "unit_cost_usd": 12500.0,
+            "mass_kg": 165.0,
+            "power_kw": 1.2,
+            "provenance": "verified_settlement_007",
+            "material_class": "synthetic_life_support_bus",
+            "disclaimer": (
+                "Strictly synthetic dimensionless life-support bus failover and hysteresis bench "
+                "(mean_service_fraction=0.973843, min=0.75); runtime is never equated to gestational time "
+                "and zero biological, gestational, or clinical readiness is claimed."
+            ),
+        },
+        {
+            "id": "diaper_machine_m01_gantry",
+            "name": "Automated Diaper-Changing Prototype Bench (M01 Gantry)",
+            "zone": "bio_wing",
+            "size_m": [1.8, 1.3, 1.0],
+            "unit_cost_usd": 3900.0,
+            "mass_kg": 140.0,
+            "power_kw": 0.55,
+            "provenance": "open_reference_estimate",
+            "material_class": "mechatronic_gantry",
+            "disclaimer": (
+                "Open-reference M01 dual-arm gantry prototype bench; simulation-only mechanical force "
+                "and thermal concept with zero physical safety or pediatric certification."
+            ),
+        },
+        {
+            "id": "kitchen_galley",
+            "name": "Colony Kitchen Prep & Cold-Chain Galley",
+            "zone": "kitchen",
+            "size_m": [3.2, 1.1, 1.2],
+            "unit_cost_usd": 4200.0,
+            "mass_kg": 210.0,
+            "power_kw": 1.4,
+            "provenance": "open_reference_estimate",
+            "material_class": "stainless_galley",
+            "disclaimer": (
+                "Open-reference colony kitchen prep, cold-chain refrigeration, and crew nutrition tracking galley."
+            ),
+        },
+    ]
+
+
+def build_diaper_machine_concepts() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "M01_gantry",
+            "name": "M01 Dual-Arm Overhead Cartesian Gantry",
+            "architecture": "dual_arm_cartesian_gantry",
+            "nominal_force_n": 18.0,
+            "nominal_dryer_temp_c": 38.0,
+            "unit_cost_usd": 3900.0,
+            "mass_kg": 140.0,
+            "power_kw": 0.55,
+            "provenance": "open_reference_estimate",
+            "material_class": "aluminum_gantry",
+            "disclaimer": (
+                "Open-reference mechanical concept metadata for simulation only; "
+                "zero physical safety or pediatric certification."
+            ),
+        },
+        {
+            "id": "M02_changepod",
+            "name": "M02 Enclosed Rotary Clamshell ChangePod",
+            "architecture": "rotary_clamshell_pod",
+            "nominal_force_n": 14.0,
+            "nominal_dryer_temp_c": 37.0,
+            "unit_cost_usd": 4600.0,
+            "mass_kg": 155.0,
+            "power_kw": 0.62,
+            "provenance": "open_reference_estimate",
+            "material_class": "polymer_composite_pod",
+            "disclaimer": (
+                "Open-reference mechanical concept metadata for simulation only; "
+                "zero physical safety or pediatric certification."
+            ),
+        },
+        {
+            "id": "M03_robonanny",
+            "name": "M03 Articulated Bimanual RoboNanny Cradle",
+            "architecture": "articulated_bimanual_cradle",
+            "nominal_force_n": 16.0,
+            "nominal_dryer_temp_c": 38.0,
+            "unit_cost_usd": 6200.0,
+            "mass_kg": 170.0,
+            "power_kw": 0.72,
+            "provenance": "open_reference_estimate",
+            "material_class": "actuated_bimanual_frame",
+            "disclaimer": (
+                "Open-reference mechanical concept metadata for simulation only; "
+                "zero physical safety or pediatric certification."
+            ),
+        },
+        {
+            "id": "M09_neopod",
+            "name": "M09 Compact Low-Force NeoPod",
+            "architecture": "compact_infant_care_pod",
+            "nominal_force_n": 12.0,
+            "nominal_dryer_temp_c": 36.5,
+            "unit_cost_usd": 5100.0,
+            "mass_kg": 125.0,
+            "power_kw": 0.48,
+            "provenance": "open_reference_estimate",
+            "material_class": "soft_silicone_pod",
+            "disclaimer": (
+                "Open-reference mechanical concept metadata for simulation only; "
+                "zero physical safety or pediatric certification."
+            ),
+        },
+    ]
+
+
+def build_weather_sequences(storm_days: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "storm_3d_fl",
+            "name": "3-Day Florida Tropical Storm Sequence (settlement-007)",
+            "duration_h": 72.0,
+            "provenance": "verified_settlement_007",
+            "description": (
+                "Consecutive 3-day storm schedule from rural-florida-agriculture settlement-007: "
+                "Day 1 15:00-19:00 convective storm + 19:00-22:00 water-makeup outage, "
+                "Day 2 12:00-19:00 7h hurricane squall, Day 3 15:00-19:00 recovery squall."
+            ),
+            "days": storm_days,
+        },
+        {
+            "id": "heatwave_3d",
+            "name": "3-Day Subtropical Heatwave Sequence",
+            "duration_h": 72.0,
+            "provenance": "open_reference_estimate",
+            "description": (
+                "3-day clear-sky heatwave raising afternoon ambient peaks by +10.5 C (38-42.5 C) "
+                "and stressing subsurface cooling, kitchen cold-chain, and surface animal shelter."
+            ),
+            "days": [
+                {
+                    "day_index": 1,
+                    "label": "heatwave-day-1",
+                    "base_regime": "clear",
+                    "peak_hours": [11, 12, 13, 14, 15, 16, 17, 18],
+                    "temp_bonus_c": 10.5,
+                    "off_peak_bonus_c": 4.0,
+                },
+                {
+                    "day_index": 2,
+                    "label": "heatwave-day-2",
+                    "base_regime": "clear",
+                    "peak_hours": [11, 12, 13, 14, 15, 16, 17, 18],
+                    "temp_bonus_c": 10.5,
+                    "off_peak_bonus_c": 4.0,
+                },
+                {
+                    "day_index": 3,
+                    "label": "heatwave-day-3",
+                    "base_regime": "clear",
+                    "peak_hours": [11, 12, 13, 14, 15, 16, 17, 18],
+                    "temp_bonus_c": 10.5,
+                    "off_peak_bonus_c": 4.0,
+                },
+            ],
+        },
+    ]
+
+
+def build_catalog(
+    anchors: dict[str, Any],
+    sources: list[dict[str, str]],
+    regen_adapters: list[dict[str, Any]],
+    storm_days: list[dict[str, Any]],
+) -> dict[str, Any]:
     return {
         "schema": "living-settlement-sim/catalog/1",
         "disclaimer": (
@@ -853,6 +1341,10 @@ def build_catalog(anchors: dict[str, Any], sources: list[dict[str, str]]) -> dic
         "research_milestones": build_research_milestones(),
         "freelance_contracts": build_freelance_contracts(),
         "gig_outings": build_gig_outings(),
+        "lab_benches": build_lab_benches(),
+        "regen_adapters": regen_adapters,
+        "diaper_machine_concepts": build_diaper_machine_concepts(),
+        "weather_sequences": build_weather_sequences(storm_days),
     }
 
 
@@ -904,6 +1396,20 @@ def build_assets_manifest(catalog: dict[str, Any]) -> dict[str, Any]:
     robot_rigs: dict[str, tuple[list[float], str, float, float]] = {
         "robot_humanoid_atlas": ([0.55, 1.76, 0.35], "#bcc6d0", 0.42, 0.38),
         "robot_humanoid_pocketpal": ([0.48, 1.52, 0.30], "#79a3b8", 0.40, 0.36),
+    }
+
+    lab_bench_style: dict[str, tuple[str, float, float]] = {
+        "bioprinting_bench": ("#d8e2ec", 0.34, 0.36),
+        "regen_incubator_bench": ("#c5ddd8", 0.38, 0.35),
+        "artificial_womb_bench": ("#b8cde0", 0.32, 0.38),
+        "diaper_machine_m01_gantry": ("#d7cfc2", 0.44, 0.40),
+        "kitchen_galley": ("#c9d0d6", 0.36, 0.36),
+    }
+
+    activity_props: dict[str, tuple[list[float], str, float, float]] = {
+        "animal_pen_shelter": ([4.2, 2.2, 3.0], "#7c654d", 0.78, 0.42),
+        "sports_court_ball": ([0.24, 0.24, 0.24], "#f0f3f6", 0.45, 0.25),
+        "weightlifting_rack": ([1.6, 2.2, 1.3], "#464e57", 0.46, 0.40),
     }
 
     assets: dict[str, dict[str, Any]] = {}
@@ -960,6 +1466,32 @@ def build_assets_manifest(catalog: dict[str, Any]) -> dict[str, Any]:
             "tier1_glb": None,
         }
 
+    for bench in catalog["lab_benches"]:
+        bid = bench["id"]
+        hex_col, rough, ao = lab_bench_style[bid]
+        assets[bid] = {
+            "tier0_procedural": {
+                "size_m": list(bench["size_m"]),
+                "albedo_hex": hex_col,
+                "roughness": rough,
+                "ao_strength": ao,
+                "category": "lab_bench",
+            },
+            "tier1_glb": None,
+        }
+
+    for prop_id, (size_m, hex_col, rough, ao) in activity_props.items():
+        assets[prop_id] = {
+            "tier0_procedural": {
+                "size_m": size_m,
+                "albedo_hex": hex_col,
+                "roughness": rough,
+                "ao_strength": ao,
+                "category": "activity_prop",
+            },
+            "tier1_glb": None,
+        }
+
     return {
         "schema": "living-settlement-sim/assets-manifest/1",
         "description": (
@@ -989,12 +1521,26 @@ def validate_outputs(catalog_text: str, manifest_text: str, catalog: dict[str, A
         "research_milestones",
         "freelance_contracts",
         "gig_outings",
+        "lab_benches",
+        "diaper_machine_concepts",
     ):
         for entry in catalog[group]:
             if entry["provenance"] not in VALID_PROVENANCE:
                 raise ValueError(f"Invalid provenance {entry['provenance']!r} on {entry['id']}")
             if float(entry["unit_cost_usd"]) < 0.0 or float(entry["mass_kg"]) < 0.0:
                 raise ValueError(f"Negative cost or mass on {entry['id']}")
+
+    for adapter in catalog["regen_adapters"]:
+        if adapter["provenance"] != "verified_settlement_007":
+            raise ValueError(f"Invalid provenance on regen_adapter {adapter['id']}")
+        if adapter["confirmatory_claim_allowed"] or adapter["clinical_or_cosmetic_intervention_authorized"]:
+            raise ValueError(f"Dry-run epistemic boundary violated on regen_adapter {adapter['id']}")
+
+    for seq in catalog["weather_sequences"]:
+        if seq["provenance"] not in VALID_PROVENANCE:
+            raise ValueError(f"Invalid provenance on weather_sequence {seq['id']}")
+        if float(seq["duration_h"]) <= 0.0 or len(seq["days"]) != 3:
+            raise ValueError(f"Invalid weather_sequence schedule on {seq['id']}")
 
     assets = manifest["assets"]
     for item in catalog["buildables"]:
@@ -1003,6 +1549,9 @@ def validate_outputs(catalog_text: str, manifest_text: str, catalog: dict[str, A
     for part in catalog["robot_parts"]:
         if part["id"] not in assets:
             raise ValueError(f"assets-manifest missing robot part {part['id']}")
+    for bench in catalog["lab_benches"]:
+        if bench["id"] not in assets:
+            raise ValueError(f"assets-manifest missing lab_bench {bench['id']}")
     for aid, entry in assets.items():
         if entry["tier1_glb"] is not None:
             raise ValueError(f"Expected tier1_glb null on {aid}")
@@ -1048,10 +1597,20 @@ def main(argv: list[str]) -> int:
     bundle_dir = args.bundle_dir if explicit_bundle else DEFAULT_BUNDLE_DIR
 
     if bundle_dir.is_dir():
-        anchors, sources = load_verified_anchors_from_bundle(bundle_dir)
+        anchors, sources, regen_adapters, storm_days = load_verified_anchors_from_bundle(bundle_dir)
         for k, pinned_val in PINNED_ANCHORS.items():
             if abs(float(anchors[k]) - float(pinned_val)) > 1e-6:
                 raise ValueError(f"Anchor drift detected for {k}: bundle={anchors[k]} vs pinned={pinned_val}")
+        for src in sources:
+            pin_sha = PINNED_SOURCE_DIGESTS[src["id"]]["sha256"]
+            if src["sha256"] != pin_sha:
+                raise ValueError(
+                    f"Source SHA-256 drift detected for {src['id']}: bundle={src['sha256']} vs pinned={pin_sha}"
+                )
+        if regen_adapters != PINNED_REGEN_ADAPTERS:
+            raise ValueError("Regen adapters drift detected between live bundle and pinned offline fallback")
+        if storm_days != PINNED_STORM_SEQUENCE_DAYS:
+            raise ValueError("Storm sequence days drift detected between live bundle and pinned offline fallback")
         source_mode = "portfolio-bundle"
     else:
         if explicit_bundle or args.effective_mode == "emit":
@@ -1071,9 +1630,11 @@ def main(argv: list[str]) -> int:
             }
             for key, meta in PINNED_SOURCE_DIGESTS.items()
         ]
+        regen_adapters = [dict(a) for a in PINNED_REGEN_ADAPTERS]
+        storm_days = [dict(d) for d in PINNED_STORM_SEQUENCE_DAYS]
         source_mode = "pinned-offline"
 
-    catalog = build_catalog(anchors, sources)
+    catalog = build_catalog(anchors, sources, regen_adapters, storm_days)
     manifest = build_assets_manifest(catalog)
     catalog_text = render_json(catalog)
     manifest_text = render_json(manifest)
