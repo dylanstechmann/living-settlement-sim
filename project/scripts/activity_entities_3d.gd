@@ -20,10 +20,15 @@ const BALL_MIN_Y := 0.08
 const BALL_MAX_Y := 12.0
 const BALL_MIN_Z := -20.0
 const BALL_MAX_Z := -4.0
+const GOAL_CENTER_X := 18.0
+const GOAL_HALF_WIDTH_X := 1.75
+const GOAL_MAX_Y := 2.1
 const GOAL_NORTH_Z := -19.2
 const GOAL_SOUTH_Z := -4.8
 const SOCCER_RADIUS_M := 0.22
 const TENNIS_RADIUS_M := 0.09
+const BALL_MAX_KICK_SPEED_MPS := 22.0
+const BALL_MAX_LIVE_SPEED_MPS := 25.0
 const PROXIMITY_KICK_DIST_M := 1.2
 const PROXIMITY_KICK_COOLDOWN_S := 0.85
 
@@ -640,13 +645,26 @@ func kick_ball(direction: Vector3, impulse: float = 6.0, by_robot: bool = false)
 		rec_res = sim.recreation.record_kick(safe_impulse, by_robot)
 
 	var mass := maxf(0.18, _sports_ball.mass)
-	var kick_vel := safe_dir * clampf(safe_impulse / mass, 1.5, 22.0)
+	var target_speed := 0.0
+	if safe_impulse > 0.0:
+		# Consistent capped delta-V across soccer (0.55 kg) and tennis (0.18 kg) in both Jolt and kinematic fallback.
+		target_speed = clampf(safe_impulse / 0.55, 1.5, BALL_MAX_KICK_SPEED_MPS)
+	var kick_vel := safe_dir * target_speed
 
 	_sports_ball.sleeping = false
-	if _sports_ball.is_inside_tree() and Engine.is_in_physics_frame():
-		_sports_ball.apply_central_impulse(safe_dir * safe_impulse)
+	if safe_impulse > 0.0:
+		if _sports_ball.is_inside_tree() and Engine.is_in_physics_frame():
+			var cur_vel := _sports_ball.linear_velocity
+			if not _is_finite_vec3(cur_vel):
+				cur_vel = Vector3.ZERO
+				_sports_ball.linear_velocity = Vector3.ZERO
+			var target_total_vel := (cur_vel + kick_vel).limit_length(BALL_MAX_KICK_SPEED_MPS)
+			var delta_v := target_total_vel - cur_vel
+			_sports_ball.apply_central_impulse(delta_v * mass)
+		else:
+			_sports_ball.linear_velocity = kick_vel
 	else:
-		_sports_ball.linear_velocity = kick_vel
+		_sports_ball.linear_velocity = Vector3.ZERO
 	_kinematic_ball_vel = kick_vel
 	_proximity_kick_cooldown_s = maxf(_proximity_kick_cooldown_s, PROXIMITY_KICK_COOLDOWN_S)
 
@@ -717,13 +735,18 @@ func _step_sports_ball(dt: float, player_pos: Vector3, robot_visuals: Dictionary
 	_last_physics_frame = cur_phys_frame
 	if jolt_drove_step:
 		pos = _sports_ball.position
-		_kinematic_ball_vel = _sports_ball.linear_velocity
+		var jolt_vel := _sports_ball.linear_velocity
+		if jolt_vel.length() > BALL_MAX_LIVE_SPEED_MPS:
+			jolt_vel = jolt_vel.normalized() * BALL_MAX_LIVE_SPEED_MPS
+			_sports_ball.linear_velocity = jolt_vel
+		_kinematic_ball_vel = jolt_vel
 	else:
 		var min_floor_y := maxf(BALL_MIN_Y, get_ball_radius() + 0.06)
 		var remaining := dt
 		while remaining > 1e-6:
 			var sub := minf(0.05, remaining)
 			_kinematic_ball_vel.y -= 14.5 * sub
+			_kinematic_ball_vel = _kinematic_ball_vel.limit_length(BALL_MAX_LIVE_SPEED_MPS)
 			pos += _kinematic_ball_vel * sub
 			if pos.y <= min_floor_y:
 				pos.y = min_floor_y
@@ -738,20 +761,21 @@ func _step_sports_ball(dt: float, player_pos: Vector3, robot_visuals: Dictionary
 		_sports_ball.position = pos
 		_sports_ball.linear_velocity = _kinematic_ball_vel
 
-	# Goal-end crossing detection (z <= -19.2 or z >= -4.8)
-	if pos.z <= GOAL_NORTH_Z or pos.z >= GOAL_SOUTH_Z:
-		if sim != null:
-			sim.recreation.record_goal(_last_kicker)
-		reset_ball_to_center()
-		return {"position": _sports_ball.position, "speed": 0.0}
-
-	# Review Focus #5: Strict court/parcel bounds clamping & runaway recovery
+	# Review Focus #5: Catch runaway / tunneled OOB balls BEFORE goal detection (reset cleanly without scoring!)
 	var severely_oob := (
 		pos.x < BALL_MIN_X - 8.0 or pos.x > BALL_MAX_X + 8.0
 		or pos.z < BALL_MIN_Z - 8.0 or pos.z > BALL_MAX_Z + 8.0
 		or pos.y < -1.0 or pos.y > BALL_MAX_Y + 8.0
 	)
 	if severely_oob:
+		reset_ball_to_center()
+		return {"position": _sports_ball.position, "speed": 0.0}
+
+	# Goal-mouth crossing detection strictly inside SportsCourt_GoalN/S frame (x in [16.25, 19.75], y <= 2.1)
+	var in_goal_mouth := absf(pos.x - GOAL_CENTER_X) <= GOAL_HALF_WIDTH_X and pos.y <= GOAL_MAX_Y
+	if in_goal_mouth and (pos.z <= GOAL_NORTH_Z or pos.z >= GOAL_SOUTH_Z):
+		if sim != null:
+			sim.recreation.record_goal(_last_kicker)
 		reset_ball_to_center()
 		return {"position": _sports_ball.position, "speed": 0.0}
 

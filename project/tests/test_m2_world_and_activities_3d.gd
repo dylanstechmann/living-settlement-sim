@@ -283,6 +283,59 @@ func _test_activity_entities_3d_animals_ball_and_weightlifting(t: TestHarness) -
 	t.assert_true(_is_finite_vec3(rec_pos), "ball recovers finite position from NaN/Inf state")
 	t.assert_near(rec_pos.distance_to(Vector3(18.0, 0.35, -10.0)), 0.0, 0.2, "corrupted ball position resets cleanly to center")
 
+	# Fix Round 1 regressions:
+	# (a) Runaway OOB ball (1000, 50, -30) resets to court center WITHOUT incrementing player_score or robot_score
+	var pscore_oob := int(sim.recreation.sports["player_score"])
+	var rscore_oob := int(sim.recreation.sports["robot_score"])
+	act.kick_ball(Vector3(0.0, 0.2, -1.0), 8.0, false)
+	ball.position = Vector3(1000.0, 50.0, -30.0)
+	var oob_step := act.step_activities(0.05, Vector3(0.0, -8.0, 2.0))
+	t.assert_eq(int(sim.recreation.sports["player_score"]), pscore_oob, "runaway OOB ball does not award phantom player goal")
+	t.assert_eq(int(sim.recreation.sports["robot_score"]), rscore_oob, "runaway OOB ball does not award phantom robot goal")
+	t.assert_near((oob_step.get("ball_position", Vector3.ZERO) as Vector3).distance_to(Vector3(18.0, 0.35, -10.0)), 0.0, 0.15, "runaway OOB ball resets to court center")
+
+	# (b) Wide shot (x = 12.0, z = -19.8) bounces back inside BALL_MIN_Z without awarding a phantom goal,
+	#     sky-high shot (x = 18.0, y = 3.5, z = -19.8) does not award a phantom goal,
+	#     while on-target shot (x = 18.0, y = 0.8, z = -19.4) DOES award a goal!
+	var pscore_wide := int(sim.recreation.sports["player_score"])
+	act.kick_ball(Vector3(0.0, 0.1, -1.0), 10.0, false)
+	ball.position = Vector3(12.0, 0.35, -19.8)
+	var wide_step := act.step_activities(0.1, Vector3(0.0, -8.0, 2.0))
+	var wide_pos: Vector3 = wide_step.get("ball_position", Vector3.ZERO)
+	t.assert_eq(int(sim.recreation.sports["player_score"]), pscore_wide, "wide shot outside goalposts does not award phantom goal")
+	t.assert_true(wide_pos.z >= -20.0 and wide_pos.z <= -4.0, "wide shot clamps cleanly inside BALL_MIN_Z..BALL_MAX_Z")
+	t.assert_true(ball.linear_velocity.z > 0.0, "wide shot hitting north wall rebounds southward (+Z)")
+	var wide_rebound := act.step_activities(0.1, Vector3(0.0, -8.0, 2.0))
+	t.assert_gt((wide_rebound.get("ball_position", Vector3.ZERO) as Vector3).z, -20.0, "wide shot bounces back onto court inside BALL_MIN_Z")
+
+	act.kick_ball(Vector3(0.0, 0.2, -1.0), 10.0, false)
+	ball.position = Vector3(18.0, 3.5, -19.8)
+	act.step_activities(0.05, Vector3(0.0, -8.0, 2.0))
+	t.assert_eq(int(sim.recreation.sports["player_score"]), pscore_wide, "sky-high shot over crossbar (y > 2.1) does not award phantom goal")
+
+	act.kick_ball(Vector3(0.0, 0.1, -1.0), 10.0, false)
+	ball.position = Vector3(18.0, 0.8, -19.4)
+	var on_target := act.step_activities(0.05, Vector3(0.0, -8.0, 2.0))
+	t.assert_eq(int(sim.recreation.sports["player_score"]), pscore_wide + 1, "on-target shot inside goal mouth (x=18, y=0.8, z=-19.4) awards player goal")
+	t.assert_near((on_target.get("ball_position", Vector3.ZERO) as Vector3).distance_to(Vector3(18.0, 0.35, -10.0)), 0.0, 0.15, "on-target goal resets ball to center")
+
+	# (c) Tennis mode (0.18 kg) max kick (impulse = 28.0) stays strictly <= 22.0 m/s and impulse = 0.0 yields 0.0 m/s
+	sim.recreation.set_sport_mode("tennis")
+	act.step_activities(0.05, Vector3(0.0, -8.0, 2.0))
+	t.assert_near(ball.mass, 0.18, 0.01, "tennis mode uses 0.18 kg mass")
+	var tennis_max := act.kick_ball(Vector3(0.0, 0.2, -1.0), 28.0, false)
+	t.assert_true(float(tennis_max.get("ball_speed", 999.0)) <= 22.0 + 1e-4, "tennis max kick returned ball_speed <= 22.0 m/s")
+	t.assert_true(ball.linear_velocity.length() <= 22.0 + 1e-4, "tennis max kick live linear_velocity <= 22.0 m/s")
+	t.assert_gt(float(tennis_max.get("ball_speed", 0.0)), 1.0, "tennis max kick imparts positive speed")
+
+	var tennis_zero := act.kick_ball(Vector3(0.0, 0.2, -1.0), 0.0, false)
+	t.assert_near(float(tennis_zero.get("ball_speed", 99.0)), 0.0, 1e-4, "zero-impulse kick returns ball_speed == 0.0")
+	t.assert_near(ball.linear_velocity.length(), 0.0, 1e-4, "zero-impulse kick keeps live linear_velocity == 0.0")
+
+	sim.recreation.set_sport_mode("soccer")
+	act.reset_ball_to_center()
+	act.step_activities(0.05, Vector3(0.0, -8.0, 2.0))
+
 	# --- 3. Interactive Weightlifting Rig (WeightliftingRig3D) ---
 	var rig := act.find_child("WeightliftingRig3D", true, false) as Node3D
 	t.assert_true(rig != null, "WeightliftingRig3D spawned")
