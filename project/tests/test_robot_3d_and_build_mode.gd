@@ -1,11 +1,31 @@
 extends RefCounted
 
 
+class SpyNudgePlayer:
+	extends PlayerController
+	var wb_ref: WorldBuilder = null
+	var layout_ref: CampusLayoutModel = null
+	var nudge_called: bool = false
+	var new_collider_existed_during_nudge: bool = false
+	var watched_item_count_before: int = 0
+
+	func apply_nudge(delta: Vector3) -> void:
+		nudge_called = true
+		if wb_ref != null and layout_ref != null:
+			var existing_nodes := 0
+			for iid in layout_ref.items.keys():
+				if wb_ref.get_dynamic_buildable_node(str(iid)) != null:
+					existing_nodes += 1
+			new_collider_existed_during_nudge = (existing_nodes > watched_item_count_before)
+		super.apply_nudge(delta)
+
+
 func run(t: TestHarness) -> void:
 	_test_robot_visual_3d_rig_interactable_and_part_swaps(t)
 	_test_robot_visual_3d_steering_follow_blocked_and_fast_forward(t)
 	_test_build_mode_controller_preview_place_move_resize_remove_and_nudge(t)
 	_test_consequence_vfx_leds_canopy_humidity_storm_and_beacons(t)
+	_test_fix_round_1_regressions(t)
 
 
 func _test_robot_visual_3d_rig_interactable_and_part_swaps(t: TestHarness) -> void:
@@ -601,6 +621,242 @@ func _test_consequence_vfx_leds_canopy_humidity_storm_and_beacons(t: TestHarness
 	t.assert_true(grow_beacon.emission_energy_multiplier <= 0.35, "grow_room beacon returns to calm dim glow")
 
 	_free_node(vfx)
+	_free_node(wb)
+
+
+func _test_fix_round_1_regressions(t: TestHarness) -> void:
+	# ------------------------------------------------------------------
+	# 1) Critical #1: Cross-level shaft state machine (ascent, descent,
+	#    no y = -1.95 gravity drop, solid hatch exit, NavMesh approach)
+	# ------------------------------------------------------------------
+	var sim := SettlementSim.new()
+	sim.economy.cash_usd = 25000.0
+
+	var wb := WorldBuilder.new()
+	wb.auto_build_on_ready = false
+	t.tree.root.add_child(wb)
+	wb.build_initial_campus(sim.layout)
+
+	var nav := ChunkedNavManager.new()
+	nav.auto_bake_deferred = false
+	t.tree.root.add_child(nav)
+	nav.setup_chunks(wb, Vector3(-40.0, -10.0, -40.0), Vector3(40.0, 6.0, 40.0))
+	nav.mark_chunks_dirty(["-2_-1", "-1_-1", "0_-1", "-2_0", "-1_0", "0_0", "1_0"])
+	nav.rebake_dirty_chunks(true)
+	_force_sync_nav_map(nav)
+
+	var player := SpyNudgePlayer.new()
+	t.tree.root.add_child(player)
+	player.ensure_initialized()
+	player.global_position = Vector3(5.0, -8.0, 2.0)
+
+	var build_ctrl := BuildModeController.new()
+	t.tree.root.add_child(build_ctrl)
+	build_ctrl.setup(sim, wb, nav, player)
+
+	var atlas := RobotVisual3D.new()
+	t.tree.root.add_child(atlas)
+	atlas.setup("atlas-01", sim)
+
+	# 1a) Mid-room NavMesh enclosure must block cross-level shaft approach!
+	atlas.global_position = Vector3(2.0, -8.0, 2.0)
+	sim.robots.sync_robot_pose("atlas-01", Vector3(2.0, -8.0, 2.0), "central_atrium")
+	build_ctrl.set_active(true)
+	build_ctrl.select_buildable("partition_wall_4m")
+	build_ctrl.grid_snap_enabled = false
+	var cage_ids: Array[String] = []
+	for wspec in [
+		{"pos": Vector3(2.0, -8.0, 0.0), "rot": 0.0},
+		{"pos": Vector3(2.0, -8.0, 4.0), "rot": 0.0},
+		{"pos": Vector3(0.0, -8.0, 2.0), "rot": PI * 0.5},
+		{"pos": Vector3(4.0, -8.0, 2.0), "rot": PI * 0.5},
+	]:
+		build_ctrl.set_ghost_pose(wspec["pos"], "underground")
+		build_ctrl.ghost_rotation_y = float(wspec["rot"])
+		var wr := build_ctrl.confirm_place(true)
+		t.assert_true(bool(wr.get("ok", false)), "cross-level cage wall placed")
+		cage_ids.append(str(wr["instance_id"]))
+
+	sim.robots.assign_task("atlas-01", "animal_training", "animal_pen")
+	var caged_res := {}
+	for _i in range(10):
+		caged_res = atlas.step_visual(0.1, player.global_position, wb)
+	t.assert_true(atlas.last_nav_blocked, "cross-level shaft approach respects mid-room NavMesh enclosure")
+	t.assert_eq(str(caged_res.get("mode", "")), "blocked", "NavMesh-caged robot halts before reaching shaft")
+	t.assert_true(atlas.global_position.y < -7.5, "NavMesh-caged robot never climbs shaft while enclosed")
+	for cid in cage_ids:
+		build_ctrl.confirm_remove(cid, true)
+
+	# 1b) Full underground (grow_room) -> surface (animal_pen) transit past y = -1.95 onto solid ground
+	sim.robots.set_robot_zone("atlas-01", "grow_room")
+	atlas.reconcile_to_sim()
+	sim.robots.assign_task("atlas-01", "animal_training", "animal_pen")
+	var saw_approach := false
+	var saw_vertical_past_minus_2 := false
+	var saw_exit := false
+	var exited_onto_solid_north := false
+	var prev_vertical_y := -999.0
+	var vertical_dropped := false
+	for _i in range(420):
+		var sr := atlas.step_visual(0.1, player.global_position, wb)
+		var m := str(sr.get("mode", ""))
+		if m == "shaft_approach":
+			saw_approach = true
+		elif m == "shaft_vertical":
+			if atlas.global_position.y > -2.0 and atlas.global_position.y < -0.2:
+				saw_vertical_past_minus_2 = true
+				t.assert_eq(atlas.get_shaft_phase(), "vertical", "shaft remains in vertical phase past y = -1.95")
+			if prev_vertical_y > -500.0 and atlas.global_position.y < prev_vertical_y - 1e-4:
+				vertical_dropped = true
+			prev_vertical_y = atlas.global_position.y
+		elif m == "shaft_exit":
+			saw_exit = true
+			if atlas.get_shaft_phase().is_empty():
+				exited_onto_solid_north = (atlas.global_position.y >= -0.05 and atlas.global_position.z <= 6.4)
+		elif m == "arrived":
+			break
+	t.assert_true(saw_approach, "cross-level ascent executes shaft_approach phase")
+	t.assert_true(saw_vertical_past_minus_2, "cross-level ascent passes through y in (-2.0, -0.2) in vertical phase")
+	t.assert_false(vertical_dropped, "ascending robot never drops back down shaft (no yo-yo)")
+	t.assert_true(saw_exit and exited_onto_solid_north, "ascending robot exits onto solid north surface floor (z <= 6.4)")
+	var pen_wp: Vector3 = RobotFleetSim.ZONE_WAYPOINTS["animal_pen"]
+	t.assert_true(atlas.global_position.distance_to(pen_wp) <= 1.2, "ascending robot arrives at surface animal_pen (dist=%.2f)" % atlas.global_position.distance_to(pen_wp))
+
+	# 1c) Surface (animal_pen) -> underground (grow_room) descent via shaft state machine
+	sim.robots.assign_task("atlas-01", "grow_room_tending", "grow_room")
+	var saw_desc_vertical := false
+	for _i in range(420):
+		var dr := atlas.step_visual(0.1, player.global_position, wb)
+		if str(dr.get("mode", "")) == "shaft_vertical":
+			saw_desc_vertical = true
+		if str(dr.get("mode", "")) == "arrived":
+			break
+	t.assert_true(saw_desc_vertical, "surface -> underground descent executes shaft_vertical phase")
+	var grow_wp: Vector3 = RobotFleetSim.ZONE_WAYPOINTS["grow_room"]
+	t.assert_true(atlas.global_position.distance_to(grow_wp) <= 1.2, "descending robot arrives in underground grow_room (dist=%.2f)" % atlas.global_position.distance_to(grow_wp))
+
+	# 1d) Surface yard safe parking avoids open (0, 0, 8) hatch cutout
+	sim.robots.set_robot_zone("atlas-01", "surface_yard")
+	atlas.reconcile_to_sim()
+	t.assert_true(atlas.global_position.z <= 6.2 and atlas.global_position.y >= -0.05, "surface_yard safe pose lands on solid ground outside hatch hole")
+
+	# ------------------------------------------------------------------
+	# 2) Important #1: Clear path_blocked on idle, clear stale saved
+	#    visual block on fresh RobotVisual3D, backwards time-jump & reconcile
+	# ------------------------------------------------------------------
+	sim.robots.set_robot_zone("atlas-01", "central_atrium")
+	atlas.reconcile_to_sim()
+	build_ctrl.select_buildable("partition_wall_4m")
+	build_ctrl.grid_snap_enabled = false
+	build_ctrl.set_ghost_pose(Vector3(-9.0, -8.0, 0.0), "underground")
+	build_ctrl.ghost_rotation_y = PI * 0.5
+	var bw_res := build_ctrl.confirm_place(true)
+	var bw_id := str(bw_res["instance_id"])
+	sim.robots.assign_task("atlas-01", "grow_room_tending", "grow_room")
+	atlas.step_visual(0.1, player.global_position, wb)
+	t.assert_true(bool(sim.robots.get_robot("atlas-01")["path_blocked"]), "doorway wall marks path_blocked")
+	t.assert_true(sim.hazards.has_hazard("robot_path_blocked_atlas-01"), "doorway wall raises path_blocked hazard")
+
+	# Command stay/idle -> must clear path_blocked and hazard!
+	sim.robots.command_stay("atlas-01")
+	atlas.step_visual(0.1, player.global_position, wb)
+	t.assert_false(bool(sim.robots.get_robot("atlas-01")["path_blocked"]), "idle/stay clears stale path_blocked state")
+	t.assert_false(sim.hazards.has_hazard("robot_path_blocked_atlas-01"), "idle/stay clears stale path_blocked hazard")
+
+	# Remove wall, inject stale saved visual block, and instantiate a FRESH RobotVisual3D (Load Save scenario)
+	build_ctrl.confirm_remove(bw_id, true)
+	sim.robots.assign_task("atlas-01", "grow_room_tending", "grow_room")
+	sim.robots.set_robot_path_blocked("atlas-01", true, "navigation mesh path unreachable to grow_room", sim.hazards, sim.clock.sim_hours)
+	var fresh_atlas := RobotVisual3D.new()
+	t.tree.root.add_child(fresh_atlas)
+	fresh_atlas.setup("atlas-01", sim)
+	var x_fresh_start := fresh_atlas.global_position.x
+	for _i in range(12):
+		fresh_atlas.step_visual(0.1, player.global_position, wb)
+	t.assert_false(bool(sim.robots.get_robot("atlas-01")["path_blocked"]), "fresh RobotVisual3D clears stale saved visual path_blocked when NavMesh is clear")
+	t.assert_false(sim.hazards.has_hazard("robot_path_blocked_atlas-01"), "fresh RobotVisual3D clears stale saved hazard")
+	t.assert_true(fresh_atlas.global_position.x < x_fresh_start - 0.5, "fresh RobotVisual3D walks west after clearing stale saved block")
+
+	# Backwards sim_hours jump (loading an earlier save) + explicit reconcile_to_sim()
+	sim.clock.sim_hours = 14.0
+	fresh_atlas.step_visual(0.016, player.global_position, wb)
+	sim.clock.sim_hours = 2.0
+	sim.robots.set_robot_zone("atlas-01", "robot_workshop")
+	var back_step := fresh_atlas.step_visual(0.016, player.global_position, wb)
+	t.assert_eq(str(back_step.get("mode", "")), "fast_forward_sync", "backwards sim_hours jump reconciles robot pose")
+	t.assert_near(fresh_atlas.global_position.distance_to(RobotFleetSim.ZONE_WAYPOINTS["robot_workshop"]), 0.0, 0.1, "backwards time jump snaps robot to saved workshop pose")
+
+	sim.robots.set_robot_zone("atlas-01", "bio_wing")
+	var rec_step := fresh_atlas.reconcile_to_sim()
+	t.assert_eq(str(rec_step.get("mode", "")), "reconciled", "reconcile_to_sim reports reconciled mode")
+	t.assert_near(fresh_atlas.global_position.distance_to(RobotFleetSim.ZONE_WAYPOINTS["bio_wing"]), 0.0, 0.1, "reconcile_to_sim snaps robot cleanly to authoritative pose")
+	_free_node(fresh_atlas)
+
+	# ------------------------------------------------------------------
+	# 3) Important #2: BuildModeController cross-level move rejection,
+	#    set_active(false) clears selection, and player nudge BEFORE sync
+	# ------------------------------------------------------------------
+	player.wb_ref = wb
+	player.layout_ref = sim.layout
+	player.global_position = Vector3(3.0, -8.0, 2.0)
+	player.watched_item_count_before = sim.layout.items.size()
+	player.nudge_called = false
+	player.new_collider_existed_during_nudge = true
+
+	build_ctrl.set_active(true)
+	build_ctrl.select_buildable("hydro_rack_4tier")
+	build_ctrl.set_ghost_pose(player.global_position, "underground")
+	var np_res := build_ctrl.confirm_place(true)
+	t.assert_true(bool(np_res.get("ok", false)), "nudge ordering test placement succeeds")
+	var rack_id := str(np_res["instance_id"])
+	t.assert_true(player.nudge_called, "player.apply_nudge invoked on overlap placement")
+	t.assert_false(player.new_collider_existed_during_nudge, "player.apply_nudge runs BEFORE WorldBuilder spawns new solid collider")
+
+	# Cross-level move must be rejected with level_not_allowed and previewed red
+	t.assert_true(build_ctrl.select_existing_item(rack_id), "select placed underground rack")
+	build_ctrl.set_ghost_pose(Vector3(3.0, 0.0, 2.0), "surface")
+	var bad_move_prev := build_ctrl.get_preview_info()
+	t.assert_false(bool(bad_move_prev.get("level_valid", true)), "cross-level reposition preview marks level_valid == false")
+	t.assert_eq(str(bad_move_prev.get("ghost_tint", "")), "red", "cross-level reposition preview tint is red")
+	var bad_move := build_ctrl.confirm_move_or_resize(rack_id, Vector3(3.0, 0.0, 2.0), 0.0, Vector3.ONE, true)
+	t.assert_false(bool(bad_move.get("ok", true)), "confirm_move_or_resize rejects cross-level teleport")
+	t.assert_eq(str(bad_move.get("reason", "")), "level_not_allowed", "cross-level rejection reason == level_not_allowed")
+	t.assert_near((sim.layout.items[rack_id]["position"] as Vector3).y, -8.0, 0.05, "rejected cross-level move preserves underground position")
+
+	# Closing Build Mode clears stale selected_instance_id
+	build_ctrl.set_active(false)
+	t.assert_eq(build_ctrl.selected_instance_id, "", "set_active(false) clears stale selected_instance_id")
+	build_ctrl.confirm_remove(rack_id, true)
+
+	# ------------------------------------------------------------------
+	# 4) Important #3: ConsequenceVfx recovers after WorldBuilder rebuild
+	# ------------------------------------------------------------------
+	var vfx := ConsequenceVfx.new()
+	t.tree.root.add_child(vfx)
+	vfx.setup(sim, wb)
+	vfx.update_from_sim(0.016)
+	var old_haze := vfx.get_humidity_haze_node()
+	var old_rain := vfx.get_rain_multimesh_node()
+	t.assert_true(old_haze != null and old_rain != null, "ConsequenceVfx initializes haze and rain nodes")
+
+	# Rebuild WorldBuilder (clears old GrowRoom & SurfaceParcel roots!)
+	wb.build_initial_campus(sim.layout)
+	sim.hydro.actual_rh_pct = 94.0
+	sim.weather.set_regime("hurricane_squall")
+	var rec_vfx := vfx.update_from_sim(0.05)
+	var new_haze := vfx.get_humidity_haze_node()
+	var new_rain := vfx.get_rain_multimesh_node()
+	t.assert_true(new_haze != null and is_instance_valid(new_haze) and not new_haze.is_queued_for_deletion(), "ConsequenceVfx rebuilds valid GrowHumidityHaze after WorldBuilder rebuild")
+	t.assert_true(new_rain != null and is_instance_valid(new_rain) and not new_rain.is_queued_for_deletion(), "ConsequenceVfx rebuilds valid RainMultiMesh after WorldBuilder rebuild")
+	t.assert_true(new_haze != old_haze and new_haze.get_parent() == wb.get_grow_room_root(), "rebuilt GrowHumidityHaze attached to new grow_room root")
+	t.assert_true(new_rain != old_rain and new_rain.get_parent() == wb.get_surface_root(), "rebuilt RainMultiMesh attached to new surface root")
+	t.assert_true(new_haze.visible and new_rain.visible and bool(rec_vfx.get("storm_rain_active", false)), "rebuilt VFX nodes immediately respond to high RH and storm state")
+
+	_free_node(vfx)
+	_free_node(atlas)
+	_free_node(build_ctrl)
+	_free_node(player)
+	_free_node(nav)
 	_free_node(wb)
 
 

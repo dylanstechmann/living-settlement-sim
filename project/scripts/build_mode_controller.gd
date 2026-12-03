@@ -126,6 +126,11 @@ func set_active(enabled: bool) -> void:
 			ghost_level = lvl
 			ghost_position = _apply_snap(Vector3(p_pos.x + fwd.x * 3.0, floor_y, p_pos.z + fwd.z * 3.0))
 		_refresh_ghost_visual()
+	else:
+		_has_custom_pose = false
+		if not selected_instance_id.is_empty():
+			selected_instance_id = ""
+			selection_changed.emit(selected_type_id, selected_instance_id)
 	if changed:
 		build_mode_changed.emit(active)
 
@@ -305,6 +310,11 @@ func get_preview_info() -> Dictionary:
 
 	var allowed_levels: Array = spec.get("allowed_levels", CampusLayoutModel.VALID_LEVELS)
 	var level_valid := (not spec.is_empty()) and allowed_levels.has(ghost_level)
+	if is_reposition:
+		var existing_lvl := str((sim.layout.items[selected_instance_id] as Dictionary).get("level", ghost_level))
+		var pose_lvl := "underground" if ghost_position.y < -3.0 else "surface"
+		if ghost_level != existing_lvl or pose_lvl != existing_lvl:
+			level_valid = false
 
 	var footprint := maxf(0.01, clamped_scale.x * clamped_scale.z)
 	var vol := maxf(0.01, clamped_scale.x * clamped_scale.y * clamped_scale.z)
@@ -431,6 +441,23 @@ func confirm_move_or_resize(
 	if sim == null:
 		return {"ok": false, "reason": "sim_not_bound", "warnings": [], "dirty_chunks": [], "player_nudge": Vector3.ZERO}
 
+	if sim.layout.items.has(instance_id) and _is_finite_vec3(pos):
+		var existing: Dictionary = sim.layout.items[instance_id]
+		var existing_level := str(existing.get("level", "underground"))
+		var target_level := "underground" if pos.y < -3.0 else "surface"
+		var spec := sim.layout.get_buildable_spec(str(existing.get("type_id", "")))
+		var allowed_levels: Array = spec.get("allowed_levels", CampusLayoutModel.VALID_LEVELS)
+		var ghost_mismatch := (selected_instance_id == instance_id and ghost_level != existing_level)
+		if target_level != existing_level or ghost_mismatch or not allowed_levels.has(target_level):
+			return {
+				"ok": false,
+				"reason": "level_not_allowed",
+				"instance_id": instance_id,
+				"warnings": [],
+				"dirty_chunks": [],
+				"player_nudge": Vector3.ZERO,
+			}
+
 	var p_pos := _get_player_pos() if player != null else Vector3(0.0, 9999.0, 0.0)
 	var res := sim.move_or_resize_buildable(instance_id, pos, rot_y, scale, p_pos)
 	if bool(res.get("ok", false)):
@@ -460,11 +487,17 @@ func confirm_remove(instance_id: String, sync_nav_for_test: bool = false) -> Dic
 
 
 func _sync_world_nav_and_nudge(res: Dictionary, sync_nav_for_test: bool) -> void:
-	# 1) Update 3D geometry FIRST so new/removed StaticBody3D ("nav_source") nodes are live before Recast rebake!
+	# 1) Apply player overlap push-out nudge BEFORE spawning/moving the new solid StaticBody3D collider
+	#    so PlayerController.move_and_collide() never snags inside newly materialized geometry in live physics!
+	var nudge: Vector3 = res.get("player_nudge", Vector3.ZERO)
+	if player != null and nudge.length() > 0.001:
+		player.apply_nudge(nudge)
+
+	# 2) Update 3D geometry next so new/removed StaticBody3D ("nav_source") nodes are live before Recast rebake!
 	if world_builder != null and sim != null:
 		world_builder.sync_dynamic_buildables(sim.layout)
 
-	# 2) Mark ONLY intersecting dirty chunks and rebake ONLY those chunks
+	# 3) Mark ONLY intersecting dirty chunks and rebake ONLY those chunks
 	var dirty_chunks: Array = res.get("dirty_chunks", [])
 	if nav_manager != null and not dirty_chunks.is_empty():
 		nav_manager.mark_chunks_dirty(dirty_chunks)
@@ -478,11 +511,6 @@ func _sync_world_nav_and_nudge(res: Dictionary, sync_nav_for_test: bool) -> void
 					NavigationServer3D.map_set_use_async_iterations(map_rid, false)
 					NavigationServer3D.map_force_update(map_rid)
 					NavigationServer3D.map_set_use_async_iterations(map_rid, prev_async)
-
-	# 3) Apply player overlap push-out nudge cleanly
-	var nudge: Vector3 = res.get("player_nudge", Vector3.ZERO)
-	if player != null and nudge.length() > 0.001:
-		player.apply_nudge(nudge)
 
 
 func _refresh_ghost_visual() -> void:

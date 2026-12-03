@@ -11,6 +11,14 @@ const THERMAL_GLOW_THRESHOLD_C := 65.0
 const FAST_FORWARD_JUMP_H := 0.05
 const ASSETS_MANIFEST_PATH := "res://data/assets-manifest.json"
 
+const SHAFT_COLUMN_XZ := Vector2(0.0, 8.0)
+const SHAFT_UNDERGROUND_LANDING := Vector3(0.0, -8.0, 6.25)
+const SHAFT_UNDERGROUND_EXIT := Vector3(0.0, -8.0, 6.25)
+const SHAFT_SURFACE_LANDING := Vector3(0.0, 0.0, 6.0)
+const SHAFT_SURFACE_EXIT := Vector3(0.0, 0.05, 6.0)
+const SURFACE_YARD_SAFE_POS := Vector3(0.0, 0.0, 5.2)
+const SHAFT_VERTICAL_TOLERANCE_M := 0.15
+
 var robot_id: String = ""
 var display_name: String = ""
 var sim: SettlementSim = null
@@ -49,6 +57,8 @@ var _walk_phase: float = 0.0
 var _pulse_time: float = 0.0
 var _last_seen_sim_hours: float = 0.0
 var _visual_marked_blocked: bool = false
+var _shaft_phase: String = ""
+var _shaft_target_level: String = ""
 
 
 func _init() -> void:
@@ -87,10 +97,41 @@ func setup(p_robot_id: String, p_sim: SettlementSim) -> void:
 		_last_seen_sim_hours = sim.clock.sim_hours
 
 	if not r.is_empty():
-		var init_pos: Vector3 = r.get("position", Vector3(0.0, -8.0, 0.0))
+		var init_pos: Vector3 = _safe_walkable_pos(r.get("position", Vector3(0.0, -8.0, 0.0)), str(r.get("zone", "")))
 		_set_world_pos(init_pos)
 		sync_installed_parts(r.get("installed_parts", {}))
 		_update_visual_indicators(r, bool(r.get("path_blocked", false)), 0.0)
+
+
+## Explicitly snaps the 3D robot to authoritative SettlementSim state (for Task 9 Load Save & teleports).
+func reconcile_to_sim() -> Dictionary:
+	_ensure_rig()
+	if sim == null or robot_id.is_empty():
+		return {"ok": false, "reason": "not_setup"}
+	var r: Dictionary = sim.robots.get_robot(robot_id)
+	if r.is_empty():
+		return {"ok": false, "reason": "unknown_robot"}
+
+	_shaft_phase = ""
+	_shaft_target_level = ""
+	_visual_marked_blocked = false
+	_last_seen_sim_hours = float(sim.clock.sim_hours)
+	velocity = Vector3.ZERO
+
+	if r.get("installed_parts", null) is Dictionary:
+		_maybe_sync_parts(r["installed_parts"])
+
+	var auth_pos: Vector3 = _safe_walkable_pos(r.get("position", _get_world_pos()), str(r.get("zone", "")))
+	_set_world_pos(auth_pos)
+	last_nav_blocked = bool(r.get("path_blocked", false))
+	last_step_mode = "reconciled"
+	_animate_walk_limbs(0.0, 0.0)
+	_update_visual_indicators(r, last_nav_blocked, 0.0)
+	return _build_step_summary(r)
+
+
+func get_shaft_phase() -> String:
+	return _shaft_phase
 
 
 func _load_manifest() -> void:
@@ -555,9 +596,12 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 	var moving_speed_anim := 0.0
 	var is_blocked := false
 
-	# 1) Fast-forward jump reconciliation (+1h / +6h / +24h): snap cleanly to authoritative sim pose
-	if sim_hours_jump > FAST_FORWARD_JUMP_H:
-		_set_world_pos(auth_pos)
+	# 1) Fast-forward or load-save time jump reconciliation (both forward +6h and backward save loads)
+	if absf(sim_hours_jump) > FAST_FORWARD_JUMP_H:
+		_shaft_phase = ""
+		_shaft_target_level = ""
+		_visual_marked_blocked = false
+		_set_world_pos(_safe_walkable_pos(auth_pos, str(r.get("zone", ""))))
 		velocity = Vector3.ZERO
 		is_blocked = sim_path_blocked
 		last_nav_blocked = is_blocked
@@ -568,12 +612,15 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 
 	# 2) High-speed (> 10x) interpolation toward authoritative sim position (never desyncs!)
 	if speed_scale > 10.0:
+		_shaft_phase = ""
+		_shaft_target_level = ""
 		var my_pos := _get_world_pos()
+		var safe_auth := _safe_walkable_pos(auth_pos, str(r.get("zone", "")))
 		var catchup_speed := maxf(speed_mps * speed_scale * 0.25, 16.0)
-		var next_pos := my_pos.move_toward(auth_pos, catchup_speed * maxf(safe_dt, 0.016))
+		var next_pos := my_pos.move_toward(safe_auth, catchup_speed * maxf(safe_dt, 0.016))
 		var moved_dist := next_pos.distance_to(my_pos)
 		if moved_dist > 1e-4:
-			_face_horizontal(auth_pos - my_pos, safe_dt)
+			_face_horizontal(safe_auth - my_pos, safe_dt)
 			moving_speed_anim = minf(3.0, moved_dist / maxf(safe_dt, 0.016))
 		_set_world_pos(next_pos)
 		velocity = Vector3.ZERO
@@ -609,17 +656,28 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 	var wants_move := false
 
 	if task == "follow_player":
-		dest_pos = player_pos
-		dest_zone = _resolve_zone_for_pos(player_pos, world_builder)
+		dest_pos = _safe_walkable_pos(player_pos, _resolve_zone_for_pos(player_pos, world_builder))
+		dest_zone = _resolve_zone_for_pos(dest_pos, world_builder)
 		stop_radius = FOLLOW_STANDOFF_M
 		wants_move = true
 	elif task != "idle" and not target_zone.is_empty() and RobotFleetSim.ZONE_WAYPOINTS.has(target_zone):
-		dest_pos = RobotFleetSim.ZONE_WAYPOINTS[target_zone]
+		dest_pos = _safe_walkable_pos(RobotFleetSim.ZONE_WAYPOINTS[target_zone], target_zone)
 		dest_zone = target_zone
 		stop_radius = ARRIVAL_RADIUS_M
 		wants_move = true
 
+	var step_speed := speed_mps * clampf(speed_scale, 1.0, 10.0)
+
+	# Never strand a robot mid-shaft if told idle/stay while in vertical or exit phase
+	if not wants_move and (_shaft_phase == "vertical" or _shaft_phase == "exit"):
+		return _step_shaft_vertical_or_exit(r, cur_pos, step_speed, safe_dt, world_builder)
+
 	if not wants_move:
+		_shaft_phase = ""
+		_shaft_target_level = ""
+		if _visual_marked_blocked or sim_path_blocked:
+			_visual_marked_blocked = false
+			sim.robots.set_robot_path_blocked(robot_id, false, "", sim.hazards, now_h)
 		velocity = Vector3.ZERO
 		last_nav_blocked = false
 		last_step_mode = "idle"
@@ -627,23 +685,58 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 		_update_visual_indicators(r, false, safe_dt)
 		return _build_step_summary(r)
 
-	var horiz_dist := Vector2(dest_pos.x - cur_pos.x, dest_pos.z - cur_pos.z).length()
-	var same_level := absf(dest_pos.y - cur_pos.y) < 2.0
+	var cur_level := _pos_level(cur_pos)
+	var dest_level := _pos_level(dest_pos)
+	var needs_level_change := (cur_level != dest_level)
 
-	# Check both CampusLayoutModel doorway graph and live Recast NavigationAgent3D reachability
+	# Maintain cross-level shaft transit state machine
+	if _shaft_phase == "vertical":
+		if dest_level != _shaft_target_level:
+			_shaft_target_level = dest_level
+		return _step_shaft_vertical_or_exit(r, cur_pos, step_speed, safe_dt, world_builder)
+	elif _shaft_phase == "exit":
+		return _step_shaft_vertical_or_exit(r, cur_pos, step_speed, safe_dt, world_builder)
+	elif needs_level_change:
+		_shaft_phase = "approach"
+		_shaft_target_level = dest_level
+	else:
+		_shaft_phase = ""
+		_shaft_target_level = ""
+
+	# Check layout corridor graph for the full route
 	var layout_blocked := (cur_zone != dest_zone) and sim.layout.check_corridor_blocked(cur_zone, dest_zone)
 	var block_reason := ""
 	if layout_blocked:
 		block_reason = sim.layout.get_blocking_reason(cur_zone, dest_zone)
 
-	var nav_query := {"has_nav": false, "blocked": false, "next_pos": dest_pos}
-	if not layout_blocked and same_level and horiz_dist > stop_radius:
-		nav_query = _query_navigation_agent(cur_pos, dest_pos)
+	# Determine the active same-level NavMesh goal (either shaft approach landing or final destination)
+	var nav_goal_pos := dest_pos
+	var nav_goal_zone := dest_zone
+	var active_stop_radius := stop_radius
+	if _shaft_phase == "approach":
+		nav_goal_pos = SHAFT_UNDERGROUND_LANDING if cur_level == "underground" else SHAFT_SURFACE_LANDING
+		nav_goal_zone = "surface_shaft" if cur_level == "underground" else "surface_yard"
+		active_stop_radius = 0.65
+
+	var horiz_dist := Vector2(nav_goal_pos.x - cur_pos.x, nav_goal_pos.z - cur_pos.z).length()
+
+	var nav_query := {"has_nav": false, "blocked": false, "next_pos": nav_goal_pos}
+	if not layout_blocked and horiz_dist > active_stop_radius:
+		nav_query = _query_navigation_agent(cur_pos, nav_goal_pos)
 		if bool(nav_query["blocked"]):
-			block_reason = "navigation mesh path unreachable to %s" % dest_zone
+			block_reason = "navigation mesh path unreachable to %s" % nav_goal_zone
 
 	var nav_blocked := bool(nav_query["blocked"])
-	var externally_blocked := sim_path_blocked and not _visual_marked_blocked
+	var nav_confirmed_clear := bool(nav_query["has_nav"]) and not nav_blocked
+	var stale_saved_block := false
+	if sim_path_blocked and not layout_blocked and not nav_blocked:
+		var prev_reason := str(r.get("path_blocked_reason", "")).to_lower()
+		if _visual_marked_blocked or nav_confirmed_clear or horiz_dist <= active_stop_radius:
+			stale_saved_block = true
+		elif prev_reason.begins_with("corridor blocked") or prev_reason.begins_with("navigation mesh"):
+			stale_saved_block = true
+
+	var externally_blocked := sim_path_blocked and not stale_saved_block
 	is_blocked = externally_blocked or layout_blocked or nav_blocked
 
 	if is_blocked:
@@ -658,15 +751,20 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 		_update_visual_indicators(r, true, safe_dt)
 		return _build_step_summary(r)
 
-	# Path is clear — release any previous visual block
-	if _visual_marked_blocked:
+	# Path is clear — release any previous visual or stale saved block
+	if _visual_marked_blocked or stale_saved_block:
 		_visual_marked_blocked = false
 		sim.robots.set_robot_path_blocked(robot_id, false, "", sim.hazards, now_h)
 
 	last_nav_blocked = false
 
-	# Already within standoff / arrival radius?
-	if same_level and horiz_dist <= stop_radius:
+	# Transition from shaft approach into vertical transit once at solid shaft landing
+	if _shaft_phase == "approach" and horiz_dist <= active_stop_radius + 0.03:
+		_shaft_phase = "vertical"
+		return _step_shaft_vertical_or_exit(r, cur_pos, step_speed, safe_dt, world_builder)
+
+	# Already within standoff / arrival radius on destination level?
+	if _shaft_phase.is_empty() and horiz_dist <= stop_radius + 0.03:
 		velocity = Vector3.ZERO
 		if task == "follow_player":
 			_face_horizontal(dest_pos - cur_pos, safe_dt)
@@ -678,44 +776,23 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 		_update_visual_indicators(r, false, safe_dt)
 		return _build_step_summary(r)
 
-	# Steer smoothly along NavigationAgent3D path (or vertical shaft waypoint when cross-level)
-	var steer_target: Vector3 = dest_pos
-	if not same_level:
-		var shaft_wp: Vector3 = RobotFleetSim.ZONE_WAYPOINTS["surface_shaft"] if cur_pos.y < -3.0 else RobotFleetSim.ZONE_WAYPOINTS["surface_yard"]
-		var shaft_dist_xz := Vector2(shaft_wp.x - cur_pos.x, shaft_wp.z - cur_pos.z).length()
-		if shaft_dist_xz > 0.65:
-			steer_target = shaft_wp
-		else:
-			var other_shaft: Vector3 = RobotFleetSim.ZONE_WAYPOINTS["surface_yard"] if cur_pos.y < -3.0 else RobotFleetSim.ZONE_WAYPOINTS["surface_shaft"]
-			steer_target = other_shaft
-	elif bool(nav_query["has_nav"]):
-		steer_target = nav_query["next_pos"]
-
+	# Steer smoothly along NavigationAgent3D path on the current level
+	var steer_target: Vector3 = nav_query["next_pos"] if bool(nav_query["has_nav"]) else nav_goal_pos
 	var to_next := steer_target - cur_pos
 	var move_dir := Vector3(to_next.x, 0.0, to_next.z)
-	var target_y := cur_pos.y
-	if not same_level and Vector2(to_next.x, to_next.z).length() < 0.7:
-		# Ascending/descending vertical shaft when unblocked
-		move_dir = to_next
-		target_y = steer_target.y
-
-	var step_speed := speed_mps * clampf(speed_scale, 1.0, 10.0)
 	var max_step := step_speed * safe_dt
-	var remain_to_goal := maxf(0.0, horiz_dist - stop_radius) if same_level else to_next.length()
+	var remain_to_goal := maxf(0.0, horiz_dist - (stop_radius - 0.05)) if (task == "follow_player" and _shaft_phase.is_empty()) else horiz_dist
 	var step_len := minf(max_step, remain_to_goal)
 
 	if move_dir.length_squared() > 1e-6 and step_len > 1e-6:
 		var dir_norm := move_dir.normalized()
 		_face_horizontal(dir_norm, safe_dt)
 		var next_pos := cur_pos + dir_norm * step_len
-		if same_level:
-			next_pos.y = cur_pos.y
-		else:
-			next_pos.y = move_toward(cur_pos.y, target_y, step_speed * safe_dt)
+		next_pos.y = cur_pos.y
 		var applied_speed := step_len / maxf(safe_dt, 1e-4)
 		velocity = dir_norm * applied_speed
 		if is_inside_tree() and Engine.is_in_physics_frame():
-			if same_level and not is_on_floor():
+			if not is_on_floor():
 				velocity.y -= 14.5 * safe_dt
 			move_and_slide()
 		else:
@@ -727,11 +804,125 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 	var updated_pos := _get_world_pos()
 	var updated_zone := _resolve_zone_for_pos(updated_pos, world_builder)
 	sim.robots.sync_robot_pose(robot_id, updated_pos, updated_zone)
-	last_step_mode = "follow_player" if task == "follow_player" else "nav_walk"
+	if _shaft_phase == "approach":
+		last_step_mode = "shaft_approach"
+	else:
+		last_step_mode = "follow_player" if task == "follow_player" else "nav_walk"
 
 	_animate_walk_limbs(moving_speed_anim, safe_dt)
 	_update_visual_indicators(r, false, safe_dt)
 	return _build_step_summary(r)
+
+
+func _step_shaft_vertical_or_exit(
+	r: Dictionary,
+	cur_pos: Vector3,
+	step_speed: float,
+	safe_dt: float,
+	world_builder: WorldBuilder
+) -> Dictionary:
+	var target_lvl := _shaft_target_level if not _shaft_target_level.is_empty() else "surface"
+	var target_y := _level_floor_y(target_lvl)
+	var climb_speed := maxf(step_speed, 2.4)
+	var anim_speed := climb_speed
+
+	if _shaft_phase == "vertical":
+		var col_delta := Vector2(SHAFT_COLUMN_XZ.x - cur_pos.x, SHAFT_COLUMN_XZ.y - cur_pos.z)
+		var col_dist := col_delta.length()
+		var y_diff := target_y - cur_pos.y
+
+		if absf(y_diff) <= SHAFT_VERTICAL_TOLERANCE_M:
+			var landed_y := 0.05 if target_lvl == "surface" else CampusLayoutModel.UNDERGROUND_FLOOR_Y
+			_set_world_pos(Vector3(SHAFT_COLUMN_XZ.x, landed_y, SHAFT_COLUMN_XZ.y))
+			velocity = Vector3.ZERO
+			_shaft_phase = "exit"
+			last_step_mode = "shaft_exit"
+		elif col_dist > 0.12:
+			# First step cleanly into the center of the clear shaft column with zero gravity
+			var horiz_step := minf(step_speed * safe_dt, col_dist)
+			var dir2 := col_delta / col_dist
+			var dir3 := Vector3(dir2.x, 0.0, dir2.y)
+			_face_horizontal(dir3, safe_dt)
+			var next_pos := Vector3(cur_pos.x + dir2.x * horiz_step, cur_pos.y, cur_pos.z + dir2.y * horiz_step)
+			_move_kinematic_no_gravity(next_pos, dir3 * (horiz_step / maxf(safe_dt, 1e-4)))
+			last_step_mode = "shaft_vertical"
+		else:
+			# Vertical climb/descent strictly to target_y with gravity disabled
+			var dy := clampf(y_diff, -climb_speed * safe_dt, climb_speed * safe_dt)
+			var next_y := cur_pos.y + dy
+			var next_pos := Vector3(SHAFT_COLUMN_XZ.x, next_y, SHAFT_COLUMN_XZ.y)
+			var vel_vec := Vector3(
+				(SHAFT_COLUMN_XZ.x - cur_pos.x) / maxf(safe_dt, 1e-4),
+				dy / maxf(safe_dt, 1e-4),
+				(SHAFT_COLUMN_XZ.y - cur_pos.z) / maxf(safe_dt, 1e-4)
+			)
+			_move_kinematic_no_gravity(next_pos, vel_vec)
+			last_step_mode = "shaft_vertical"
+			if absf(next_y - target_y) <= SHAFT_VERTICAL_TOLERANCE_M:
+				var landed_y := 0.05 if target_lvl == "surface" else CampusLayoutModel.UNDERGROUND_FLOOR_Y
+				_set_world_pos(Vector3(SHAFT_COLUMN_XZ.x, landed_y, SHAFT_COLUMN_XZ.y))
+				velocity = Vector3.ZERO
+				_shaft_phase = "exit"
+	elif _shaft_phase == "exit":
+		# Step smoothly north onto solid floor outside the hatch hole with gravity disabled
+		var exit_pos := SHAFT_SURFACE_EXIT if target_lvl == "surface" else SHAFT_UNDERGROUND_EXIT
+		var ex_delta := Vector2(exit_pos.x - cur_pos.x, exit_pos.z - cur_pos.z)
+		var ex_dist := ex_delta.length()
+		if ex_dist <= 0.20:
+			_set_world_pos(exit_pos)
+			velocity = Vector3.ZERO
+			_shaft_phase = ""
+			_shaft_target_level = ""
+			last_step_mode = "shaft_exit"
+			anim_speed = 0.0
+		else:
+			var step_len := minf(step_speed * safe_dt, ex_dist)
+			var dir2 := ex_delta / ex_dist
+			var dir3 := Vector3(dir2.x, 0.0, dir2.y)
+			_face_horizontal(dir3, safe_dt)
+			var next_pos := Vector3(cur_pos.x + dir2.x * step_len, exit_pos.y, cur_pos.z + dir2.y * step_len)
+			_move_kinematic_no_gravity(next_pos, dir3 * (step_len / maxf(safe_dt, 1e-4)))
+			last_step_mode = "shaft_exit"
+			if Vector2(exit_pos.x - next_pos.x, exit_pos.z - next_pos.z).length() <= 0.20:
+				_set_world_pos(exit_pos)
+				velocity = Vector3.ZERO
+				_shaft_phase = ""
+				_shaft_target_level = ""
+
+	var updated_pos := _get_world_pos()
+	var updated_zone := _resolve_zone_for_pos(updated_pos, world_builder)
+	sim.robots.sync_robot_pose(robot_id, updated_pos, updated_zone)
+	last_nav_blocked = false
+	_animate_walk_limbs(anim_speed, safe_dt)
+	_update_visual_indicators(r, false, safe_dt)
+	return _build_step_summary(r)
+
+
+func _move_kinematic_no_gravity(target_pos: Vector3, vel_vec: Vector3) -> void:
+	velocity = vel_vec
+	if is_inside_tree() and Engine.is_in_physics_frame():
+		move_and_slide()
+	else:
+		_set_world_pos(target_pos)
+
+
+func _pos_level(pos: Vector3) -> String:
+	return "underground" if pos.y < -3.0 else "surface"
+
+
+func _level_floor_y(lvl: String) -> float:
+	return CampusLayoutModel.UNDERGROUND_FLOOR_Y if lvl == "underground" else CampusLayoutModel.SURFACE_FLOOR_Y
+
+
+func _safe_walkable_pos(pos: Vector3, zone_id: String = "") -> Vector3:
+	# ZONE_WAYPOINTS["surface_yard"] = (0, 0, 8) sits directly over the open 2.4 m x 2.4 m shaft hatch cutout;
+	# redirect surface hatch-hole targets to solid Ground_North just outside HatchHouse's open north doorway.
+	var over_surface_hatch := (pos.y > -0.5 and pos.y < 1.5 and absf(pos.x) < 1.25 and absf(pos.z - 8.0) < 1.25)
+	if zone_id == "surface_yard" and over_surface_hatch:
+		return SURFACE_YARD_SAFE_POS
+	if over_surface_hatch:
+		return SURFACE_YARD_SAFE_POS
+	return pos
 
 
 func _query_navigation_agent(cur_pos: Vector3, dest_pos: Vector3) -> Dictionary:

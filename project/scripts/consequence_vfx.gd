@@ -72,11 +72,15 @@ func _exit_tree() -> void:
 
 
 func get_humidity_haze_node() -> MeshInstance3D:
-	return _humidity_haze_mesh
+	if _humidity_haze_mesh != null and is_instance_valid(_humidity_haze_mesh) and not _humidity_haze_mesh.is_queued_for_deletion():
+		return _humidity_haze_mesh
+	return null
 
 
 func get_rain_multimesh_node() -> MultiMeshInstance3D:
-	return _rain_multimesh
+	if _rain_multimesh != null and is_instance_valid(_rain_multimesh) and not _rain_multimesh.is_queued_for_deletion():
+		return _rain_multimesh
+	return null
 
 
 func get_rain_drop_position(idx: int) -> Vector3:
@@ -85,72 +89,106 @@ func get_rain_drop_position(idx: int) -> Vector3:
 	return _rain_positions[idx]
 
 
+func _is_vfx_node_healthy(node: Node, expected_parent: Node) -> bool:
+	if node == null or not is_instance_valid(node) or node.is_queued_for_deletion():
+		return false
+	if expected_parent == null or not is_instance_valid(expected_parent) or expected_parent.is_queued_for_deletion():
+		return false
+	return node.get_parent() == expected_parent
+
+
+func _dispose_vfx_node(node: Node) -> void:
+	if node != null and is_instance_valid(node) and not node.is_queued_for_deletion():
+		if node.get_parent() != null:
+			node.get_parent().remove_child(node)
+		node.queue_free()
+
+
 func _ensure_vfx_nodes() -> void:
-	if _vfx_built:
+	var grow_parent: Node3D = null
+	if world_builder != null and is_instance_valid(world_builder):
+		var gr := world_builder.get_grow_room_root()
+		if gr != null and is_instance_valid(gr) and not gr.is_queued_for_deletion():
+			grow_parent = gr
+	var expected_grow_parent: Node = grow_parent if grow_parent != null else self
+
+	var surf_parent: Node3D = null
+	if world_builder != null and is_instance_valid(world_builder):
+		var sr := world_builder.get_surface_root()
+		if sr != null and is_instance_valid(sr) and not sr.is_queued_for_deletion():
+			surf_parent = sr
+	var expected_surf_parent: Node = surf_parent if surf_parent != null else self
+
+	var haze_ok := _is_vfx_node_healthy(_humidity_haze_mesh, expected_grow_parent)
+	var rain_ok := _is_vfx_node_healthy(_rain_multimesh, expected_surf_parent)
+	if _vfx_built and haze_ok and rain_ok:
 		return
-	_vfx_built = true
 
 	# 1) Indoor Grow-Room Humidity Haze (lightweight translucent box volume; WebGL 2 / WebGPU portable)
-	_humidity_haze_mat = StandardMaterial3D.new()
-	_humidity_haze_mat.vertex_color_use_as_albedo = false
-	_humidity_haze_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_humidity_haze_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_humidity_haze_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_humidity_haze_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	_humidity_haze_mat.albedo_color = Color(0.76, 0.90, 0.86, 0.0)
+	if not haze_ok:
+		_dispose_vfx_node(_humidity_haze_mesh)
+		_humidity_haze_mat = StandardMaterial3D.new()
+		_humidity_haze_mat.vertex_color_use_as_albedo = false
+		_humidity_haze_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_humidity_haze_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_humidity_haze_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_humidity_haze_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		_humidity_haze_mat.albedo_color = Color(0.76, 0.90, 0.86, 0.0)
 
-	_humidity_haze_mesh = MeshInstance3D.new()
-	_humidity_haze_mesh.name = "GrowHumidityHaze"
-	var haze_box := BoxMesh.new()
-	haze_box.size = Vector3(13.2, 3.6, 12.2)
-	_humidity_haze_mesh.mesh = haze_box
-	_humidity_haze_mesh.material_override = _humidity_haze_mat
-	_humidity_haze_mesh.visible = false
+		_humidity_haze_mesh = MeshInstance3D.new()
+		_humidity_haze_mesh.name = "GrowHumidityHaze"
+		var haze_box := BoxMesh.new()
+		haze_box.size = Vector3(13.2, 3.6, 12.2)
+		_humidity_haze_mesh.mesh = haze_box
+		_humidity_haze_mesh.material_override = _humidity_haze_mat
+		_humidity_haze_mesh.visible = false
 
-	var grow_parent: Node3D = world_builder.get_grow_room_root() if world_builder != null else null
-	if grow_parent != null and is_instance_valid(grow_parent):
-		_humidity_haze_mesh.position = Vector3(0.0, 2.0, 0.0)
-		grow_parent.add_child(_humidity_haze_mesh)
-	else:
-		_humidity_haze_mesh.position = RobotFleetSim.ZONE_WAYPOINTS["grow_room"] + Vector3(0.0, 2.0, 0.0)
-		add_child(_humidity_haze_mesh)
+		if grow_parent != null:
+			_humidity_haze_mesh.position = Vector3(0.0, 2.0, 0.0)
+			grow_parent.add_child(_humidity_haze_mesh)
+		else:
+			_humidity_haze_mesh.position = RobotFleetSim.ZONE_WAYPOINTS["grow_room"] + Vector3(0.0, 2.0, 0.0)
+			add_child(_humidity_haze_mesh)
 
 	# 2) Surface Storm Rain MultiMeshInstance3D (single draw call, zero GPUParticles3D shader quirks)
-	_rain_mat = StandardMaterial3D.new()
-	_rain_mat.vertex_color_use_as_albedo = false
-	_rain_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_rain_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_rain_mat.albedo_color = Color(0.72, 0.85, 0.98, 0.45)
+	if not rain_ok:
+		_dispose_vfx_node(_rain_multimesh)
+		_rain_mat = StandardMaterial3D.new()
+		_rain_mat.vertex_color_use_as_albedo = false
+		_rain_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_rain_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_rain_mat.albedo_color = Color(0.72, 0.85, 0.98, 0.45)
 
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	var drop_box := BoxMesh.new()
-	drop_box.size = Vector3(0.025, 0.95, 0.025)
-	mm.mesh = drop_box
-	mm.instance_count = RAIN_DROP_COUNT
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		var drop_box := BoxMesh.new()
+		drop_box.size = Vector3(0.025, 0.95, 0.025)
+		mm.mesh = drop_box
+		mm.instance_count = RAIN_DROP_COUNT
 
-	_rain_positions.resize(RAIN_DROP_COUNT)
-	var slant := Basis(Vector3.FORWARD, deg_to_rad(8.0))
-	for i in range(RAIN_DROP_COUNT):
-		# Deterministic Halton-like spread over the concealed surface yard
-		var rx := fposmod(float(i) * 19.73, 52.0) - 26.0
-		var ry := RAIN_MIN_Y + fposmod(float(i) * 3.17, RAIN_MAX_Y - RAIN_MIN_Y)
-		var rz := fposmod(float(i) * 23.41, 56.0) - 20.0
-		var p := Vector3(rx, ry, rz)
-		_rain_positions[i] = p
-		mm.set_instance_transform(i, Transform3D(slant, p))
+		_rain_positions.resize(RAIN_DROP_COUNT)
+		var slant := Basis(Vector3.FORWARD, deg_to_rad(8.0))
+		for i in range(RAIN_DROP_COUNT):
+			# Deterministic Halton-like spread over the concealed surface yard
+			var rx := fposmod(float(i) * 19.73, 52.0) - 26.0
+			var ry := RAIN_MIN_Y + fposmod(float(i) * 3.17, RAIN_MAX_Y - RAIN_MIN_Y)
+			var rz := fposmod(float(i) * 23.41, 56.0) - 20.0
+			var p := Vector3(rx, ry, rz)
+			_rain_positions[i] = p
+			mm.set_instance_transform(i, Transform3D(slant, p))
 
-	_rain_multimesh = MultiMeshInstance3D.new()
-	_rain_multimesh.name = "RainMultiMesh"
-	_rain_multimesh.multimesh = mm
-	_rain_multimesh.material_override = _rain_mat
-	_rain_multimesh.visible = false
+		_rain_multimesh = MultiMeshInstance3D.new()
+		_rain_multimesh.name = "RainMultiMesh"
+		_rain_multimesh.multimesh = mm
+		_rain_multimesh.material_override = _rain_mat
+		_rain_multimesh.visible = false
 
-	var surf_parent: Node3D = world_builder.get_surface_root() if world_builder != null else null
-	if surf_parent != null and is_instance_valid(surf_parent):
-		surf_parent.add_child(_rain_multimesh)
-	else:
-		add_child(_rain_multimesh)
+		if surf_parent != null:
+			surf_parent.add_child(_rain_multimesh)
+		else:
+			add_child(_rain_multimesh)
+
+	_vfx_built = true
 
 
 ## Convenience entry point when passing sim & world_builder explicitly.
