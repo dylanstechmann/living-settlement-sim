@@ -60,6 +60,7 @@ const PRESETS := {
 }
 
 var current_tier: String = "medium"
+var last_lod_nodes_updated: int = 0
 
 
 func _is_headless() -> bool:
@@ -131,6 +132,7 @@ func apply_preset(
 		e.ssao_enabled = false
 		e.sdfgi_enabled = false
 
+	last_lod_nodes_updated = 0
 	if world_root != null:
 		_apply_world_lod_and_lights(world_root, cfg)
 
@@ -168,6 +170,11 @@ func _apply_world_lod_and_lights(world_root: Node, cfg: Dictionary) -> void:
 			(cur as OmniLight3D).shadow_enabled = interior_shadows and bool(cur.get_meta("high_tier_shadow", false))
 		for ch in cur.get_children():
 			stack.append(ch)
+	var norm_tier := normalize_tier(str(cfg.get("tier", current_tier)))
+	if world_root.has_method("apply_lod_quality_tier"):
+		last_lod_nodes_updated = int(world_root.call("apply_lod_quality_tier", norm_tier))
+	else:
+		last_lod_nodes_updated = AssetLibrary.apply_lod_tier_to_subtree(world_root, norm_tier)
 
 
 func _apply_viewport_and_renderer_settings(cfg: Dictionary) -> void:

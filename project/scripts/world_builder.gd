@@ -33,10 +33,16 @@ var hazard_beacon_materials: Dictionary = {}
 var bio_bench_materials: Dictionary = {}
 var kitchen_fridge_material: StandardMaterial3D = null
 
+var asset_library: AssetLibrary = AssetLibrary.new()
+var visual_asset_tier: String = "tier1"
+var tier1_visual_instance_count: int = 0
+var active_quality_tier: String = "medium"
+
 var _is_built: bool = false
 var _manifest_assets: Dictionary = {}
 var _material_cache: Dictionary = {}
 var _mesh_cache: Dictionary = {}
+var _tier1_slots: Array[Dictionary] = []
 
 var _underground_root: Node3D = null
 var _surface_root: Node3D = null
@@ -170,6 +176,11 @@ func get_zone_for_position(pos: Vector3) -> String:
 
 func build_initial_campus(layout: CampusLayoutModel = null) -> void:
 	_clear_built_world()
+	visual_asset_tier = AssetLibrary.normalize_visual_tier(visual_asset_tier)
+	active_quality_tier = AssetLibrary.normalize_quality_tier(active_quality_tier)
+	if asset_library == null:
+		asset_library = AssetLibrary.new()
+	asset_library.set_visual_asset_tier(visual_asset_tier)
 	_load_assets_manifest()
 	_init_shared_vfx_materials()
 
@@ -195,6 +206,7 @@ func build_initial_campus(layout: CampusLayoutModel = null) -> void:
 	_build_surface_parcel()
 	_build_vertical_access_shaft()
 	_build_hazard_beacons()
+	_recount_tier1_visuals()
 
 	_is_built = true
 
@@ -202,7 +214,174 @@ func build_initial_campus(layout: CampusLayoutModel = null) -> void:
 		sync_dynamic_buildables(layout)
 
 
+func apply_lod_quality_tier(quality_tier: String) -> int:
+	active_quality_tier = AssetLibrary.normalize_quality_tier(quality_tier)
+	var updated := AssetLibrary.apply_lod_tier_to_subtree(self, active_quality_tier)
+	if (
+		_dynamic_buildables_root != null
+		and is_instance_valid(_dynamic_buildables_root)
+		and _dynamic_buildables_root != self
+		and not is_ancestor_of(_dynamic_buildables_root)
+	):
+		updated += AssetLibrary.apply_lod_tier_to_subtree(_dynamic_buildables_root, active_quality_tier)
+	return updated
+
+
+func set_visual_asset_tier(tier: String, layout: CampusLayoutModel = null) -> int:
+	var norm_tier := AssetLibrary.normalize_visual_tier(tier)
+	visual_asset_tier = norm_tier
+	if asset_library == null:
+		asset_library = AssetLibrary.new()
+	asset_library.set_visual_asset_tier(norm_tier)
+
+	var valid_slots: Array[Dictionary] = []
+	for slot in _tier1_slots:
+		var parent_node: Variant = slot.get("parent", null)
+		if parent_node is Node3D and is_instance_valid(parent_node):
+			valid_slots.append(slot)
+	_tier1_slots = valid_slots
+
+	if norm_tier == "tier0":
+		for slot in _tier1_slots:
+			_detach_tier1_visual_from_slot(slot)
+			_set_tier0_nodes_visible(slot, true)
+	else:
+		for slot in _tier1_slots:
+			var existing_vis: Variant = slot.get("visual_node", null)
+			var parent_node := slot["parent"] as Node3D
+			if existing_vis is Node3D and is_instance_valid(existing_vis) and (existing_vis as Node3D).get_parent() == parent_node:
+				AssetLibrary.apply_lod_tier_to_subtree(existing_vis as Node3D, active_quality_tier)
+				_set_tier0_nodes_visible(slot, false)
+			else:
+				_attach_tier1_visual_to_slot(slot)
+
+	if layout != null:
+		sync_dynamic_buildables(layout)
+
+	return _recount_tier1_visuals()
+
+
+func _mesh_of(node: Node) -> MeshInstance3D:
+	if node == null:
+		return null
+	return node.get_node_or_null("Mesh") as MeshInstance3D
+
+
+func _register_tier1_slot(
+	parent: Node3D,
+	asset_id: String,
+	local_pos: Vector3,
+	target_size_m: Vector3,
+	tier0_nodes: Array = [],
+	local_rot_y: float = 0.0,
+	dynamic_id: String = ""
+) -> Dictionary:
+	var clean_t0: Array[Node3D] = []
+	for item in tier0_nodes:
+		if item is Node3D and is_instance_valid(item):
+			clean_t0.append(item as Node3D)
+
+	var slot := {
+		"parent": parent,
+		"asset_id": asset_id,
+		"local_position": local_pos,
+		"local_rotation_y": local_rot_y,
+		"target_size_m": target_size_m,
+		"tier0_nodes": clean_t0,
+		"visual_node": null,
+		"dynamic_id": dynamic_id,
+	}
+	_tier1_slots.append(slot)
+	if visual_asset_tier == "tier1":
+		_attach_tier1_visual_to_slot(slot)
+	else:
+		_set_tier0_nodes_visible(slot, true)
+	_recount_tier1_visuals()
+	return slot
+
+
+func _attach_tier1_visual_to_slot(slot: Dictionary) -> Node3D:
+	var parent_node: Variant = slot.get("parent", null)
+	if not (parent_node is Node3D) or not is_instance_valid(parent_node):
+		return null
+	var parent_3d := parent_node as Node3D
+	_detach_tier1_visual_from_slot(slot)
+
+	if visual_asset_tier != "tier1" or asset_library == null:
+		_set_tier0_nodes_visible(slot, true)
+		return null
+
+	var asset_id := str(slot.get("asset_id", ""))
+	if not asset_library.has_tier1_asset(asset_id):
+		_set_tier0_nodes_visible(slot, true)
+		return null
+
+	var target_size: Vector3 = slot.get("target_size_m", Vector3.ZERO)
+	var vis := asset_library.instantiate_visual(asset_id, target_size, active_quality_tier)
+	if vis == null:
+		_set_tier0_nodes_visible(slot, true)
+		return null
+
+	vis.position = slot.get("local_position", Vector3.ZERO)
+	vis.rotation = Vector3(0.0, float(slot.get("local_rotation_y", 0.0)), 0.0)
+	parent_3d.add_child(vis)
+	slot["visual_node"] = vis
+	_set_tier0_nodes_visible(slot, false)
+	return vis
+
+
+func _detach_tier1_visual_from_slot(slot: Dictionary) -> void:
+	var existing: Variant = slot.get("visual_node", null)
+	slot["visual_node"] = null
+	if existing is Node and is_instance_valid(existing):
+		var n := existing as Node
+		if n.get_parent() != null:
+			n.get_parent().remove_child(n)
+		n.free()
+
+
+func _set_tier0_nodes_visible(slot: Dictionary, is_visible: bool) -> void:
+	var t0_nodes: Variant = slot.get("tier0_nodes", [])
+	if t0_nodes is Array:
+		for item in t0_nodes:
+			if item is Node3D and is_instance_valid(item):
+				(item as Node3D).visible = is_visible
+
+
+func _find_dynamic_tier1_slot(dynamic_id: String) -> Dictionary:
+	if dynamic_id.is_empty():
+		return {}
+	for slot in _tier1_slots:
+		if str(slot.get("dynamic_id", "")) == dynamic_id:
+			return slot
+	return {}
+
+
+func _remove_dynamic_tier1_slot(dynamic_id: String) -> void:
+	if dynamic_id.is_empty():
+		return
+	for i in range(_tier1_slots.size() - 1, -1, -1):
+		if str(_tier1_slots[i].get("dynamic_id", "")) == dynamic_id:
+			_detach_tier1_visual_from_slot(_tier1_slots[i])
+			_tier1_slots.remove_at(i)
+	_recount_tier1_visuals()
+
+
+func _recount_tier1_visuals() -> int:
+	var count := 0
+	for slot in _tier1_slots:
+		var vis: Variant = slot.get("visual_node", null)
+		var parent_node: Variant = slot.get("parent", null)
+		if vis is Node3D and is_instance_valid(vis) and parent_node is Node3D and is_instance_valid(parent_node):
+			if (vis as Node3D).get_parent() == parent_node:
+				count += 1
+	tier1_visual_instance_count = count
+	return count
+
+
 func _clear_built_world() -> void:
+	_tier1_slots.clear()
+	tier1_visual_instance_count = 0
 	for ch in get_children():
 		remove_child(ch)
 		ch.queue_free()
@@ -534,9 +713,29 @@ func _build_grow_room() -> void:
 		led_transforms.append(Transform3D(Basis.IDENTITY, rp + Vector3(0.0, 1.32, 0.0)))
 		led_transforms.append(Transform3D(Basis.IDENTITY, rp + Vector3(0.0, 2.34, 0.0)))
 
-	_add_multimesh_boxes(parent, "MM_GrowRackFrames", Vector3(2.35, 2.3, 0.88), Color.html("#7c8c84"), 0.50, 0.42, frame_transforms, true)
-	_add_multimesh_boxes_with_material(parent, "MM_GrowCanopies", Vector3(2.15, 0.24, 0.78), 0.36, canopy_transforms, plant_canopy_material, true)
-	_add_multimesh_boxes_with_material(parent, "MM_GrowLedBars", Vector3(2.18, 0.09, 0.32), 0.18, led_transforms, grow_led_material, true)
+	var mm_grow_frames := _add_multimesh_boxes(parent, "MM_GrowRackFrames", Vector3(2.35, 2.3, 0.88), Color.html("#7c8c84"), 0.50, 0.42, frame_transforms, true)
+	var mm_grow_canopies := _add_multimesh_boxes_with_material(parent, "MM_GrowCanopies", Vector3(2.15, 0.24, 0.78), 0.36, canopy_transforms, plant_canopy_material, true)
+	var mm_grow_leds := _add_multimesh_boxes_with_material(parent, "MM_GrowLedBars", Vector3(2.18, 0.09, 0.32), 0.18, led_transforms, grow_led_material, true)
+
+	for rp in rack_positions:
+		_register_tier1_slot(
+			parent,
+			"hydro_rack_4tier",
+			rp,
+			Vector3(2.35, 2.3, 0.88),
+			[mm_grow_frames, mm_grow_canopies, mm_grow_leds],
+			0.0
+		)
+	# Overhead full-spectrum grow LED bars suspended along the central grow-room aisle
+	for lx in [-3.0, 3.0]:
+		_register_tier1_slot(
+			parent,
+			"grow_led_bar",
+			Vector3(lx, 3.65, 0.0),
+			Vector3(2.2, 0.15, 0.4),
+			[],
+			0.0
+		)
 
 	# Hydroponic Wall Console interactable near east entry at world (-9.6, -8.0, -2.5) -> local (6.4, 0.0, -2.5)
 	_add_console_kiosk(
@@ -577,11 +776,28 @@ func _build_robot_workshop() -> void:
 	# 3 Humanoid Robot Charging Pads along east bay
 	for i in range(3):
 		var pz := -3.2 + float(i) * 3.2
-		_add_static_box(parent, "ChargerPad_%d" % i, Vector3(4.2, 0.09, pz), Vector3(1.5, 0.18, 1.5), Color.html("#2c3e50"), 0.42, 0.36, true)
+		var pad_body := _add_static_box(parent, "ChargerPad_%d" % i, Vector3(4.2, 0.09, pz), Vector3(1.5, 0.18, 1.5), Color.html("#2c3e50"), 0.42, 0.36, true)
+		_register_tier1_slot(
+			pad_body,
+			"robot_charger_pad",
+			Vector3(0.0, -0.09, 0.0),
+			Vector3(1.5, 0.18, 1.5),
+			[_mesh_of(pad_body)],
+			-PI * 0.5
+		)
 		_add_static_box(parent, "ChargerPillar_%d" % i, Vector3(5.4, 0.95, pz), Vector3(0.45, 1.9, 0.65), Color.html("#d4882a"), 0.46, 0.40, true)
 
 	# Modular Parts Rack along south wall
-	_add_static_box(parent, "ModularPartsRack", Vector3(-1.5, 1.05, 5.4), Vector3(4.2, 2.1, 0.8), Color.html("#4a5868"), 0.50, 0.44, true)
+	var parts_rack := _add_static_box(parent, "ModularPartsRack", Vector3(-1.5, 1.05, 5.4), Vector3(4.2, 2.1, 0.8), Color.html("#4a5868"), 0.50, 0.44, true)
+	for sx in [-1.05, 1.05]:
+		_register_tier1_slot(
+			parts_rack,
+			"storage_shelf",
+			Vector3(sx, -1.05, 0.0),
+			Vector3(2.05, 2.1, 0.78),
+			[_mesh_of(parts_rack)],
+			PI
+		)
 
 	# Workshop Terminal interactable near west entry at world (10.2, -8.0, -2.5) -> local (-5.8, 0.0, -2.5)
 	_add_console_kiosk(
@@ -617,12 +833,37 @@ func _build_drone_lab() -> void:
 	_add_wall_x(parent, "Wall_Drone_North", -6.0, 6.0, -5.5, ROOM_HEIGHT_M, wall_col, rough, ao)
 
 	# R2 3D Printer Benches (3 enclosed FDM printers on stainless benches)
-	_add_static_box(parent, "Drone_FabBench_West", Vector3(-3.8, 0.48, -2.0), Vector3(1.2, 0.96, 4.6), Color.html("#9aa3ad"), 0.38, 0.36, true)
+	var fab_bench := _add_static_box(parent, "Drone_FabBench_West", Vector3(-3.8, 0.48, -2.0), Vector3(1.2, 0.96, 4.6), Color.html("#9aa3ad"), 0.38, 0.36, true)
 	for i in range(3):
 		var pz := -3.5 + float(i) * 1.5
-		_add_static_box(parent, "DronePrinter_R2_%d" % i, Vector3(-3.8, 1.48, pz), Vector3(0.75, 1.0, 0.75), Color.html("#d4882a"), 0.44, 0.40, false)
+		var printer_body := _add_static_box(parent, "DronePrinter_R2_%d" % i, Vector3(-3.8, 1.48, pz), Vector3(0.75, 1.0, 0.75), Color.html("#d4882a"), 0.44, 0.40, false)
+		_register_tier1_slot(
+			printer_body,
+			"drone_printer_r2",
+			Vector3(0.0, -0.52, 0.0),
+			Vector3(0.75, 1.0, 0.75),
+			[_mesh_of(printer_body)],
+			PI * 0.5
+		)
+	# Printed R2 follow-me drone tag enclosure specimen resting flush on south end of west fab bench
+	_register_tier1_slot(
+		fab_bench,
+		"drone_part_tag_enclosure",
+		Vector3(0.15, 0.48, 2.05),
+		Vector3(0.051, 0.016, 0.091),
+		[],
+		0.0
+	)
 
-	_add_static_box(parent, "Drone_TestRig_East", Vector3(3.8, 0.55, -2.0), Vector3(1.3, 1.1, 3.4), Color.html("#52606e"), 0.46, 0.40, true)
+	var test_rig := _add_static_box(parent, "Drone_TestRig_East", Vector3(3.8, 0.55, -2.0), Vector3(1.3, 1.1, 3.4), Color.html("#52606e"), 0.46, 0.40, true)
+	_register_tier1_slot(
+		test_rig,
+		"lab_workbench",
+		Vector3(0.0, -0.55, 0.0),
+		Vector3(3.4, 1.1, 1.3),
+		[_mesh_of(test_rig)],
+		-PI * 0.5
+	)
 
 	# Drone bench console at world (16.0, -8.0, -14.5) -> local (0.0, 0.0, -2.5)
 	_add_console_kiosk(
@@ -676,11 +917,19 @@ func _build_bio_wing() -> void:
 	bp_bench.name = "BioprintingBench"
 	bp_bench.position = Vector3(-2.4, 0.0, -4.4)
 	bioprint_anchor.add_child(bp_bench)
-	_add_static_box(bp_bench, "Bioprint_Base", Vector3(0.0, 0.46, 0.0), Vector3(2.4, 0.92, 1.1), bp_col, float(bp_spec["roughness"]), float(bp_spec["ao_strength"]), true)
-	_add_static_box(bp_bench, "Bioprint_HoodBack", Vector3(0.0, 1.32, -0.46), Vector3(2.3, 0.80, 0.14), Color.html("#b8c8d6"), 0.36, 0.32, false)
-	_add_static_box(bp_bench, "Bioprint_HoodTop", Vector3(0.0, 1.72, -0.05), Vector3(2.36, 0.14, 0.96), Color.html("#98b2c7"), 0.32, 0.30, false)
-	_add_visual_box(bp_bench, "Bioprint_GantryRail", Vector3(0.0, 1.34, 0.02), Vector3(1.8, 0.10, 0.16), Color.html("#4c6478"), 0.30, 0.25)
-	_add_visual_box(bp_bench, "Bioprint_NozzleHead", Vector3(0.0, 1.18, 0.02), Vector3(0.24, 0.28, 0.24), Color.html("#2f7e9c"), 0.26, 0.22)
+	var bp_base := _add_static_box(bp_bench, "Bioprint_Base", Vector3(0.0, 0.46, 0.0), Vector3(2.4, 0.92, 1.1), bp_col, float(bp_spec["roughness"]), float(bp_spec["ao_strength"]), true)
+	var bp_hood_back := _add_static_box(bp_bench, "Bioprint_HoodBack", Vector3(0.0, 1.32, -0.46), Vector3(2.3, 0.80, 0.14), Color.html("#b8c8d6"), 0.36, 0.32, false)
+	var bp_hood_top := _add_static_box(bp_bench, "Bioprint_HoodTop", Vector3(0.0, 1.72, -0.05), Vector3(2.36, 0.14, 0.96), Color.html("#98b2c7"), 0.32, 0.30, false)
+	var bp_gantry := _add_visual_box(bp_bench, "Bioprint_GantryRail", Vector3(0.0, 1.34, 0.02), Vector3(1.8, 0.10, 0.16), Color.html("#4c6478"), 0.30, 0.25)
+	var bp_nozzle := _add_visual_box(bp_bench, "Bioprint_NozzleHead", Vector3(0.0, 1.18, 0.02), Vector3(0.24, 0.28, 0.24), Color.html("#2f7e9c"), 0.26, 0.22)
+	_register_tier1_slot(
+		bp_bench,
+		"bioprinting_bench",
+		Vector3.ZERO,
+		Vector3(2.4, 1.35, 1.1),
+		[_mesh_of(bp_base), _mesh_of(bp_hood_back), _mesh_of(bp_hood_top), bp_gantry, bp_nozzle],
+		0.0
+	)
 	_add_status_led_strip(bp_bench, "Bioprint_StatusLed", Vector3(0.0, 1.72, 0.45), Vector3(1.4, 0.09, 0.06), bio_bench_materials["bioprinting_lab"])
 	_add_sign(bp_bench, "Sign_BioprintBench", Vector3(0.0, 2.08, 0.0), "BIOPRINTING WORKBENCH", 0.17, Color(0.68, 0.97, 1.0))
 	_register_interactable(
@@ -703,10 +952,18 @@ func _build_bio_wing() -> void:
 	womb_bench.name = "ArtificialWombBench"
 	womb_bench.position = Vector3(-6.4, 0.0, 4.2)
 	parent.add_child(womb_bench)
-	_add_static_box(womb_bench, "Womb_Base", Vector3(0.0, 0.46, 0.0), Vector3(2.4, 0.92, 1.2), womb_col, float(womb_spec["roughness"]), float(womb_spec["ao_strength"]), true)
-	_add_static_box(womb_bench, "Womb_Chamber", Vector3(0.0, 1.24, 0.0), Vector3(1.25, 0.64, 0.78), Color.html("#78aec4"), 0.24, 0.30, false)
-	_add_visual_box(womb_bench, "Womb_BusA", Vector3(-0.92, 1.22, 0.0), Vector3(0.32, 0.60, 0.56), Color.html("#3f6078"), 0.40, 0.34)
-	_add_visual_box(womb_bench, "Womb_BusB", Vector3(0.92, 1.22, 0.0), Vector3(0.32, 0.60, 0.56), Color.html("#3f6078"), 0.40, 0.34)
+	var womb_base := _add_static_box(womb_bench, "Womb_Base", Vector3(0.0, 0.46, 0.0), Vector3(2.4, 0.92, 1.2), womb_col, float(womb_spec["roughness"]), float(womb_spec["ao_strength"]), true)
+	var womb_chamber := _add_static_box(womb_bench, "Womb_Chamber", Vector3(0.0, 1.24, 0.0), Vector3(1.25, 0.64, 0.78), Color.html("#78aec4"), 0.24, 0.30, false)
+	var womb_bus_a := _add_visual_box(womb_bench, "Womb_BusA", Vector3(-0.92, 1.22, 0.0), Vector3(0.32, 0.60, 0.56), Color.html("#3f6078"), 0.40, 0.34)
+	var womb_bus_b := _add_visual_box(womb_bench, "Womb_BusB", Vector3(0.92, 1.22, 0.0), Vector3(0.32, 0.60, 0.56), Color.html("#3f6078"), 0.40, 0.34)
+	_register_tier1_slot(
+		womb_bench,
+		"artificial_womb_bench",
+		Vector3.ZERO,
+		Vector3(2.6, 1.5, 1.2),
+		[_mesh_of(womb_base), _mesh_of(womb_chamber), womb_bus_a, womb_bus_b],
+		PI
+	)
 	_add_status_led_strip(womb_bench, "Womb_StatusLed", Vector3(0.0, 1.60, -0.40), Vector3(1.4, 0.09, 0.06), bio_bench_materials["womb_bench"])
 	_add_sign(womb_bench, "Sign_WombBench", Vector3(0.0, 2.02, 0.0), "ARTIFICIAL WOMB FAILOVER BENCH", 0.16, Color(0.78, 0.94, 1.0), Vector3(0.0, 180.0, 0.0))
 	_register_interactable(
@@ -729,9 +986,17 @@ func _build_bio_wing() -> void:
 	regen_bench.name = "RegenIncubatorBench"
 	regen_bench.position = Vector3(2.4, 0.0, -4.4)
 	regen_anchor.add_child(regen_bench)
-	_add_static_box(regen_bench, "Regen_Base", Vector3(0.0, 0.46, 0.0), Vector3(2.2, 0.92, 1.0), regen_col, float(regen_spec["roughness"]), float(regen_spec["ao_strength"]), true)
-	_add_static_box(regen_bench, "Regen_Incubator", Vector3(-0.35, 1.24, -0.05), Vector3(1.15, 0.64, 0.78), Color.html("#8ec2b4"), 0.30, 0.32, false)
-	_add_visual_box(regen_bench, "Regen_AssayMonitor", Vector3(0.65, 1.22, -0.10), Vector3(0.58, 0.44, 0.12), Color.html("#264a54"), 0.24, 0.22)
+	var regen_base := _add_static_box(regen_bench, "Regen_Base", Vector3(0.0, 0.46, 0.0), Vector3(2.2, 0.92, 1.0), regen_col, float(regen_spec["roughness"]), float(regen_spec["ao_strength"]), true)
+	var regen_inc := _add_static_box(regen_bench, "Regen_Incubator", Vector3(-0.35, 1.24, -0.05), Vector3(1.15, 0.64, 0.78), Color.html("#8ec2b4"), 0.30, 0.32, false)
+	var regen_mon := _add_visual_box(regen_bench, "Regen_AssayMonitor", Vector3(0.65, 1.22, -0.10), Vector3(0.58, 0.44, 0.12), Color.html("#264a54"), 0.24, 0.22)
+	_register_tier1_slot(
+		regen_bench,
+		"regen_incubator_bench",
+		Vector3.ZERO,
+		Vector3(2.2, 1.45, 1.0),
+		[_mesh_of(regen_base), _mesh_of(regen_inc), regen_mon],
+		0.0
+	)
 	_add_status_led_strip(regen_bench, "Regen_StatusLed", Vector3(0.0, 1.60, 0.36), Vector3(1.3, 0.09, 0.06), bio_bench_materials["regen_lab"])
 	_add_sign(regen_bench, "Sign_RegenBench", Vector3(0.0, 2.02, 0.0), "REGEN & VIRTUAL-CELL BENCH", 0.17, Color(0.72, 1.0, 0.90))
 	_register_interactable(
@@ -754,11 +1019,19 @@ func _build_bio_wing() -> void:
 	diaper_bench.name = "DiaperMachineBench"
 	diaper_bench.position = Vector3(6.4, 0.0, 4.2)
 	parent.add_child(diaper_bench)
-	_add_static_box(diaper_bench, "Diaper_Base", Vector3(0.0, 0.46, 0.0), Vector3(1.8, 0.92, 1.0), diaper_col, float(diaper_spec["roughness"]), float(diaper_spec["ao_strength"]), true)
-	_add_visual_box(diaper_bench, "Diaper_GantryL", Vector3(-0.75, 1.24, 0.0), Vector3(0.12, 0.64, 0.12), Color.html("#596673"), 0.42, 0.34)
-	_add_visual_box(diaper_bench, "Diaper_GantryR", Vector3(0.75, 1.24, 0.0), Vector3(0.12, 0.64, 0.12), Color.html("#596673"), 0.42, 0.34)
-	_add_visual_box(diaper_bench, "Diaper_GantryBeam", Vector3(0.0, 1.54, 0.0), Vector3(1.66, 0.12, 0.18), Color.html("#7c8c99"), 0.36, 0.30)
-	_add_visual_box(diaper_bench, "Diaper_CartridgeBin", Vector3(0.52, 1.08, 0.20), Vector3(0.46, 0.32, 0.38), Color.html("#a4b8c4"), 0.44, 0.32)
+	var diaper_base := _add_static_box(diaper_bench, "Diaper_Base", Vector3(0.0, 0.46, 0.0), Vector3(1.8, 0.92, 1.0), diaper_col, float(diaper_spec["roughness"]), float(diaper_spec["ao_strength"]), true)
+	var diaper_gl := _add_visual_box(diaper_bench, "Diaper_GantryL", Vector3(-0.75, 1.24, 0.0), Vector3(0.12, 0.64, 0.12), Color.html("#596673"), 0.42, 0.34)
+	var diaper_gr := _add_visual_box(diaper_bench, "Diaper_GantryR", Vector3(0.75, 1.24, 0.0), Vector3(0.12, 0.64, 0.12), Color.html("#596673"), 0.42, 0.34)
+	var diaper_beam := _add_visual_box(diaper_bench, "Diaper_GantryBeam", Vector3(0.0, 1.54, 0.0), Vector3(1.66, 0.12, 0.18), Color.html("#7c8c99"), 0.36, 0.30)
+	var diaper_bin := _add_visual_box(diaper_bench, "Diaper_CartridgeBin", Vector3(0.52, 1.08, 0.20), Vector3(0.46, 0.32, 0.38), Color.html("#a4b8c4"), 0.44, 0.32)
+	_register_tier1_slot(
+		diaper_bench,
+		"diaper_machine_m01_gantry",
+		Vector3.ZERO,
+		Vector3(1.8, 1.3, 1.0),
+		[_mesh_of(diaper_base), diaper_gl, diaper_gr, diaper_beam, diaper_bin],
+		PI
+	)
 	_add_status_led_strip(diaper_bench, "Diaper_StatusLed", Vector3(0.0, 1.64, -0.06), Vector3(1.2, 0.09, 0.06), bio_bench_materials["diaper_bench"])
 	_add_sign(diaper_bench, "Sign_DiaperBench", Vector3(0.0, 2.02, 0.0), "DIAPER MACHINE PROTOTYPE BENCH", 0.16, Color(0.88, 0.96, 1.0), Vector3(0.0, 180.0, 0.0))
 	_register_interactable(
@@ -814,9 +1087,17 @@ func _build_kitchen_quarters() -> void:
 	var galley := Node3D.new()
 	galley.name = "KitchenGalley"
 	parent.add_child(galley)
-	_add_static_box(galley, "Kitchen_Counter", Vector3(-3.8, 0.46, 3.5), Vector3(3.6, 0.92, 0.9), Color.html("#c9baa5"), 0.48, 0.36, true)
-	_add_visual_box(galley, "Kitchen_PrepTop", Vector3(-3.8, 0.94, 3.5), Vector3(3.5, 0.05, 0.84), Color.html(str(galley_spec["albedo_hex"])), float(galley_spec["roughness"]), 0.24)
-	_add_visual_box(galley, "Kitchen_InductionHob", Vector3(-2.7, 0.98, 3.5), Vector3(0.85, 0.04, 0.58), Color.html("#2d353d"), 0.26, 0.18)
+	var kitchen_counter := _add_static_box(galley, "Kitchen_Counter", Vector3(-3.8, 0.46, 3.5), Vector3(3.6, 0.92, 0.9), Color.html("#c9baa5"), 0.48, 0.36, true)
+	var kitchen_prep_top := _add_visual_box(galley, "Kitchen_PrepTop", Vector3(-3.8, 0.94, 3.5), Vector3(3.5, 0.05, 0.84), Color.html(str(galley_spec["albedo_hex"])), float(galley_spec["roughness"]), 0.24)
+	var kitchen_hob := _add_visual_box(galley, "Kitchen_InductionHob", Vector3(-2.7, 0.98, 3.5), Vector3(0.85, 0.04, 0.58), Color.html("#2d353d"), 0.26, 0.18)
+	_register_tier1_slot(
+		galley,
+		"kitchen_galley",
+		Vector3(-3.8, 0.0, 3.5),
+		Vector3(3.6, 1.1, 0.9),
+		[_mesh_of(kitchen_counter), kitchen_prep_top, kitchen_hob],
+		PI
+	)
 	_add_static_box(galley, "Kitchen_ColdChainFridge", Vector3(-4.8, 1.05, 1.4), Vector3(1.05, 2.1, 0.95), Color.html("#d4dce2"), 0.34, 0.36, true)
 	_add_status_led_strip(galley, "Kitchen_FridgeStatusLight", Vector3(-4.24, 1.82, 1.4), Vector3(0.06, 0.14, 0.72), kitchen_fridge_material)
 	_add_sign(galley, "Sign_KitchenFridge", Vector3(-4.22, 2.28, 1.4), "COLD-CHAIN FRIDGE", 0.15, Color(0.75, 0.96, 1.0), Vector3(0.0, 90.0, 0.0))
@@ -897,8 +1178,25 @@ func _build_utility_core() -> void:
 	_add_wall_z(parent, "Wall_Utility_W_South", -0.8, 5.0, -6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 
 	# Subsurface LiFePO4 battery bank & HVAC air scrubber units
-	_add_static_box(parent, "Util_BatteryBank", Vector3(3.8, 1.0, -2.2), Vector3(1.2, 2.0, 3.6), Color.html("#3c4f65"), 0.48, 0.42, true)
-	_add_static_box(parent, "Util_HvacScrubber", Vector3(3.8, 0.9, 2.6), Vector3(1.4, 1.8, 1.4), Color.html("#7b8994"), 0.52, 0.42, true)
+	var util_batt := _add_static_box(parent, "Util_BatteryBank", Vector3(3.8, 1.0, -2.2), Vector3(1.2, 2.0, 3.6), Color.html("#3c4f65"), 0.48, 0.42, true)
+	for bz in [-1.15, 0.0, 1.15]:
+		_register_tier1_slot(
+			util_batt,
+			"battery_cabinet_20kwh",
+			Vector3(0.0, -1.0, bz),
+			Vector3(1.1, 2.0, 1.1),
+			[_mesh_of(util_batt)],
+			-PI * 0.5
+		)
+	var util_scrubber := _add_static_box(parent, "Util_HvacScrubber", Vector3(3.8, 0.9, 2.6), Vector3(1.4, 1.8, 1.4), Color.html("#7b8994"), 0.52, 0.42, true)
+	_register_tier1_slot(
+		util_scrubber,
+		"air_scrubber_unit",
+		Vector3(0.0, -0.9, 0.0),
+		Vector3(1.3, 1.8, 1.2),
+		[_mesh_of(util_scrubber)],
+		-PI * 0.5
+	)
 
 	_add_console_kiosk(
 		parent,
@@ -1050,8 +1348,16 @@ func _build_surface_parcel() -> void:
 	shed_node.position = shed_pos
 	yard.add_child(shed_node)
 	# Shed body (4.5 x 3.2 x 3.8 m matching assets-manifest surface_shed_module) with flat climbable roof at y = 3.2!
-	_add_static_box(shed_node, "Shed_Body", Vector3(0.0, 1.55, 0.0), Vector3(4.5, 3.1, 3.8), shed_col, 0.78, 0.45, true)
-	_add_static_box(shed_node, "Shed_FlatRoof", Vector3(0.0, 3.15, 0.0), Vector3(4.8, 0.10, 4.1), Color.html("#525e50"), 0.72, 0.32, true)
+	var shed_body := _add_static_box(shed_node, "Shed_Body", Vector3(0.0, 1.55, 0.0), Vector3(4.5, 3.1, 3.8), shed_col, 0.78, 0.45, true)
+	var shed_flat_roof := _add_static_box(shed_node, "Shed_FlatRoof", Vector3(0.0, 3.15, 0.0), Vector3(4.8, 0.10, 4.1), Color.html("#525e50"), 0.72, 0.32, true)
+	_register_tier1_slot(
+		shed_node,
+		"surface_shed_module",
+		Vector3.ZERO,
+		Vector3(4.5, 3.2, 3.8),
+		[_mesh_of(shed_body), _mesh_of(shed_flat_roof)],
+		0.0
+	)
 	# Exterior Climbable Ladder mounted outside the south roof overhang (eave ends at local z = +2.05;
 	# rungs sit on standoffs at local z = +2.12, climber column at local z = +2.58 -> world (-7.5, y, -0.42),
 	# leaving 0.11 m clear margin between the 0.42 m capsule and the roof eave across the full climb!).
@@ -1075,19 +1381,47 @@ func _build_surface_parcel() -> void:
 	_add_mantle_crate(shed_node, "Shed_MantleLedge_Mid", Vector3(2.9, 0.0, -0.7), Vector3(1.3, 2.15, 1.3), Color.html("#6a5e4d"), Vector3(2.9, 1.15, 0.8))
 
 	# Surface Energy & Water Cluster at world (8..12, 0, -2..2) -> yard local (8..12, 0, -10..-6)
-	_add_static_box(yard, "Surface_BatteryShelter", Vector3(8.5, 1.2, -10.0), Vector3(3.6, 2.4, 2.6), Color.html("#3c4f65"), 0.50, 0.40, true)
+	var surf_batt := _add_static_box(yard, "Surface_BatteryShelter", Vector3(8.5, 1.2, -10.0), Vector3(3.6, 2.4, 2.6), Color.html("#3c4f65"), 0.50, 0.40, true)
+	for bx in [-0.85, 0.85]:
+		_register_tier1_slot(
+			surf_batt,
+			"battery_cabinet_20kwh",
+			Vector3(bx, -1.2, 0.0),
+			Vector3(1.5, 2.4, 2.0),
+			[_mesh_of(surf_batt)],
+			0.0
+		)
 	_add_static_box(yard, "Surface_Generator25kW", Vector3(12.2, 0.85, -9.8), Vector3(2.4, 1.7, 1.4), Color.html("#b57326"), 0.48, 0.42, true)
-	_add_static_box(yard, "Surface_WaterCistern", Vector3(8.5, 1.1, -6.5), Vector3(2.2, 2.2, 2.2), Color.html("#2f6f8f"), 0.42, 0.38, true)
+	var surf_cistern := _add_static_box(yard, "Surface_WaterCistern", Vector3(8.5, 1.1, -6.5), Vector3(2.2, 2.2, 2.2), Color.html("#2f6f8f"), 0.42, 0.38, true)
+	_register_tier1_slot(
+		surf_cistern,
+		"water_cistern_200l",
+		Vector3(0.0, -1.1, 0.0),
+		Vector3(2.2, 2.2, 2.2),
+		[_mesh_of(surf_cistern)],
+		0.0
+	)
 	_add_static_box(yard, "Surface_WeatherMast", Vector3(12.2, 3.0, -6.5), Vector3(0.18, 6.0, 0.18), Color.html("#c4cbd2"), 0.40, 0.30, false)
 
 	# Concealed Solar Array (MultiMeshInstance3D: 2 rows x 6 tilted panels = 12 instances)
 	var solar_transforms: Array[Transform3D] = []
+	var solar_positions: Array[Vector3] = []
 	var tilt := Basis(Vector3.RIGHT, deg_to_rad(22.0))
 	for row_z in [-24.0, -28.0]:
 		for i in range(6):
 			var sx := -13.5 + float(i) * 5.4
 			solar_transforms.append(Transform3D(tilt, Vector3(sx, 0.72, row_z)))
-	_add_multimesh_boxes(_surface_root, "MM_SurfaceSolarPanels", Vector3(4.6, 0.14, 2.1), Color.html("#1f334d"), 0.26, 0.34, solar_transforms, false)
+			solar_positions.append(Vector3(sx, 0.0, row_z))
+	var mm_solar := _add_multimesh_boxes(_surface_root, "MM_SurfaceSolarPanels", Vector3(4.6, 0.14, 2.1), Color.html("#1f334d"), 0.26, 0.34, solar_transforms, false)
+	for sp in solar_positions:
+		_register_tier1_slot(
+			_surface_root,
+			"solar_panel_row_5kw",
+			sp,
+			Vector3(4.8, 1.3, 2.2),
+			[mm_solar],
+			0.0
+		)
 	# Collision bounds for the 2 solar rows
 	_add_collision_only_box(_surface_root, "Col_SolarRow_N", Vector3(0.0, 0.65, -28.0), Vector3(32.0, 1.3, 2.2))
 	_add_collision_only_box(_surface_root, "Col_SolarRow_S", Vector3(0.0, 0.65, -24.0), Vector3(32.0, 1.3, 2.2))
@@ -1117,12 +1451,25 @@ func _build_surface_animal_pen() -> void:
 	shelter.name = "AnimalPen_Shelter"
 	shelter.position = Vector3(-2.2, 0.0, -2.0)
 	parent.add_child(shelter)
-	_add_static_box(shelter, "Shelter_Roof", Vector3(0.0, 2.12, 0.0), Vector3(3.6, 0.16, 3.0), Color.html("#594734"), 0.74, 0.36, false)
-	_add_static_box(shelter, "Shelter_WindbreakN", Vector3(0.0, 1.05, -1.38), Vector3(3.2, 2.1, 0.14), shelter_col, 0.78, 0.40, true)
-	_add_static_box(shelter, "Shelter_WindbreakW", Vector3(-1.68, 1.05, 0.0), Vector3(0.14, 2.1, 2.6), shelter_col, 0.78, 0.40, true)
+	var shelter_tier0: Array[Node3D] = []
+	var sh_roof := _add_static_box(shelter, "Shelter_Roof", Vector3(0.0, 2.12, 0.0), Vector3(3.6, 0.16, 3.0), Color.html("#594734"), 0.74, 0.36, false)
+	var sh_wbn := _add_static_box(shelter, "Shelter_WindbreakN", Vector3(0.0, 1.05, -1.38), Vector3(3.2, 2.1, 0.14), shelter_col, 0.78, 0.40, true)
+	var sh_wbw := _add_static_box(shelter, "Shelter_WindbreakW", Vector3(-1.68, 1.05, 0.0), Vector3(0.14, 2.1, 2.6), shelter_col, 0.78, 0.40, true)
+	shelter_tier0.append(_mesh_of(sh_roof))
+	shelter_tier0.append(_mesh_of(sh_wbn))
+	shelter_tier0.append(_mesh_of(sh_wbw))
 	for px in [-1.68, 1.68]:
 		for pz in [-1.38, 1.38]:
-			_add_static_box(shelter, "Shelter_Post_%.0f_%.0f" % [px * 10.0, pz * 10.0], Vector3(px, 1.05, pz), Vector3(0.18, 2.1, 0.18), fence_col, 0.78, 0.38, true)
+			var sh_post := _add_static_box(shelter, "Shelter_Post_%.0f_%.0f" % [px * 10.0, pz * 10.0], Vector3(px, 1.05, pz), Vector3(0.18, 2.1, 0.18), fence_col, 0.78, 0.38, true)
+			shelter_tier0.append(_mesh_of(sh_post))
+	_register_tier1_slot(
+		shelter,
+		"animal_pen_shelter",
+		Vector3.ZERO,
+		Vector3(3.6, 2.2, 3.0),
+		shelter_tier0,
+		0.0
+	)
 
 	# Interactable gate console north of doorway (-14, 0, -6) at local (4.4, 0.0, 1.4) -> world (-13.6, 0.0, -8.6)
 	_add_console_kiosk(
@@ -1183,9 +1530,17 @@ func _build_surface_gym_rack() -> void:
 	# Interactive WeightliftingRig3D occupies world (14, 0, 12) -> local (0, 0, 2)
 	var parent: Node3D = _zone_anchors["gym_rack"]
 	_add_static_box(parent, "Gym_RubberMat", Vector3(0.0, 0.03, 0.8), Vector3(5.6, 0.06, 5.6), Color.html("#2f343a"), 0.82, 0.26, true)
-	_add_static_box(parent, "Gym_PowerRack_L", Vector3(-1.1, 1.15, -1.5), Vector3(0.14, 2.3, 1.2), Color.html("#363d45"), 0.46, 0.40, true)
-	_add_static_box(parent, "Gym_PowerRack_R", Vector3(1.1, 1.15, -1.5), Vector3(0.14, 2.3, 1.2), Color.html("#363d45"), 0.46, 0.40, true)
-	_add_static_box(parent, "Gym_Barbell", Vector3(0.0, 1.35, -1.5), Vector3(2.4, 0.08, 0.08), Color.html("#c4cbd4"), 0.30, 0.20, false)
+	var gym_l := _add_static_box(parent, "Gym_PowerRack_L", Vector3(-1.1, 1.15, -1.5), Vector3(0.14, 2.3, 1.2), Color.html("#363d45"), 0.46, 0.40, true)
+	var gym_r := _add_static_box(parent, "Gym_PowerRack_R", Vector3(1.1, 1.15, -1.5), Vector3(0.14, 2.3, 1.2), Color.html("#363d45"), 0.46, 0.40, true)
+	var gym_bar := _add_static_box(parent, "Gym_Barbell", Vector3(0.0, 1.35, -1.5), Vector3(2.4, 0.08, 0.08), Color.html("#c4cbd4"), 0.30, 0.20, false)
+	_register_tier1_slot(
+		parent,
+		"weightlifting_rack",
+		Vector3(0.0, 0.06, -1.5),
+		Vector3(2.2, 2.2, 1.3),
+		[_mesh_of(gym_l), _mesh_of(gym_r), _mesh_of(gym_bar)],
+		0.0
+	)
 
 	_add_console_kiosk(
 		parent,
@@ -1505,6 +1860,7 @@ func sync_dynamic_buildables(layout: CampusLayoutModel) -> int:
 		if not layout.items.has(existing_id):
 			stale_ids.append(str(existing_id))
 	for sid in stale_ids:
+		_remove_dynamic_tier1_slot(sid)
 		var old_node: Node = _dynamic_nodes[sid]
 		_dynamic_nodes.erase(sid)
 		if is_instance_valid(old_node):
@@ -1537,6 +1893,7 @@ func sync_dynamic_buildables(layout: CampusLayoutModel) -> int:
 			_resize_dynamic_buildable_body(body, type_id, size_m)
 		_update_dynamic_buildable_mantle_meta(body, get_node_world_transform(body).origin, size_m)
 
+	_recount_tier1_visuals()
 	return _dynamic_nodes.size()
 
 
@@ -1570,6 +1927,7 @@ func _create_dynamic_buildable_body(instance_id: String, type_id: String, size_m
 	cs.position = Vector3(0.0, size_m.y * 0.5, 0.0)
 	body.add_child(cs)
 
+	_register_tier1_slot(body, type_id, Vector3.ZERO, size_m, [mi], 0.0, instance_id)
 	return body
 
 
@@ -1584,6 +1942,13 @@ func _resize_dynamic_buildable_body(body: StaticBody3D, type_id: String, size_m:
 	if cs != null and cs.shape is BoxShape3D:
 		(cs.shape as BoxShape3D).size = size_m
 		cs.position = Vector3(0.0, size_m.y * 0.5, 0.0)
+	var instance_id := str(body.get_meta("instance_id", ""))
+	var dyn_slot := _find_dynamic_tier1_slot(instance_id)
+	if not dyn_slot.is_empty():
+		dyn_slot["target_size_m"] = size_m
+		var vis: Variant = dyn_slot.get("visual_node", null)
+		if vis is Node3D and is_instance_valid(vis):
+			AssetLibrary.refit_visual(vis as Node3D, size_m)
 	_update_dynamic_buildable_mantle_meta(body, get_node_world_transform(body).origin, size_m)
 
 
