@@ -1,0 +1,1626 @@
+class_name WorldBuilder
+extends Node3D
+
+const ASSETS_MANIFEST_PATH := "res://data/assets-manifest.json"
+const UNDERGROUND_Y := -8.0
+const ROOM_HEIGHT_M := 4.2
+const ATRIUM_HEIGHT_M := 6.4
+const SURFACE_Y := 0.0
+const WALL_THICKNESS := 0.35
+
+const COLLISION_LAYER_WORLD := 1
+const COLLISION_LAYER_TRIGGER := 8
+const NAV_SOURCE_GROUP := &"nav_source"
+
+const ZONE_BOUNDS_UNDERGROUND := {
+	"central_atrium": {"min": Vector2(-9.0, -8.5), "max": Vector2(9.0, 9.5)},
+	"grow_room": {"min": Vector2(-23.0, -6.5), "max": Vector2(-9.0, 6.5)},
+	"robot_workshop": {"min": Vector2(9.0, -6.5), "max": Vector2(23.0, 6.5)},
+	"drone_lab": {"min": Vector2(10.0, -17.5), "max": Vector2(22.0, -6.5)},
+	"bio_wing": {"min": Vector2(-9.0, -21.5), "max": Vector2(9.0, -8.5)},
+	"kitchen": {"min": Vector2(-21.0, 7.0), "max": Vector2(-9.0, 17.0)},
+	"satellite_desk": {"min": Vector2(-7.2, 9.5), "max": Vector2(7.2, 17.5)},
+	"utility_core": {"min": Vector2(9.0, 7.0), "max": Vector2(21.0, 17.0)},
+}
+
+@export var auto_build_on_ready: bool = true
+
+var world_environment: WorldEnvironment = null
+var sun_light: DirectionalLight3D = null
+var grow_led_material: StandardMaterial3D = null
+var plant_canopy_material: StandardMaterial3D = null
+var hazard_beacon_materials: Dictionary = {}
+
+var _is_built: bool = false
+var _manifest_assets: Dictionary = {}
+var _material_cache: Dictionary = {}
+var _mesh_cache: Dictionary = {}
+
+var _underground_root: Node3D = null
+var _surface_root: Node3D = null
+var _grow_room_root: Node3D = null
+var _dynamic_buildables_root: Node3D = null
+var _external_dynamic_root: Node3D = null
+
+var _zone_anchors: Dictionary = {}
+var _interactables: Array[Dictionary] = []
+var _ladders: Array[Area3D] = []
+var _mantle_ledges: Array[Node3D] = []
+var _multimeshes: Array[MultiMeshInstance3D] = []
+var _detail_prop_nodes: Array[Node3D] = []
+var _hazard_beacon_nodes: Array[MeshInstance3D] = []
+var _dynamic_nodes: Dictionary = {}
+
+
+func _ready() -> void:
+	if auto_build_on_ready and not _is_built:
+		build_initial_campus(null)
+
+
+func set_dynamic_buildables_root(root_node: Node3D) -> void:
+	_external_dynamic_root = root_node
+	if _external_dynamic_root != null:
+		_dynamic_buildables_root = _external_dynamic_root
+
+
+func get_underground_root() -> Node3D:
+	return _underground_root
+
+
+func get_surface_root() -> Node3D:
+	return _surface_root
+
+
+func get_grow_room_root() -> Node3D:
+	return _grow_room_root
+
+
+func get_dynamic_buildables_root() -> Node3D:
+	return _dynamic_buildables_root
+
+
+func get_world_environment() -> WorldEnvironment:
+	return world_environment
+
+
+func get_sun_light() -> DirectionalLight3D:
+	return sun_light
+
+
+func get_spawn_position() -> Vector3:
+	return Vector3(0.0, -7.9, 2.0)
+
+
+static func get_node_world_transform(node: Node3D) -> Transform3D:
+	if node == null:
+		return Transform3D.IDENTITY
+	if node.is_inside_tree():
+		return node.global_transform
+	var chain: Array[Transform3D] = []
+	var cur: Node = node
+	while cur != null:
+		if cur is Node3D:
+			chain.append((cur as Node3D).transform)
+		cur = cur.get_parent()
+	var xf := Transform3D.IDENTITY
+	for i in range(chain.size() - 1, -1, -1):
+		xf = xf * chain[i]
+	return xf
+
+
+func get_zone_anchor(zone_id: String) -> Node3D:
+	if _zone_anchors.has(zone_id):
+		return _zone_anchors[zone_id] as Node3D
+	return null
+
+
+func get_zone_anchors() -> Dictionary:
+	return _zone_anchors.duplicate()
+
+
+func get_interactables() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for entry in _interactables:
+		out.append(entry.duplicate(true))
+	return out
+
+
+func get_ladders() -> Array[Area3D]:
+	return _ladders.duplicate()
+
+
+func get_mantle_ledges() -> Array[Node3D]:
+	return _mantle_ledges.duplicate()
+
+
+func get_multimeshes() -> Array[MultiMeshInstance3D]:
+	return _multimeshes.duplicate()
+
+
+func get_detail_prop_nodes() -> Array[Node3D]:
+	return _detail_prop_nodes.duplicate()
+
+
+func get_hazard_beacon_nodes() -> Array[MeshInstance3D]:
+	return _hazard_beacon_nodes.duplicate()
+
+
+func get_dynamic_buildable_node(instance_id: String) -> Node3D:
+	if _dynamic_nodes.has(instance_id):
+		return _dynamic_nodes[instance_id] as Node3D
+	return null
+
+
+func get_zone_for_position(pos: Vector3) -> String:
+	var best_zone := "central_atrium" if pos.y < -3.0 else "surface_yard"
+	var best_dist := INF
+	for zid in RobotFleetSim.ZONE_WAYPOINTS.keys():
+		var wp: Vector3 = RobotFleetSim.ZONE_WAYPOINTS[zid]
+		var same_level := (pos.y < -3.0 and wp.y < -3.0) or (pos.y >= -3.0 and wp.y >= -3.0)
+		if not same_level:
+			continue
+		var d := pos.distance_to(wp)
+		if d < best_dist:
+			best_dist = d
+			best_zone = str(zid)
+	return best_zone
+
+
+func build_initial_campus(layout: CampusLayoutModel = null) -> void:
+	_clear_built_world()
+	_load_assets_manifest()
+	_init_shared_vfx_materials()
+
+	_setup_lighting_and_environment()
+
+	_underground_root = Node3D.new()
+	_underground_root.name = "UndergroundCampus"
+	add_child(_underground_root)
+
+	_surface_root = Node3D.new()
+	_surface_root.name = "SurfaceParcel"
+	add_child(_surface_root)
+
+	if _external_dynamic_root != null and is_instance_valid(_external_dynamic_root):
+		_dynamic_buildables_root = _external_dynamic_root
+	else:
+		_dynamic_buildables_root = Node3D.new()
+		_dynamic_buildables_root.name = "DynamicBuildables"
+		add_child(_dynamic_buildables_root)
+
+	_build_zone_anchors()
+	_build_underground_campus()
+	_build_surface_parcel()
+	_build_vertical_access_shaft()
+	_build_hazard_beacons()
+
+	_is_built = true
+
+	if layout != null:
+		sync_dynamic_buildables(layout)
+
+
+func _clear_built_world() -> void:
+	for ch in get_children():
+		remove_child(ch)
+		ch.queue_free()
+	if _external_dynamic_root != null and is_instance_valid(_external_dynamic_root):
+		for ch in _external_dynamic_root.get_children():
+			_external_dynamic_root.remove_child(ch)
+			ch.queue_free()
+	_zone_anchors.clear()
+	_interactables.clear()
+	_ladders.clear()
+	_mantle_ledges.clear()
+	_multimeshes.clear()
+	_detail_prop_nodes.clear()
+	_hazard_beacon_nodes.clear()
+	hazard_beacon_materials.clear()
+	_dynamic_nodes.clear()
+	_material_cache.clear()
+	_mesh_cache.clear()
+	world_environment = null
+	sun_light = null
+	_underground_root = null
+	_surface_root = null
+	_grow_room_root = null
+	_dynamic_buildables_root = null
+	_is_built = false
+
+
+func _load_assets_manifest() -> void:
+	_manifest_assets.clear()
+	if not FileAccess.file_exists(ASSETS_MANIFEST_PATH):
+		return
+	var raw := FileAccess.get_file_as_string(ASSETS_MANIFEST_PATH)
+	if raw.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(raw)
+	if parsed is Dictionary:
+		var d: Dictionary = parsed
+		if d.get("assets", null) is Dictionary:
+			_manifest_assets = (d["assets"] as Dictionary).duplicate(true)
+
+
+func _manifest_spec(asset_id: String, fallback_hex: String, fallback_rough: float = 0.65, fallback_ao: float = 0.38) -> Dictionary:
+	if _manifest_assets.has(asset_id):
+		var entry: Dictionary = _manifest_assets[asset_id]
+		if entry.get("tier0_procedural", null) is Dictionary:
+			return entry["tier0_procedural"]
+	return {
+		"albedo_hex": fallback_hex,
+		"roughness": fallback_rough,
+		"ao_strength": fallback_ao,
+		"size_m": [1.0, 1.0, 1.0],
+	}
+
+
+func _init_shared_vfx_materials() -> void:
+	grow_led_material = StandardMaterial3D.new()
+	grow_led_material.vertex_color_use_as_albedo = true
+	grow_led_material.albedo_color = Color.html("#f5eaff")
+	grow_led_material.roughness = 0.25
+	grow_led_material.emission_enabled = true
+	grow_led_material.emission = Color(0.95, 0.85, 1.0)
+	grow_led_material.emission_energy_multiplier = 2.2
+
+	plant_canopy_material = StandardMaterial3D.new()
+	plant_canopy_material.vertex_color_use_as_albedo = true
+	plant_canopy_material.albedo_color = Color.html("#3d8f4a")
+	plant_canopy_material.roughness = 0.68
+
+
+func _setup_lighting_and_environment() -> void:
+	world_environment = WorldEnvironment.new()
+	world_environment.name = "WorldEnvironment"
+	var env := Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_top_color = Color(0.24, 0.45, 0.72)
+	sky_mat.sky_horizon_color = Color(0.68, 0.77, 0.86)
+	sky_mat.ground_bottom_color = Color(0.18, 0.22, 0.16)
+	sky_mat.ground_horizon_color = Color(0.45, 0.52, 0.44)
+	sky.sky_material = sky_mat
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.42, 0.46, 0.52)
+	env.ambient_light_energy = 0.55
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 1.05
+	env.glow_enabled = true
+	env.glow_intensity = 0.35
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.65, 0.72, 0.78)
+	env.fog_density = 0.0035
+	world_environment.environment = env
+	add_child(world_environment)
+
+	sun_light = DirectionalLight3D.new()
+	sun_light.name = "SunLight"
+	sun_light.light_color = Color(1.0, 0.96, 0.88)
+	sun_light.light_energy = 1.35
+	sun_light.rotation_degrees = Vector3(-48.0, 32.0, 0.0)
+	sun_light.shadow_enabled = true
+	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun_light.directional_shadow_max_distance = 55.0
+	add_child(sun_light)
+
+
+func _build_zone_anchors() -> void:
+	for zid in RobotFleetSim.ZONE_WAYPOINTS.keys():
+		var wp: Vector3 = RobotFleetSim.ZONE_WAYPOINTS[zid]
+		var anchor := Node3D.new()
+		anchor.name = "Zone_%s" % str(zid)
+		anchor.position = wp
+		anchor.set_meta("zone_id", str(zid))
+		if wp.y < -3.0:
+			_underground_root.add_child(anchor)
+		else:
+			_surface_root.add_child(anchor)
+		_zone_anchors[str(zid)] = anchor
+	_grow_room_root = _zone_anchors.get("grow_room", _underground_root) as Node3D
+
+
+func _build_underground_campus() -> void:
+	_build_central_atrium()
+	_build_grow_room()
+	_build_robot_workshop()
+	_build_drone_lab()
+	_build_bio_wing()
+	_build_kitchen_quarters()
+	_build_satellite_desk()
+	_build_utility_core()
+	_build_underground_ceiling_lights()
+
+
+func _build_central_atrium() -> void:
+	var parent: Node3D = _zone_anchors["central_atrium"]
+	var spec := _manifest_spec("room_central_atrium", "#cfd4d9", 0.74, 0.42)
+	var wall_col := Color.html(str(spec["albedo_hex"]))
+	var floor_col := Color.html("#7c8791")
+	var ceil_col := Color.html("#b5bcc4")
+	var ao := float(spec["ao_strength"])
+	var rough := float(spec["roughness"])
+
+	# Floor covering x in [-9, 9], z in [-8.5, 11.2] (includes SW/SE vestibule strips)
+	_add_static_box(parent, "Floor_Atrium", Vector3(0.0, -0.2, 1.35), Vector3(18.0, 0.4, 19.7), floor_col, 0.62, 0.28, true)
+
+	# Vaulted Atrium Ceiling at y = -1.6 (local y = +6.4) with 2.4m x 2.4m cutout at (0, 8.0) for Surface Access Shaft
+	_add_static_box(parent, "Ceil_Atrium_North", Vector3(0.0, ATRIUM_HEIGHT_M + 0.18, -0.85), Vector3(18.2, 0.36, 15.3), ceil_col, 0.75, 0.32, false)
+	_add_static_box(parent, "Ceil_Atrium_South", Vector3(0.0, ATRIUM_HEIGHT_M + 0.18, 10.2), Vector3(18.2, 0.36, 2.0), ceil_col, 0.75, 0.32, false)
+	_add_static_box(parent, "Ceil_Atrium_ShaftWest", Vector3(-5.15, ATRIUM_HEIGHT_M + 0.18, 8.0), Vector3(7.9, 0.36, 2.4), ceil_col, 0.75, 0.32, false)
+	_add_static_box(parent, "Ceil_Atrium_ShaftEast", Vector3(5.15, ATRIUM_HEIGHT_M + 0.18, 8.0), Vector3(7.9, 0.36, 2.4), ceil_col, 0.75, 0.32, false)
+
+	# North wall (z = -8.5) with doorway at x in [-1.7, +1.7] (atrium_bio_wing)
+	_add_wall_x(parent, "Wall_Atrium_N_Left", -9.0, -1.7, -8.5, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Atrium_N_Right", 1.7, 9.0, -8.5, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_x(parent, "Lintel_Atrium_Bio", -1.7, 1.7, -8.5, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+
+	# West wall (x = -9.0) with openings at z in [-1.7, 1.7] (grow_room) and z in [7.8, 11.2] (kitchen)
+	_add_wall_z(parent, "Wall_Atrium_W_North", -8.5, -1.7, -9.0, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_z(parent, "Lintel_Atrium_Grow", -1.7, 1.7, -9.0, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_z(parent, "Wall_Atrium_W_Mid", 1.7, 7.8, -9.0, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_z(parent, "Lintel_Atrium_Kitchen", 7.8, 11.2, -9.0, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+
+	# East wall (x = +9.0) with openings at z in [-1.7, 1.7] (robot_workshop) and z in [7.8, 11.2] (utility_core)
+	_add_wall_z(parent, "Wall_Atrium_E_North", -8.5, -1.7, 9.0, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_z(parent, "Lintel_Atrium_Workshop", -1.7, 1.7, 9.0, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_z(parent, "Wall_Atrium_E_Mid", 1.7, 7.8, 9.0, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_z(parent, "Lintel_Atrium_Utility", 7.8, 11.2, 9.0, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+
+	# South wall (z = 9.5) for x in [-7.2, 7.2] with doorway at x in [-1.7, 1.7] (satellite_desk)
+	_add_wall_x(parent, "Wall_Atrium_S_Left", -7.2, -1.7, 9.5, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Atrium_S_Right", 1.7, 7.2, 9.5, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_x(parent, "Lintel_Atrium_Sat", -1.7, 1.7, 9.5, 3.2, ATRIUM_HEIGHT_M, wall_col, rough, ao)
+
+	# SW and SE vestibule south back walls at z = 11.2
+	_add_wall_x(parent, "Wall_Vestibule_SW", -9.0, -7.2, 11.2, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Vestibule_SE", 7.2, 9.0, 11.2, ROOM_HEIGHT_M, wall_col, rough, ao)
+
+	# Mezzanine Catwalk at y = -4.2 (local y = 3.8 m above floor) + walkable stairs along NW side
+	var catwalk_col := Color.html("#52606e")
+	var rail_col := Color.html("#d49b2a")
+	_add_static_box(parent, "Mezzanine_WestDeck", Vector3(-7.6, 3.7, -1.2), Vector3(2.2, 0.22, 13.6), catwalk_col, 0.52, 0.4, true)
+	_add_static_box(parent, "Mezzanine_Railing", Vector3(-6.55, 4.35, -1.2), Vector3(0.08, 1.05, 13.6), rail_col, 0.45, 0.35, false)
+
+	# Walkable step blocks rising from x = -2.6 (y = 0) up to x = -6.6 (y = 3.8) along z = -7.3
+	var stair_steps := 10
+	for i in range(stair_steps):
+		var frac := float(i + 1) / float(stair_steps)
+		var step_h := 3.8 * frac
+		var sx := lerpf(-2.6, -6.5, frac)
+		_add_static_box(parent, "Mezzanine_Step_%d" % i, Vector3(sx, step_h * 0.5, -7.3), Vector3(0.44, step_h, 1.4), catwalk_col, 0.56, 0.42, true)
+
+	# Central Bell Labs architectural floor ring & Atrium Info Pedestal (offset to z = -3.8 so spawn at z = +2.0 is wide open)
+	_add_static_box(parent, "Atrium_HoloTable_Base", Vector3(0.0, 0.48, -3.8), Vector3(2.2, 0.96, 1.2), Color.html("#354759"), 0.44, 0.42, true)
+	_add_static_box(parent, "Atrium_HoloTable_Top", Vector3(0.0, 0.98, -3.8), Vector3(2.0, 0.06, 1.0), Color.html("#4ea8de"), 0.22, 0.20, false)
+
+	# Mantleable equipment crate in Atrium SE corner for underground verticality
+	_add_mantle_crate(parent, "Atrium_EquipmentCrate", Vector3(5.8, 0.0, 5.2), Vector3(1.4, 1.15, 1.2), Color.html("#6b7a8c"), Vector3(4.5, 0.0, 5.2))
+
+	# Architectural pilasters (MultiMeshInstance3D, detail prop group)
+	var pilaster_transforms: Array[Transform3D] = []
+	for px in [-8.75, 8.75]:
+		for pz in [-6.0, -3.0, 3.0, 6.0]:
+			pilaster_transforms.append(Transform3D(Basis.IDENTITY, Vector3(px, 0.0, pz)))
+	for px in [-5.5, 5.5]:
+		for pz in [-8.25, 9.25]:
+			pilaster_transforms.append(Transform3D(Basis.IDENTITY, Vector3(px, 0.0, pz)))
+	var mm_pilasters := _add_multimesh_boxes(
+		parent,
+		"MM_AtriumPilasters",
+		Vector3(0.28, ATRIUM_HEIGHT_M, 0.28),
+		Color.html("#8c99a6"),
+		0.46,
+		0.44,
+		pilaster_transforms,
+		true
+	)
+	mm_pilasters.add_to_group("quality_detail_prop")
+	_detail_prop_nodes.append(mm_pilasters)
+
+	# Directional wayfinding signs above doorways
+	_add_sign(parent, "Sign_Atrium", Vector3(0.0, 4.9, -8.2), "BELL LABS SUBSURFACE ATRIUM", 0.34, Color(0.92, 0.96, 1.0))
+	_add_sign(parent, "Sign_ToGrow", Vector3(-8.7, 3.55, 0.0), "HYDROPONIC GROW HOUSE ->", 0.22, Color(0.65, 0.95, 0.72), Vector3(0.0, 90.0, 0.0))
+	_add_sign(parent, "Sign_ToWorkshop", Vector3(8.7, 3.55, 0.0), "<- ROBOT WORKSHOP", 0.22, Color(0.95, 0.82, 0.55), Vector3(0.0, -90.0, 0.0))
+	_add_sign(parent, "Sign_ToBio", Vector3(0.0, 3.55, -8.2), "BIO / REGEN / BIOPRINTING WING", 0.22, Color(0.75, 0.92, 1.0))
+	_add_sign(parent, "Sign_ToSat", Vector3(0.0, 3.55, 9.2), "SATELLITE COMMS & FREELANCE", 0.20, Color(0.75, 0.88, 1.0), Vector3(0.0, 180.0, 0.0))
+
+	_add_room_light(parent, "Light_Atrium_Main", Vector3(0.0, 5.4, 0.0), Color(0.96, 0.98, 1.0), 2.4, 22.0, true)
+	_add_room_light(parent, "Light_Atrium_South", Vector3(0.0, 4.4, 6.2), Color(0.92, 0.96, 1.0), 1.4, 14.0, false)
+
+
+func _build_grow_room() -> void:
+	# Anchor is at (-16, -8, 0); room spans world x in [-23, -9] -> local x in [-7, +7], z in [-6.5, +6.5]
+	var parent: Node3D = _zone_anchors["grow_room"]
+	var spec := _manifest_spec("room_grow_house", "#c8d6cb", 0.68, 0.38)
+	var wall_col := Color.html(str(spec["albedo_hex"]))
+	var floor_col := Color.html("#5d7362")
+	var ao := float(spec["ao_strength"])
+	var rough := float(spec["roughness"])
+
+	_add_static_box(parent, "Floor_GrowRoom", Vector3(0.0, -0.2, 0.0), Vector3(14.0, 0.4, 13.0), floor_col, 0.65, 0.30, true)
+	_add_static_box(parent, "Ceil_GrowRoom", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(14.2, 0.36, 13.2), Color.html("#b8c9bc"), 0.72, 0.30, false)
+
+	_add_wall_z(parent, "Wall_Grow_West", -6.5, 6.5, -7.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Grow_North", -7.0, 7.0, -6.5, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Grow_South", -7.0, 7.0, 6.5, ROOM_HEIGHT_M, wall_col, rough, ao)
+
+	# 8 vertical hydroponic racks (2 rows x 4 racks, leaving central walking aisle z in [-1.8, 1.8] clear!)
+	var rack_positions: Array[Vector3] = []
+	for rx in [-4.5, -1.5, 1.5, 4.5]:
+		rack_positions.append(Vector3(rx, 0.0, -4.1))
+		rack_positions.append(Vector3(rx, 0.0, 4.1))
+
+	var frame_transforms: Array[Transform3D] = []
+	var canopy_transforms: Array[Transform3D] = []
+	var led_transforms: Array[Transform3D] = []
+
+	for idx in range(rack_positions.size()):
+		var rp: Vector3 = rack_positions[idx]
+		frame_transforms.append(Transform3D(Basis.IDENTITY, rp))
+		# Static collision box per rack so player & navmesh respect aisles
+		_add_collision_only_box(parent, "Col_GrowRack_%d" % idx, rp + Vector3(0.0, 1.15, 0.0), Vector3(2.3, 2.3, 0.9))
+		# 4 tiers of plant canopies per rack (32 total)
+		for tier_i in range(4):
+			var cy := 0.38 + float(tier_i) * 0.52
+			canopy_transforms.append(Transform3D(Basis.IDENTITY, rp + Vector3(0.0, cy, 0.0)))
+		# 2 full-spectrum LED canopy bars per rack (16 total)
+		led_transforms.append(Transform3D(Basis.IDENTITY, rp + Vector3(0.0, 1.32, 0.0)))
+		led_transforms.append(Transform3D(Basis.IDENTITY, rp + Vector3(0.0, 2.34, 0.0)))
+
+	_add_multimesh_boxes(parent, "MM_GrowRackFrames", Vector3(2.35, 2.3, 0.88), Color.html("#7c8c84"), 0.50, 0.42, frame_transforms, true)
+	_add_multimesh_boxes_with_material(parent, "MM_GrowCanopies", Vector3(2.15, 0.24, 0.78), 0.36, canopy_transforms, plant_canopy_material, true)
+	_add_multimesh_boxes_with_material(parent, "MM_GrowLedBars", Vector3(2.18, 0.09, 0.32), 0.18, led_transforms, grow_led_material, true)
+
+	# Hydroponic Wall Console interactable near east entry at world (-9.6, -8.0, -2.5) -> local (6.4, 0.0, -2.5)
+	_add_console_kiosk(
+		parent,
+		"grow_console",
+		"grow_console",
+		"Hydroponic Grow Console",
+		"[E] Open Grow Console",
+		"grow_room",
+		Vector3(6.4, 0.0, -2.5),
+		Color.html("#2f7d4d"),
+		Color.html("#7fffa8")
+	)
+
+	_add_sign(parent, "Sign_GrowRoom", Vector3(0.0, 3.55, -6.2), "HYDROPONIC GROW HOUSE (4-TIER LED)", 0.24, Color(0.75, 1.0, 0.8))
+	_add_room_light(parent, "Light_GrowRoom", Vector3(0.0, 3.6, 0.0), Color(0.95, 0.90, 1.0), 2.1, 16.0, false)
+
+
+func _build_robot_workshop() -> void:
+	# Anchor is at (16, -8, 0); room spans local x in [-7, +7], z in [-6.5, +6.5]
+	var parent: Node3D = _zone_anchors["robot_workshop"]
+	var spec := _manifest_spec("room_robot_workshop", "#bfc6ce", 0.66, 0.42)
+	var wall_col := Color.html(str(spec["albedo_hex"]))
+	var floor_col := Color.html("#5c636b")
+	var ao := float(spec["ao_strength"])
+	var rough := float(spec["roughness"])
+
+	_add_static_box(parent, "Floor_Workshop", Vector3(0.0, -0.2, 0.0), Vector3(14.0, 0.4, 13.0), floor_col, 0.62, 0.32, true)
+	_add_static_box(parent, "Ceil_Workshop", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(14.2, 0.36, 13.2), Color.html("#aeb5bd"), 0.72, 0.32, false)
+
+	_add_wall_z(parent, "Wall_Workshop_East", -6.5, 6.5, 7.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Workshop_South", -7.0, 7.0, 6.5, ROOM_HEIGHT_M, wall_col, rough, ao)
+	# North wall at local z = -6.5 with doorway to drone_lab at local x in [-1.7, +1.7] (world x in [14.3, 17.7])
+	_add_wall_x(parent, "Wall_Workshop_N_Left", -7.0, -1.7, -6.5, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Workshop_N_Right", 1.7, 7.0, -6.5, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_lintel_x(parent, "Lintel_Workshop_Drone", -1.7, 1.7, -6.5, 3.2, ROOM_HEIGHT_M, wall_col, rough, ao)
+
+	# 3 Humanoid Robot Charging Pads along east bay
+	for i in range(3):
+		var pz := -3.2 + float(i) * 3.2
+		_add_static_box(parent, "ChargerPad_%d" % i, Vector3(4.2, 0.09, pz), Vector3(1.5, 0.18, 1.5), Color.html("#2c3e50"), 0.42, 0.36, true)
+		_add_static_box(parent, "ChargerPillar_%d" % i, Vector3(5.4, 0.95, pz), Vector3(0.45, 1.9, 0.65), Color.html("#d4882a"), 0.46, 0.40, true)
+
+	# Modular Parts Rack along south wall
+	_add_static_box(parent, "ModularPartsRack", Vector3(-1.5, 1.05, 5.4), Vector3(4.2, 2.1, 0.8), Color.html("#4a5868"), 0.50, 0.44, true)
+
+	# Workshop Terminal interactable near west entry at world (10.2, -8.0, -2.5) -> local (-5.8, 0.0, -2.5)
+	_add_console_kiosk(
+		parent,
+		"workshop_terminal",
+		"workshop_terminal",
+		"Robot Workshop & Recharger Terminal",
+		"[E] Open Workshop Terminal",
+		"robot_workshop",
+		Vector3(-5.8, 0.0, -2.5),
+		Color.html("#3c4f65"),
+		Color.html("#ffb84d")
+	)
+
+	_add_sign(parent, "Sign_Workshop", Vector3(0.0, 3.55, 6.2), "ROBOT WORKSHOP & MODULAR BAY", 0.24, Color(1.0, 0.88, 0.62), Vector3(0.0, 180.0, 0.0))
+	_add_room_light(parent, "Light_Workshop", Vector3(0.0, 3.6, 0.0), Color(1.0, 0.95, 0.88), 2.0, 16.0, false)
+
+
+func _build_drone_lab() -> void:
+	# Anchor at (16, -8, -12); room spans world x in [10, 22] -> local [-6, 6], world z in [-17.5, -6.5] -> local [-5.5, 5.5]
+	var parent: Node3D = _zone_anchors["drone_lab"]
+	var spec := _manifest_spec("room_drone_fab_lab", "#d4cfc4", 0.65, 0.38)
+	var wall_col := Color.html(str(spec["albedo_hex"]))
+	var floor_col := Color.html("#746e66")
+	var ao := float(spec["ao_strength"])
+	var rough := float(spec["roughness"])
+
+	_add_static_box(parent, "Floor_DroneLab", Vector3(0.0, -0.2, 0.0), Vector3(12.0, 0.4, 11.0), floor_col, 0.62, 0.30, true)
+	_add_static_box(parent, "Ceil_DroneLab", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(12.2, 0.36, 11.2), Color.html("#c4bfb4"), 0.72, 0.30, false)
+
+	_add_wall_z(parent, "Wall_Drone_West", -5.5, 5.5, -6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_z(parent, "Wall_Drone_East", -5.5, 5.5, 6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Drone_North", -6.0, 6.0, -5.5, ROOM_HEIGHT_M, wall_col, rough, ao)
+
+	# R2 3D Printer Benches (3 enclosed FDM printers on stainless benches)
+	_add_static_box(parent, "Drone_FabBench_West", Vector3(-3.8, 0.48, -2.0), Vector3(1.2, 0.96, 4.6), Color.html("#9aa3ad"), 0.38, 0.36, true)
+	for i in range(3):
+		var pz := -3.5 + float(i) * 1.5
+		_add_static_box(parent, "DronePrinter_R2_%d" % i, Vector3(-3.8, 1.48, pz), Vector3(0.75, 1.0, 0.75), Color.html("#d4882a"), 0.44, 0.40, false)
+
+	_add_static_box(parent, "Drone_TestRig_East", Vector3(3.8, 0.55, -2.0), Vector3(1.3, 1.1, 3.4), Color.html("#52606e"), 0.46, 0.40, true)
+
+	# Drone bench console at world (16.0, -8.0, -14.5) -> local (0.0, 0.0, -2.5)
+	_add_console_kiosk(
+		parent,
+		"drone_bench",
+		"drone_bench",
+		"Drone Fabrication Lab Bench",
+		"[E] Inspect Drone Fab Lab",
+		"drone_lab",
+		Vector3(0.0, 0.0, -2.5),
+		Color.html("#8c5c26"),
+		Color.html("#ffd27d")
+	)
+
+	_add_sign(parent, "Sign_DroneLab", Vector3(0.0, 3.55, -5.2), "DRONE FABRICATION LAB (R2/R3 FDM)", 0.22, Color(1.0, 0.85, 0.55))
+	_add_room_light(parent, "Light_DroneLab", Vector3(0.0, 3.6, 0.0), Color(1.0, 0.96, 0.90), 1.8, 14.0, false)
+
+
+func _build_bio_wing() -> void:
+	# Anchor at (0, -8, -15); room spans world x in [-9, 9] -> local [-9, 9], world z in [-21.5, -8.5] -> local [-6.5, 6.5]
+	var parent: Node3D = _zone_anchors["bio_wing"]
+	var spec := _manifest_spec("room_bio_regen_wing", "#dce4ea", 0.55, 0.34)
+	var wall_col := Color.html(str(spec["albedo_hex"]))
+	var floor_col := Color.html("#9fb0bc")
+	var ao := float(spec["ao_strength"])
+	var rough := float(spec["roughness"])
+
+	_add_static_box(parent, "Floor_BioWing", Vector3(0.0, -0.2, 0.0), Vector3(18.0, 0.4, 13.0), floor_col, 0.45, 0.24, true)
+	_add_static_box(parent, "Ceil_BioWing", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(18.2, 0.36, 13.2), Color.html("#ced8e0"), 0.58, 0.26, false)
+
+	_add_wall_z(parent, "Wall_Bio_West", -6.5, 6.5, -9.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_z(parent, "Wall_Bio_East", -6.5, 6.5, 9.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Bio_North", -9.0, 9.0, -6.5, ROOM_HEIGHT_M, wall_col, rough, ao)
+
+	# Internal cleanroom partitions at local x = -2.0 and x = +2.0 with wide 3.8m openings at local z in [-1.9, +1.9]
+	# Matches doorways bio_bioprinting (-2, -8, -15) and bio_regen (2, -8, -15)!
+	var glass_trim := Color.html("#b7d0df")
+	_add_wall_z(parent, "Div_Bio_W_North", -6.5, -1.9, -2.0, ROOM_HEIGHT_M, glass_trim, 0.40, 0.30)
+	_add_wall_z(parent, "Div_Bio_W_South", 1.9, 6.5, -2.0, ROOM_HEIGHT_M, glass_trim, 0.40, 0.30)
+	_add_wall_z(parent, "Div_Bio_E_North", -6.5, -1.9, 2.0, ROOM_HEIGHT_M, glass_trim, 0.40, 0.30)
+	_add_wall_z(parent, "Div_Bio_E_South", 1.9, 6.5, 2.0, ROOM_HEIGHT_M, glass_trim, 0.40, 0.30)
+
+	# 4 Labeled Research Bays with lab benches & telemetry placards (all tucked near outer walls away from waypoints!)
+	# 1) NW: Bioprinting Bay (local x = -6.8, z = -3.8)
+	_add_static_box(parent, "Bay_Bioprinting_Bench", Vector3(-6.8, 0.48, -3.8), Vector3(2.2, 0.96, 1.1), Color.html("#aeb6bf"), 0.34, 0.34, true)
+	_add_sign(parent, "Sign_Bay_Bioprinting", Vector3(-5.6, 2.8, -6.2), "BAY 1: BIOPRINTING LAB", 0.19, Color(0.62, 0.96, 1.0))
+
+	# 2) SW: Artificial Womb Research Bay (local x = -6.8, z = 3.6)
+	_add_static_box(parent, "Bay_Womb_Incubator", Vector3(-6.8, 0.72, 3.6), Vector3(1.8, 1.44, 1.2), Color.html("#8ab8c9"), 0.32, 0.34, true)
+	_add_sign(parent, "Sign_Bay_Womb", Vector3(-5.6, 2.8, 6.2), "BAY 2: ARTIFICIAL WOMB R&D", 0.19, Color(0.75, 0.92, 1.0), Vector3(0.0, 180.0, 0.0))
+
+	# 3) NE: Regenerative / Longevity Bay (local x = 6.8, z = -3.8)
+	_add_static_box(parent, "Bay_Regen_AssayBench", Vector3(6.8, 0.48, -3.8), Vector3(2.2, 0.96, 1.1), Color.html("#aeb6bf"), 0.34, 0.34, true)
+	_add_sign(parent, "Sign_Bay_Regen", Vector3(5.6, 2.8, -6.2), "BAY 3: REGEN & LONGEVITY LAB", 0.19, Color(0.68, 1.0, 0.88))
+
+	# 4) SE: Smart Care / Biometric Diaper R&D Bay (local x = 6.8, z = 3.6)
+	_add_static_box(parent, "Bay_SmartCare_Bench", Vector3(6.8, 0.48, 3.6), Vector3(2.0, 0.96, 1.1), Color.html("#c4d0d9"), 0.38, 0.34, true)
+	_add_sign(parent, "Sign_Bay_SmartCare", Vector3(5.6, 2.8, 6.2), "BAY 4: BIOMETRIC CARE / DIAPER R&D", 0.18, Color(0.85, 0.95, 1.0), Vector3(0.0, 180.0, 0.0))
+
+	# Bio Wing Telemetry Console at world (0.0, -8.0, -12.5) -> local (0.0, 0.0, 2.5)
+	_add_console_kiosk(
+		parent,
+		"bio_terminal",
+		"bio_terminal",
+		"Bio & Regen Wing Telemetry",
+		"[E] Inspect Bio & Regen Wing",
+		"bio_wing",
+		Vector3(0.0, 0.0, 2.5),
+		Color.html("#3a6e85"),
+		Color.html("#7ae5ff")
+	)
+
+	_add_room_light(parent, "Light_BioWing", Vector3(0.0, 3.6, 0.0), Color(0.90, 0.97, 1.0), 2.1, 18.0, false)
+
+
+func _build_kitchen_quarters() -> void:
+	# Anchor at (-15, -8, 12); room spans world x in [-21, -9] -> local [-6, 6], world z in [7, 17] -> local [-5, 5]
+	var parent: Node3D = _zone_anchors["kitchen"]
+	var spec := _manifest_spec("room_kitchen_quarters", "#ddd3c5", 0.72, 0.36)
+	var wall_col := Color.html(str(spec["albedo_hex"]))
+	var floor_col := Color.html("#8f7e6c")
+	var ao := float(spec["ao_strength"])
+	var rough := float(spec["roughness"])
+
+	_add_static_box(parent, "Floor_Kitchen", Vector3(0.0, -0.2, 0.0), Vector3(12.0, 0.4, 10.0), floor_col, 0.68, 0.28, true)
+	_add_static_box(parent, "Ceil_Kitchen", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(12.2, 0.36, 10.2), Color.html("#cfc5b7"), 0.72, 0.28, false)
+
+	_add_wall_z(parent, "Wall_Kitchen_West", -5.0, 5.0, -6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Kitchen_North", -6.0, 6.0, -5.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Kitchen_South", -6.0, 6.0, 5.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	# East wall at local x = +6.0 with doorway opening at local z in [-4.2, -0.8] (world z in [7.8, 11.2])
+	_add_wall_z(parent, "Wall_Kitchen_E_North", -5.0, -4.2, 6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_z(parent, "Wall_Kitchen_E_South", -0.8, 5.0, 6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+
+	# Galley counter, dining table & living bunk
+	_add_static_box(parent, "Kitchen_Counter", Vector3(-3.8, 0.46, 3.5), Vector3(3.6, 0.92, 0.9), Color.html("#c9baa5"), 0.48, 0.36, true)
+	_add_static_box(parent, "Living_Table", Vector3(-2.5, 0.39, -1.6), Vector3(2.2, 0.78, 1.1), Color.html("#9c7c5c"), 0.56, 0.36, true)
+
+	_add_console_kiosk(
+		parent,
+		"kitchen_counter",
+		"kitchen_counter",
+		"Kitchen & Nutrition Console",
+		"[E] Inspect Kitchen & Living Hall",
+		"kitchen",
+		Vector3(0.0, 0.0, 2.5),
+		Color.html("#7a624a"),
+		Color.html("#ffe2a8")
+	)
+
+	_add_sign(parent, "Sign_Kitchen", Vector3(0.0, 3.55, 4.7), "KITCHEN & LIVING HALL", 0.22, Color(1.0, 0.93, 0.78), Vector3(0.0, 180.0, 0.0))
+	_add_room_light(parent, "Light_Kitchen", Vector3(0.0, 3.6, 0.0), Color(1.0, 0.91, 0.78), 1.8, 14.0, false)
+
+
+func _build_satellite_desk() -> void:
+	# Anchor at (0, -8, 13); room spans world x in [-7.2, 7.2] -> local [-7.2, 7.2], world z in [9.5, 17.5] -> local [-3.5, 4.5]
+	var parent: Node3D = _zone_anchors["satellite_desk"]
+	var spec := _manifest_spec("room_satellite_comms", "#b6c2cc", 0.60, 0.40)
+	var wall_col := Color.html(str(spec["albedo_hex"]))
+	var floor_col := Color.html("#4c5966")
+	var ao := float(spec["ao_strength"])
+	var rough := float(spec["roughness"])
+
+	_add_static_box(parent, "Floor_SatDesk", Vector3(0.0, -0.2, 0.5), Vector3(14.4, 0.4, 8.0), floor_col, 0.58, 0.30, true)
+	_add_static_box(parent, "Ceil_SatDesk", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.5), Vector3(14.6, 0.36, 8.2), Color.html("#a4b0ba"), 0.68, 0.30, false)
+
+	_add_wall_z(parent, "Wall_Sat_West", -3.5, 4.5, -7.2, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_z(parent, "Wall_Sat_East", -3.5, 4.5, 7.2, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Sat_South", -7.2, 7.2, 4.5, ROOM_HEIGHT_M, wall_col, rough, ao)
+
+	# Comms server rack & freelance workstation desk
+	_add_static_box(parent, "Sat_ServerRack_W", Vector3(-5.2, 1.05, 2.8), Vector3(1.1, 2.1, 0.9), Color.html("#2c3845"), 0.46, 0.44, true)
+	_add_static_box(parent, "Sat_ServerRack_E", Vector3(5.2, 1.05, 2.8), Vector3(1.1, 2.1, 0.9), Color.html("#2c3845"), 0.46, 0.44, true)
+
+	_add_console_kiosk(
+		parent,
+		"satellite_desk",
+		"satellite_desk",
+		"Satellite Comms & Freelance Desk",
+		"[E] Open Satellite Freelance Desk",
+		"satellite_desk",
+		Vector3(0.0, 0.0, 1.5),
+		Color.html("#2b547e"),
+		Color.html("#66d9ff")
+	)
+
+	_add_sign(parent, "Sign_SatDesk", Vector3(0.0, 3.55, 4.2), "SATELLITE COMMS & FREELANCE DESK", 0.22, Color(0.65, 0.90, 1.0), Vector3(0.0, 180.0, 0.0))
+	_add_room_light(parent, "Light_SatDesk", Vector3(0.0, 3.6, 0.5), Color(0.85, 0.94, 1.0), 1.8, 14.0, false)
+
+
+func _build_utility_core() -> void:
+	# Anchor at (15, -8, 12); room spans world x in [9, 21] -> local [-6, 6], world z in [7, 17] -> local [-5, 5]
+	var parent: Node3D = _zone_anchors["utility_core"]
+	var spec := _manifest_spec("room_utility_core", "#9ca4ac", 0.75, 0.46)
+	var wall_col := Color.html(str(spec["albedo_hex"]))
+	var floor_col := Color.html("#525860")
+	var ao := float(spec["ao_strength"])
+	var rough := float(spec["roughness"])
+
+	_add_static_box(parent, "Floor_Utility", Vector3(0.0, -0.2, 0.0), Vector3(12.0, 0.4, 10.0), floor_col, 0.72, 0.34, true)
+	_add_static_box(parent, "Ceil_Utility", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(12.2, 0.36, 10.2), Color.html("#8c949c"), 0.76, 0.34, false)
+
+	_add_wall_z(parent, "Wall_Utility_East", -5.0, 5.0, 6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Utility_North", -6.0, 6.0, -5.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_x(parent, "Wall_Utility_South", -6.0, 6.0, 5.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	# West wall at local x = -6.0 with doorway opening at local z in [-4.2, -0.8] (world z in [7.8, 11.2])
+	_add_wall_z(parent, "Wall_Utility_W_North", -5.0, -4.2, -6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+	_add_wall_z(parent, "Wall_Utility_W_South", -0.8, 5.0, -6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
+
+	# Subsurface LiFePO4 battery bank & HVAC air scrubber units
+	_add_static_box(parent, "Util_BatteryBank", Vector3(3.8, 1.0, -2.2), Vector3(1.2, 2.0, 3.6), Color.html("#3c4f65"), 0.48, 0.42, true)
+	_add_static_box(parent, "Util_HvacScrubber", Vector3(3.8, 0.9, 2.6), Vector3(1.4, 1.8, 1.4), Color.html("#7b8994"), 0.52, 0.42, true)
+
+	_add_console_kiosk(
+		parent,
+		"utility_panel",
+		"utility_panel",
+		"Utility Core Breaker & HVAC Panel",
+		"[E] Inspect Utility Core",
+		"utility_core",
+		Vector3(0.0, 0.0, 2.5),
+		Color.html("#5c636b"),
+		Color.html("#ffa64d")
+	)
+
+	_add_sign(parent, "Sign_Utility", Vector3(0.0, 3.55, 4.7), "SUBSURFACE UTILITY CORE", 0.22, Color(1.0, 0.85, 0.55), Vector3(0.0, 180.0, 0.0))
+	_add_room_light(parent, "Light_Utility", Vector3(0.0, 3.6, 0.0), Color(0.95, 0.92, 0.85), 1.7, 14.0, false)
+
+
+func _build_underground_ceiling_lights() -> void:
+	var fixture_positions: Array[Transform3D] = []
+	for pos in [
+		Vector3(-4.0, UNDERGROUND_Y + ATRIUM_HEIGHT_M - 0.14, -3.0),
+		Vector3(4.0, UNDERGROUND_Y + ATRIUM_HEIGHT_M - 0.14, -3.0),
+		Vector3(-4.0, UNDERGROUND_Y + ATRIUM_HEIGHT_M - 0.14, 3.5),
+		Vector3(4.0, UNDERGROUND_Y + ATRIUM_HEIGHT_M - 0.14, 3.5),
+		Vector3(-16.0, UNDERGROUND_Y + ROOM_HEIGHT_M - 0.14, -2.5),
+		Vector3(-16.0, UNDERGROUND_Y + ROOM_HEIGHT_M - 0.14, 2.5),
+		Vector3(16.0, UNDERGROUND_Y + ROOM_HEIGHT_M - 0.14, -2.5),
+		Vector3(16.0, UNDERGROUND_Y + ROOM_HEIGHT_M - 0.14, 2.5),
+		Vector3(16.0, UNDERGROUND_Y + ROOM_HEIGHT_M - 0.14, -12.0),
+		Vector3(-4.5, UNDERGROUND_Y + ROOM_HEIGHT_M - 0.14, -15.0),
+		Vector3(4.5, UNDERGROUND_Y + ROOM_HEIGHT_M - 0.14, -15.0),
+		Vector3(0.0, UNDERGROUND_Y + ROOM_HEIGHT_M - 0.14, -15.0),
+		Vector3(-15.0, UNDERGROUND_Y + ROOM_HEIGHT_M - 0.14, 12.0),
+		Vector3(0.0, UNDERGROUND_Y + ROOM_HEIGHT_M - 0.14, 13.0),
+		Vector3(15.0, UNDERGROUND_Y + ROOM_HEIGHT_M - 0.14, 12.0),
+		Vector3(0.0, UNDERGROUND_Y + ATRIUM_HEIGHT_M - 0.14, 0.0),
+	]:
+		fixture_positions.append(Transform3D(Basis.IDENTITY, pos))
+
+	var light_mat := StandardMaterial3D.new()
+	light_mat.vertex_color_use_as_albedo = true
+	light_mat.albedo_color = Color(0.95, 0.98, 1.0)
+	light_mat.roughness = 0.25
+	light_mat.emission_enabled = true
+	light_mat.emission = Color(0.92, 0.96, 1.0)
+	light_mat.emission_energy_multiplier = 1.6
+	_add_multimesh_boxes_with_material(
+		_underground_root,
+		"MM_CeilingLightFixtures",
+		Vector3(1.6, 0.10, 0.45),
+		0.15,
+		fixture_positions,
+		light_mat,
+		false
+	)
+
+
+func _build_vertical_access_shaft() -> void:
+	# Shaft centered at world (0.0, _, 8.0), 2.4m x 2.4m opening (x in [-1.2, 1.2], z in [6.8, 9.2])
+	var parent: Node3D = _zone_anchors["surface_shaft"]
+	var shaft_col := Color.html("#727d87")
+
+	# Concrete shaft collar walls from y = -3.6 (local y = +4.4) up to y = 0.0 (local y = +8.0)
+	var collar_h := 3.6
+	var collar_mid_y := 4.4 + collar_h * 0.5
+	_add_static_box(parent, "ShaftWall_North", Vector3(0.0, collar_mid_y, -1.35), Vector3(2.9, collar_h, 0.30), shaft_col, 0.72, 0.45, false)
+	_add_static_box(parent, "ShaftWall_South", Vector3(0.0, collar_mid_y, 1.35), Vector3(2.9, collar_h, 0.30), shaft_col, 0.72, 0.45, false)
+	_add_static_box(parent, "ShaftWall_West", Vector3(-1.35, collar_mid_y, 0.0), Vector3(0.30, collar_h, 2.4), shaft_col, 0.72, 0.45, false)
+	_add_static_box(parent, "ShaftWall_East", Vector3(1.35, collar_mid_y, 0.0), Vector3(0.30, collar_h, 2.4), shaft_col, 0.72, 0.45, false)
+
+	# 4 slender steel support columns framing the atrium shaft bay without blocking north-south foot traffic
+	for sx in [-1.28, 1.28]:
+		for sz in [-1.28, 1.28]:
+			_add_static_box(parent, "ShaftColumn_%.0f_%.0f" % [sx * 10.0, sz * 10.0], Vector3(sx, 2.2, sz), Vector3(0.18, 4.4, 0.18), Color.html("#4e5a66"), 0.48, 0.40, false)
+
+	# Climbable steel ladder mounted along inner east face (local x = 1.05, facing -X) spanning y = -8.0 .. 0.0
+	_build_ladder_structure(
+		parent,
+		"SurfaceAccessShaftLadder",
+		"surface_shaft_ladder",
+		"Climb to Surface",
+		Vector3(1.02, 0.0, 0.0),
+		8.0,
+		Vector3(-1.0, 0.0, 0.0),
+		Vector3(0.0, 0.05, 5.9),
+		Vector3(-0.3, -8.0, 6.2),
+		"surface_shaft"
+	)
+
+	# Register top & bottom ladder interactables for HUD prompts
+	_register_interactable(
+		parent,
+		"surface_shaft_ladder",
+		"ladder",
+		"Surface Access Shaft",
+		"[E] Climb to Surface",
+		"surface_shaft",
+		Vector3(0.0, 1.0, 0.0)
+	)
+	_register_interactable(
+		_zone_anchors["surface_yard"],
+		"surface_hatch_ladder",
+		"ladder",
+		"Underground Access Hatch",
+		"[E] Climb Underground",
+		"surface_yard",
+		Vector3(0.0, 0.8, 0.0)
+	)
+
+
+func _build_surface_parcel() -> void:
+	var yard: Node3D = _zone_anchors["surface_yard"]  # world (0, 0, 8)
+	var parcel_spec := _manifest_spec("room_surface_parcel", "#4f6d43", 0.88, 0.30)
+	var grass_col := Color.html(str(parcel_spec["albedo_hex"]))
+	var gravel_col := Color.html("#8c887d")
+
+	# 80 m x 80 m surface ground slab built as 4 static boxes around the 2.4m x 2.4m hatch cutout at world (0, 0, 8)
+	# Cutout occupies world x in [-1.2, 1.2], z in [6.8, 9.2].
+	# North panel: world x in [-40, 40], z in [-40, 6.8] (width 80, depth 46.8, center z = -16.6)
+	_add_static_box(_surface_root, "Ground_North", Vector3(0.0, -0.2, -16.6), Vector3(80.0, 0.4, 46.8), grass_col, 0.88, 0.25, true)
+	# South panel: world x in [-40, 40], z in [9.2, 40] (width 80, depth 30.8, center z = 24.6)
+	_add_static_box(_surface_root, "Ground_South", Vector3(0.0, -0.2, 24.6), Vector3(80.0, 0.4, 30.8), grass_col, 0.88, 0.25, true)
+	# West strip beside hatch: world x in [-40, -1.2], z in [6.8, 9.2] (width 38.8, depth 2.4, center x = -20.6)
+	_add_static_box(_surface_root, "Ground_HatchWest", Vector3(-20.6, -0.2, 8.0), Vector3(38.8, 0.4, 2.4), grass_col, 0.88, 0.25, true)
+	# East strip beside hatch: world x in [1.2, 40], z in [6.8, 9.2] (width 38.8, depth 2.4, center x = 20.6)
+	_add_static_box(_surface_root, "Ground_HatchEast", Vector3(20.6, -0.2, 8.0), Vector3(38.8, 0.4, 2.4), grass_col, 0.88, 0.25, true)
+
+	# Gravel access drive leading south from hatch house to Gig Gate at (0, 0, 32)
+	_add_static_box(yard, "GravelDriveway", Vector3(0.0, 0.02, 13.0), Vector3(4.2, 0.04, 22.0), gravel_col, 0.90, 0.20, false)
+
+	# Concealed Hatch House sheltering (0, 0, 8) with open north entry so player steps out cleanly at z = 5.9
+	var shed_col := Color.html("#5c6b57")
+	var roof_col := Color.html("#465242")
+	_add_static_box(yard, "HatchHouse_West", Vector3(-2.1, 1.5, 0.0), Vector3(0.28, 3.0, 4.4), shed_col, 0.78, 0.42, true)
+	_add_static_box(yard, "HatchHouse_East", Vector3(2.1, 1.5, 0.0), Vector3(0.28, 3.0, 4.4), shed_col, 0.78, 0.42, true)
+	_add_static_box(yard, "HatchHouse_South", Vector3(0.0, 1.5, 2.1), Vector3(4.4, 3.0, 0.28), shed_col, 0.78, 0.42, true)
+	_add_static_box(yard, "HatchHouse_Roof", Vector3(0.0, 3.12, 0.0), Vector3(4.8, 0.24, 4.8), roof_col, 0.74, 0.36, true)
+	_add_sign(yard, "Sign_HatchHouse", Vector3(0.0, 2.65, -2.25), "CONCEALED HATCH HOUSE (TO LAB)", 0.20, Color(0.92, 0.96, 0.88), Vector3(0.0, 180.0, 0.0))
+
+	# Climbable Surface Utility Shed at world (-7.5, 0.0, -3.0) -> yard local (-7.5, 0.0, -11.0)
+	var shed_pos := Vector3(-7.5, 0.0, -11.0)
+	var shed_node := Node3D.new()
+	shed_node.name = "ClimbableUtilityShed"
+	shed_node.position = shed_pos
+	yard.add_child(shed_node)
+	# Shed body (4.5 x 3.2 x 3.8 m matching assets-manifest surface_shed_module) with flat climbable roof at y = 3.2!
+	_add_static_box(shed_node, "Shed_Body", Vector3(0.0, 1.55, 0.0), Vector3(4.5, 3.1, 3.8), shed_col, 0.78, 0.45, true)
+	_add_static_box(shed_node, "Shed_FlatRoof", Vector3(0.0, 3.15, 0.0), Vector3(4.8, 0.10, 4.1), Color.html("#525e50"), 0.72, 0.32, true)
+	# Exterior Climbable Ladder on south face of utility shed (y = 0.0 -> 3.2 m)
+	_build_ladder_structure(
+		shed_node,
+		"UtilityShedRoofLadder",
+		"shed_roof_ladder",
+		"Climb Utility Shed Roof",
+		Vector3(0.0, 0.0, 2.02),
+		3.2,
+		Vector3(0.0, 0.0, 1.0),
+		Vector3(-7.5, 3.25, -3.5),
+		Vector3(-7.5, 0.0, -0.3),
+		"surface_yard"
+	)
+	# Mantleable supply crate & step ledge next to utility shed so players can also parkour/mantle onto roof!
+	_add_mantle_crate(shed_node, "Shed_MantleCrate_Low", Vector3(2.9, 0.0, 0.8), Vector3(1.3, 1.15, 1.3), Color.html("#7c6a52"), Vector3(2.9, 0.0, 2.3))
+	_add_mantle_crate(shed_node, "Shed_MantleLedge_Mid", Vector3(2.9, 0.0, -0.7), Vector3(1.3, 2.15, 1.3), Color.html("#6a5e4d"), Vector3(2.9, 1.15, 0.8))
+
+	# Surface Energy & Water Cluster at world (8..12, 0, -2..2) -> yard local (8..12, 0, -10..-6)
+	_add_static_box(yard, "Surface_BatteryShelter", Vector3(8.5, 1.2, -10.0), Vector3(3.6, 2.4, 2.6), Color.html("#3c4f65"), 0.50, 0.40, true)
+	_add_static_box(yard, "Surface_Generator25kW", Vector3(12.2, 0.85, -9.8), Vector3(2.4, 1.7, 1.4), Color.html("#b57326"), 0.48, 0.42, true)
+	_add_static_box(yard, "Surface_WaterCistern", Vector3(8.5, 1.1, -6.5), Vector3(2.2, 2.2, 2.2), Color.html("#2f6f8f"), 0.42, 0.38, true)
+	_add_static_box(yard, "Surface_WeatherMast", Vector3(12.2, 3.0, -6.5), Vector3(0.18, 6.0, 0.18), Color.html("#c4cbd2"), 0.40, 0.30, false)
+
+	# Concealed Solar Array (MultiMeshInstance3D: 2 rows x 6 tilted panels = 12 instances)
+	var solar_transforms: Array[Transform3D] = []
+	var tilt := Basis(Vector3.RIGHT, deg_to_rad(22.0))
+	for row_z in [-24.0, -28.0]:
+		for i in range(6):
+			var sx := -13.5 + float(i) * 5.4
+			solar_transforms.append(Transform3D(tilt, Vector3(sx, 0.72, row_z)))
+	_add_multimesh_boxes(_surface_root, "MM_SurfaceSolarPanels", Vector3(4.6, 0.14, 2.1), Color.html("#1f334d"), 0.26, 0.34, solar_transforms, false)
+	# Collision bounds for the 2 solar rows
+	_add_collision_only_box(_surface_root, "Col_SolarRow_N", Vector3(0.0, 0.65, -28.0), Vector3(32.0, 1.3, 2.2))
+	_add_collision_only_box(_surface_root, "Col_SolarRow_S", Vector3(0.0, 0.65, -24.0), Vector3(32.0, 1.3, 2.2))
+
+	# Surface Specialized Zones (all aligned to RobotFleetSim.ZONE_WAYPOINTS)
+	_build_surface_animal_pen()
+	_build_surface_sports_court()
+	_build_surface_gym_rack()
+	_build_surface_drone_pad()
+	_build_surface_gig_gate()
+	_build_surface_perimeter_trees_and_fence()
+
+
+func _build_surface_animal_pen() -> void:
+	# Anchor at (-18, 0, -10); doorway surface_animal_pen at (-14, 0, -6) -> local (4, 0, 4)
+	var parent: Node3D = _zone_anchors["animal_pen"]
+	var fence_col := Color.html("#7c6244")
+	_add_static_box(parent, "AnimalPen_Pad", Vector3(0.0, 0.02, 0.0), Vector3(11.0, 0.04, 9.0), Color.html("#6e6b4f"), 0.90, 0.22, true)
+	_add_static_box(parent, "AnimalPen_FenceN", Vector3(0.0, 0.6, -4.5), Vector3(11.0, 1.2, 0.18), fence_col, 0.80, 0.36, true)
+	_add_static_box(parent, "AnimalPen_FenceW", Vector3(-5.5, 0.6, 0.0), Vector3(0.18, 1.2, 9.0), fence_col, 0.80, 0.36, true)
+	_add_static_box(parent, "AnimalPen_FenceS", Vector3(-1.5, 0.6, 4.5), Vector3(8.0, 1.2, 0.18), fence_col, 0.80, 0.36, true)
+	_add_static_box(parent, "AnimalPen_Shelter", Vector3(-3.2, 1.1, -2.5), Vector3(3.4, 2.2, 2.8), Color.html("#695742"), 0.78, 0.42, true)
+	_add_sign(parent, "Sign_AnimalPen", Vector3(0.0, 2.3, -4.3), "ANIMAL TRAINING PEN", 0.22, Color(0.95, 0.92, 0.78))
+
+
+func _build_surface_sports_court() -> void:
+	# Anchor at (18, 0, -12); doorway surface_sports_court at (14, 0, -8) -> local (-4, 0, 4)
+	var parent: Node3D = _zone_anchors["sports_court"]
+	_add_static_box(parent, "SportsCourt_Slab", Vector3(0.0, 0.03, 0.0), Vector3(11.0, 0.06, 13.0), Color.html("#2f684e"), 0.76, 0.22, true)
+	_add_static_box(parent, "SportsCourt_Net", Vector3(0.0, 0.55, 0.0), Vector3(9.0, 0.9, 0.08), Color.html("#e4eaef"), 0.55, 0.25, false)
+	_add_static_box(parent, "SportsCourt_GoalN", Vector3(0.0, 0.95, -6.1), Vector3(3.2, 1.9, 0.3), Color.html("#dfe5eb"), 0.45, 0.32, true)
+	_add_static_box(parent, "SportsCourt_GoalS", Vector3(0.0, 0.95, 6.1), Vector3(3.2, 1.9, 0.3), Color.html("#dfe5eb"), 0.45, 0.32, true)
+	_add_sign(parent, "Sign_SportsCourt", Vector3(0.0, 2.4, -6.2), "SOCCER & TENNIS COURT", 0.22, Color(0.88, 1.0, 0.92))
+
+
+func _build_surface_gym_rack() -> void:
+	# Anchor at (14, 0, 10); doorway surface_gym_rack at (10, 0, 9) -> local (-4, 0, -1)
+	var parent: Node3D = _zone_anchors["gym_rack"]
+	_add_static_box(parent, "Gym_RubberMat", Vector3(0.0, 0.03, 0.0), Vector3(5.6, 0.06, 4.8), Color.html("#2f343a"), 0.82, 0.26, true)
+	_add_static_box(parent, "Gym_PowerRack_L", Vector3(-1.1, 1.15, -0.8), Vector3(0.14, 2.3, 1.4), Color.html("#363d45"), 0.46, 0.40, true)
+	_add_static_box(parent, "Gym_PowerRack_R", Vector3(1.1, 1.15, -0.8), Vector3(0.14, 2.3, 1.4), Color.html("#363d45"), 0.46, 0.40, true)
+	_add_static_box(parent, "Gym_Barbell", Vector3(0.0, 1.35, -0.8), Vector3(2.4, 0.08, 0.08), Color.html("#c4cbd4"), 0.30, 0.20, false)
+	_add_sign(parent, "Sign_GymRack", Vector3(0.0, 2.6, -1.6), "OUTDOOR WEIGHTLIFTING RACK", 0.20, Color(1.0, 0.85, 0.62))
+
+
+func _build_surface_drone_pad() -> void:
+	# Anchor at (-14, 0, 12); doorway surface_drone_pad at (-10, 0, 10.5) -> local (4, 0, -1.5)
+	var parent: Node3D = _zone_anchors["drone_pad"]
+	_add_static_box(parent, "DronePad_Concrete", Vector3(0.0, 0.06, 0.0), Vector3(6.4, 0.12, 6.4), Color.html("#6e757d"), 0.72, 0.32, true)
+	_add_static_box(parent, "DronePad_Stripe", Vector3(0.0, 0.13, 0.0), Vector3(4.2, 0.02, 0.45), Color.html("#e5b832"), 0.50, 0.18, false)
+	_add_sign(parent, "Sign_DronePad", Vector3(0.0, 2.0, 3.4), "FOLLOW-ME DRONE LAUNCH PAD", 0.20, Color(1.0, 0.92, 0.52), Vector3(0.0, 180.0, 0.0))
+
+
+func _build_surface_gig_gate() -> void:
+	# Anchor at (0, 0, 32); doorway surface_gig_gate at (0, 0, 28) -> local (0, 0, -4)
+	var parent: Node3D = _zone_anchors["gig_gate"]
+	var post_col := Color.html("#4c565e")
+	_add_static_box(parent, "GigGate_PostWest", Vector3(-2.6, 1.5, 0.0), Vector3(0.45, 3.0, 0.45), post_col, 0.62, 0.42, true)
+	_add_static_box(parent, "GigGate_PostEast", Vector3(2.6, 1.5, 0.0), Vector3(0.45, 3.0, 0.45), post_col, 0.62, 0.42, true)
+	_add_static_box(parent, "GigGate_Arch", Vector3(0.0, 3.05, 0.0), Vector3(5.8, 0.35, 0.45), post_col, 0.62, 0.40, false)
+
+	_add_console_kiosk(
+		parent,
+		"gig_gate",
+		"gig_gate",
+		"Off-Site Surface Gig Gate",
+		"[E] Open Surface Gig Gate",
+		"gig_gate",
+		Vector3(2.1, 0.0, -0.8),
+		Color.html("#3d5a45"),
+		Color.html("#98ff98")
+	)
+	_add_sign(parent, "Sign_GigGate", Vector3(0.0, 3.4, -0.25), "OFF-SITE GIG ACCESS GATE", 0.24, Color(0.95, 0.96, 0.85), Vector3(0.0, 180.0, 0.0))
+
+
+func _build_surface_perimeter_trees_and_fence() -> void:
+	var post_transforms: Array[Transform3D] = []
+	var tree_transforms: Array[Transform3D] = []
+	var step := 8.0
+	var x := -36.0
+	while x <= 36.0:
+		# North fence & trees
+		post_transforms.append(Transform3D(Basis.IDENTITY, Vector3(x, 0.0, -37.5)))
+		tree_transforms.append(Transform3D(Basis.IDENTITY, Vector3(x, 0.0, -35.0)))
+		# South fence (leave driveway gap near x in [-4, 4] for gig gate)
+		if absf(x) > 4.5:
+			post_transforms.append(Transform3D(Basis.IDENTITY, Vector3(x, 0.0, 37.5)))
+			tree_transforms.append(Transform3D(Basis.IDENTITY, Vector3(x, 0.0, 35.0)))
+		x += step
+
+	var z := -28.0
+	while z <= 28.0:
+		post_transforms.append(Transform3D(Basis.IDENTITY, Vector3(-37.5, 0.0, z)))
+		post_transforms.append(Transform3D(Basis.IDENTITY, Vector3(37.5, 0.0, z)))
+		tree_transforms.append(Transform3D(Basis.IDENTITY, Vector3(-35.2, 0.0, z)))
+		tree_transforms.append(Transform3D(Basis.IDENTITY, Vector3(35.2, 0.0, z)))
+		z += step
+
+	_add_multimesh_boxes(_surface_root, "MM_PerimeterFencePosts", Vector3(0.22, 1.6, 0.22), Color.html("#695843"), 0.82, 0.40, post_transforms, true)
+
+	var mm_trees := _add_multimesh_boxes(_surface_root, "MM_WoodedBermTrees", Vector3(2.8, 5.4, 2.8), Color.html("#2f5233"), 0.84, 0.45, tree_transforms, true)
+	mm_trees.add_to_group("quality_detail_prop")
+	_detail_prop_nodes.append(mm_trees)
+
+
+func _build_hazard_beacons() -> void:
+	var beacon_specs := [
+		{"zone": "central_atrium", "pos": Vector3(0.0, 4.1, -8.1)},
+		{"zone": "grow_room", "pos": Vector3(6.6, 3.2, -1.8)},
+		{"zone": "robot_workshop", "pos": Vector3(-6.6, 3.2, -1.8)},
+		{"zone": "drone_lab", "pos": Vector3(0.0, 3.2, -5.1)},
+		{"zone": "bio_wing", "pos": Vector3(0.0, 3.2, -6.1)},
+		{"zone": "utility_core", "pos": Vector3(0.0, 3.2, 4.6)},
+		{"zone": "surface_yard", "pos": Vector3(0.0, 2.7, -2.0)},
+	]
+	for spec in beacon_specs:
+		var zid := str(spec["zone"])
+		var anchor: Node3D = _zone_anchors.get(zid, _underground_root)
+		var mat := StandardMaterial3D.new()
+		mat.vertex_color_use_as_albedo = true
+		mat.albedo_color = Color.html("#3f4852")
+		mat.roughness = 0.30
+		mat.emission_enabled = true
+		mat.emission = Color(0.1, 0.35, 0.2)
+		mat.emission_energy_multiplier = 0.25
+
+		var mi := MeshInstance3D.new()
+		mi.name = "HazardBeacon_%s" % zid
+		mi.mesh = create_ao_box_mesh(Vector3(0.32, 0.22, 0.22), 0.25, false)
+		mi.material_override = mat
+		mi.position = spec["pos"]
+		mi.set_meta("zone_id", zid)
+		mi.add_to_group("hazard_beacon")
+		anchor.add_child(mi)
+
+		hazard_beacon_materials[zid] = mat
+		_hazard_beacon_nodes.append(mi)
+
+
+func _build_ladder_structure(
+	parent: Node3D,
+	node_name: String,
+	ladder_id: String,
+	label: String,
+	local_base_pos: Vector3,
+	height_m: float,
+	climb_normal: Vector3,
+	world_top_exit: Vector3,
+	world_bottom_exit: Vector3,
+	zone_id: String
+) -> Area3D:
+	var holder := Node3D.new()
+	holder.name = node_name
+	holder.position = local_base_pos
+	parent.add_child(holder)
+
+	var rail_col := Color.html("#d49b2a")
+	var rung_col := Color.html("#8a95a1")
+	var side_axis := Vector3(0.0, 0.0, 1.0) if absf(climb_normal.x) > 0.5 else Vector3(1.0, 0.0, 0.0)
+
+	# 2 vertical rails
+	_add_visual_box(holder, "Rail_A", side_axis * -0.26 + Vector3(0.0, height_m * 0.5, 0.0), Vector3(0.08, height_m, 0.08), rail_col, 0.45, 0.35)
+	_add_visual_box(holder, "Rail_B", side_axis * 0.26 + Vector3(0.0, height_m * 0.5, 0.0), Vector3(0.08, height_m, 0.08), rail_col, 0.45, 0.35)
+
+	# Rungs every 0.40 m
+	var rung_count := maxi(3, int(floor(height_m / 0.40)))
+	var rung_size := Vector3(0.06, 0.05, 0.52) if absf(climb_normal.x) > 0.5 else Vector3(0.52, 0.05, 0.06)
+	for i in range(rung_count):
+		var ry := 0.32 + float(i) * (height_m - 0.5) / float(maxi(1, rung_count - 1))
+		_add_visual_box(holder, "Rung_%d" % i, Vector3(0.0, ry, 0.0), rung_size, rung_col, 0.42, 0.30)
+
+	# Climbable Area3D volume in group "ladder"
+	var area := Area3D.new()
+	area.name = "LadderVolume_%s" % ladder_id
+	area.collision_layer = COLLISION_LAYER_TRIGGER
+	area.collision_mask = 2
+	area.monitoring = true
+	area.monitorable = true
+	area.position = climb_normal * 0.38 + Vector3(0.0, height_m * 0.5, 0.0)
+	area.add_to_group("ladder")
+
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(1.15, height_m + 0.4, 1.15)
+	cs.shape = box
+	area.add_child(cs)
+	holder.add_child(area)
+
+	var base_global_y := _to_world_approx(parent, local_base_pos).y
+
+	area.set_meta("ladder_id", ladder_id)
+	area.set_meta("ladder_label", label)
+	area.set_meta("ladder_zone", zone_id)
+	area.set_meta("ladder_bottom_y", base_global_y)
+	area.set_meta("ladder_top_y", base_global_y + height_m)
+	area.set_meta("ladder_normal", climb_normal.normalized())
+	area.set_meta("ladder_top_exit", world_top_exit)
+	area.set_meta("ladder_bottom_exit", world_bottom_exit)
+	area.set_meta("ladder_half_extents", Vector3(0.95, height_m * 0.5 + 0.35, 0.95))
+
+	_ladders.append(area)
+	return area
+
+
+func _add_mantle_crate(
+	parent: Node3D,
+	node_name: String,
+	local_base_pos: Vector3,
+	size: Vector3,
+	color: Color,
+	local_approach_pos: Vector3
+) -> StaticBody3D:
+	var body := _add_static_box(parent, node_name, local_base_pos + Vector3(0.0, size.y * 0.5, 0.0), size, color, 0.72, 0.42, true)
+	body.add_to_group("mantle_ledge")
+
+	var top_world := _to_world_approx(parent, local_base_pos + Vector3(0.0, size.y, 0.0))
+	var approach_world := _to_world_approx(parent, local_approach_pos)
+	body.set_meta("ledge_top_y", top_world.y)
+	body.set_meta("ledge_size", size)
+	body.set_meta("ledge_stand_pos", Vector3(top_world.x, top_world.y + 0.02, top_world.z))
+	body.set_meta("mantle_approach_pos", approach_world)
+	_mantle_ledges.append(body)
+	return body
+
+
+func _to_world_approx(parent: Node3D, local_pos: Vector3) -> Vector3:
+	var acc := local_pos
+	var cur: Node = parent
+	while cur != null and cur != self:
+		if cur is Node3D:
+			acc += (cur as Node3D).position
+		cur = cur.get_parent()
+	return acc
+
+
+func _add_console_kiosk(
+	parent: Node3D,
+	inter_id: String,
+	kind: String,
+	label: String,
+	prompt: String,
+	zone_id: String,
+	local_base_pos: Vector3,
+	body_col: Color,
+	screen_col: Color
+) -> void:
+	var kiosk := _add_static_box(parent, "Console_%s" % inter_id, local_base_pos + Vector3(0.0, 0.65, 0.0), Vector3(0.95, 1.3, 0.65), body_col, 0.45, 0.40, true)
+
+	var screen_mat := StandardMaterial3D.new()
+	screen_mat.vertex_color_use_as_albedo = true
+	screen_mat.albedo_color = screen_col
+	screen_mat.roughness = 0.18
+	screen_mat.emission_enabled = true
+	screen_mat.emission = screen_col
+	screen_mat.emission_energy_multiplier = 1.4
+
+	var screen_mi := MeshInstance3D.new()
+	screen_mi.name = "Screen"
+	screen_mi.mesh = create_ao_box_mesh(Vector3(0.76, 0.46, 0.08), 0.15, false)
+	screen_mi.material_override = screen_mat
+	screen_mi.position = Vector3(0.0, 0.34, 0.32)
+	kiosk.add_child(screen_mi)
+
+	_register_interactable(parent, inter_id, kind, label, prompt, zone_id, local_base_pos + Vector3(0.0, 1.0, 0.0), kiosk)
+
+
+func _register_interactable(
+	parent: Node3D,
+	inter_id: String,
+	kind: String,
+	label: String,
+	prompt: String,
+	zone_id: String,
+	local_pos: Vector3,
+	target_node: Node3D = null
+) -> void:
+	var marker := target_node
+	if marker == null:
+		marker = Node3D.new()
+		marker.name = "Interactable_%s" % inter_id
+		marker.position = local_pos
+		parent.add_child(marker)
+
+	marker.add_to_group("interactable")
+	marker.set_meta("interactable_id", inter_id)
+	marker.set_meta("interactable_kind", kind)
+	marker.set_meta("interactable_label", label)
+	marker.set_meta("interactable_prompt", prompt)
+	marker.set_meta("interactable_zone", zone_id)
+
+	var world_pos := _to_world_approx(parent, local_pos)
+	_interactables.append({
+		"id": inter_id,
+		"kind": kind,
+		"label": label,
+		"prompt": prompt,
+		"zone": zone_id,
+		"position": world_pos,
+		"node": marker,
+	})
+
+
+## Synchronizes 3D dynamic buildables (StaticBody3D + baked-AO mesh + CollisionShape3D)
+## with CampusLayoutModel.items whenever items are placed, moved, resized, or removed.
+func sync_dynamic_buildables(layout: CampusLayoutModel) -> int:
+	if layout == null or _dynamic_buildables_root == null:
+		return 0
+
+	# Remove nodes no longer present in layout.items
+	var stale_ids: Array[String] = []
+	for existing_id in _dynamic_nodes.keys():
+		if not layout.items.has(existing_id):
+			stale_ids.append(str(existing_id))
+	for sid in stale_ids:
+		var old_node: Node = _dynamic_nodes[sid]
+		_dynamic_nodes.erase(sid)
+		if is_instance_valid(old_node):
+			if old_node.get_parent() != null:
+				old_node.get_parent().remove_child(old_node)
+			old_node.queue_free()
+
+	# Add or update active items
+	for iid in layout.items.keys():
+		var key := str(iid)
+		var item: Dictionary = layout.items[iid]
+		var type_id := str(item.get("type_id", ""))
+		var pos: Vector3 = item.get("position", Vector3.ZERO)
+		var rot_y := float(item.get("rotation_y", 0.0))
+		var size_m: Vector3 = item.get("size_m", Vector3.ONE)
+
+		var body: StaticBody3D = null
+		if _dynamic_nodes.has(key) and is_instance_valid(_dynamic_nodes[key]):
+			body = _dynamic_nodes[key] as StaticBody3D
+		else:
+			body = _create_dynamic_buildable_body(key, type_id, size_m)
+			_dynamic_buildables_root.add_child(body)
+			_dynamic_nodes[key] = body
+
+		body.position = pos
+		body.rotation = Vector3(0.0, rot_y, 0.0)
+
+		var prev_size: Vector3 = body.get_meta("size_m", Vector3.ZERO)
+		if prev_size.distance_to(size_m) > 1e-4:
+			_resize_dynamic_buildable_body(body, type_id, size_m)
+
+	return _dynamic_nodes.size()
+
+
+func _create_dynamic_buildable_body(instance_id: String, type_id: String, size_m: Vector3) -> StaticBody3D:
+	var spec := _manifest_spec(type_id, "#7e8a96", 0.55, 0.40)
+	var col := Color.html(str(spec["albedo_hex"]))
+	var rough := float(spec["roughness"])
+	var ao := float(spec["ao_strength"])
+
+	var body := StaticBody3D.new()
+	body.name = "Buildable_%s" % instance_id
+	body.collision_layer = COLLISION_LAYER_WORLD
+	body.collision_mask = 0
+	body.add_to_group(NAV_SOURCE_GROUP)
+	body.add_to_group("dynamic_buildable")
+	body.set_meta("instance_id", instance_id)
+	body.set_meta("type_id", type_id)
+	body.set_meta("size_m", size_m)
+
+	var mi := MeshInstance3D.new()
+	mi.name = "Mesh"
+	mi.mesh = create_ao_box_mesh(size_m, ao, true)
+	mi.material_override = _get_ao_material(col, rough)
+	body.add_child(mi)
+
+	var cs := CollisionShape3D.new()
+	cs.name = "CollisionShape3D"
+	var box := BoxShape3D.new()
+	box.size = size_m
+	cs.shape = box
+	cs.position = Vector3(0.0, size_m.y * 0.5, 0.0)
+	body.add_child(cs)
+
+	# Low climbable sheds or benches also expose mantle metadata automatically
+	if size_m.y >= 0.7 and size_m.y <= 2.3:
+		body.add_to_group("mantle_ledge")
+		body.set_meta("ledge_size", size_m)
+
+	return body
+
+
+func _resize_dynamic_buildable_body(body: StaticBody3D, type_id: String, size_m: Vector3) -> void:
+	var spec := _manifest_spec(type_id, "#7e8a96", 0.55, 0.40)
+	var ao := float(spec["ao_strength"])
+	body.set_meta("size_m", size_m)
+	var mi := body.get_node_or_null("Mesh") as MeshInstance3D
+	if mi != null:
+		mi.mesh = create_ao_box_mesh(size_m, ao, true)
+	var cs := body.get_node_or_null("CollisionShape3D") as CollisionShape3D
+	if cs != null and cs.shape is BoxShape3D:
+		(cs.shape as BoxShape3D).size = size_m
+		cs.position = Vector3(0.0, size_m.y * 0.5, 0.0)
+
+
+func _add_wall_x(parent: Node3D, wall_name: String, x0: float, x1: float, z: float, h: float, col: Color, rough: float, ao: float) -> StaticBody3D:
+	var w := absf(x1 - x0)
+	if w < 0.05:
+		return null
+	return _add_static_box(parent, wall_name, Vector3((x0 + x1) * 0.5, h * 0.5, z), Vector3(w, h, WALL_THICKNESS), col, rough, ao, true)
+
+
+func _add_wall_z(parent: Node3D, wall_name: String, z0: float, z1: float, x: float, h: float, col: Color, rough: float, ao: float) -> StaticBody3D:
+	var d := absf(z1 - z0)
+	if d < 0.05:
+		return null
+	return _add_static_box(parent, wall_name, Vector3(x, h * 0.5, (z0 + z1) * 0.5), Vector3(WALL_THICKNESS, h, d), col, rough, ao, true)
+
+
+func _add_lintel_x(parent: Node3D, lintel_name: String, x0: float, x1: float, z: float, y_bot: float, y_top: float, col: Color, rough: float, ao: float) -> StaticBody3D:
+	var h := y_top - y_bot
+	if h < 0.05:
+		return null
+	return _add_static_box(parent, lintel_name, Vector3((x0 + x1) * 0.5, y_bot + h * 0.5, z), Vector3(absf(x1 - x0), h, WALL_THICKNESS), col, rough, ao, false)
+
+
+func _add_lintel_z(parent: Node3D, lintel_name: String, z0: float, z1: float, x: float, y_bot: float, y_top: float, col: Color, rough: float, ao: float) -> StaticBody3D:
+	var h := y_top - y_bot
+	if h < 0.05:
+		return null
+	return _add_static_box(parent, lintel_name, Vector3(x, y_bot + h * 0.5, (z0 + z1) * 0.5), Vector3(WALL_THICKNESS, h, absf(z1 - z0)), col, rough, ao, false)
+
+
+func _add_static_box(
+	parent: Node3D,
+	node_name: String,
+	center_pos: Vector3,
+	size: Vector3,
+	color: Color,
+	roughness: float,
+	ao_strength: float,
+	nav_source: bool
+) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.name = node_name
+	body.position = center_pos
+	body.collision_layer = COLLISION_LAYER_WORLD
+	body.collision_mask = 0
+	if nav_source:
+		body.add_to_group(NAV_SOURCE_GROUP)
+
+	var mi := MeshInstance3D.new()
+	mi.name = "Mesh"
+	mi.mesh = create_ao_box_mesh(size, ao_strength, false)
+	mi.material_override = _get_ao_material(color, roughness)
+	body.add_child(mi)
+
+	var cs := CollisionShape3D.new()
+	cs.name = "CollisionShape3D"
+	var box := BoxShape3D.new()
+	box.size = size
+	cs.shape = box
+	body.add_child(cs)
+
+	parent.add_child(body)
+	return body
+
+
+func _add_collision_only_box(parent: Node3D, node_name: String, center_pos: Vector3, size: Vector3) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.name = node_name
+	body.position = center_pos
+	body.collision_layer = COLLISION_LAYER_WORLD
+	body.collision_mask = 0
+	body.add_to_group(NAV_SOURCE_GROUP)
+
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	cs.shape = box
+	body.add_child(cs)
+	parent.add_child(body)
+	return body
+
+
+func _add_visual_box(
+	parent: Node3D,
+	node_name: String,
+	center_pos: Vector3,
+	size: Vector3,
+	color: Color,
+	roughness: float,
+	ao_strength: float
+) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	mi.position = center_pos
+	mi.mesh = create_ao_box_mesh(size, ao_strength, false)
+	mi.material_override = _get_ao_material(color, roughness)
+	parent.add_child(mi)
+	return mi
+
+
+func _add_multimesh_boxes(
+	parent: Node3D,
+	node_name: String,
+	box_size: Vector3,
+	color: Color,
+	roughness: float,
+	ao_strength: float,
+	transforms: Array[Transform3D],
+	anchor_bottom: bool
+) -> MultiMeshInstance3D:
+	var mat := _get_ao_material(color, roughness)
+	return _add_multimesh_boxes_with_material(parent, node_name, box_size, ao_strength, transforms, mat, anchor_bottom)
+
+
+func _add_multimesh_boxes_with_material(
+	parent: Node3D,
+	node_name: String,
+	box_size: Vector3,
+	ao_strength: float,
+	transforms: Array[Transform3D],
+	material: StandardMaterial3D,
+	anchor_bottom: bool
+) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = create_ao_box_mesh(box_size, ao_strength, anchor_bottom)
+	mm.instance_count = transforms.size()
+	for i in range(transforms.size()):
+		mm.set_instance_transform(i, transforms[i])
+
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = node_name
+	mmi.multimesh = mm
+	mmi.material_override = material
+	parent.add_child(mmi)
+	_multimeshes.append(mmi)
+	return mmi
+
+
+func _add_room_light(
+	parent: Node3D,
+	light_name: String,
+	local_pos: Vector3,
+	color: Color,
+	energy: float,
+	omni_range: float,
+	high_tier_shadow: bool
+) -> OmniLight3D:
+	var light := OmniLight3D.new()
+	light.name = light_name
+	light.position = local_pos
+	light.light_color = color
+	light.light_energy = energy
+	light.omni_range = omni_range
+	light.omni_attenuation = 1.25
+	light.shadow_enabled = false
+	light.set_meta("high_tier_shadow", high_tier_shadow)
+	parent.add_child(light)
+	return light
+
+
+func _add_sign(
+	parent: Node3D,
+	sign_name: String,
+	local_pos: Vector3,
+	text: String,
+	pixel_size_scale: float = 0.22,
+	color: Color = Color(0.95, 0.98, 1.0),
+	rot_deg: Vector3 = Vector3.ZERO
+) -> Label3D:
+	var lbl := Label3D.new()
+	lbl.name = sign_name
+	lbl.position = local_pos
+	lbl.rotation_degrees = rot_deg
+	lbl.text = text
+	lbl.font_size = 42
+	lbl.pixel_size = pixel_size_scale * 0.025
+	lbl.modulate = color
+	lbl.outline_modulate = Color(0.08, 0.11, 0.14)
+	lbl.outline_size = 8
+	lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	parent.add_child(lbl)
+	return lbl
+
+
+func _get_ao_material(color: Color, roughness: float) -> StandardMaterial3D:
+	var key := "%s_%.2f" % [color.to_html(false), roughness]
+	if _material_cache.has(key):
+		return _material_cache[key] as StandardMaterial3D
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_color = color
+	mat.roughness = clampf(roughness, 0.05, 1.0)
+	mat.metallic = 0.08
+	_material_cache[key] = mat
+	return mat
+
+
+## Procedural box ArrayMesh generated via SurfaceTool with per-module baked vertex AO.
+## Bottom contact vertices are darkened by ao_strength so contact shading automatically
+## travels with any module when moved, rotated, or resized (100% WebGL 2 / WebGPU compatible).
+func create_ao_box_mesh(size: Vector3, ao_strength: float = 0.38, anchor_bottom: bool = false) -> ArrayMesh:
+	var clamped_ao := clampf(ao_strength, 0.0, 0.85)
+	var key := "%.3f_%.3f_%.3f_%.2f_%d" % [size.x, size.y, size.z, clamped_ao, 1 if anchor_bottom else 0]
+	if _mesh_cache.has(key):
+		return _mesh_cache[key] as ArrayMesh
+
+	var hx := maxf(0.01, size.x) * 0.5
+	var hy := maxf(0.01, size.y) * 0.5
+	var hz := maxf(0.01, size.z) * 0.5
+	var y_min := 0.0 if anchor_bottom else -hy
+	var y_max := maxf(0.01, size.y) if anchor_bottom else hy
+
+	var ao_bot := 1.0 - clamped_ao
+	var ao_mid := 1.0 - clamped_ao * 0.22
+	var ao_top := 1.0
+	var ao_under := 1.0 - clamped_ao * 0.72
+
+	var c_bot := Color(ao_bot, ao_bot, ao_bot, 1.0)
+	var c_mid := Color(ao_mid, ao_mid, ao_mid, 1.0)
+	var c_top := Color(ao_top, ao_top, ao_top, 1.0)
+	var c_under := Color(ao_under, ao_under, ao_under, 1.0)
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	# +Z front face (outward normal +Z, CCW looking from +Z)
+	_emit_quad(
+		st,
+		Vector3(-hx, y_min, hz), Vector3(hx, y_min, hz), Vector3(hx, y_max, hz), Vector3(-hx, y_max, hz),
+		Vector3(0.0, 0.0, 1.0),
+		c_bot, c_bot, c_mid, c_mid
+	)
+	# -Z back face (outward normal -Z)
+	_emit_quad(
+		st,
+		Vector3(hx, y_min, -hz), Vector3(-hx, y_min, -hz), Vector3(-hx, y_max, -hz), Vector3(hx, y_max, -hz),
+		Vector3(0.0, 0.0, -1.0),
+		c_bot, c_bot, c_mid, c_mid
+	)
+	# +X right face
+	_emit_quad(
+		st,
+		Vector3(hx, y_min, hz), Vector3(hx, y_min, -hz), Vector3(hx, y_max, -hz), Vector3(hx, y_max, hz),
+		Vector3(1.0, 0.0, 0.0),
+		c_bot, c_bot, c_mid, c_mid
+	)
+	# -X left face
+	_emit_quad(
+		st,
+		Vector3(-hx, y_min, -hz), Vector3(-hx, y_min, hz), Vector3(-hx, y_max, hz), Vector3(-hx, y_max, -hz),
+		Vector3(-1.0, 0.0, 0.0),
+		c_bot, c_bot, c_mid, c_mid
+	)
+	# +Y top face
+	_emit_quad(
+		st,
+		Vector3(-hx, y_max, hz), Vector3(hx, y_max, hz), Vector3(hx, y_max, -hz), Vector3(-hx, y_max, -hz),
+		Vector3(0.0, 1.0, 0.0),
+		c_top, c_top, c_top, c_top
+	)
+	# -Y bottom face
+	_emit_quad(
+		st,
+		Vector3(-hx, y_min, -hz), Vector3(hx, y_min, -hz), Vector3(hx, y_min, hz), Vector3(-hx, y_min, hz),
+		Vector3(0.0, -1.0, 0.0),
+		c_under, c_under, c_under, c_under
+	)
+
+	var mesh := st.commit()
+	_mesh_cache[key] = mesh
+	return mesh
+
+
+func _emit_quad(
+	st: SurfaceTool,
+	v0: Vector3,
+	v1: Vector3,
+	v2: Vector3,
+	v3: Vector3,
+	normal: Vector3,
+	c0: Color,
+	c1: Color,
+	c2: Color,
+	c3: Color
+) -> void:
+	# Godot front-face winding is clockwise when viewed from outside (standard SurfaceTool convention)
+	# Triangle 1: v0 -> v2 -> v1 ; Triangle 2: v0 -> v3 -> v2
+	st.set_normal(normal)
+	st.set_uv(Vector2(0.0, 1.0))
+	st.set_color(c0)
+	st.add_vertex(v0)
+
+	st.set_normal(normal)
+	st.set_uv(Vector2(1.0, 0.0))
+	st.set_color(c2)
+	st.add_vertex(v2)
+
+	st.set_normal(normal)
+	st.set_uv(Vector2(1.0, 1.0))
+	st.set_color(c1)
+	st.add_vertex(v1)
+
+	st.set_normal(normal)
+	st.set_uv(Vector2(0.0, 1.0))
+	st.set_color(c0)
+	st.add_vertex(v0)
+
+	st.set_normal(normal)
+	st.set_uv(Vector2(0.0, 0.0))
+	st.set_color(c3)
+	st.add_vertex(v3)
+
+	st.set_normal(normal)
+	st.set_uv(Vector2(1.0, 0.0))
+	st.set_color(c2)
+	st.add_vertex(v2)

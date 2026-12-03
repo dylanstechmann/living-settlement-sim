@@ -1,3 +1,29 @@
-[gd_scene format=3]
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://scripts/quality_manager.gd" id="1_quality"]
+[ext_resource type="Script" path="res://scripts/world_builder.gd" id="2_world"]
+[ext_resource type="Script" path="res://scripts/chunked_nav_manager.gd" id="3_nav"]
+[ext_resource type="Script" path="res://scripts/player_controller.gd" id="4_player"]
 
 [node name="Main" type="Node3D"]
+
+[node name="QualityManager" type="Node" parent="."]
+script = ExtResource("1_quality")
+
+[node name="WorldBuilder" type="Node3D" parent="."]
+script = ExtResource("2_world")
+
+[node name="ChunkedNavManager" type="Node3D" parent="."]
+script = ExtResource("3_nav")
+
+[node name="Player" type="CharacterBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -7.9, 2)
+script = ExtResource("4_player")
+
+[node name="DynamicItems" type="Node3D" parent="."]
+
+[node name="Robots" type="Node3D" parent="."]
+
+[node name="ConsequenceVfx" type="Node3D" parent="."]
+
+[node name="HudLayer" type="CanvasLayer" parent="."]
