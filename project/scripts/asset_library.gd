@@ -100,7 +100,7 @@ func instantiate_visual(
 	target_size_m: Vector3 = Vector3.ZERO,
 	quality_tier: String = "medium"
 ) -> Node3D:
-	if visual_asset_tier != "tier1":
+	if normalize_visual_tier(visual_asset_tier) != "tier1":
 		return null
 	if not has_tier1_asset(asset_id):
 		return null

@@ -237,7 +237,7 @@ func set_visual_asset_tier(tier: String, layout: CampusLayoutModel = null) -> in
 	var valid_slots: Array[Dictionary] = []
 	for slot in _tier1_slots:
 		var parent_node: Variant = slot.get("parent", null)
-		if parent_node is Node3D and is_instance_valid(parent_node):
+		if _is_live_node3d(parent_node):
 			valid_slots.append(slot)
 	_tier1_slots = valid_slots
 
@@ -249,7 +249,7 @@ func set_visual_asset_tier(tier: String, layout: CampusLayoutModel = null) -> in
 		for slot in _tier1_slots:
 			var existing_vis: Variant = slot.get("visual_node", null)
 			var parent_node := slot["parent"] as Node3D
-			if existing_vis is Node3D and is_instance_valid(existing_vis) and (existing_vis as Node3D).get_parent() == parent_node:
+			if _is_live_node3d(existing_vis) and (existing_vis as Node3D).get_parent() == parent_node:
 				AssetLibrary.apply_lod_tier_to_subtree(existing_vis as Node3D, active_quality_tier)
 				_set_tier0_nodes_visible(slot, false)
 			else:
@@ -259,6 +259,10 @@ func set_visual_asset_tier(tier: String, layout: CampusLayoutModel = null) -> in
 		sync_dynamic_buildables(layout)
 
 	return _recount_tier1_visuals()
+
+
+static func _is_live_node3d(v: Variant) -> bool:
+	return v is Node3D and is_instance_valid(v) and not (v as Node).is_queued_for_deletion()
 
 
 func _mesh_of(node: Node) -> MeshInstance3D:
@@ -278,7 +282,7 @@ func _register_tier1_slot(
 ) -> Dictionary:
 	var clean_t0: Array[Node3D] = []
 	for item in tier0_nodes:
-		if item is Node3D and is_instance_valid(item):
+		if _is_live_node3d(item):
 			clean_t0.append(item as Node3D)
 
 	var slot := {
@@ -292,7 +296,7 @@ func _register_tier1_slot(
 		"dynamic_id": dynamic_id,
 	}
 	_tier1_slots.append(slot)
-	if visual_asset_tier == "tier1":
+	if AssetLibrary.normalize_visual_tier(visual_asset_tier) == "tier1":
 		_attach_tier1_visual_to_slot(slot)
 	else:
 		_set_tier0_nodes_visible(slot, true)
@@ -302,12 +306,12 @@ func _register_tier1_slot(
 
 func _attach_tier1_visual_to_slot(slot: Dictionary) -> Node3D:
 	var parent_node: Variant = slot.get("parent", null)
-	if not (parent_node is Node3D) or not is_instance_valid(parent_node):
+	if not _is_live_node3d(parent_node):
 		return null
 	var parent_3d := parent_node as Node3D
 	_detach_tier1_visual_from_slot(slot)
 
-	if visual_asset_tier != "tier1" or asset_library == null:
+	if AssetLibrary.normalize_visual_tier(visual_asset_tier) != "tier1" or asset_library == null:
 		_set_tier0_nodes_visible(slot, true)
 		return null
 
@@ -322,12 +326,48 @@ func _attach_tier1_visual_to_slot(slot: Dictionary) -> Node3D:
 		_set_tier0_nodes_visible(slot, true)
 		return null
 
+	_bind_tier1_consequence_vfx_materials(asset_id, vis)
 	vis.position = slot.get("local_position", Vector3.ZERO)
 	vis.rotation = Vector3(0.0, float(slot.get("local_rotation_y", 0.0)), 0.0)
 	parent_3d.add_child(vis)
 	slot["visual_node"] = vis
 	_set_tier0_nodes_visible(slot, false)
 	return vis
+
+
+func _bind_tier1_consequence_vfx_materials(asset_id: String, vis: Node3D) -> void:
+	if vis == null:
+		return
+	if asset_id != "hydro_rack_4tier" and asset_id != "grow_led_bar":
+		return
+	if plant_canopy_material != null:
+		plant_canopy_material.vertex_color_use_as_albedo = true
+	if grow_led_material != null:
+		grow_led_material.vertex_color_use_as_albedo = true
+
+	var stack: Array[Node] = [vis]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			var mi := cur as MeshInstance3D
+			if mi.mesh != null:
+				for s_idx in range(mi.mesh.get_surface_count()):
+					var arrays := mi.mesh.surface_get_arrays(s_idx)
+					if arrays.size() <= Mesh.ARRAY_COLOR or arrays[Mesh.ARRAY_COLOR] == null:
+						continue
+					var cols: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+					if cols.is_empty():
+						continue
+					var base_mat := mi.mesh.surface_get_material(s_idx)
+					if base_mat == null:
+						continue
+					var mat_name := str(base_mat.resource_name).strip_edges()
+					if (mat_name == "PBR_foliage_green" or mat_name == "PBR_foliage_dark") and plant_canopy_material != null:
+						mi.set_surface_override_material(s_idx, plant_canopy_material)
+					elif mat_name == "PBR_led_grow_emissive" and grow_led_material != null:
+						mi.set_surface_override_material(s_idx, grow_led_material)
+		for ch in cur.get_children():
+			stack.append(ch)
 
 
 func _detach_tier1_visual_from_slot(slot: Dictionary) -> void:
@@ -344,7 +384,7 @@ func _set_tier0_nodes_visible(slot: Dictionary, is_visible: bool) -> void:
 	var t0_nodes: Variant = slot.get("tier0_nodes", [])
 	if t0_nodes is Array:
 		for item in t0_nodes:
-			if item is Node3D and is_instance_valid(item):
+			if _is_live_node3d(item):
 				(item as Node3D).visible = is_visible
 
 
@@ -372,7 +412,7 @@ func _recount_tier1_visuals() -> int:
 	for slot in _tier1_slots:
 		var vis: Variant = slot.get("visual_node", null)
 		var parent_node: Variant = slot.get("parent", null)
-		if vis is Node3D and is_instance_valid(vis) and parent_node is Node3D and is_instance_valid(parent_node):
+		if _is_live_node3d(vis) and _is_live_node3d(parent_node):
 			if (vis as Node3D).get_parent() == parent_node:
 				count += 1
 	tier1_visual_instance_count = count
@@ -726,12 +766,12 @@ func _build_grow_room() -> void:
 			[mm_grow_frames, mm_grow_canopies, mm_grow_leds],
 			0.0
 		)
-	# Overhead full-spectrum grow LED bars suspended along the central grow-room aisle
+	# Overhead full-spectrum grow LED bars seated flush against Ceil_GrowRoom (4.05 + 0.15 = 4.20 m)
 	for lx in [-3.0, 3.0]:
 		_register_tier1_slot(
 			parent,
 			"grow_led_bar",
-			Vector3(lx, 3.65, 0.0),
+			Vector3(lx, 4.05, 0.0),
 			Vector3(2.2, 0.15, 0.4),
 			[],
 			0.0
@@ -1350,13 +1390,14 @@ func _build_surface_parcel() -> void:
 	# Shed body (4.5 x 3.2 x 3.8 m matching assets-manifest surface_shed_module) with flat climbable roof at y = 3.2!
 	var shed_body := _add_static_box(shed_node, "Shed_Body", Vector3(0.0, 1.55, 0.0), Vector3(4.5, 3.1, 3.8), shed_col, 0.78, 0.45, true)
 	var shed_flat_roof := _add_static_box(shed_node, "Shed_FlatRoof", Vector3(0.0, 3.15, 0.0), Vector3(4.8, 0.10, 4.1), Color.html("#525e50"), 0.72, 0.32, true)
+	# Rotate PI so framed front doorway faces the clear north (-Z) wall away from UtilityShedRoofLadder at +Z.
 	_register_tier1_slot(
 		shed_node,
 		"surface_shed_module",
 		Vector3.ZERO,
 		Vector3(4.5, 3.2, 3.8),
 		[_mesh_of(shed_body), _mesh_of(shed_flat_roof)],
-		0.0
+		PI
 	)
 	# Exterior Climbable Ladder mounted outside the south roof overhang (eave ends at local z = +2.05;
 	# rungs sit on standoffs at local z = +2.12, climber column at local z = +2.58 -> world (-7.5, y, -0.42),
@@ -1878,9 +1919,17 @@ func sync_dynamic_buildables(layout: CampusLayoutModel) -> int:
 		var size_m: Vector3 = item.get("size_m", Vector3.ONE)
 
 		var body: StaticBody3D = null
-		if _dynamic_nodes.has(key) and is_instance_valid(_dynamic_nodes[key]):
-			body = _dynamic_nodes[key] as StaticBody3D
-		else:
+		if _dynamic_nodes.has(key) and _is_live_node3d(_dynamic_nodes[key]):
+			var existing_body := _dynamic_nodes[key] as StaticBody3D
+			if str(existing_body.get_meta("type_id", "")) == type_id:
+				body = existing_body
+			else:
+				_remove_dynamic_tier1_slot(key)
+				_dynamic_nodes.erase(key)
+				if existing_body.get_parent() != null:
+					existing_body.get_parent().remove_child(existing_body)
+				existing_body.queue_free()
+		if body == null:
 			body = _create_dynamic_buildable_body(key, type_id, size_m)
 			_dynamic_buildables_root.add_child(body)
 			_dynamic_nodes[key] = body

@@ -7,6 +7,7 @@ func run(t: TestHarness) -> void:
 	_test_world_builder_tier1_campus_and_dynamic_buildables(t)
 	_test_quality_manager_lod_switching_and_external_dynamic_root(t)
 	_test_tier1_tier0_toggle_zero_node_leaks(t)
+	_test_fix_round_1_consequence_vfx_and_polish_regressions(t)
 
 
 func _test_asset_library_manifest_caching_and_fallback(t: TestHarness) -> void:
@@ -340,6 +341,180 @@ func _test_tier1_tier0_toggle_zero_node_leaks(t: TestHarness) -> void:
 	var dyn_batt := wb.get_dynamic_buildable_node(str(p2["instance_id"]))
 	t.assert_true(dyn_batt != null and dyn_batt.get_node_or_null("CollisionShape3D") != null, "dynamic buildable collider preserved after toggles")
 
+	_free_node(wb)
+
+
+func _test_fix_round_1_consequence_vfx_and_polish_regressions(t: TestHarness) -> void:
+	var sim := SettlementSim.new()
+	sim.clock.sim_hours = 12.0
+
+	var wb := WorldBuilder.new()
+	wb.auto_build_on_ready = false
+	t.tree.root.add_child(wb)
+	wb.build_initial_campus(sim.layout)
+
+	var vfx := ConsequenceVfx.new()
+	t.tree.root.add_child(vfx)
+	vfx.setup(sim, wb)
+
+	# 1) Live ConsequenceVfx material binding on campus hydro_rack_4tier & grow_led_bar (all 3 LODs)
+	var grow_root := wb.get_grow_room_root()
+	t.assert_true(grow_root != null, "grow_room root exists")
+	var campus_hydro_vis: Node3D = null
+	var campus_led_visuals: Array[Node3D] = []
+	for ch in grow_root.get_children():
+		if ch is Node3D and bool(ch.get_meta("tier1_visual_root", false)):
+			var aid := str(ch.get_meta("tier1_asset_id", ""))
+			if aid == "hydro_rack_4tier" and campus_hydro_vis == null:
+				campus_hydro_vis = ch as Node3D
+			elif aid == "grow_led_bar":
+				campus_led_visuals.append(ch as Node3D)
+
+	t.assert_true(campus_hydro_vis != null, "campus Tier-1 hydro_rack_4tier visual attached in grow_room")
+	t.assert_eq(campus_led_visuals.size(), 2, "2 overhead Tier-1 grow_led_bar visuals attached in grow_room")
+
+	# Overhead grow_led_bar fixtures seated flush against Ceil_GrowRoom (4.05 + 0.15 = 4.20 m)
+	for led_vis in campus_led_visuals:
+		t.assert_near(led_vis.position.y, 4.05, 0.005, "overhead grow_led_bar bottom at local y=4.05 (flush with 4.20 m ceiling)")
+
+	# ClimbableUtilityShed Tier-1 visual rotated PI so framed doorway faces north (-Z), clear of south ladder (+Z)
+	var shed_vis := wb.find_child("ClimbableUtilityShed", true, false).get_node_or_null("Tier1Visual_surface_shed_module") as Node3D
+	t.assert_true(shed_vis != null, "ClimbableUtilityShed Tier-1 visual exists")
+	if shed_vis != null:
+		t.assert_near(absf(shed_vis.rotation.y), PI, 0.01, "ClimbableUtilityShed Tier-1 doorway faces north (rot_y == PI) clear of south ladder")
+
+	# Dynamic hydro_rack_4tier and grow_led_bar buildables also bind ConsequenceVfx materials
+	var p_hydro := sim.layout.place_item("hydro_rack_4tier", "underground", Vector3(3.5, -8.0, -1.5), 0.0, Vector3.ONE, null)
+	var p_led := sim.layout.place_item("grow_led_bar", "underground", Vector3(3.5, -5.0, 1.5), 0.0, Vector3.ONE, null)
+	t.assert_true(bool(p_hydro.get("ok", false)), "dynamic hydro_rack_4tier placed")
+	t.assert_true(bool(p_led.get("ok", false)), "dynamic grow_led_bar placed")
+	wb.sync_dynamic_buildables(sim.layout)
+
+	var dyn_hydro_vis := wb.get_dynamic_buildable_node(str(p_hydro["instance_id"])).get_node_or_null("Tier1Visual_hydro_rack_4tier") as Node3D
+	var dyn_led_vis := wb.get_dynamic_buildable_node(str(p_led["instance_id"])).get_node_or_null("Tier1Visual_grow_led_bar") as Node3D
+	t.assert_true(dyn_hydro_vis != null, "dynamic hydro_rack_4tier Tier-1 visual attached")
+	t.assert_true(dyn_led_vis != null, "dynamic grow_led_bar Tier-1 visual attached")
+
+	# Verify material identity & live ConsequenceVfx mutation reflection across ALL LODs
+	var hydro_checks := [
+		["campus_hydro", campus_hydro_vis],
+		["dynamic_hydro", dyn_hydro_vis],
+	]
+	for pair in hydro_checks:
+		var lbl := str(pair[0])
+		var root_vis := pair[1] as Node3D
+		if root_vis == null:
+			continue
+		for lod_name in ["LOD0_High", "LOD1_Medium", "LOD2_Low"]:
+			var mi := _find_lod_mesh(root_vis, lod_name)
+			t.assert_true(mi != null, "%s has %s" % [lbl, lod_name])
+			if mi == null or mi.mesh == null:
+				continue
+			var foliage_bound := 0
+			var led_bound := 0
+			for s_idx in range(mi.mesh.get_surface_count()):
+				var base_mat := mi.mesh.surface_get_material(s_idx)
+				var mname := str(base_mat.resource_name) if base_mat != null else ""
+				if mname == "PBR_foliage_green" or mname == "PBR_foliage_dark":
+					t.assert_true(mi.get_active_material(s_idx) == wb.plant_canopy_material, "%s %s surface %d (%s) uses plant_canopy_material" % [lbl, lod_name, s_idx, mname])
+					foliage_bound += 1
+				elif mname == "PBR_led_grow_emissive":
+					t.assert_true(mi.get_active_material(s_idx) == wb.grow_led_material, "%s %s surface %d (%s) uses grow_led_material" % [lbl, lod_name, s_idx, mname])
+					led_bound += 1
+			t.assert_true(foliage_bound >= 1, "%s %s binds >= 1 foliage surface to plant_canopy_material" % [lbl, lod_name])
+			t.assert_true(led_bound >= 1, "%s %s binds >= 1 LED surface to grow_led_material" % [lbl, lod_name])
+
+	var led_checks := [
+		["campus_led", campus_led_visuals[0] if not campus_led_visuals.is_empty() else null],
+		["dynamic_led", dyn_led_vis],
+	]
+	for pair in led_checks:
+		var lbl := str(pair[0])
+		var root_vis := pair[1] as Node3D
+		if root_vis == null:
+			continue
+		for lod_name in ["LOD0_High", "LOD1_Medium", "LOD2_Low"]:
+			var mi := _find_lod_mesh(root_vis, lod_name)
+			t.assert_true(mi != null, "%s has %s" % [lbl, lod_name])
+			if mi == null or mi.mesh == null:
+				continue
+			var led_bound := 0
+			for s_idx in range(mi.mesh.get_surface_count()):
+				var base_mat := mi.mesh.surface_get_material(s_idx)
+				var mname := str(base_mat.resource_name) if base_mat != null else ""
+				if mname == "PBR_led_grow_emissive":
+					t.assert_true(mi.get_active_material(s_idx) == wb.grow_led_material, "%s %s surface %d uses grow_led_material" % [lbl, lod_name, s_idx])
+					led_bound += 1
+			t.assert_true(led_bound >= 1, "%s %s binds >= 1 LED surface to grow_led_material" % [lbl, lod_name])
+
+	# Drive real ConsequenceVfx crop-burn + breaker blackout and verify visible Tier-1 surfaces reflect changes live!
+	sim.hydro.visual_tint_state = "burned"
+	sim.power_water.breaker_tripped = true
+	vfx.update_from_sim(0.016)
+	var sample_hydro_lod1 := _find_lod_mesh(campus_hydro_vis, "LOD1_Medium")
+	var sample_led_lod1 := _find_lod_mesh(campus_led_visuals[0], "LOD1_Medium")
+	t.assert_true(sample_hydro_lod1 != null and sample_led_lod1 != null, "visible medium-tier LOD1 meshes exist for live VFX check")
+	if sample_hydro_lod1 != null:
+		var saw_burned := false
+		var saw_dimmed := false
+		for s_idx in range(sample_hydro_lod1.mesh.get_surface_count()):
+			var act_mat := sample_hydro_lod1.get_active_material(s_idx) as StandardMaterial3D
+			if act_mat == wb.plant_canopy_material:
+				t.assert_true(act_mat.vertex_color_use_as_albedo, "live Tier-1 foliage keeps vertex_color_use_as_albedo=true")
+				t.assert_gt(act_mat.albedo_color.r, act_mat.albedo_color.g, "Tier-1 hydro foliage visibly tints scorched brown-orange on burned state")
+				saw_burned = true
+			elif act_mat == wb.grow_led_material:
+				t.assert_true(act_mat.vertex_color_use_as_albedo, "live Tier-1 grow LED keeps vertex_color_use_as_albedo=true")
+				t.assert_near(act_mat.emission_energy_multiplier, 0.0, 0.01, "Tier-1 hydro LED visibly dims to 0.0 on blackout")
+				saw_dimmed = true
+		t.assert_true(saw_burned and saw_dimmed, "both live burned foliage and dimmed LED surfaces verified on Tier-1 hydro rack")
+
+	sim.power_water.reset_breaker(sim.hazards)
+	sim.hydro.ppfd_umol = 950.0
+	vfx.update_from_sim(0.016)
+	if sample_led_lod1 != null:
+		var saw_bright := false
+		for s_idx in range(sample_led_lod1.mesh.get_surface_count()):
+			var act_mat := sample_led_lod1.get_active_material(s_idx) as StandardMaterial3D
+			if act_mat == wb.grow_led_material:
+				t.assert_gt(act_mat.emission_energy_multiplier, 3.0, "Tier-1 overhead grow_led_bar visibly brightens at high PPFD")
+				saw_bright = true
+		t.assert_true(saw_bright, "live brightened LED surface verified on Tier-1 grow_led_bar")
+
+	# Live VFX material binding survives tier0 <-> tier1 toggle cleanly
+	wb.set_visual_asset_tier("tier0", sim.layout)
+	wb.set_visual_asset_tier("tier1", sim.layout)
+	var restored_hydro := wb.get_dynamic_buildable_node(str(p_hydro["instance_id"])).get_node_or_null("Tier1Visual_hydro_rack_4tier") as Node3D
+	t.assert_true(restored_hydro != null, "dynamic hydro rack Tier-1 restored after toggle")
+	if restored_hydro != null:
+		var r_lod1 := _find_lod_mesh(restored_hydro, "LOD1_Medium")
+		var bound_after_toggle := false
+		if r_lod1 != null and r_lod1.mesh != null:
+			for s_idx in range(r_lod1.mesh.get_surface_count()):
+				if r_lod1.get_active_material(s_idx) == wb.plant_canopy_material:
+					bound_after_toggle = true
+		t.assert_true(bound_after_toggle, "ConsequenceVfx plant_canopy_material remains bound after tier0 -> tier1 toggle")
+
+	# 2) Defensive: sync_dynamic_buildables recreates body & Tier-1 visual cleanly if type_id changes under same instance_id
+	var reused_id := str(p_hydro["instance_id"])
+	var swapped_item: Dictionary = (sim.layout.items[reused_id] as Dictionary).duplicate(true)
+	swapped_item["type_id"] = "battery_cabinet_20kwh"
+	swapped_item["size_m"] = Vector3(1.0, 2.0, 0.8)
+	sim.layout.items[reused_id] = swapped_item
+	wb.sync_dynamic_buildables(sim.layout)
+	var swapped_body := wb.get_dynamic_buildable_node(reused_id)
+	t.assert_true(swapped_body != null, "swapped dynamic buildable body exists")
+	if swapped_body != null:
+		t.assert_eq(str(swapped_body.get_meta("type_id", "")), "battery_cabinet_20kwh", "recreated body tracks new type_id")
+		t.assert_true(swapped_body.get_node_or_null("Tier1Visual_battery_cabinet_20kwh") != null, "recreated body attaches new Tier1Visual_battery_cabinet_20kwh")
+		t.assert_true(swapped_body.get_node_or_null("Tier1Visual_hydro_rack_4tier") == null, "old Tier1Visual_hydro_rack_4tier removed on type swap")
+
+	# 3) Defensive: direct unnormalized visual_asset_tier write on AssetLibrary is normalized safely
+	var lib := AssetLibrary.new()
+	lib.visual_asset_tier = "  TIER0  "
+	t.assert_true(lib.instantiate_visual("bioprinting_bench", Vector3(2.4, 1.35, 1.1), "medium") == null, "direct unnormalized '  TIER0  ' cleanly falls back to null")
+
+	_free_node(vfx)
 	_free_node(wb)
 
 
