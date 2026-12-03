@@ -1,0 +1,362 @@
+class_name ConsequenceVfx
+extends Node3D
+
+const BASE_FOG_DENSITY := 0.0035
+const BASE_SUN_ENERGY := 1.35
+const RAIN_DROP_COUNT := 180
+const RAIN_MIN_Y := 0.3
+const RAIN_MAX_Y := 14.5
+const RAIN_FALL_SPEED_MPS := 14.0
+
+const CANOPY_COLORS := {
+	"healthy": Color("#3d8f4a"),
+	"stressed": Color("#9ca63e"),
+	"wilted": Color("#827c58"),
+	"burned": Color("#8f431f"),
+}
+
+const HAZARD_ZONE_BEACON_MAP := {
+	"central_atrium": "central_atrium",
+	"grow_room": "grow_room",
+	"robot_workshop": "robot_workshop",
+	"drone_lab": "drone_lab",
+	"bio_wing": "bio_wing",
+	"bio_lab": "bio_wing",
+	"bioprinting_lab": "bio_wing",
+	"regen_lab": "bio_wing",
+	"utility_core": "utility_core",
+	"surface_yard": "surface_yard",
+	"surface": "surface_yard",
+	"animal_pen": "surface_yard",
+	"sports_court": "surface_yard",
+	"gym_rack": "surface_yard",
+	"drone_pad": "surface_yard",
+	"gig_gate": "surface_yard",
+	"kitchen": "central_atrium",
+	"satellite_desk": "central_atrium",
+	"comms_lab": "central_atrium",
+	"surface_shaft": "central_atrium",
+}
+
+var sim: SettlementSim = null
+var world_builder: WorldBuilder = null
+
+var _humidity_haze_mesh: MeshInstance3D = null
+var _humidity_haze_mat: StandardMaterial3D = null
+var _rain_multimesh: MultiMeshInstance3D = null
+var _rain_mat: StandardMaterial3D = null
+var _rain_positions: PackedVector3Array = PackedVector3Array()
+var _pulse_time: float = 0.0
+var _vfx_built: bool = false
+var rain_anim_step_count: int = 0
+
+
+func setup(p_sim: SettlementSim, p_world_builder: WorldBuilder) -> void:
+	sim = p_sim
+	world_builder = p_world_builder
+	_ensure_vfx_nodes()
+
+
+func _exit_tree() -> void:
+	if _humidity_haze_mesh != null and is_instance_valid(_humidity_haze_mesh) and _humidity_haze_mesh.get_parent() != self:
+		if _humidity_haze_mesh.get_parent() != null:
+			_humidity_haze_mesh.get_parent().remove_child(_humidity_haze_mesh)
+		_humidity_haze_mesh.queue_free()
+		_humidity_haze_mesh = null
+	if _rain_multimesh != null and is_instance_valid(_rain_multimesh) and _rain_multimesh.get_parent() != self:
+		if _rain_multimesh.get_parent() != null:
+			_rain_multimesh.get_parent().remove_child(_rain_multimesh)
+		_rain_multimesh.queue_free()
+		_rain_multimesh = null
+	_vfx_built = false
+
+
+func get_humidity_haze_node() -> MeshInstance3D:
+	return _humidity_haze_mesh
+
+
+func get_rain_multimesh_node() -> MultiMeshInstance3D:
+	return _rain_multimesh
+
+
+func get_rain_drop_position(idx: int) -> Vector3:
+	if idx < 0 or idx >= _rain_positions.size():
+		return Vector3.ZERO
+	return _rain_positions[idx]
+
+
+func _ensure_vfx_nodes() -> void:
+	if _vfx_built:
+		return
+	_vfx_built = true
+
+	# 1) Indoor Grow-Room Humidity Haze (lightweight translucent box volume; WebGL 2 / WebGPU portable)
+	_humidity_haze_mat = StandardMaterial3D.new()
+	_humidity_haze_mat.vertex_color_use_as_albedo = false
+	_humidity_haze_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_humidity_haze_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_humidity_haze_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_humidity_haze_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_humidity_haze_mat.albedo_color = Color(0.76, 0.90, 0.86, 0.0)
+
+	_humidity_haze_mesh = MeshInstance3D.new()
+	_humidity_haze_mesh.name = "GrowHumidityHaze"
+	var haze_box := BoxMesh.new()
+	haze_box.size = Vector3(13.2, 3.6, 12.2)
+	_humidity_haze_mesh.mesh = haze_box
+	_humidity_haze_mesh.material_override = _humidity_haze_mat
+	_humidity_haze_mesh.visible = false
+
+	var grow_parent: Node3D = world_builder.get_grow_room_root() if world_builder != null else null
+	if grow_parent != null and is_instance_valid(grow_parent):
+		_humidity_haze_mesh.position = Vector3(0.0, 2.0, 0.0)
+		grow_parent.add_child(_humidity_haze_mesh)
+	else:
+		_humidity_haze_mesh.position = RobotFleetSim.ZONE_WAYPOINTS["grow_room"] + Vector3(0.0, 2.0, 0.0)
+		add_child(_humidity_haze_mesh)
+
+	# 2) Surface Storm Rain MultiMeshInstance3D (single draw call, zero GPUParticles3D shader quirks)
+	_rain_mat = StandardMaterial3D.new()
+	_rain_mat.vertex_color_use_as_albedo = false
+	_rain_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_rain_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_rain_mat.albedo_color = Color(0.72, 0.85, 0.98, 0.45)
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	var drop_box := BoxMesh.new()
+	drop_box.size = Vector3(0.025, 0.95, 0.025)
+	mm.mesh = drop_box
+	mm.instance_count = RAIN_DROP_COUNT
+
+	_rain_positions.resize(RAIN_DROP_COUNT)
+	var slant := Basis(Vector3.FORWARD, deg_to_rad(8.0))
+	for i in range(RAIN_DROP_COUNT):
+		# Deterministic Halton-like spread over the concealed surface yard
+		var rx := fposmod(float(i) * 19.73, 52.0) - 26.0
+		var ry := RAIN_MIN_Y + fposmod(float(i) * 3.17, RAIN_MAX_Y - RAIN_MIN_Y)
+		var rz := fposmod(float(i) * 23.41, 56.0) - 20.0
+		var p := Vector3(rx, ry, rz)
+		_rain_positions[i] = p
+		mm.set_instance_transform(i, Transform3D(slant, p))
+
+	_rain_multimesh = MultiMeshInstance3D.new()
+	_rain_multimesh.name = "RainMultiMesh"
+	_rain_multimesh.multimesh = mm
+	_rain_multimesh.material_override = _rain_mat
+	_rain_multimesh.visible = false
+
+	var surf_parent: Node3D = world_builder.get_surface_root() if world_builder != null else null
+	if surf_parent != null and is_instance_valid(surf_parent):
+		surf_parent.add_child(_rain_multimesh)
+	else:
+		add_child(_rain_multimesh)
+
+
+## Convenience entry point when passing sim & world_builder explicitly.
+func apply_from_sim(p_sim: SettlementSim, p_world_builder: WorldBuilder, dt: float = 0.016) -> Dictionary:
+	if sim != p_sim or world_builder != p_world_builder:
+		setup(p_sim, p_world_builder)
+	return update_from_sim(dt)
+
+
+func update_from_sim(dt: float = 0.016) -> Dictionary:
+	if sim == null or world_builder == null:
+		return {
+			"led_energy": 0.0,
+			"canopy_color": CANOPY_COLORS["healthy"],
+			"humidity_fog_density": BASE_FOG_DENSITY,
+			"storm_rain_active": false,
+			"rain_intensity": 0.0,
+			"active_beacon_zones": {},
+			"blackout_active": false,
+		}
+
+	_ensure_vfx_nodes()
+	var safe_dt := maxf(0.0, dt) if (not is_nan(dt) and not is_inf(dt)) else 0.0
+	_pulse_time += safe_dt
+
+	# 1) Power availability & blackout state
+	var power_frac := _resolve_power_frac()
+	var blackout_active := sim.power_water.breaker_tripped or power_frac <= 0.05
+
+	# 2) Grow-room LED bars (scales with PPFD, dims on dark hours & blackouts)
+	var led_energy := _update_grow_leds(power_frac, blackout_active)
+
+	# 3) Plant canopy material albedo tint (healthy -> stressed -> wilted -> burned)
+	var canopy_color := _update_plant_canopy()
+
+	# 4) Surface storm rain & SunLight / sky dimming
+	var rain_intensity := clampf(sim.weather.rain_intensity(), 0.0, 1.0)
+	var storm_rain_active := rain_intensity > 0.0
+	_update_storm_rain_and_sun(safe_dt, rain_intensity)
+
+	# 5) Grow-room humidity haze & environment fog density
+	var humidity_fog_density := _update_humidity_and_fog(rain_intensity)
+
+	# 6) Per-zone hazard warning beacons
+	var active_beacon_zones := _update_hazard_beacons()
+
+	return {
+		"led_energy": led_energy,
+		"canopy_color": canopy_color,
+		"humidity_fog_density": humidity_fog_density,
+		"storm_rain_active": storm_rain_active,
+		"rain_intensity": rain_intensity,
+		"active_beacon_zones": active_beacon_zones,
+		"blackout_active": blackout_active,
+	}
+
+
+func _resolve_power_frac() -> float:
+	if sim.power_water.breaker_tripped:
+		return 0.0
+	if sim.last_step_summary.has("power_water") and sim.last_step_summary["power_water"] is Dictionary:
+		var pw_step: Dictionary = sim.last_step_summary["power_water"]
+		if pw_step.has("power_available_frac"):
+			return clampf(float(pw_step["power_available_frac"]), 0.0, 1.0)
+	var has_solar := sim.weather.solar_multiplier(sim.clock.hour_of_day) > 1e-4 and sim.power_water.solar_peak_kw > 0.0
+	var has_batt := sim.power_water.battery_soc_kwh > 1e-4
+	var has_gen := sim.power_water.generator_enabled and sim.power_water.generator_fuel_l > 1e-4
+	if not has_solar and not has_batt and not has_gen:
+		return 0.0
+	return 1.0
+
+
+func _update_grow_leds(power_frac: float, blackout_active: bool) -> float:
+	var hod := fposmod(sim.clock.hour_of_day, 24.0)
+	var photo := clampf(sim.hydro.photoperiod_h, 0.0, 24.0)
+	var t_since_on := fposmod(hod - HydroponicCropSim.LIGHTS_START_H, 24.0)
+	var lights_on := (photo >= 24.0) or (photo > 0.0 and t_since_on < photo)
+
+	var led_energy := 0.0
+	var led_color := Color(0.95, 0.85, 1.0)
+	if blackout_active or sim.hydro.rack_count <= 0:
+		led_energy = 0.0
+	elif not lights_on:
+		led_energy = 0.06
+		led_color = Color(0.32, 0.28, 0.48)
+	else:
+		var ppfd := maxf(0.0, sim.hydro.ppfd_umol)
+		led_energy = clampf((ppfd / 350.0) * 2.2 * power_frac, 0.0, 5.2)
+		if ppfd >= 900.0:
+			led_color = Color(1.0, 0.82, 0.95)
+
+	if world_builder.grow_led_material != null:
+		world_builder.grow_led_material.emission_enabled = true
+		world_builder.grow_led_material.emission = led_color
+		world_builder.grow_led_material.emission_energy_multiplier = led_energy
+
+	return led_energy
+
+
+func _update_plant_canopy() -> Color:
+	var state_key := str(sim.hydro.visual_tint_state)
+	var col: Color = CANOPY_COLORS.get(state_key, CANOPY_COLORS["healthy"])
+	if world_builder.plant_canopy_material != null:
+		world_builder.plant_canopy_material.albedo_color = col
+	return col
+
+
+func _update_humidity_and_fog(rain_intensity: float) -> float:
+	var rh := clampf(sim.hydro.actual_rh_pct, 0.0, 100.0)
+	var humidity_excess := clampf((rh - 78.0) / 20.0, 0.0, 1.0)
+	var fog_density := BASE_FOG_DENSITY + humidity_excess * 0.022 + rain_intensity * 0.012
+
+	if _humidity_haze_mesh != null and is_instance_valid(_humidity_haze_mesh):
+		_humidity_haze_mesh.visible = (humidity_excess > 0.001)
+		if _humidity_haze_mat != null:
+			_humidity_haze_mat.albedo_color = Color(0.76, 0.90, 0.86, humidity_excess * 0.28)
+
+	var w_env := world_builder.get_world_environment()
+	if w_env != null and w_env.environment != null:
+		var env := w_env.environment
+		env.fog_density = fog_density
+		var base_fog_col := Color(0.65, 0.72, 0.78)
+		if rain_intensity > 0.0:
+			base_fog_col = base_fog_col.lerp(Color(0.38, 0.44, 0.52), rain_intensity * 0.75)
+		elif humidity_excess > 0.0:
+			base_fog_col = base_fog_col.lerp(Color(0.72, 0.84, 0.80), humidity_excess * 0.5)
+		env.fog_light_color = base_fog_col
+
+	return fog_density
+
+
+func _update_storm_rain_and_sun(dt: float, rain_intensity: float) -> void:
+	if _rain_multimesh != null and is_instance_valid(_rain_multimesh):
+		var active := rain_intensity > 0.0
+		_rain_multimesh.visible = active
+		if active and _rain_multimesh.multimesh != null:
+			if _rain_mat != null:
+				_rain_mat.albedo_color = Color(0.72, 0.85, 0.98, 0.28 + 0.32 * rain_intensity)
+			var fall_dy := RAIN_FALL_SPEED_MPS * (0.75 + 0.55 * rain_intensity) * maxf(dt, 0.008)
+			var drift_dx := (2.2 + 3.0 * rain_intensity) * maxf(dt, 0.008)
+			var slant := Basis(Vector3.FORWARD, deg_to_rad(6.0 + 10.0 * rain_intensity))
+			var mm := _rain_multimesh.multimesh
+			for i in range(RAIN_DROP_COUNT):
+				var p := _rain_positions[i]
+				p.y -= fall_dy
+				p.x += drift_dx
+				if p.y < RAIN_MIN_Y:
+					p.y = RAIN_MAX_Y - fposmod(RAIN_MIN_Y - p.y, RAIN_MAX_Y - RAIN_MIN_Y)
+				if p.x > 26.0:
+					p.x -= 52.0
+				_rain_positions[i] = p
+				mm.set_instance_transform(i, Transform3D(slant, p))
+			rain_anim_step_count += 1
+
+	var sun := world_builder.get_sun_light()
+	if sun != null and is_instance_valid(sun):
+		var hod := fposmod(sim.clock.hour_of_day, 24.0)
+		var diurnal := sin(PI * (hod - 6.0) / 12.0) if (hod > 6.0 and hod < 18.0) else 0.0
+		var day_factor := lerpf(0.18, 1.0, clampf(diurnal, 0.0, 1.0))
+		var regime_fac := clampf(sim.weather.regime_solar_factor(), 0.1, 1.0)
+		sun.light_energy = BASE_SUN_ENERGY * day_factor * regime_fac
+		var clear_col := Color(1.0, 0.96, 0.88)
+		var storm_col := Color(0.68, 0.76, 0.88)
+		sun.light_color = clear_col.lerp(storm_col, 1.0 - regime_fac)
+
+	var w_env := world_builder.get_world_environment()
+	if w_env != null and w_env.environment != null and w_env.environment.sky != null:
+		var sky_mat := w_env.environment.sky.sky_material
+		if sky_mat is ProceduralSkyMaterial:
+			var psm := sky_mat as ProceduralSkyMaterial
+			var regime_fac := clampf(sim.weather.regime_solar_factor(), 0.1, 1.0)
+			psm.sky_top_color = Color(0.24, 0.45, 0.72).lerp(Color(0.16, 0.21, 0.28), 1.0 - regime_fac)
+			psm.sky_horizon_color = Color(0.68, 0.77, 0.86).lerp(Color(0.36, 0.41, 0.48), 1.0 - regime_fac)
+
+
+func _update_hazard_beacons() -> Dictionary:
+	var zone_severity: Dictionary = {}
+	for entry in sim.hazards.active_hazards.values():
+		var raw_zone := str(entry.get("zone", "")).strip_edges().to_lower()
+		var sev := str(entry.get("severity", "amber"))
+		var beacon_zone := str(HAZARD_ZONE_BEACON_MAP.get(raw_zone, raw_zone))
+		if not world_builder.hazard_beacon_materials.has(beacon_zone):
+			beacon_zone = "central_atrium"
+		if not world_builder.hazard_beacon_materials.has(beacon_zone):
+			continue
+		var prev := str(zone_severity.get(beacon_zone, ""))
+		if prev != "red":
+			zone_severity[beacon_zone] = "red" if sev == "red" else "amber"
+
+	var amber_pulse := 0.5 + 0.5 * sin(_pulse_time * 4.5)
+	var red_pulse := 0.5 + 0.5 * sin(_pulse_time * 10.5)
+
+	for zid in world_builder.hazard_beacon_materials.keys():
+		var mat := world_builder.hazard_beacon_materials[zid] as StandardMaterial3D
+		if mat == null:
+			continue
+		var sev := str(zone_severity.get(zid, ""))
+		mat.emission_enabled = true
+		if sev == "red":
+			mat.emission = Color(1.0, 0.12, 0.10)
+			mat.emission_energy_multiplier = lerpf(2.2, 5.2, red_pulse)
+		elif sev == "amber":
+			mat.emission = Color(1.0, 0.65, 0.10)
+			mat.emission_energy_multiplier = lerpf(1.2, 3.0, amber_pulse)
+		else:
+			mat.emission = Color(0.10, 0.35, 0.20)
+			mat.emission_energy_multiplier = 0.25
+
+	return zone_severity

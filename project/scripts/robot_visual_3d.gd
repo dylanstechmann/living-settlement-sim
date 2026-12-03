@@ -1,0 +1,928 @@
+class_name RobotVisual3D
+extends CharacterBody3D
+
+const COLLISION_LAYER_WORLD := 1
+const COLLISION_LAYER_PLAYER := 2
+const COLLISION_LAYER_ROBOT := 4
+
+const FOLLOW_STANDOFF_M := 2.0
+const ARRIVAL_RADIUS_M := 0.55
+const THERMAL_GLOW_THRESHOLD_C := 65.0
+const FAST_FORWARD_JUMP_H := 0.05
+const ASSETS_MANIFEST_PATH := "res://data/assets-manifest.json"
+
+var robot_id: String = ""
+var display_name: String = ""
+var sim: SettlementSim = null
+
+var current_visual_parts: Dictionary = {}
+var nav_agent: NavigationAgent3D = null
+var status_label: Label3D = null
+var status_led_mesh: MeshInstance3D = null
+var status_led_material: StandardMaterial3D = null
+var thermal_glow_active: bool = false
+var last_nav_blocked: bool = false
+var last_step_mode: String = "idle"
+
+var _rig_root: Node3D = null
+var _chassis_mesh: MeshInstance3D = null
+var _left_leg_pivot: Node3D = null
+var _right_leg_pivot: Node3D = null
+var _left_leg_mesh: MeshInstance3D = null
+var _right_leg_mesh: MeshInstance3D = null
+var _left_shoulder_pivot: Node3D = null
+var _right_shoulder_pivot: Node3D = null
+var _left_arm_mesh: MeshInstance3D = null
+var _right_arm_mesh: MeshInstance3D = null
+var _left_gripper_mesh: MeshInstance3D = null
+var _right_gripper_mesh: MeshInstance3D = null
+var _battery_pack_mesh: MeshInstance3D = null
+var _sensor_head_mesh: MeshInstance3D = null
+var _head_visor_mesh: MeshInstance3D = null
+var _lidar_turret_mesh: MeshInstance3D = null
+var _tool_mount_mesh: MeshInstance3D = null
+
+var _manifest_assets: Dictionary = {}
+var _rig_built: bool = false
+var _rig_scale: float = 1.0
+var _walk_phase: float = 0.0
+var _pulse_time: float = 0.0
+var _last_seen_sim_hours: float = 0.0
+var _visual_marked_blocked: bool = false
+
+
+func _init() -> void:
+	collision_layer = COLLISION_LAYER_ROBOT
+	collision_mask = COLLISION_LAYER_WORLD | COLLISION_LAYER_PLAYER | COLLISION_LAYER_ROBOT
+	floor_max_angle = deg_to_rad(46.0)
+	floor_snap_length = 0.2
+
+
+func setup(p_robot_id: String, p_sim: SettlementSim) -> void:
+	robot_id = p_robot_id
+	sim = p_sim
+	_load_manifest()
+	_rig_scale = 0.87 if robot_id.to_lower().contains("pocketpal") else 1.0
+	_ensure_rig()
+
+	var r: Dictionary = sim.robots.get_robot(robot_id) if sim != null else {}
+	display_name = str(r.get("name", robot_id))
+	name = "Robot_%s" % robot_id
+
+	# Register as interactable so PlayerController.get_focused_interactable() detects robots automatically.
+	if not is_in_group("interactable"):
+		add_to_group("interactable")
+	if not is_in_group("robot_visual"):
+		add_to_group("robot_visual")
+	var talk_label := "[E] Talk to %s" % display_name
+	set_meta("interactable_id", "robot_" + robot_id)
+	set_meta("interactable_type", "robot")
+	set_meta("interactable_kind", "robot")
+	set_meta("robot_id", robot_id)
+	set_meta("interactable_label", talk_label)
+	set_meta("interactable_prompt", talk_label)
+	set_meta("interactable_zone", str(r.get("zone", "central_atrium")))
+
+	if sim != null:
+		_last_seen_sim_hours = sim.clock.sim_hours
+
+	if not r.is_empty():
+		var init_pos: Vector3 = r.get("position", Vector3(0.0, -8.0, 0.0))
+		_set_world_pos(init_pos)
+		sync_installed_parts(r.get("installed_parts", {}))
+		_update_visual_indicators(r, bool(r.get("path_blocked", false)), 0.0)
+
+
+func _load_manifest() -> void:
+	if not _manifest_assets.is_empty():
+		return
+	if not FileAccess.file_exists(ASSETS_MANIFEST_PATH):
+		return
+	var raw := FileAccess.get_file_as_string(ASSETS_MANIFEST_PATH)
+	if raw.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(raw)
+	if parsed is Dictionary:
+		var d: Dictionary = parsed
+		if d.get("assets", null) is Dictionary:
+			_manifest_assets = (d["assets"] as Dictionary).duplicate(true)
+
+
+func _manifest_part(part_id: String, fallback_hex: String, fallback_rough: float = 0.45) -> Dictionary:
+	if _manifest_assets.has(part_id):
+		var entry: Dictionary = _manifest_assets[part_id]
+		if entry.get("tier0_procedural", null) is Dictionary:
+			return entry["tier0_procedural"]
+	return {
+		"albedo_hex": fallback_hex,
+		"roughness": fallback_rough,
+		"size_m": [0.2, 0.2, 0.2],
+	}
+
+
+func _make_mat(col: Color, rough: float = 0.45, metal: float = 0.20, emit_col: Color = Color.BLACK, emit_energy: float = 0.0) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	# Primitive BoxMesh / CylinderMesh do not carry ARRAY_COLOR -> keep false for WebGL 2 & WebGPU safety.
+	mat.vertex_color_use_as_albedo = false
+	mat.albedo_color = col
+	mat.roughness = clampf(rough, 0.05, 1.0)
+	mat.metallic = clampf(metal, 0.0, 1.0)
+	if emit_energy > 0.001:
+		mat.emission_enabled = true
+		mat.emission = emit_col
+		mat.emission_energy_multiplier = emit_energy
+	return mat
+
+
+func _ensure_rig() -> void:
+	if _rig_built:
+		if _rig_root != null:
+			_rig_root.scale = Vector3.ONE * _rig_scale
+		return
+	_rig_built = true
+
+	# Physics capsule anchored with feet at local y = 0.0
+	var col := get_node_or_null("CollisionShape3D") as CollisionShape3D
+	if col == null:
+		col = CollisionShape3D.new()
+		col.name = "CollisionShape3D"
+		var cap := CapsuleShape3D.new()
+		cap.radius = 0.36 * _rig_scale
+		cap.height = 1.65 * _rig_scale
+		col.shape = cap
+		col.position = Vector3(0.0, cap.height * 0.5, 0.0)
+		add_child(col)
+
+	# NavigationAgent3D for smooth Recast NavMesh pathing at 1x-10x
+	nav_agent = get_node_or_null("NavigationAgent3D") as NavigationAgent3D
+	if nav_agent == null:
+		nav_agent = NavigationAgent3D.new()
+		nav_agent.name = "NavigationAgent3D"
+		nav_agent.path_desired_distance = 0.50
+		nav_agent.target_desired_distance = 0.85
+		nav_agent.path_max_distance = 1.5
+		nav_agent.radius = 0.48
+		nav_agent.height = 1.70
+		add_child(nav_agent)
+
+	_rig_root = Node3D.new()
+	_rig_root.name = "RigRoot"
+	_rig_root.scale = Vector3.ONE * _rig_scale
+	add_child(_rig_root)
+
+	var leg_mat := _make_mat(Color.html("#525c68"), 0.52, 0.25)
+
+	# Articulated legs
+	_left_leg_pivot = Node3D.new()
+	_left_leg_pivot.name = "LeftLegPivot"
+	_left_leg_pivot.position = Vector3(-0.13, 0.78, 0.0)
+	_rig_root.add_child(_left_leg_pivot)
+	_left_leg_mesh = _add_box_mesh(_left_leg_pivot, "LeftLegMesh", Vector3(0.0, -0.39, 0.0), Vector3(0.14, 0.78, 0.16), leg_mat)
+
+	_right_leg_pivot = Node3D.new()
+	_right_leg_pivot.name = "RightLegPivot"
+	_right_leg_pivot.position = Vector3(0.13, 0.78, 0.0)
+	_rig_root.add_child(_right_leg_pivot)
+	_right_leg_mesh = _add_box_mesh(_right_leg_pivot, "RightLegMesh", Vector3(0.0, -0.39, 0.0), Vector3(0.14, 0.78, 0.16), leg_mat)
+
+	# Modular torso chassis
+	_chassis_mesh = _add_box_mesh(
+		_rig_root,
+		"ChassisMesh",
+		Vector3(0.0, 1.09, 0.0),
+		Vector3(0.44, 0.58, 0.28),
+		_make_mat(Color.html("#c2cad2"), 0.42, 0.30)
+	)
+
+	# Modular chest/back battery pack
+	_battery_pack_mesh = _add_box_mesh(
+		_rig_root,
+		"BatteryPackMesh",
+		Vector3(0.0, 1.10, 0.20),
+		Vector3(0.30, 0.36, 0.16),
+		_make_mat(Color.html("#2b7a5b"), 0.46, 0.18)
+	)
+
+	# Modular articulated arms + end-effector grippers
+	_left_shoulder_pivot = Node3D.new()
+	_left_shoulder_pivot.name = "LeftShoulderPivot"
+	_left_shoulder_pivot.position = Vector3(-0.32, 1.32, 0.0)
+	_rig_root.add_child(_left_shoulder_pivot)
+	_left_arm_mesh = _add_box_mesh(
+		_left_shoulder_pivot,
+		"LeftArmMesh",
+		Vector3(0.0, -0.29, 0.0),
+		Vector3(0.14, 0.58, 0.14),
+		_make_mat(Color.html("#8f9aa6"), 0.44, 0.28)
+	)
+	_left_gripper_mesh = _add_box_mesh(
+		_left_shoulder_pivot,
+		"LeftGripperMesh",
+		Vector3(0.0, -0.64, 0.0),
+		Vector3(0.10, 0.14, 0.08),
+		_make_mat(Color.html("#4c5661"), 0.50, 0.30)
+	)
+
+	_right_shoulder_pivot = Node3D.new()
+	_right_shoulder_pivot.name = "RightShoulderPivot"
+	_right_shoulder_pivot.position = Vector3(0.32, 1.32, 0.0)
+	_rig_root.add_child(_right_shoulder_pivot)
+	_right_arm_mesh = _add_box_mesh(
+		_right_shoulder_pivot,
+		"RightArmMesh",
+		Vector3(0.0, -0.29, 0.0),
+		Vector3(0.14, 0.58, 0.14),
+		_make_mat(Color.html("#8f9aa6"), 0.44, 0.28)
+	)
+	_right_gripper_mesh = _add_box_mesh(
+		_right_shoulder_pivot,
+		"RightGripperMesh",
+		Vector3(0.0, -0.64, 0.0),
+		Vector3(0.10, 0.14, 0.08),
+		_make_mat(Color.html("#4c5661"), 0.50, 0.30)
+	)
+
+	# Modular sensor head + visor + toggleable LiDAR turret
+	_sensor_head_mesh = _add_box_mesh(
+		_rig_root,
+		"SensorHeadMesh",
+		Vector3(0.0, 1.54, 0.0),
+		Vector3(0.20, 0.22, 0.22),
+		_make_mat(Color.html("#dbe2e8"), 0.32, 0.22)
+	)
+	_head_visor_mesh = _add_box_mesh(
+		_sensor_head_mesh,
+		"HeadVisorMesh",
+		Vector3(0.0, 0.01, -0.115),
+		Vector3(0.18, 0.07, 0.03),
+		_make_mat(Color.html("#1a2b38"), 0.18, 0.35, Color(0.22, 0.80, 0.95), 0.75)
+	)
+
+	_lidar_turret_mesh = MeshInstance3D.new()
+	_lidar_turret_mesh.name = "LidarTurretMesh"
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.068
+	cyl.bottom_radius = 0.078
+	cyl.height = 0.09
+	cyl.radial_segments = 12
+	_lidar_turret_mesh.mesh = cyl
+	_lidar_turret_mesh.material_override = _make_mat(
+		Color.html("#284a63"),
+		0.24,
+		0.40,
+		Color(0.18, 0.92, 0.78),
+		1.15
+	)
+	_lidar_turret_mesh.position = Vector3(0.0, 0.165, 0.0)
+	_lidar_turret_mesh.visible = false
+	_sensor_head_mesh.add_child(_lidar_turret_mesh)
+
+	# Modular hip/back tool pod
+	_tool_mount_mesh = _add_box_mesh(
+		_rig_root,
+		"ToolMountMesh",
+		Vector3(0.27, 0.84, 0.10),
+		Vector3(0.16, 0.24, 0.16),
+		_make_mat(Color.html("#6ab08c"), 0.40, 0.25)
+	)
+
+	# Chest collar status LED
+	status_led_material = _make_mat(
+		Color.html("#22e87a"),
+		0.20,
+		0.10,
+		Color(0.22, 0.92, 0.48),
+		1.4
+	)
+	status_led_mesh = _add_box_mesh(
+		self,
+		"StatusLedMesh",
+		Vector3(0.0, 1.32 * _rig_scale, -0.155 * _rig_scale),
+		Vector3(0.16, 0.05, 0.04) * _rig_scale,
+		status_led_material
+	)
+
+	# Overhead floating status badge
+	status_label = Label3D.new()
+	status_label.name = "StatusLabel"
+	status_label.position = Vector3(0.0, 2.02 * _rig_scale, 0.0)
+	status_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	status_label.font_size = 36
+	status_label.pixel_size = 0.0045
+	status_label.modulate = Color(0.92, 0.98, 1.0)
+	status_label.outline_modulate = Color(0.06, 0.09, 0.12)
+	status_label.outline_size = 7
+	status_label.text = display_name
+	add_child(status_label)
+
+
+func _add_box_mesh(parent: Node3D, node_name: String, pos: Vector3, size: Vector3, mat: StandardMaterial3D) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	mi.position = pos
+	var bm := BoxMesh.new()
+	bm.size = size
+	mi.mesh = bm
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
+
+
+func sync_installed_parts(installed_parts: Dictionary) -> void:
+	_ensure_rig()
+	if installed_parts.is_empty():
+		return
+
+	if installed_parts.has("chassis"):
+		var cid := str(installed_parts["chassis"])
+		current_visual_parts["chassis"] = cid
+		_apply_chassis_visual(cid)
+
+	if installed_parts.has("arm"):
+		var aid := str(installed_parts["arm"])
+		current_visual_parts["arm"] = aid
+		_apply_arm_visual(aid)
+
+	if installed_parts.has("gripper"):
+		var gid := str(installed_parts["gripper"])
+		current_visual_parts["gripper"] = gid
+		_apply_gripper_visual(gid)
+
+	if installed_parts.has("battery_pack"):
+		var bid := str(installed_parts["battery_pack"])
+		current_visual_parts["battery_pack"] = bid
+		_apply_battery_visual(bid)
+
+	if installed_parts.has("sensor_head"):
+		var sid := str(installed_parts["sensor_head"])
+		current_visual_parts["sensor_head"] = sid
+		_apply_sensor_head_visual(sid)
+
+	if installed_parts.has("tool_mount"):
+		var tid := str(installed_parts["tool_mount"])
+		current_visual_parts["tool_mount"] = tid
+		_apply_tool_mount_visual(tid)
+
+
+func _apply_chassis_visual(part_id: String) -> void:
+	var spec := _manifest_part(part_id, "#c2cad2", 0.42)
+	var col := Color.html(str(spec.get("albedo_hex", "#c2cad2")))
+	var rough := float(spec.get("roughness", 0.42))
+	var box_size := Vector3(0.44, 0.58, 0.28)
+	var leg_col := Color.html("#525c68")
+	if part_id == "chassis_carbon_agile":
+		box_size = Vector3(0.39, 0.56, 0.24)
+		leg_col = Color.html("#22272e")
+	elif robot_id.to_lower().contains("pocketpal"):
+		col = col.lerp(Color.html("#79a3b8"), 0.42)
+
+	(_chassis_mesh.mesh as BoxMesh).size = box_size
+	_chassis_mesh.material_override = _make_mat(col, rough, 0.30 if part_id != "chassis_carbon_agile" else 0.18)
+	var leg_mat := _make_mat(leg_col, 0.48, 0.24)
+	_left_leg_mesh.material_override = leg_mat
+	_right_leg_mesh.material_override = leg_mat
+
+
+func _apply_arm_visual(part_id: String) -> void:
+	var spec := _manifest_part(part_id, "#8f9aa6", 0.44)
+	var col := Color.html(str(spec.get("albedo_hex", "#8f9aa6")))
+	var rough := float(spec.get("roughness", 0.44))
+	var arm_size := Vector3(0.14, 0.58, 0.14)
+	var shoulder_x := 0.32
+	if part_id == "arm_heavy_actuator":
+		arm_size = Vector3(0.21, 0.62, 0.21)
+		shoulder_x = 0.36
+	elif part_id == "arm_precision_micro":
+		arm_size = Vector3(0.10, 0.56, 0.10)
+		shoulder_x = 0.30
+
+	_left_shoulder_pivot.position.x = -shoulder_x
+	_right_shoulder_pivot.position.x = shoulder_x
+	(_left_arm_mesh.mesh as BoxMesh).size = arm_size
+	(_right_arm_mesh.mesh as BoxMesh).size = arm_size
+	_left_arm_mesh.position.y = -arm_size.y * 0.5
+	_right_arm_mesh.position.y = -arm_size.y * 0.5
+	_left_gripper_mesh.position.y = -arm_size.y - 0.08
+	_right_gripper_mesh.position.y = -arm_size.y - 0.08
+
+	var mat := _make_mat(col, rough, 0.32)
+	_left_arm_mesh.material_override = mat
+	_right_arm_mesh.material_override = mat
+
+
+func _apply_gripper_visual(part_id: String) -> void:
+	var spec := _manifest_part(part_id, "#4c5661", 0.50)
+	var col := Color.html(str(spec.get("albedo_hex", "#4c5661")))
+	var rough := float(spec.get("roughness", 0.50))
+	var g_size := Vector3(0.10, 0.14, 0.08)
+	var emit_col := Color.BLACK
+	var emit_energy := 0.0
+	if part_id == "gripper_dexterous_5f":
+		g_size = Vector3(0.11, 0.18, 0.09)
+		emit_col = Color(0.24, 0.72, 0.85)
+		emit_energy = 0.35
+	elif part_id == "gripper_heavy_clamp":
+		g_size = Vector3(0.17, 0.20, 0.14)
+
+	(_left_gripper_mesh.mesh as BoxMesh).size = g_size
+	(_right_gripper_mesh.mesh as BoxMesh).size = g_size
+	var mat := _make_mat(col, rough, 0.36, emit_col, emit_energy)
+	_left_gripper_mesh.material_override = mat
+	_right_gripper_mesh.material_override = mat
+
+
+func _apply_battery_visual(part_id: String) -> void:
+	var spec := _manifest_part(part_id, "#2b7a5b", 0.46)
+	var col := Color.html(str(spec.get("albedo_hex", "#2b7a5b")))
+	var rough := float(spec.get("roughness", 0.46))
+	var b_size := Vector3(0.30, 0.36, 0.16)
+	var emit_col := Color(0.14, 0.65, 0.42)
+	var emit_energy := 0.35
+	var z_off := 0.20
+	if part_id == "battery_pack_2400wh":
+		b_size = Vector3(0.38, 0.48, 0.24)
+		emit_col = Color(0.18, 0.68, 1.0)
+		emit_energy = 1.35
+		z_off = 0.24
+
+	(_battery_pack_mesh.mesh as BoxMesh).size = b_size
+	_battery_pack_mesh.position = Vector3(0.0, 1.10, z_off)
+	_battery_pack_mesh.material_override = _make_mat(col, rough, 0.22, emit_col, emit_energy)
+
+
+func _apply_sensor_head_visual(part_id: String) -> void:
+	var spec := _manifest_part(part_id, "#dbe2e8", 0.32)
+	var col := Color.html(str(spec.get("albedo_hex", "#dbe2e8")))
+	var rough := float(spec.get("roughness", 0.32))
+	var is_lidar := (part_id == "sensor_head_lidar_bio")
+	var h_size := Vector3(0.23, 0.26, 0.24) if is_lidar else Vector3(0.20, 0.22, 0.22)
+
+	(_sensor_head_mesh.mesh as BoxMesh).size = h_size
+	_sensor_head_mesh.material_override = _make_mat(col, rough, 0.24)
+	_head_visor_mesh.position = Vector3(0.0, 0.01, -h_size.z * 0.5 - 0.01)
+	_head_visor_mesh.material_override = _make_mat(
+		Color.html("#152a38"),
+		0.16,
+		0.40,
+		Color(0.22, 0.95, 0.78) if is_lidar else Color(0.25, 0.78, 0.98),
+		1.15 if is_lidar else 0.75
+	)
+	if _lidar_turret_mesh != null:
+		_lidar_turret_mesh.visible = is_lidar
+		_lidar_turret_mesh.position.y = h_size.y * 0.5 + 0.045
+
+
+func _apply_tool_mount_visual(part_id: String) -> void:
+	var spec := _manifest_part(part_id, "#6ab08c", 0.40)
+	var col := Color.html(str(spec.get("albedo_hex", "#6ab08c")))
+	var rough := float(spec.get("roughness", 0.40))
+	var t_size := Vector3(0.16, 0.26, 0.16)
+	var emit_col := Color(0.45, 0.35, 0.95)
+	var emit_energy := 0.45
+	var pos := Vector3(0.27, 0.84, 0.10)
+	if part_id == "tool_mount_diagnostics":
+		t_size = Vector3(0.20, 0.20, 0.19)
+		emit_col = Color(0.98, 0.72, 0.20)
+		emit_energy = 0.65
+		pos = Vector3(-0.27, 0.86, 0.10)
+
+	(_tool_mount_mesh.mesh as BoxMesh).size = t_size
+	_tool_mount_mesh.position = pos
+	_tool_mount_mesh.material_override = _make_mat(col, rough, 0.30, emit_col, emit_energy)
+
+
+## Compatibility alias matching task-8-brief.md signature.
+func sync_from_sim(robot_state: Dictionary, player_pos: Vector3, sim_speed: float, dt: float) -> Dictionary:
+	if robot_state.has("installed_parts") and robot_state["installed_parts"] is Dictionary:
+		_maybe_sync_parts(robot_state["installed_parts"])
+	if sim != null and not robot_id.is_empty():
+		var prev_speed := sim.clock.speed_scale
+		if sim_speed > 0.0 and not is_equal_approx(sim_speed, prev_speed):
+			sim.clock.speed_scale = sim_speed
+		var res := step_visual(dt, player_pos, null)
+		sim.clock.speed_scale = prev_speed
+		return res
+
+	# Standalone update when sim is not bound
+	_ensure_rig()
+	var auth_pos: Vector3 = robot_state.get("position", _get_world_pos())
+	var blocked := bool(robot_state.get("path_blocked", false))
+	if not blocked:
+		if sim_speed > 10.0:
+			_set_world_pos(_get_world_pos().move_toward(auth_pos, maxf(12.0, 2.0 * sim_speed) * maxf(0.001, dt)))
+		else:
+			_set_world_pos(_get_world_pos().move_toward(auth_pos, RobotFleetSim.BASE_WALK_SPEED_MPS * maxf(0.001, dt)))
+	_update_visual_indicators(robot_state, blocked, dt)
+	return {
+		"ok": true,
+		"robot_id": robot_id,
+		"mode": "blocked" if blocked else "sync_from_sim",
+		"position": _get_world_pos(),
+		"path_blocked": blocked,
+		"thermal_glow": thermal_glow_active,
+		"led_color": status_led_material.emission if status_led_material != null else Color.WHITE,
+	}
+
+
+func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = null) -> Dictionary:
+	_ensure_rig()
+	if sim == null or robot_id.is_empty():
+		return {"ok": false, "reason": "not_setup"}
+
+	var r: Dictionary = sim.robots.get_robot(robot_id)
+	if r.is_empty():
+		return {"ok": false, "reason": "unknown_robot"}
+
+	var safe_dt := maxf(0.0, dt) if (not is_nan(dt) and not is_inf(dt)) else 0.0
+	_pulse_time += safe_dt
+
+	# Auto-sync modular visual sub-meshes if Workshop/Dialogue swapped any parts
+	if r.get("installed_parts", null) is Dictionary:
+		_maybe_sync_parts(r["installed_parts"])
+
+	var speed_scale := float(sim.clock.speed_scale)
+	var now_h := float(sim.clock.sim_hours)
+	var sim_hours_jump := now_h - _last_seen_sim_hours
+	_last_seen_sim_hours = now_h
+
+	var auth_pos: Vector3 = r.get("position", _get_world_pos())
+	var task := str(r.get("current_task", "idle"))
+	var state := str(r.get("state", "idle"))
+	var target_zone := str(r.get("target_zone", ""))
+	var sim_path_blocked := bool(r.get("path_blocked", false))
+	var bat_wh := float(r.get("battery_wh", 0.0))
+	var speed_mps := maxf(0.4, float(r.get("speed_mps", RobotFleetSim.BASE_WALK_SPEED_MPS)))
+	var moving_speed_anim := 0.0
+	var is_blocked := false
+
+	# 1) Fast-forward jump reconciliation (+1h / +6h / +24h): snap cleanly to authoritative sim pose
+	if sim_hours_jump > FAST_FORWARD_JUMP_H:
+		_set_world_pos(auth_pos)
+		velocity = Vector3.ZERO
+		is_blocked = sim_path_blocked
+		last_nav_blocked = is_blocked
+		last_step_mode = "fast_forward_sync"
+		_animate_walk_limbs(0.0, safe_dt)
+		_update_visual_indicators(r, is_blocked, safe_dt)
+		return _build_step_summary(r)
+
+	# 2) High-speed (> 10x) interpolation toward authoritative sim position (never desyncs!)
+	if speed_scale > 10.0:
+		var my_pos := _get_world_pos()
+		var catchup_speed := maxf(speed_mps * speed_scale * 0.25, 16.0)
+		var next_pos := my_pos.move_toward(auth_pos, catchup_speed * maxf(safe_dt, 0.016))
+		var moved_dist := next_pos.distance_to(my_pos)
+		if moved_dist > 1e-4:
+			_face_horizontal(auth_pos - my_pos, safe_dt)
+			moving_speed_anim = minf(3.0, moved_dist / maxf(safe_dt, 0.016))
+		_set_world_pos(next_pos)
+		velocity = Vector3.ZERO
+		is_blocked = sim_path_blocked
+		last_nav_blocked = is_blocked
+		last_step_mode = "high_speed_sync"
+		_animate_walk_limbs(moving_speed_anim, safe_dt)
+		_update_visual_indicators(r, is_blocked, safe_dt)
+		return _build_step_summary(r)
+
+	# 3) Real-time (1x - 10x) NavigationAgent3D steering & blocked-corridor honesty
+	if sim.clock.paused or speed_scale <= 0.0:
+		velocity = Vector3.ZERO
+		last_nav_blocked = sim_path_blocked
+		last_step_mode = "paused"
+		_animate_walk_limbs(0.0, safe_dt)
+		_update_visual_indicators(r, sim_path_blocked, safe_dt)
+		return _build_step_summary(r)
+
+	if bat_wh <= 1e-6 or state == "battery_depleted":
+		velocity = Vector3.ZERO
+		last_nav_blocked = false
+		last_step_mode = "depleted"
+		_animate_walk_limbs(0.0, safe_dt)
+		_update_visual_indicators(r, false, safe_dt)
+		return _build_step_summary(r)
+
+	var cur_pos := _get_world_pos()
+	var cur_zone := _resolve_zone_for_pos(cur_pos, world_builder)
+	var dest_pos := cur_pos
+	var dest_zone := cur_zone
+	var stop_radius := ARRIVAL_RADIUS_M
+	var wants_move := false
+
+	if task == "follow_player":
+		dest_pos = player_pos
+		dest_zone = _resolve_zone_for_pos(player_pos, world_builder)
+		stop_radius = FOLLOW_STANDOFF_M
+		wants_move = true
+	elif task != "idle" and not target_zone.is_empty() and RobotFleetSim.ZONE_WAYPOINTS.has(target_zone):
+		dest_pos = RobotFleetSim.ZONE_WAYPOINTS[target_zone]
+		dest_zone = target_zone
+		stop_radius = ARRIVAL_RADIUS_M
+		wants_move = true
+
+	if not wants_move:
+		velocity = Vector3.ZERO
+		last_nav_blocked = false
+		last_step_mode = "idle"
+		_animate_walk_limbs(0.0, safe_dt)
+		_update_visual_indicators(r, false, safe_dt)
+		return _build_step_summary(r)
+
+	var horiz_dist := Vector2(dest_pos.x - cur_pos.x, dest_pos.z - cur_pos.z).length()
+	var same_level := absf(dest_pos.y - cur_pos.y) < 2.0
+
+	# Check both CampusLayoutModel doorway graph and live Recast NavigationAgent3D reachability
+	var layout_blocked := (cur_zone != dest_zone) and sim.layout.check_corridor_blocked(cur_zone, dest_zone)
+	var block_reason := ""
+	if layout_blocked:
+		block_reason = sim.layout.get_blocking_reason(cur_zone, dest_zone)
+
+	var nav_query := {"has_nav": false, "blocked": false, "next_pos": dest_pos}
+	if not layout_blocked and same_level and horiz_dist > stop_radius:
+		nav_query = _query_navigation_agent(cur_pos, dest_pos)
+		if bool(nav_query["blocked"]):
+			block_reason = "navigation mesh path unreachable to %s" % dest_zone
+
+	var nav_blocked := bool(nav_query["blocked"])
+	var externally_blocked := sim_path_blocked and not _visual_marked_blocked
+	is_blocked = externally_blocked or layout_blocked or nav_blocked
+
+	if is_blocked:
+		velocity = Vector3.ZERO
+		last_nav_blocked = true
+		last_step_mode = "blocked"
+		if layout_blocked or nav_blocked:
+			_visual_marked_blocked = true
+			var final_reason := block_reason if not block_reason.is_empty() else str(r.get("path_blocked_reason", "path obstructed"))
+			sim.robots.set_robot_path_blocked(robot_id, true, final_reason, sim.hazards, now_h)
+		_animate_walk_limbs(0.0, safe_dt)
+		_update_visual_indicators(r, true, safe_dt)
+		return _build_step_summary(r)
+
+	# Path is clear — release any previous visual block
+	if _visual_marked_blocked:
+		_visual_marked_blocked = false
+		sim.robots.set_robot_path_blocked(robot_id, false, "", sim.hazards, now_h)
+
+	last_nav_blocked = false
+
+	# Already within standoff / arrival radius?
+	if same_level and horiz_dist <= stop_radius:
+		velocity = Vector3.ZERO
+		if task == "follow_player":
+			_face_horizontal(dest_pos - cur_pos, safe_dt)
+			last_step_mode = "follow_standoff"
+		else:
+			sim.robots.sync_robot_pose(robot_id, cur_pos, dest_zone)
+			last_step_mode = "arrived"
+		_animate_walk_limbs(0.0, safe_dt)
+		_update_visual_indicators(r, false, safe_dt)
+		return _build_step_summary(r)
+
+	# Steer smoothly along NavigationAgent3D path (or vertical shaft waypoint when cross-level)
+	var steer_target: Vector3 = dest_pos
+	if not same_level:
+		var shaft_wp: Vector3 = RobotFleetSim.ZONE_WAYPOINTS["surface_shaft"] if cur_pos.y < -3.0 else RobotFleetSim.ZONE_WAYPOINTS["surface_yard"]
+		var shaft_dist_xz := Vector2(shaft_wp.x - cur_pos.x, shaft_wp.z - cur_pos.z).length()
+		if shaft_dist_xz > 0.65:
+			steer_target = shaft_wp
+		else:
+			var other_shaft: Vector3 = RobotFleetSim.ZONE_WAYPOINTS["surface_yard"] if cur_pos.y < -3.0 else RobotFleetSim.ZONE_WAYPOINTS["surface_shaft"]
+			steer_target = other_shaft
+	elif bool(nav_query["has_nav"]):
+		steer_target = nav_query["next_pos"]
+
+	var to_next := steer_target - cur_pos
+	var move_dir := Vector3(to_next.x, 0.0, to_next.z)
+	var target_y := cur_pos.y
+	if not same_level and Vector2(to_next.x, to_next.z).length() < 0.7:
+		# Ascending/descending vertical shaft when unblocked
+		move_dir = to_next
+		target_y = steer_target.y
+
+	var step_speed := speed_mps * clampf(speed_scale, 1.0, 10.0)
+	var max_step := step_speed * safe_dt
+	var remain_to_goal := maxf(0.0, horiz_dist - stop_radius) if same_level else to_next.length()
+	var step_len := minf(max_step, remain_to_goal)
+
+	if move_dir.length_squared() > 1e-6 and step_len > 1e-6:
+		var dir_norm := move_dir.normalized()
+		_face_horizontal(dir_norm, safe_dt)
+		var next_pos := cur_pos + dir_norm * step_len
+		if same_level:
+			next_pos.y = cur_pos.y
+		else:
+			next_pos.y = move_toward(cur_pos.y, target_y, step_speed * safe_dt)
+		var applied_speed := step_len / maxf(safe_dt, 1e-4)
+		velocity = dir_norm * applied_speed
+		if is_inside_tree() and Engine.is_in_physics_frame():
+			if same_level and not is_on_floor():
+				velocity.y -= 14.5 * safe_dt
+			move_and_slide()
+		else:
+			_set_world_pos(next_pos)
+		moving_speed_anim = step_speed
+	else:
+		velocity = Vector3.ZERO
+
+	var updated_pos := _get_world_pos()
+	var updated_zone := _resolve_zone_for_pos(updated_pos, world_builder)
+	sim.robots.sync_robot_pose(robot_id, updated_pos, updated_zone)
+	last_step_mode = "follow_player" if task == "follow_player" else "nav_walk"
+
+	_animate_walk_limbs(moving_speed_anim, safe_dt)
+	_update_visual_indicators(r, false, safe_dt)
+	return _build_step_summary(r)
+
+
+func _query_navigation_agent(cur_pos: Vector3, dest_pos: Vector3) -> Dictionary:
+	if nav_agent == null or not is_inside_tree():
+		return {"has_nav": false, "blocked": false, "next_pos": dest_pos}
+
+	var nav_map := nav_agent.get_navigation_map()
+	if not nav_map.is_valid():
+		return {"has_nav": false, "blocked": false, "next_pos": dest_pos}
+	if NavigationServer3D.map_get_iteration_id(nav_map) == 0:
+		return {"has_nav": false, "blocked": false, "next_pos": dest_pos}
+	if NavigationServer3D.map_get_regions(nav_map).is_empty():
+		return {"has_nav": false, "blocked": false, "next_pos": dest_pos}
+
+	var closest_start := NavigationServer3D.map_get_closest_point(nav_map, cur_pos)
+	var closest_end := NavigationServer3D.map_get_closest_point(nav_map, dest_pos)
+	var start_on_nav := closest_start.distance_to(cur_pos) <= 2.2
+	var end_on_nav := closest_end.distance_to(dest_pos) <= 2.2
+	if not (start_on_nav and end_on_nav):
+		return {"has_nav": false, "blocked": false, "next_pos": dest_pos}
+
+	nav_agent.target_position = closest_end
+	var next_pt := nav_agent.get_next_path_position()
+	var agent_reachable := nav_agent.is_target_reachable()
+
+	var path := NavigationServer3D.map_get_path(nav_map, closest_start, closest_end, true)
+	var path_reaches := (not path.is_empty()) and (path[path.size() - 1].distance_to(closest_end) <= 1.8)
+
+	if (not agent_reachable) or (not path_reaches):
+		return {"has_nav": true, "blocked": true, "next_pos": cur_pos}
+
+	# Advance past any start/stitch vertex that is already within 0.25 m horizontally (ignoring Recast Y offset)
+	if Vector2(next_pt.x - cur_pos.x, next_pt.z - cur_pos.z).length() < 0.25:
+		next_pt = closest_end
+		for pt in path:
+			if Vector2(pt.x - cur_pos.x, pt.z - cur_pos.z).length() >= 0.25:
+				next_pt = pt
+				break
+
+	return {"has_nav": true, "blocked": false, "next_pos": next_pt}
+
+
+func _maybe_sync_parts(installed_parts: Dictionary) -> void:
+	var changed := false
+	for slot in RobotFleetSim.PART_SLOTS:
+		var wanted := str(installed_parts.get(slot, ""))
+		if not wanted.is_empty() and str(current_visual_parts.get(slot, "")) != wanted:
+			changed = true
+			break
+	if changed:
+		sync_installed_parts(installed_parts)
+
+
+func _update_visual_indicators(r: Dictionary, is_blocked: bool, _dt: float) -> void:
+	var bat_wh := float(r.get("battery_wh", 0.0))
+	var max_bat := maxf(100.0, float(r.get("max_battery_wh", 1800.0)))
+	var bat_pct := clampf((bat_wh / max_bat) * 100.0, 0.0, 100.0)
+	var motor_temp_c := float(r.get("motor_temp_c", 28.0))
+	var task := str(r.get("current_task", "idle"))
+	var state := str(r.get("state", "idle"))
+	var zone := str(r.get("zone", "central_atrium"))
+
+	set_meta("interactable_zone", zone)
+
+	# Thermal glow when motor_temp_c > 65 C
+	thermal_glow_active = (motor_temp_c > THERMAL_GLOW_THRESHOLD_C)
+	var heat_frac := clampf((motor_temp_c - THERMAL_GLOW_THRESHOLD_C) / 30.0, 0.0, 1.0)
+	var heat_col := Color(1.0, lerpf(0.55, 0.18, heat_frac), 0.08)
+	var heat_energy := lerpf(0.45, 2.1, heat_frac) if thermal_glow_active else 0.0
+	for mi in [_chassis_mesh, _left_arm_mesh, _right_arm_mesh]:
+		if mi != null and mi.material_override is StandardMaterial3D:
+			var sm := mi.material_override as StandardMaterial3D
+			sm.emission_enabled = thermal_glow_active
+			if thermal_glow_active:
+				sm.emission = heat_col
+				sm.emission_energy_multiplier = heat_energy
+			else:
+				sm.emission_energy_multiplier = 0.0
+
+	# Status LED color & pulse
+	if status_led_material != null:
+		var led_col := Color(0.32, 0.76, 0.72)
+		var led_energy := 0.85
+		if state == "battery_depleted" or bat_wh <= 1e-6 or motor_temp_c >= RobotFleetSim.OVERHEAT_RED_C:
+			var p_red := 0.5 + 0.5 * sin(_pulse_time * 9.0)
+			led_col = Color(1.0, 0.16, 0.14)
+			led_energy = lerpf(1.6, 3.6, p_red)
+		elif is_blocked or state == "path_blocked" or motor_temp_c >= RobotFleetSim.OVERHEAT_AMBER_C or bat_pct < 20.0:
+			var p_amb := 0.5 + 0.5 * sin(_pulse_time * 5.0)
+			led_col = Color(1.0, 0.68, 0.12)
+			led_energy = lerpf(1.4, 2.8, p_amb)
+		elif state == "charging":
+			led_col = Color(0.24, 0.78, 1.0)
+			led_energy = 1.6
+		elif state == "following" or task == "follow_player":
+			led_col = Color(0.24, 0.96, 0.82)
+			led_energy = 1.5
+		elif state == "working" or state == "moving":
+			led_col = Color(0.22, 0.92, 0.48)
+			led_energy = 1.35
+
+		status_led_material.albedo_color = led_col
+		status_led_material.emission_enabled = true
+		status_led_material.emission = led_col
+		status_led_material.emission_energy_multiplier = led_energy
+
+	# Overhead status badge
+	if status_label != null:
+		var nice_task := task.replace("_", " ").capitalize()
+		var suffix := ""
+		if is_blocked or state == "path_blocked":
+			suffix = " [BLOCKED]"
+		elif state == "battery_depleted":
+			suffix = " [DEPLETED]"
+		elif thermal_glow_active:
+			suffix = " [HOT %.0fC]" % motor_temp_c
+		status_label.text = "%s\n%s | %d%%%s" % [display_name, nice_task, int(round(bat_pct)), suffix]
+
+
+func _animate_walk_limbs(speed: float, dt: float) -> void:
+	if _left_leg_pivot == null or _right_leg_pivot == null:
+		return
+	if speed > 0.15:
+		_walk_phase += dt * clampf(speed, 0.5, 4.0) * 4.5
+		var swing := sin(_walk_phase) * 0.42
+		_left_leg_pivot.rotation.x = swing
+		_right_leg_pivot.rotation.x = -swing
+		if _left_shoulder_pivot != null and _right_shoulder_pivot != null:
+			_left_shoulder_pivot.rotation.x = -swing * 0.7
+			_right_shoulder_pivot.rotation.x = swing * 0.7
+	else:
+		var alpha := clampf(dt * 10.0, 0.0, 1.0)
+		_left_leg_pivot.rotation.x = lerpf(_left_leg_pivot.rotation.x, 0.0, alpha)
+		_right_leg_pivot.rotation.x = lerpf(_right_leg_pivot.rotation.x, 0.0, alpha)
+		if _left_shoulder_pivot != null and _right_shoulder_pivot != null:
+			_left_shoulder_pivot.rotation.x = lerpf(_left_shoulder_pivot.rotation.x, 0.0, alpha)
+			_right_shoulder_pivot.rotation.x = lerpf(_right_shoulder_pivot.rotation.x, 0.0, alpha)
+
+
+func _face_horizontal(dir: Vector3, dt: float) -> void:
+	var h := Vector3(dir.x, 0.0, dir.z)
+	if h.length_squared() <= 1e-6:
+		return
+	var target_yaw := atan2(-h.x, -h.z)
+	if dt <= 0.0:
+		rotation.y = target_yaw
+	else:
+		rotation.y = lerp_angle(rotation.y, target_yaw, clampf(dt * 10.0, 0.0, 1.0))
+
+
+func _resolve_zone_for_pos(pos: Vector3, world_builder: WorldBuilder) -> String:
+	if world_builder != null:
+		return world_builder.get_zone_for_position(pos)
+	var best_zone := "central_atrium" if pos.y < -3.0 else "surface_yard"
+	var best_dist := INF
+	for zid in RobotFleetSim.ZONE_WAYPOINTS.keys():
+		var wp: Vector3 = RobotFleetSim.ZONE_WAYPOINTS[zid]
+		var same_lvl := (pos.y < -3.0 and wp.y < -3.0) or (pos.y >= -3.0 and wp.y >= -3.0)
+		if not same_lvl:
+			continue
+		var d := pos.distance_to(wp)
+		if d < best_dist:
+			best_dist = d
+			best_zone = str(zid)
+	return best_zone
+
+
+func _build_step_summary(r: Dictionary) -> Dictionary:
+	var bat_wh := float(r.get("battery_wh", 0.0))
+	var max_bat := maxf(100.0, float(r.get("max_battery_wh", 1800.0)))
+	return {
+		"ok": true,
+		"robot_id": robot_id,
+		"mode": last_step_mode,
+		"position": _get_world_pos(),
+		"zone": str(r.get("zone", "")),
+		"path_blocked": last_nav_blocked,
+		"thermal_glow": thermal_glow_active,
+		"led_color": status_led_material.emission if status_led_material != null else Color.WHITE,
+		"battery_pct": clampf((bat_wh / max_bat) * 100.0, 0.0, 100.0),
+	}
+
+
+func _get_world_pos() -> Vector3:
+	if is_inside_tree():
+		return global_position
+	return position
+
+
+func _set_world_pos(world_pos: Vector3) -> void:
+	if is_inside_tree():
+		global_position = world_pos
+	else:
+		position = world_pos
