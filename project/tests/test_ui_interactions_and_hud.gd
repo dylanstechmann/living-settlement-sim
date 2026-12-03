@@ -10,6 +10,7 @@ func run(t: TestHarness) -> void:
 	_test_build_bar_settings_corrupt_save_and_mobile_hud(t)
 	_test_web_js_bridge_state_and_methods(t)
 	_test_interactable_routing_widgets_and_null_safe_bridge(t)
+	_test_fix_round_1_regressions(t)
 
 
 func _spawn_main_scene(t: TestHarness) -> Node:
@@ -526,5 +527,145 @@ func _test_interactable_routing_widgets_and_null_safe_bridge(t: TestHarness) -> 
 	t.assert_true(res_null is Dictionary and bool((res_null as Dictionary).get("ok", false)), "null-safe setGrowControls succeeds")
 	t.assert_near(sm.sim.hydro.target_temp_c, 41.5, 0.01, "null-safe setGrowControls applied temp 41.5 C")
 	t.assert_false(sm.sim.hydro.dehumidifier_on, "null-safe setGrowControls applied dehum=false")
+
+	_free_node(main)
+
+
+func _collect_buttons_under(root_node: Node) -> Array[BaseButton]:
+	var out: Array[BaseButton] = []
+	if root_node == null:
+		return out
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is BaseButton:
+			out.append(cur as BaseButton)
+		for ch in cur.get_children():
+			stack.append(ch)
+	return out
+
+
+func _test_fix_round_1_regressions(t: TestHarness) -> void:
+	var main := _spawn_main_scene(t)
+	if not (main is SettlementMain):
+		_free_node(main)
+		return
+	var sm := main as SettlementMain
+	var hud: HudController = sm.hud
+	var player: PlayerController = sm.player
+
+	# 1) All non-modal HUD buttons MUST use FOCUS_NONE so Space/Arrow keys never get hijacked
+	for container_name in [
+		"TopTelemetryBar",
+		"HazardTicker",
+		"InteractPrompt",
+		"BuildBar",
+		"MobileTouchHud",
+	]:
+		var container := hud.find_child(container_name, true, false)
+		t.assert_true(container != null, "non-modal container exists: " + container_name)
+		var btns := _collect_buttons_under(container)
+		t.assert_true(btns.size() > 0, "container has buttons to verify focus_mode: " + container_name)
+		for btn in btns:
+			t.assert_eq(
+				btn.focus_mode,
+				Control.FOCUS_NONE,
+				"non-modal button %s/%s has FOCUS_NONE" % [container_name, btn.name]
+			)
+
+	# 2) Workshop part options display Δmass, Δpwr (kW), USD cost, and provenance tag
+	hud.open_panel("workshop")
+	var arm_opt := hud.find_child("SlotOption_arm", true, false) as OptionButton
+	t.assert_true(arm_opt != null and arm_opt.item_count >= 2, "Workshop SlotOption_arm populated")
+	if arm_opt != null:
+		var found_heavy := false
+		for i in range(arm_opt.item_count):
+			var txt := arm_opt.get_item_text(i)
+			t.assert_contains(txt, "Δmass", "workshop part row includes Δmass: " + txt)
+			t.assert_contains(txt, "Δpwr", "workshop part row includes Δpwr: " + txt)
+			t.assert_contains(txt, "kW", "workshop part row includes kW: " + txt)
+			t.assert_contains(txt, "$", "workshop part row includes USD cost: " + txt)
+			t.assert_contains(txt, "[open_reference_estimate]", "workshop part row includes provenance tag: " + txt)
+			if txt.contains("High-Torque Heavy Actuator"):
+				found_heavy = true
+				t.assert_contains(txt, "Δmass +6.5 kg", "heavy actuator shows accurate +6.5 kg delta vs utility arm")
+				t.assert_contains(txt, "Δpwr +0.14 kW", "heavy actuator shows accurate +0.14 kW delta vs utility arm")
+		t.assert_true(found_heavy, "found heavy actuator option in Workshop arm slot")
+
+	# 3) Chat transcript is NOT rewritten at 8 Hz when unchanged, and BBCode is escaped with [lb]
+	hud.open_panel("chat")
+	var chat_rtl := hud.find_child("ChatTranscript", true, false) as RichTextLabel
+	t.assert_true(chat_rtl != null, "ChatTranscript exists")
+	var renders_after_open := hud.chat_transcript_render_count
+	hud.refresh_hud()
+	hud.refresh_hud()
+	t.assert_eq(
+		hud.chat_transcript_render_count,
+		renders_after_open,
+		"calling refresh_hud() twice without new chat messages does not rewrite ChatTranscript"
+	)
+	hud.submit_chat_message("atlas-01", "[color=red]test[/color]")
+	t.assert_eq(
+		hud.chat_transcript_render_count,
+		renders_after_open + 1,
+		"new chat message triggers exactly one ChatTranscript update"
+	)
+	if chat_rtl != null:
+		t.assert_contains(chat_rtl.text, "[lb]color=red]test[lb]/color]", "BBCode brackets escaped with [lb] in ChatTranscript")
+		t.assert_contains(chat_rtl.get_parsed_text(), "[color=red]test[/color]", "escaped BBCode renders literally to user")
+	var renders_after_msg := hud.chat_transcript_render_count
+	hud.refresh_hud()
+	hud.refresh_hud()
+	t.assert_eq(
+		hud.chat_transcript_render_count,
+		renders_after_msg,
+		"subsequent refresh_hud() ticks do not overwrite ChatTranscript"
+	)
+
+	# 4) StatusToast renders AFTER ModalBackdrop in tree order & TopTelemetryBar stays compact (<= 92px)
+	var hud_root := hud.get_node_or_null("HudRoot")
+	var modal_bg := hud.find_child("ModalBackdrop", true, false) as Control
+	var toast := hud.find_child("StatusToast", true, false) as Control
+	var top_bar := hud.find_child("TopTelemetryBar", true, false) as Control
+	t.assert_true(hud_root != null and modal_bg != null and toast != null and top_bar != null, "root/backdrop/toast/top_bar exist")
+	if hud_root != null and modal_bg != null and toast != null:
+		t.assert_eq(toast.get_parent(), hud_root, "StatusToast is direct child of HudRoot")
+		t.assert_eq(modal_bg.get_parent(), hud_root, "ModalBackdrop is direct child of HudRoot")
+		t.assert_gt(float(toast.get_index()), float(modal_bg.get_index()), "StatusToast sits AFTER ModalBackdrop in tree order")
+	if top_bar != null:
+		var controls_row := top_bar.find_child("ControlsRow", true, false) as Control
+		t.assert_true(controls_row != null, "ControlsRow exists inside TopTelemetryBar")
+		var sum_controls_w := 0.0
+		if controls_row != null:
+			for ch in controls_row.get_children():
+				if ch is Control:
+					sum_controls_w += (ch as Control).get_combined_minimum_size().x + 4.0
+		t.assert_true(sum_controls_w <= 1220.0, "ControlsRow fits comfortably on one row within 1280px (sum=%.1f)" % sum_controls_w)
+		var bar_h := maxf(top_bar.size.y, top_bar.get_combined_minimum_size().y)
+		t.assert_true(bar_h <= 92.0, "TopTelemetryBar remains compact (height=%.1f <= 92px)" % bar_h)
+
+	# 5) Mobile touch overlay has explicit Climb button + resets stuck D-pad/Climb input on open_panel
+	hud.close_all_panels()
+	hud.set_mobile_controls_visible(true)
+	for mb_name in [
+		"MobileJumpButton",
+		"MobileClimbButton",
+		"MobileInteractButton",
+		"MobileCameraButton",
+		"MobileChatButton",
+		"MobileBuildButton",
+	]:
+		var mb := hud.find_child(mb_name, true, false) as Button
+		t.assert_true(mb != null, "MobileTouchHud contains button: " + mb_name)
+
+	var climb_btn := hud.find_child("MobileClimbButton", true, false) as Button
+	if climb_btn != null:
+		climb_btn.button_down.emit()
+		var vstate_down := player.get_virtual_input_state()
+		t.assert_gt((vstate_down["move"] as Vector2).y, 0.5, "holding MobileClimbButton drives upward climb move input")
+		# Opening a modal mid-press must clear stuck virtual climb/D-pad state cleanly
+		hud.open_panel("grow")
+		var vstate_after_modal := player.get_virtual_input_state()
+		t.assert_near((vstate_after_modal["move"] as Vector2).length(), 0.0, 1e-4, "open_panel clears held mobile climb/D-pad input")
 
 	_free_node(main)

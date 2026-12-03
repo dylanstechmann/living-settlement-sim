@@ -65,6 +65,10 @@ var _selected_workshop_robot: String = "atlas-01"
 var _mobile_auto_enabled: bool = false
 var _mobile_override_active: bool = false
 var _dpad_state: Dictionary = {"up": false, "down": false, "left": false, "right": false}
+var _climb_held: bool = false
+var _chat_log_version: int = 0
+var _rendered_chat_version: int = -1
+var chat_transcript_render_count: int = 0
 
 # Root containers
 var _root: Control = null
@@ -295,7 +299,11 @@ func open_panel(panel_name: String) -> bool:
 	if build_mode != null and build_mode.active:
 		build_mode.set_active(false)
 
+	# Reset any held mobile touch D-pad / Climb input so movement never sticks across modal open
+	_reset_mobile_touch_inputs()
+
 	active_panel = key
+	_sync_top_clearance_offsets()
 	if _modal_backdrop != null:
 		_modal_backdrop.visible = true
 	for pname in _modal_panels.keys():
@@ -355,6 +363,7 @@ func close_all_panels() -> void:
 
 	if player != null:
 		player.set_ui_captures_input(false)
+	_reset_mobile_touch_inputs()
 
 	if not _mobile_override_active and _mobile_touch_hud != null:
 		_mobile_touch_hud.visible = _mobile_auto_enabled
@@ -371,6 +380,7 @@ func show_toast(message: String, is_error: bool = false) -> void:
 		last_status_message = message
 	if _status_toast == null or _status_toast_label == null:
 		return
+	_sync_top_clearance_offsets()
 	_status_toast_label.text = message
 	_status_toast.visible = not message.is_empty()
 	var accent := COL_RED if is_error else COL_EMERALD
@@ -445,6 +455,7 @@ func submit_chat_message(robot_id: String, text: String) -> Dictionary:
 	})
 	if chat_log.size() > 80:
 		chat_log = chat_log.slice(chat_log.size() - 80)
+	_chat_log_version += 1
 
 	_refresh_chat_drawer()
 	state_mutated.emit()
@@ -749,7 +760,7 @@ func _refresh_top_bar() -> void:
 			is_cur = sim.clock.paused or sim.clock.speed_scale <= 0.0
 		else:
 			is_cur = (not sim.clock.paused) and is_equal_approx(sim.clock.speed_scale, float(speed_key))
-		_style_chip_button(btn, COL_AMBER if is_cur else COL_BORDER, is_cur)
+		_style_top_chip_button(btn, COL_AMBER if is_cur else COL_BORDER, is_cur)
 
 	if _weather_option != null:
 		var w_idx := WeatherEngine.VALID_REGIMES.find(sim.weather.regime)
@@ -788,20 +799,23 @@ func _refresh_top_bar() -> void:
 
 	if _btn_camera != null and player != null:
 		var mode_tag := "3rd" if player.camera_mode == "third_person" else "1st"
-		_btn_camera.text = "[V] Cam: %s" % mode_tag
+		_btn_camera.text = "[V] %s" % mode_tag
 
 	if _btn_build != null and build_mode != null:
-		_btn_build.text = "[B] Build: ON" if build_mode.active else "[B] Build"
-		_style_chip_button(_btn_build, COL_EMERALD if build_mode.active else COL_BORDER, build_mode.active)
+		_btn_build.text = "[B] Build*" if build_mode.active else "[B] Build"
+		_style_top_chip_button(_btn_build, COL_EMERALD if build_mode.active else COL_BORDER, build_mode.active)
 
 	if _btn_quality_badge != null and quality_manager != null:
-		_btn_quality_badge.text = "[Esc] %s / Save" % quality_manager.current_tier.to_upper()
+		_btn_quality_badge.text = "[Esc] %s" % quality_manager.current_tier.to_upper()
 
 	for pname in _panel_nav_buttons.keys():
 		var pbtn := _panel_nav_buttons[pname] as Button
 		if pbtn != null:
 			var is_active := (str(pname) == active_panel)
-			_style_chip_button(pbtn, COL_CYAN if is_active else COL_BORDER, is_active)
+			_style_top_chip_button(pbtn, COL_CYAN if is_active else COL_BORDER, is_active)
+
+	if not active_panel.is_empty():
+		_sync_top_clearance_offsets()
 
 
 func _refresh_hazard_ticker() -> void:
@@ -885,7 +899,9 @@ func _refresh_grow_console_readouts() -> void:
 		for hz in sim.hazards.list_active():
 			if str(hz.get("zone", "")) == "grow_room" or str(hz.get("id", "")).begins_with("crop_") or str(hz.get("id", "")) == "breaker_overload":
 				var col := "#ef4444" if str(hz.get("severity", "")) == "red" else "#f59e0b"
-				lines.append("[color=%s][%s] %s[/color]" % [col, str(hz.get("severity", "amber")).to_upper(), str(hz.get("message", ""))])
+				var sev_esc := _escape_bbcode(str(hz.get("severity", "amber")).to_upper())
+				var msg_esc := _escape_bbcode(str(hz.get("message", "")))
+				lines.append("[color=%s][lb]%s] %s[/color]" % [col, sev_esc, msg_esc])
 		if lines.is_empty():
 			_grow_warnings_label.text = "[color=#22c55e]No active grow-room hazards. All parameters editable without safety lockouts.[/color]"
 		else:
@@ -916,20 +932,22 @@ func _refresh_chat_drawer() -> void:
 			blocked_tag,
 		]
 
-	if _chat_transcript != null:
+	if _chat_transcript != null and _rendered_chat_version != _chat_log_version:
 		var lines: PackedStringArray = []
 		if chat_log.is_empty():
 			lines.append("[color=#9eb0c4]Type a command or tap a chip below (e.g. 'follow me', 'report your progress on drone fabrication', 'tend grow room').[/color]")
 		else:
 			for entry in chat_log:
-				var sender := str(entry.get("sender", ""))
-				var body := str(entry.get("text", ""))
-				var tool := str(entry.get("tool_called", ""))
+				var sender := _escape_bbcode(str(entry.get("sender", "")))
+				var body := _escape_bbcode(str(entry.get("text", "")))
+				var tool := _escape_bbcode(str(entry.get("tool_called", "")))
 				if tool.is_empty():
 					lines.append("[color=#38bdf8][b]%s:[/b][/color] %s" % [sender, body])
 				else:
 					lines.append("[color=#22c55e][b]%s[/b][/color] [color=#9eb0c4](%s)[/color]: %s" % [sender, tool, body])
 		_chat_transcript.text = "\n".join(lines)
+		_rendered_chat_version = _chat_log_version
+		chat_transcript_render_count += 1
 
 
 func _refresh_workshop_panel() -> void:
@@ -1113,16 +1131,16 @@ func _refresh_build_bar() -> void:
 		_build_preview_label.text = (
 			"[b]%s[/b]  |  Level: [color=%s]%s[/color]  |  Cost: [color=%s]$%.0f (%s)[/color]  |  Power: %+.2f kW  |  Dirty Chunks: %d  |  Warnings: [color=%s]%s[/color]"
 		) % [
-			str(info.get("name", build_mode.selected_type_id)),
+			_escape_bbcode(str(info.get("name", build_mode.selected_type_id))),
 			lvl_col,
-			str(info.get("level", build_mode.ghost_level)),
+			_escape_bbcode(str(info.get("level", build_mode.ghost_level))),
 			cost_col,
 			cost,
 			"OK" if afford else "INSUFFICIENT CASH",
 			p_delta,
 			dirty_n,
 			warn_col,
-			warn_txt,
+			_escape_bbcode(warn_txt),
 		]
 
 
@@ -1161,7 +1179,7 @@ func _ensure_ui_built() -> void:
 	top_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_margin.add_theme_constant_override("margin_left", 8)
 	top_margin.add_theme_constant_override("margin_right", 8)
-	top_margin.add_theme_constant_override("margin_top", 8)
+	top_margin.add_theme_constant_override("margin_top", 6)
 	_root.add_child(top_margin)
 
 	_top_stack = VBoxContainer.new()
@@ -1179,17 +1197,43 @@ func _ensure_ui_built() -> void:
 	_top_stack.add_child(sub_row)
 
 	_build_hazard_ticker(sub_row)
-
-	var sub_spacer := Control.new()
-	sub_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sub_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	sub_row.add_child(sub_spacer)
-
-	_build_status_toast(sub_row)
 	_build_interact_prompt()
 	_build_build_mode_bar()
 	_build_mobile_touch_hud()
 	_build_modal_layer()
+	# Status toast is added AFTER ModalBackdrop so toasts render above modal dimming/panels!
+	_build_status_toast()
+
+
+static func _escape_bbcode(raw: String) -> String:
+	return raw.replace("[", "[lb]")
+
+
+func _configure_non_modal_button(btn: BaseButton) -> void:
+	if btn != null:
+		btn.focus_mode = Control.FOCUS_NONE
+
+
+func _sync_top_clearance_offsets() -> void:
+	var top_clear_y := 84.0
+	if _top_bar != null:
+		var bar_h := maxf(_top_bar.size.y, _top_bar.get_combined_minimum_size().y)
+		if bar_h > 1.0:
+			top_clear_y = maxf(84.0, bar_h + 12.0)
+	if _modal_backdrop != null:
+		_modal_backdrop.offset_top = top_clear_y
+	if _status_toast != null:
+		_status_toast.offset_top = top_clear_y + 4.0
+
+
+func _reset_mobile_touch_inputs() -> void:
+	_dpad_state["up"] = false
+	_dpad_state["down"] = false
+	_dpad_state["left"] = false
+	_dpad_state["right"] = false
+	_climb_held = false
+	if player != null:
+		player.set_virtual_move_input(Vector2.ZERO)
 
 
 func _build_hud_theme() -> Theme:
@@ -1268,23 +1312,30 @@ func _style_chip_button(btn: Button, accent: Color, active_state: bool) -> void:
 	btn.add_theme_stylebox_override("normal", _make_panel_style(bg, accent, 6, 2 if active_state else 1, 9, 4))
 
 
+func _style_top_chip_button(btn: Button, accent: Color, active_state: bool) -> void:
+	var bg := Color(accent.r * 0.25, accent.g * 0.25, accent.b * 0.25, 0.95) if active_state else Color(0.11, 0.16, 0.22, 0.92)
+	btn.add_theme_stylebox_override("normal", _make_panel_style(bg, accent, 5, 2 if active_state else 1, 6, 3))
+	btn.add_theme_stylebox_override("hover", _make_panel_style(Color(0.17, 0.24, 0.34, 0.98), COL_CYAN, 5, 1, 6, 3))
+	btn.add_theme_stylebox_override("pressed", _make_panel_style(Color(0.08, 0.13, 0.20, 0.98), COL_EMERALD, 5, 1, 6, 3))
+
+
 func _build_top_telemetry_bar() -> void:
 	_top_bar = PanelContainer.new()
 	_top_bar.name = "TopTelemetryBar"
 	_top_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_top_bar.mouse_filter = Control.MOUSE_FILTER_STOP
-	_top_bar.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_DARK, COL_BORDER, 8, 1, 10, 6))
+	_top_bar.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_DARK, COL_BORDER, 8, 1, 8, 5))
 	_top_stack.add_child(_top_bar)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 5)
+	vbox.add_theme_constant_override("separation", 4)
 	_top_bar.add_child(vbox)
 
 	# Row 1: Clock & Core Resource Telemetry (fits cleanly well within 1280px, wraps on narrow viewports)
 	var row1 := HFlowContainer.new()
 	row1.name = "TelemetryRow"
 	row1.add_theme_constant_override("h_separation", 12)
-	row1.add_theme_constant_override("v_separation", 4)
+	row1.add_theme_constant_override("v_separation", 3)
 	vbox.add_child(row1)
 
 	_lbl_time = Label.new()
@@ -1337,11 +1388,11 @@ func _build_top_telemetry_bar() -> void:
 	_lbl_crops.add_theme_font_size_override("font_size", 13)
 	row1.add_child(_lbl_crops)
 
-	# Row 2: Time Speed, Weather, Mode Badges & Quick Console Launchers (wraps gracefully on mobile/narrow)
+	# Row 2: Compact Time Speed, Weather, Mode Badges & Quick Console Launchers (fits single row at 1280px)
 	var row2 := HFlowContainer.new()
 	row2.name = "ControlsRow"
-	row2.add_theme_constant_override("h_separation", 5)
-	row2.add_theme_constant_override("v_separation", 4)
+	row2.add_theme_constant_override("h_separation", 4)
+	row2.add_theme_constant_override("v_separation", 3)
 	vbox.add_child(row2)
 
 	for spec in [
@@ -1354,41 +1405,62 @@ func _build_top_telemetry_bar() -> void:
 		var skey := str(spec["key"])
 		var b := Button.new()
 		b.text = str(spec["label"])
-		b.add_theme_font_size_override("font_size", 12)
+		b.add_theme_font_size_override("font_size", 11)
+		_configure_non_modal_button(b)
+		_style_top_chip_button(b, COL_BORDER, false)
 		b.pressed.connect(_on_speed_button_pressed.bind(skey))
 		row2.add_child(b)
 		_speed_buttons[skey] = b
 
 	var btn_ff6 := Button.new()
 	btn_ff6.text = "+6h"
-	btn_ff6.add_theme_font_size_override("font_size", 12)
+	btn_ff6.add_theme_font_size_override("font_size", 11)
+	_configure_non_modal_button(btn_ff6)
+	_style_top_chip_button(btn_ff6, COL_BORDER, false)
 	btn_ff6.pressed.connect(_on_fast_forward_pressed.bind(6.0, true))
 	row2.add_child(btn_ff6)
 
 	var btn_ff24 := Button.new()
 	btn_ff24.text = "+24h"
-	btn_ff24.add_theme_font_size_override("font_size", 12)
+	btn_ff24.add_theme_font_size_override("font_size", 11)
+	_configure_non_modal_button(btn_ff24)
+	_style_top_chip_button(btn_ff24, COL_BORDER, false)
 	btn_ff24.pressed.connect(_on_fast_forward_pressed.bind(24.0, true))
 	row2.add_child(btn_ff24)
 
 	var btn_skip := Button.new()
-	btn_skip.text = "Skip Event"
-	btn_skip.add_theme_font_size_override("font_size", 12)
+	btn_skip.text = "Skip"
+	btn_skip.tooltip_text = "Skip forward until next critical red hazard (up to 72h)"
+	btn_skip.add_theme_font_size_override("font_size", 11)
+	_configure_non_modal_button(btn_skip)
+	_style_top_chip_button(btn_skip, COL_BORDER, false)
 	btn_skip.pressed.connect(_on_fast_forward_pressed.bind(72.0, true))
 	row2.add_child(btn_skip)
 
 	_weather_option = OptionButton.new()
 	_weather_option.name = "WeatherSelector"
-	_weather_option.add_theme_font_size_override("font_size", 12)
+	_weather_option.add_theme_font_size_override("font_size", 11)
+	_configure_non_modal_button(_weather_option)
+	_weather_option.add_theme_stylebox_override("normal", _make_panel_style(Color(0.11, 0.16, 0.22, 0.92), COL_BORDER, 5, 1, 6, 3))
+	var weather_labels := {
+		"clear": "Clear",
+		"cloudy": "Cloudy",
+		"convective_storm": "Storm",
+		"hurricane_squall": "Squall",
+	}
 	for reg in WeatherEngine.VALID_REGIMES:
-		_weather_option.add_item(str(reg).replace("_", " ").capitalize())
+		var rkey := str(reg)
+		_weather_option.add_item(str(weather_labels.get(rkey, rkey.replace("_", " ").capitalize())))
 	_weather_option.item_selected.connect(_on_weather_selected)
 	row2.add_child(_weather_option)
 
 	_btn_camera = Button.new()
 	_btn_camera.name = "CameraModeButton"
-	_btn_camera.text = "[V] Cam: 3rd"
-	_btn_camera.add_theme_font_size_override("font_size", 12)
+	_btn_camera.text = "[V] 3rd"
+	_btn_camera.tooltip_text = "Toggle 3rd-person / 1st-person camera [V]"
+	_btn_camera.add_theme_font_size_override("font_size", 11)
+	_configure_non_modal_button(_btn_camera)
+	_style_top_chip_button(_btn_camera, COL_BORDER, false)
 	_btn_camera.pressed.connect(func() -> void:
 		if player != null:
 			player.toggle_camera_mode()
@@ -1400,7 +1472,9 @@ func _build_top_telemetry_bar() -> void:
 	_btn_build = Button.new()
 	_btn_build.name = "BuildModeButton"
 	_btn_build.text = "[B] Build"
-	_btn_build.add_theme_font_size_override("font_size", 12)
+	_btn_build.add_theme_font_size_override("font_size", 11)
+	_configure_non_modal_button(_btn_build)
+	_style_top_chip_button(_btn_build, COL_BORDER, false)
 	_btn_build.pressed.connect(func() -> void:
 		if not active_panel.is_empty():
 			close_all_panels()
@@ -1413,7 +1487,7 @@ func _build_top_telemetry_bar() -> void:
 
 	for pspec in [
 		{"id": "grow", "label": "Grow"},
-		{"id": "chat", "label": "Chat [T]"},
+		{"id": "chat", "label": "Chat"},
 		{"id": "workshop", "label": "Workshop"},
 		{"id": "satellite_desk", "label": "Sat Desk"},
 		{"id": "gig", "label": "Gigs"},
@@ -1422,7 +1496,9 @@ func _build_top_telemetry_bar() -> void:
 		var pb := Button.new()
 		pb.name = "QuickBtn_%s" % pid
 		pb.text = str(pspec["label"])
-		pb.add_theme_font_size_override("font_size", 12)
+		pb.add_theme_font_size_override("font_size", 11)
+		_configure_non_modal_button(pb)
+		_style_top_chip_button(pb, COL_BORDER, false)
 		pb.pressed.connect(func() -> void:
 			if active_panel == pid:
 				close_all_panels()
@@ -1434,8 +1510,11 @@ func _build_top_telemetry_bar() -> void:
 
 	_btn_quality_badge = Button.new()
 	_btn_quality_badge.name = "SettingsSaveButton"
-	_btn_quality_badge.text = "[Esc] MED / Save"
-	_btn_quality_badge.add_theme_font_size_override("font_size", 12)
+	_btn_quality_badge.text = "[Esc] MED"
+	_btn_quality_badge.tooltip_text = "Quality Settings, JSON Save/Load & Controls [Esc]"
+	_btn_quality_badge.add_theme_font_size_override("font_size", 11)
+	_configure_non_modal_button(_btn_quality_badge)
+	_style_top_chip_button(_btn_quality_badge, COL_BORDER, false)
 	_btn_quality_badge.pressed.connect(func() -> void:
 		if active_panel == "settings":
 			close_all_panels()
@@ -1475,6 +1554,7 @@ func _build_hazard_ticker(parent_row: Container) -> void:
 	_btn_reset_breaker.name = "ResetBreakerButton"
 	_btn_reset_breaker.text = "Reset Breaker"
 	_btn_reset_breaker.visible = false
+	_configure_non_modal_button(_btn_reset_breaker)
 	_style_chip_button(_btn_reset_breaker, COL_RED, true)
 	_btn_reset_breaker.pressed.connect(_on_reset_breaker_pressed)
 	hdr.add_child(_btn_reset_breaker)
@@ -1484,16 +1564,20 @@ func _build_hazard_ticker(parent_row: Container) -> void:
 	vb.add_child(_hazard_list_box)
 
 
-func _build_status_toast(parent_row: Container) -> void:
+func _build_status_toast() -> void:
 	_status_toast = PanelContainer.new()
 	_status_toast.name = "StatusToast"
-	_status_toast.custom_minimum_size = Vector2(320.0, 0.0)
-	_status_toast.size_flags_horizontal = Control.SIZE_SHRINK_END
-	_status_toast.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_status_toast.anchor_left = 1.0
+	_status_toast.anchor_right = 1.0
+	_status_toast.anchor_top = 0.0
+	_status_toast.anchor_bottom = 0.0
+	_status_toast.offset_left = -390.0
+	_status_toast.offset_right = -10.0
+	_status_toast.offset_top = 88.0
 	_status_toast.visible = false
 	_status_toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_status_toast.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_DARK, COL_EMERALD, 6, 1, 10, 6))
-	parent_row.add_child(_status_toast)
+	_root.add_child(_status_toast)
 
 	_status_toast_label = Label.new()
 	_status_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1521,6 +1605,7 @@ func _build_interact_prompt() -> void:
 	_btn_interact_prompt.name = "InteractPromptButton"
 	_btn_interact_prompt.flat = true
 	_btn_interact_prompt.text = "[E] Interact"
+	_configure_non_modal_button(_btn_interact_prompt)
 	_btn_interact_prompt.pressed.connect(func() -> void:
 		if player != null:
 			player.trigger_virtual_interact()
@@ -1559,6 +1644,7 @@ func _build_build_mode_bar() -> void:
 
 	_build_snap_btn = Button.new()
 	_build_snap_btn.text = "[G] Snap: ON"
+	_configure_non_modal_button(_build_snap_btn)
 	_build_snap_btn.pressed.connect(func() -> void:
 		if build_mode != null:
 			build_mode.toggle_grid_snap()
@@ -1568,6 +1654,7 @@ func _build_build_mode_bar() -> void:
 
 	var rot_l := Button.new()
 	rot_l.text = "[Q] Rot -45°"
+	_configure_non_modal_button(rot_l)
 	rot_l.pressed.connect(func() -> void:
 		if build_mode != null:
 			build_mode.rotate_ghost(-PI * 0.25)
@@ -1577,6 +1664,7 @@ func _build_build_mode_bar() -> void:
 
 	var rot_r := Button.new()
 	rot_r.text = "[R] Rot +45°"
+	_configure_non_modal_button(rot_r)
 	rot_r.pressed.connect(func() -> void:
 		if build_mode != null:
 			build_mode.rotate_ghost(PI * 0.25)
@@ -1586,6 +1674,7 @@ func _build_build_mode_bar() -> void:
 
 	var sc_dn := Button.new()
 	sc_dn.text = "[ Scale -"
+	_configure_non_modal_button(sc_dn)
 	sc_dn.pressed.connect(func() -> void:
 		if build_mode != null:
 			build_mode.adjust_scale(-0.1)
@@ -1595,6 +1684,7 @@ func _build_build_mode_bar() -> void:
 
 	var sc_up := Button.new()
 	sc_up.text = "] Scale +"
+	_configure_non_modal_button(sc_up)
 	sc_up.pressed.connect(func() -> void:
 		if build_mode != null:
 			build_mode.adjust_scale(0.1)
@@ -1605,6 +1695,7 @@ func _build_build_mode_bar() -> void:
 	var place_btn := Button.new()
 	place_btn.name = "BuildPlaceButton"
 	place_btn.text = "Place Structure"
+	_configure_non_modal_button(place_btn)
 	_style_chip_button(place_btn, COL_EMERALD, true)
 	place_btn.pressed.connect(func() -> void:
 		if build_mode != null:
@@ -1620,6 +1711,7 @@ func _build_build_mode_bar() -> void:
 
 	var exit_btn := Button.new()
 	exit_btn.text = "Exit [B]"
+	_configure_non_modal_button(exit_btn)
 	exit_btn.pressed.connect(func() -> void:
 		if build_mode != null:
 			build_mode.set_active(false)
@@ -1693,8 +1785,10 @@ func _build_mobile_touch_hud() -> void:
 		else:
 			var dkey := str(d)
 			var btn := Button.new()
+			btn.name = "MobileDpad_%s" % dkey
 			btn.text = str(glyphs[dkey])
 			btn.custom_minimum_size = Vector2(44.0, 44.0)
+			_configure_non_modal_button(btn)
 			btn.button_down.connect(_on_dpad_changed.bind(dkey, true))
 			btn.button_up.connect(_on_dpad_changed.bind(dkey, false))
 			grid.add_child(btn)
@@ -1710,7 +1804,7 @@ func _build_mobile_touch_hud() -> void:
 	look_pad.gui_input.connect(_on_mobile_look_input)
 	_mobile_touch_hud.add_child(look_pad)
 
-	# Right action buttons cluster
+	# Right action buttons cluster (2x3 grid: Jump, Climb, Interact, 1st/3rd, Chat, Build)
 	var act_panel := PanelContainer.new()
 	act_panel.anchor_left = 1.0
 	act_panel.anchor_right = 1.0
@@ -1718,7 +1812,7 @@ func _build_mobile_touch_hud() -> void:
 	act_panel.anchor_bottom = 1.0
 	act_panel.offset_left = -226.0
 	act_panel.offset_right = -16.0
-	act_panel.offset_top = -156.0
+	act_panel.offset_top = -172.0
 	act_panel.offset_bottom = -18.0
 	act_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	act_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.13, 0.65), COL_BORDER, 14, 1, 8, 8))
@@ -1731,15 +1825,30 @@ func _build_mobile_touch_hud() -> void:
 	act_panel.add_child(agrid)
 
 	var m_jump := Button.new()
+	m_jump.name = "MobileJumpButton"
 	m_jump.text = "Jump"
+	m_jump.custom_minimum_size = Vector2(92.0, 40.0)
+	_configure_non_modal_button(m_jump)
 	m_jump.pressed.connect(func() -> void:
 		if player != null:
 			player.trigger_virtual_jump()
 	)
 	agrid.add_child(m_jump)
 
+	var m_climb := Button.new()
+	m_climb.name = "MobileClimbButton"
+	m_climb.text = "Climb"
+	m_climb.custom_minimum_size = Vector2(92.0, 40.0)
+	_configure_non_modal_button(m_climb)
+	m_climb.button_down.connect(_on_mobile_climb_changed.bind(true))
+	m_climb.button_up.connect(_on_mobile_climb_changed.bind(false))
+	agrid.add_child(m_climb)
+
 	var m_inter := Button.new()
+	m_inter.name = "MobileInteractButton"
 	m_inter.text = "Interact"
+	m_inter.custom_minimum_size = Vector2(92.0, 40.0)
+	_configure_non_modal_button(m_inter)
 	m_inter.pressed.connect(func() -> void:
 		if player != null:
 			player.trigger_virtual_interact()
@@ -1747,7 +1856,10 @@ func _build_mobile_touch_hud() -> void:
 	agrid.add_child(m_inter)
 
 	var m_cam := Button.new()
+	m_cam.name = "MobileCameraButton"
 	m_cam.text = "1st/3rd"
+	m_cam.custom_minimum_size = Vector2(92.0, 40.0)
+	_configure_non_modal_button(m_cam)
 	m_cam.pressed.connect(func() -> void:
 		if player != null:
 			player.toggle_camera_mode()
@@ -1756,14 +1868,20 @@ func _build_mobile_touch_hud() -> void:
 	agrid.add_child(m_cam)
 
 	var m_chat := Button.new()
+	m_chat.name = "MobileChatButton"
 	m_chat.text = "Chat"
+	m_chat.custom_minimum_size = Vector2(92.0, 40.0)
+	_configure_non_modal_button(m_chat)
 	m_chat.pressed.connect(func() -> void:
 		open_panel("chat")
 	)
 	agrid.add_child(m_chat)
 
 	var m_build := Button.new()
+	m_build.name = "MobileBuildButton"
 	m_build.text = "Build"
+	m_build.custom_minimum_size = Vector2(92.0, 40.0)
+	_configure_non_modal_button(m_build)
 	m_build.pressed.connect(func() -> void:
 		if build_mode != null:
 			build_mode.toggle_active()
@@ -2429,6 +2547,7 @@ func _populate_build_catalog_bar() -> void:
 		var btn := Button.new()
 		btn.name = "BuildItem_%s" % bid
 		btn.text = "%s ($%.0f · %s)" % [short_name, float(spec.get("unit_cost_usd", 0.0)), lvl_tag]
+		_configure_non_modal_button(btn)
 		btn.pressed.connect(func() -> void:
 			if build_mode != null:
 				build_mode.select_buildable(bid)
@@ -2640,6 +2759,7 @@ func _rebuild_workshop_slots() -> void:
 	if r.is_empty():
 		return
 	var installed: Dictionary = r.get("installed_parts", {})
+	var part_cat := sim.robots.get_part_catalog()
 	_ws_slot_part_ids.clear()
 
 	for slot in RobotFleetSim.PART_SLOTS:
@@ -2650,6 +2770,9 @@ func _rebuild_workshop_slots() -> void:
 		var parts := sim.robots.get_parts_for_slot(slot)
 		var ids_for_slot: Array[String] = []
 		var installed_id := str(installed.get(slot, ""))
+		var cur_spec: Dictionary = part_cat.get(installed_id, {})
+		var cur_mass := float(cur_spec.get("mass_kg", 0.0))
+		var cur_power := float(cur_spec.get("power_kw", 0.0))
 		var select_idx := 0
 
 		for i in range(parts.size()):
@@ -2657,17 +2780,22 @@ func _rebuild_workshop_slots() -> void:
 			var pid := str(p.get("id", ""))
 			ids_for_slot.append(pid)
 			var spares := int(sim.robots.spare_parts.get(pid, 0))
-			var cost_tag := "INSTALLED" if pid == installed_id else ("SPARE x%d ($0)" % spares if spares > 0 else "$%.0f" % float(p.get("unit_cost_usd", 0.0)))
+			var cost_tag := "INSTALLED ($0)" if pid == installed_id else ("SPARE x%d ($0)" % spares if spares > 0 else "$%.0f" % float(p.get("unit_cost_usd", 0.0)))
+			var d_mass := float(p.get("mass_kg", 0.0)) - cur_mass
+			var d_pwr := float(p.get("power_kw", 0.0)) - cur_power
 			var bat_bonus := float(p.get("battery_wh_bonus", 0.0))
-			var bat_str := (" +%.0fWh" % bat_bonus) if bat_bonus > 0.0 else ""
+			var bat_str := (" | +%.0fWh" % bat_bonus) if bat_bonus > 0.0 else ""
 			var sk_arr: Array = p.get("skills_unlocked", [])
-			var sk_str := (" [%s]" % ", ".join(PackedStringArray(sk_arr))) if not sk_arr.is_empty() else ""
-			var label := "%s (%s · %.1fkg%s)%s" % [
+			var sk_str := (" (%s)" % ", ".join(PackedStringArray(sk_arr))) if not sk_arr.is_empty() else ""
+			var prov := str(p.get("provenance", "open_reference_estimate"))
+			var label := "%s (%s | Δmass %+.1f kg | Δpwr %+.2f kW%s)%s [%s]" % [
 				str(p.get("name", pid)),
 				cost_tag,
-				float(p.get("mass_kg", 0.0)),
+				d_mass,
+				d_pwr,
 				bat_str,
 				sk_str,
+				prov,
 			]
 			opt.add_item(label)
 			if pid == installed_id:
@@ -2747,6 +2875,8 @@ func _on_fast_forward_pressed(hours: float, stop_on_event: bool) -> void:
 
 
 func _on_weather_selected(index: int) -> void:
+	if _weather_option != null:
+		_weather_option.release_focus()
 	if _syncing_ui or sim == null:
 		return
 	if index < 0 or index >= WeatherEngine.VALID_REGIMES.size():
@@ -2806,10 +2936,22 @@ func _on_workshop_swap_pressed(slot: String) -> void:
 
 func _on_dpad_changed(dir_key: String, pressed: bool) -> void:
 	_dpad_state[dir_key] = pressed
+	_sync_virtual_move_input()
+
+
+func _on_mobile_climb_changed(pressed: bool) -> void:
+	_climb_held = pressed
+	if pressed and player != null and player.can_mantle():
+		player.try_mantle()
+	_sync_virtual_move_input()
+
+
+func _sync_virtual_move_input() -> void:
 	if player == null:
 		return
 	var mx := (1.0 if bool(_dpad_state["right"]) else 0.0) - (1.0 if bool(_dpad_state["left"]) else 0.0)
-	var my := (1.0 if bool(_dpad_state["up"]) else 0.0) - (1.0 if bool(_dpad_state["down"]) else 0.0)
+	var up_active := bool(_dpad_state["up"]) or _climb_held
+	var my := (1.0 if up_active else 0.0) - (1.0 if bool(_dpad_state["down"]) else 0.0)
 	player.set_virtual_move_input(Vector2(mx, my))
 
 
