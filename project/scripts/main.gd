@@ -943,10 +943,11 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				var dp_force := _arg_float(args, 0, float(sim.bio_labs.diaper["actuator_force_n"]))
 				var dp_dryer := float(sim.bio_labs.diaper["dryer_temp_c"])
 				var dp_cal := _arg_bool(args, 1, bool(sim.bio_labs.diaper["sensors_calibrated"]))
-				sim.bio_labs.set_diaper_controls(dp_concept, dp_force, dp_dryer, dp_cal)
 				if hud != null:
+					hud.apply_diaper_controls(dp_concept, dp_force, dp_dryer, dp_cal)
 					result = hud.run_diaper_test_cycle()
 				else:
+					sim.bio_labs.set_diaper_controls(dp_concept, dp_force, dp_dryer, dp_cal)
 					result = sim.run_diaper_test_cycle()
 				if consequence_vfx != null:
 					consequence_vfx.update_from_sim(0.016)
@@ -993,7 +994,9 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 					sim.recreation.set_barbell_load_kg(load_kg)
 					result = sim.perform_lift_set(reps)
 					if activity_entities != null:
-						activity_entities.trigger_lift_animation()
+						activity_entities.step_activities(0.0, Vector3(0.0, -999.0, 0.0))
+						if bool((result as Dictionary).get("ok", false)):
+							activity_entities.trigger_lift_animation()
 				if consequence_vfx != null:
 					consequence_vfx.update_from_sim(0.016)
 			else:

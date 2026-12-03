@@ -555,6 +555,7 @@ func sync_controls_from_sim() -> void:
 	_sync_kitchen_controls_from_sim()
 	_sync_activities_controls_from_sim()
 	sync_voice_controls_from_bridge()
+	_sync_provider_controls_from_bridge()
 	refresh_hud()
 
 
@@ -629,6 +630,7 @@ func open_panel(panel_name: String) -> bool:
 		sync_voice_controls_from_bridge()
 	elif key == "settings":
 		sync_voice_controls_from_bridge()
+		_sync_provider_controls_from_bridge()
 		if _save_json_text != null and _save_json_text.text.strip_edges().is_empty() and sim != null:
 			_save_json_text.text = sim.serialize_save_json()
 
@@ -857,13 +859,19 @@ func sync_voice_controls_from_bridge() -> void:
 			s_lbl.text = status_txt
 			s_lbl.add_theme_color_override("font_color", COL_EMERALD if kb_only else (COL_AMBER if is_list else COL_CYAN))
 
-	if voice_bridge != null:
-		if _provider_mode_opt != null:
-			var pm_idx := 1 if voice_bridge.provider_mode == "local_loopback_llm" else 0
-			_provider_mode_opt.select(pm_idx)
-		if _provider_url_input != null and not _provider_url_input.has_focus():
-			_provider_url_input.text = voice_bridge.local_endpoint_url
+	_syncing_ui = prev_sync
 
+
+func _sync_provider_controls_from_bridge() -> void:
+	if voice_bridge == null:
+		return
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	if _provider_mode_opt != null:
+		var pm_idx := 1 if voice_bridge.provider_mode == "local_loopback_llm" else 0
+		_provider_mode_opt.select(pm_idx)
+	if _provider_url_input != null:
+		_provider_url_input.text = voice_bridge.local_endpoint_url
 	_syncing_ui = prev_sync
 
 
@@ -1162,6 +1170,8 @@ func set_gym_barbell_load(load_kg: float) -> void:
 	if sim == null:
 		return
 	sim.recreation.set_barbell_load_kg(load_kg)
+	if activity_entities != null:
+		activity_entities.step_activities(0.0, Vector3(0.0, -999.0, 0.0))
 	_sync_activities_controls_from_sim()
 	show_toast("Barbell load set to %.0f kg." % float(sim.recreation.gym["barbell_load_kg"]), false)
 	state_mutated.emit()
@@ -1174,7 +1184,9 @@ func perform_gym_lift_set(load_kg: float, reps: int) -> Dictionary:
 	sim.recreation.set_barbell_load_kg(load_kg)
 	var res := sim.perform_lift_set(reps)
 	if activity_entities != null:
-		activity_entities.trigger_lift_animation()
+		activity_entities.step_activities(0.0, Vector3(0.0, -999.0, 0.0))
+		if bool(res.get("ok", false)):
+			activity_entities.trigger_lift_animation()
 	_sync_activities_controls_from_sim()
 	if bool(res.get("overloaded", false)):
 		show_toast("OVERLOAD STRAIN at %.0f kg x %d reps (fatigue %.0f%%)!" % [
@@ -1902,7 +1914,6 @@ func _refresh_settings_panel() -> void:
 			if btn != null:
 				var is_cur := (str(tier) == quality_manager.current_tier)
 				_style_chip_button(btn, COL_EMERALD if is_cur else COL_BORDER, is_cur)
-	sync_voice_controls_from_bridge()
 
 
 func _refresh_bio_labs_panel() -> void:
@@ -4997,6 +5008,7 @@ func _on_apply_provider_pressed() -> void:
 			_provider_status_label.text = ok_msg
 			_provider_status_label.add_theme_color_override("font_color", COL_EMERALD)
 		show_toast(ok_msg, false)
+		_sync_provider_controls_from_bridge()
 		state_mutated.emit()
 	else:
 		var err_msg := "Rejected (%s): loopback-only URL enforced (127.0.0.1, localhost, or [::1])." % str(res.get("reason", "loopback_only_enforced"))
@@ -5004,7 +5016,6 @@ func _on_apply_provider_pressed() -> void:
 			_provider_status_label.text = err_msg
 			_provider_status_label.add_theme_color_override("font_color", COL_RED)
 		show_toast(err_msg, true)
-	sync_voice_controls_from_bridge()
 
 
 func _on_voice_settings_changed(_settings: Dictionary) -> void:

@@ -8,6 +8,7 @@ func run(t: TestHarness) -> void:
 	_test_m2_zero_lockout_consoles_and_spinbox_apply(t)
 	_test_m2_save_load_sync_and_physics_step(t)
 	_test_m2_extended_js_bridge_state_and_methods(t)
+	_test_fix_round_1_live_runtime_regressions(t)
 
 
 func _spawn_main_scene(t: TestHarness) -> Node:
@@ -707,4 +708,97 @@ func _test_m2_extended_js_bridge_state_and_methods(t: TestHarness) -> void:
 	t.assert_near(float(sm.sim.bio_labs.bioprinting["nozzle_pressure_kpa"]), 390.0, 0.1, "null-safe setBioprintControls updates pressure to 390 kPa")
 	t.assert_near(float(sm.sim.bio_labs.bioprinting["printhead_temp_c"]), 48.0, 0.1, "null-safe setBioprintControls preserves existing temp 48 C")
 
+	_free_node(main)
+
+
+func _test_fix_round_1_live_runtime_regressions(t: TestHarness) -> void:
+	var main := _spawn_main_scene(t)
+	if not (main is SettlementMain):
+		_free_node(main)
+		return
+	var sm := main as SettlementMain
+	var hud: HudController = sm.hud
+	var vb: VoiceBridge = sm.voice_bridge
+	var ae: ActivityEntities3D = sm.activity_entities
+
+	# 1) Critical: Settings Local AI Provider edits & interim STT preview survive 8 Hz refresh_hud() / _process(0.2) ticks
+	hud.open_panel("settings")
+	var prov_opt := hud.find_child("ProviderModeOption", true, false) as OptionButton
+	var url_in := hud.find_child("LocalEndpointInput", true, false) as LineEdit
+	var prov_btn := hud.find_child("ApplyProviderButton", true, false) as Button
+	var settings_status := hud.find_child("SettingsVoiceStatusLabel", true, false) as Label
+	t.assert_true(
+		prov_opt != null and url_in != null and prov_btn != null and settings_status != null,
+		"Settings provider and voice status controls exist for 8 Hz regression test"
+	)
+	if prov_opt != null and url_in != null and prov_btn != null and settings_status != null:
+		# Uncommitted provider mode + URL must NOT snap back during live 8 Hz ticks
+		prov_opt.select(1) # Local Loopback LLM
+		url_in.text = "http://127.0.0.1:8088/v1"
+		url_in.release_focus()
+		for _i in range(4):
+			sm._process(0.2)
+			hud.refresh_hud()
+		t.assert_eq(prov_opt.selected, 1, "ProviderModeOption stays on Local Loopback LLM across 8 Hz refresh ticks")
+		t.assert_eq(url_in.text, "http://127.0.0.1:8088/v1", "unfocused LocalEndpointInput preserves typed URL across 8 Hz refresh ticks")
+
+		# Rejected invalid URL stays in input so user can fix typo
+		url_in.text = "https://remote.example.com/v1"
+		prov_btn.pressed.emit()
+		t.assert_eq(vb.provider_mode, "offline_deterministic", "invalid remote URL rejected without mutating provider_mode")
+		t.assert_eq(prov_opt.selected, 1, "rejected apply leaves ProviderModeOption on user selection")
+		t.assert_eq(url_in.text, "https://remote.example.com/v1", "rejected apply leaves typed URL intact for correction")
+
+		# Fix URL to valid loopback, survive more 8 Hz ticks, and commit cleanly
+		url_in.text = "http://127.0.0.1:8088/v1"
+		sm._process(0.2)
+		hud.refresh_hud()
+		prov_btn.pressed.emit()
+		t.assert_eq(vb.provider_mode, "local_loopback_llm", "ApplyProviderButton commits local_loopback_llm after 8 Hz ticks")
+		t.assert_eq(vb.local_endpoint_url, "http://127.0.0.1:8088/v1", "ApplyProviderButton commits custom loopback URL")
+
+		# Interim STT preview in SettingsVoiceStatusLabel survives 8 Hz refresh_hud() ticks
+		vb.set_stt_enabled(true)
+		t.assert_true(vb.simulate_stt_transcript("check galley", false), "interim STT fires while Settings panel open")
+		t.assert_contains(settings_status.text, "Hearing: check galley", "SettingsVoiceStatusLabel shows interim STT preview")
+		for _j in range(4):
+			sm._process(0.2)
+			hud.refresh_hud()
+		t.assert_contains(settings_status.text, "Hearing: check galley", "interim STT preview in SettingsVoiceStatusLabel survives 8 Hz refresh ticks")
+		vb.set_keyboard_only_mode()
+
+	# 2) Important #1 & #2a: Immediate barbell_plate_pairs sync after performLift/set_gym_barbell_load & no anim on invalid reps
+	t.assert_false(ae.lift_anim_active, "lift_anim_active starts false")
+	var bad_lift := hud.perform_gym_lift_set(120.0, 0)
+	t.assert_false(bool(bad_lift.get("ok", true)), "perform_gym_lift_set(120, 0) fails cleanly")
+	t.assert_false(ae.lift_anim_active, "invalid 0-rep lift does NOT trigger lift_anim_active")
+	t.assert_eq(int((sm.get_bridge_state()["activitiesSummary"] as Dictionary)["barbell_plate_pairs"]), 3, "barbell_plate_pairs synced immediately to 3 pairs at 120 kg")
+
+	hud.set_gym_barbell_load(180.0)
+	t.assert_eq(int((sm.get_bridge_state()["activitiesSummary"] as Dictionary)["barbell_plate_pairs"]), 5, "set_gym_barbell_load(180) syncs barbell_plate_pairs immediately to 5")
+
+	# Immediately after invoke_bridge_method("performLift", [240.0, 6]) WITHOUT calling _physics_process:
+	var heavy_res: Variant = sm.invoke_bridge_method("performLift", [240.0, 6])
+	t.assert_true(heavy_res is Dictionary and bool((heavy_res as Dictionary).get("ok", false)), "bridge performLift(240, 6) succeeds")
+	t.assert_true(ae.lift_anim_active, "valid performLift(240, 6) triggers lift_anim_active")
+	t.assert_eq(
+		int((sm.get_bridge_state()["activitiesSummary"] as Dictionary)["barbell_plate_pairs"]),
+		6,
+		"bridge activitiesSummary.barbell_plate_pairs immediately reads 6 after performLift(240, 6)"
+	)
+
+	# 3) Important #2b: Bridge runDiaperCycle(180.0, false) immediately syncs BioLabsPanel Diaper UI controls
+	hud.open_bio_labs_tab("diaper")
+	var dp_force := hud.find_child("DiaperForceSpin", true, false) as SpinBox
+	var dp_cal := hud.find_child("DiaperCalibratedCheck", true, false) as CheckBox
+	t.assert_true(dp_force != null and dp_cal != null, "DiaperForceSpin and DiaperCalibratedCheck exist")
+	if dp_force != null and dp_cal != null:
+		t.assert_near(dp_force.value, 18.0, 0.1, "DiaperForceSpin starts at 18 N")
+		t.assert_true(dp_cal.button_pressed, "DiaperCalibratedCheck starts checked")
+		var dp_bridge: Variant = sm.invoke_bridge_method("runDiaperCycle", [180.0, false])
+		t.assert_true(dp_bridge is Dictionary and bool((dp_bridge as Dictionary).get("jammed", false)), "bridge runDiaperCycle(180, false) jams")
+		t.assert_near(dp_force.value, 180.0, 0.1, "DiaperForceSpin immediately synced to 180.0 after bridge runDiaperCycle")
+		t.assert_false(dp_cal.button_pressed, "DiaperCalibratedCheck immediately synced to false after bridge runDiaperCycle")
+
+	hud.close_all_panels()
 	_free_node(main)
