@@ -681,6 +681,44 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     assert(initialState.cameraMode === 'third_person', `Pass C: expected third_person, got ${initialState.cameraMode}`);
     assert(initialState.mobileHudVisible === false, `Pass C: desktop mobileHudVisible must be false`);
 
+    // 0. Client-side Web Speech bridge + Keyboard-Only boot default (Review Focus #1)
+    const voiceBridgeInfo = await page.evaluate(() => {
+      const v = window.__LIVING_SETTLEMENT_VOICE__;
+      if (!v || typeof v !== 'object') return null;
+      return {
+        sttSupported: typeof v.sttSupported === 'boolean' ? v.sttSupported : null,
+        ttsSupported: typeof v.ttsSupported === 'boolean' ? v.ttsSupported : null,
+        isListening: v.isListening,
+        isSpeaking: v.isSpeaking,
+        hasStartListening: typeof v.startListening === 'function',
+        hasStopListening: typeof v.stopListening === 'function',
+        hasSpeak: typeof v.speak === 'function',
+        hasStopSpeaking: typeof v.stopSpeaking === 'function',
+      };
+    });
+    assert(
+      voiceBridgeInfo &&
+        typeof voiceBridgeInfo.sttSupported === 'boolean' &&
+        typeof voiceBridgeInfo.ttsSupported === 'boolean' &&
+        voiceBridgeInfo.hasStartListening &&
+        voiceBridgeInfo.hasStopListening &&
+        voiceBridgeInfo.hasSpeak &&
+        voiceBridgeInfo.hasStopSpeaking &&
+        voiceBridgeInfo.isListening === false &&
+        voiceBridgeInfo.isSpeaking === false,
+      `Pass C: window.__LIVING_SETTLEMENT_VOICE__ missing or invalid on boot: ${JSON.stringify(voiceBridgeInfo)}`
+    );
+    assert(
+      initialState.voiceSettings &&
+        initialState.voiceSettings.stt_enabled === false &&
+        initialState.voiceSettings.tts_enabled === false &&
+        initialState.ttsSpokenCount === 0,
+      `Pass C: expected Keyboard-Only boot default (stt=false, tts=false, ttsSpokenCount=0), got ${JSON.stringify({
+        voiceSettings: initialState.voiceSettings,
+        ttsSpokenCount: initialState.ttsSpokenCount,
+      })}`
+    );
+
     const thirdPersonShot = await captureAndVerify(page, opts.shotsDir, 'passC-01-desktop-mt-third-person.png');
 
     // 1. Camera toggle: third_person -> first_person -> third_person
@@ -779,32 +817,271 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const buildOff = await page.evaluate(() => window.__LIVING_SETTLEMENT__.toggleBuildMode());
     assert(buildOff === false, `Pass C: toggleBuildMode() failed to deactivate (${buildOff})`);
 
-    // 5. Atomic Save/Load (Review Focus #5)
-    const savedJson = await page.evaluate(() => window.__LIVING_SETTLEMENT__.exportSaveJson());
+    // 5. Milestone 2 Robot Chat Voice/Keyboard Toggles (Review Focus #1)
+    const openedChat = await page.evaluate(() => window.__LIVING_SETTLEMENT__.openPanel('chat'));
+    assert(openedChat === true, `Pass C: openPanel("chat") failed (${openedChat})`);
+    await waitFrames(page, 350);
+    const chatVoiceShot = await captureAndVerify(page, opts.shotsDir, 'passC-06-chat-voice-toggles.png');
+
+    const voiceOnRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setVoiceSettings(true, true, 1.1)
+    );
+    const stateVoiceOn = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
     assert(
-      typeof savedJson === 'string' && savedJson.includes('living-settlement-sim/save/1'),
-      'Pass C: exportSaveJson() did not return living-settlement-sim/save/1 payload'
+      voiceOnRes &&
+        stateVoiceOn.voiceSettings &&
+        stateVoiceOn.voiceSettings.stt_enabled === true &&
+        stateVoiceOn.voiceSettings.tts_enabled === true &&
+        Math.abs(Number(stateVoiceOn.voiceSettings.tts_rate) - 1.1) < 0.02,
+      `Pass C: setVoiceSettings(true, true, 1.1) failed: ${JSON.stringify({
+        voiceOnRes,
+        voiceSettings: stateVoiceOn.voiceSettings,
+      })}`
+    );
+
+    const voiceCmdRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.simulateVoiceInput('report bioprinting')
+    );
+    const stateAfterVoice = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      voiceCmdRes &&
+        voiceCmdRes.ok === true &&
+        typeof stateAfterVoice.lastTtsText === 'string' &&
+        stateAfterVoice.lastTtsText.toLowerCase().includes('bioprinting') &&
+        stateAfterVoice.ttsSpokenCount >= 1,
+      `Pass C: simulateVoiceInput("report bioprinting") failed: ${JSON.stringify({
+        voiceCmdRes,
+        lastTtsText: stateAfterVoice.lastTtsText,
+        ttsSpokenCount: stateAfterVoice.ttsSpokenCount,
+      })}`
+    );
+
+    const kbRes = await page.evaluate(() => window.__LIVING_SETTLEMENT__.setKeyboardOnlyMode());
+    const stateAfterKb = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      kbRes &&
+        kbRes.ok === true &&
+        stateAfterKb.voiceSettings &&
+        stateAfterKb.voiceSettings.stt_enabled === false &&
+        stateAfterKb.voiceSettings.tts_enabled === false,
+      `Pass C: setKeyboardOnlyMode() failed: ${JSON.stringify({
+        kbRes,
+        voiceSettings: stateAfterKb.voiceSettings,
+      })}`
+    );
+
+    const ttsCountBeforeKb = stateAfterKb.ttsSpokenCount;
+    const kitchenReply = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.sendRobotCommand('atlas-01', 'kitchen status')
+    );
+    const stateAfterKitchenCmd = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      kitchenReply &&
+        kitchenReply.tool_called === 'report_lab_metrics' &&
+        kitchenReply.tool_args &&
+        kitchenReply.tool_args.lab === 'kitchen' &&
+        typeof kitchenReply.reply === 'string' &&
+        kitchenReply.reply.toLowerCase().includes('kitchen') &&
+        stateAfterKitchenCmd.ttsSpokenCount === ttsCountBeforeKb,
+      `Pass C: keyboard kitchen status command failed or triggered TTS in Keyboard-Only mode: ${JSON.stringify({
+        kitchenReply,
+        ttsCountBeforeKb,
+        ttsCountAfter: stateAfterKitchenCmd.ttsSpokenCount,
+      })}`
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
+
+    // 6. Milestone 2 Zero Artificial Safety Lockouts on Bio/Care Labs (Review Focus #2)
+    const bioCtrlRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setBioprintControls(400, 95, 200, false)
+    );
+    assert(
+      bioCtrlRes && bioCtrlRes.ok === true && Math.abs(Number(bioCtrlRes.nozzle_pressure_kpa) - 400) < 0.1,
+      `Pass C: setBioprintControls(400, 95, 200, false) failed: ${JSON.stringify(bioCtrlRes)}`
+    );
+    const diaperRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.runDiaperCycle(180, false)
+    );
+    assert(
+      diaperRes && diaperRes.jammed === true,
+      `Pass C: runDiaperCycle(180, false) expected jammed === true, got ${JSON.stringify(diaperRes)}`
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.fastForward(1, false));
+    const bioState = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    const bioHazardIds = Array.isArray(bioState.activeHazards)
+      ? bioState.activeHazards.map((h) => h && h.id).filter(Boolean)
+      : [];
+    assert(
+      bioHazardIds.includes('diaper_pinch_force_hazard') &&
+        bioHazardIds.includes('bioprint_viability_collapse'),
+      `Pass C: expected M2 lab hazards (diaper_pinch_force_hazard + bioprint_viability_collapse), got ${JSON.stringify(bioHazardIds)}`
+    );
+    const openedBioLabs = await page.evaluate(() => window.__LIVING_SETTLEMENT__.openPanel('bio_labs'));
+    assert(openedBioLabs === true, `Pass C: openPanel("bio_labs") failed (${openedBioLabs})`);
+    await waitFrames(page, 350);
+    const bioLabsShot = await captureAndVerify(page, opts.shotsDir, 'passC-07-bio-labs.png');
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
+
+    // 7. Milestone 2 Kitchen, Surface Activities & Multi-Day Storm Sequence (Review Focus #2 & #5)
+    const preActState = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    const mealsBefore = Number(preActState.kitchenSummary && preActState.kitchenSummary.prepared_meals);
+    const roverBefore =
+      preActState.activitiesSummary &&
+      Array.isArray(preActState.activitiesSummary.animals) &&
+      preActState.activitiesSummary.animals.find((a) => a && a.id === 'rover-01');
+    assert(Number.isFinite(mealsBefore), 'Pass C: missing kitchenSummary.prepared_meals');
+    assert(Boolean(roverBefore), 'Pass C: missing rover-01 in activitiesSummary.animals');
+    const obedienceBefore = Number(roverBefore.obedience_pct);
+
+    const cookRes = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cookMeals(2));
+    const afterCook = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      cookRes &&
+        cookRes.ok === true &&
+        Number(afterCook.kitchenSummary && afterCook.kitchenSummary.prepared_meals) > mealsBefore,
+      `Pass C: cookMeals(2) failed to increase prepared_meals (${mealsBefore} -> ${JSON.stringify(afterCook.kitchenSummary)})`
+    );
+
+    const trainRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.trainAnimal('rover-01', 'fetch')
+    );
+    const afterTrain = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    const roverAfter =
+      afterTrain.activitiesSummary &&
+      Array.isArray(afterTrain.activitiesSummary.animals) &&
+      afterTrain.activitiesSummary.animals.find((a) => a && a.id === 'rover-01');
+    assert(
+      trainRes &&
+        trainRes.ok === true &&
+        roverAfter &&
+        Number(roverAfter.obedience_pct) > obedienceBefore,
+      `Pass C: trainAnimal("rover-01", "fetch") failed to increase obedience (${obedienceBefore} -> ${JSON.stringify(roverAfter)})`
+    );
+
+    const kickRes = await page.evaluate(() => window.__LIVING_SETTLEMENT__.kickBall(6.0));
+    await waitFrames(page, 250);
+    assert(
+      kickRes &&
+        kickRes.ok === true &&
+        Array.isArray(kickRes.ball_position) &&
+        kickRes.ball_position.length === 3 &&
+        kickRes.ball_position.every((n) => typeof n === 'number' && Number.isFinite(n)) &&
+        kickRes.ball_position[0] >= 10.0 &&
+        kickRes.ball_position[0] <= 26.0 &&
+        kickRes.ball_position[1] >= 0.0 &&
+        kickRes.ball_position[1] <= 12.0 &&
+        kickRes.ball_position[2] >= -20.0 &&
+        kickRes.ball_position[2] <= -4.0,
+      `Pass C: kickBall(6.0) returned invalid or out-of-bounds ball_position: ${JSON.stringify(kickRes)}`
+    );
+
+    const liftRes = await page.evaluate(() => window.__LIVING_SETTLEMENT__.performLift(220, 5));
+    const afterLift = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      liftRes &&
+        liftRes.ok === true &&
+        afterLift.activitiesSummary &&
+        afterLift.activitiesSummary.barbell_plate_pairs === 6 &&
+        afterLift.activitiesSummary.gym &&
+        afterLift.activitiesSummary.gym.strain_warning_active === true,
+      `Pass C: performLift(220, 5) expected barbell_plate_pairs=6 & strain_warning_active=true, got ${JSON.stringify({
+        liftRes,
+        activitiesSummary: afterLift.activitiesSummary,
+      })}`
+    );
+
+    const openedActivities = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.openPanel('activities')
+    );
+    assert(openedActivities === true, `Pass C: openPanel("activities") failed (${openedActivities})`);
+    await waitFrames(page, 350);
+    const activitiesShot = await captureAndVerify(page, opts.shotsDir, 'passC-08-activities.png');
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
+
+    const stormRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.startWeatherSequence('storm_3d_fl')
+    );
+    const afterStorm = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      stormRes && stormRes.ok === true && afterStorm.weatherSequence === 'storm_3d_fl',
+      `Pass C: startWeatherSequence("storm_3d_fl") failed: ${JSON.stringify({
+        stormRes,
+        weatherSequence: afterStorm.weatherSequence,
+      })}`
+    );
+
+    // 8. Backward-Compatible save/1 + Atomic save/2 Rollback (Review Focus #4)
+    const savedJson = await page.evaluate(() => window.__LIVING_SETTLEMENT__.exportSaveJson());
+    let parsedSave;
+    try {
+      parsedSave = JSON.parse(savedJson);
+    } catch (err) {
+      throw new Error(`Pass C: exportSaveJson() did not return valid JSON: ${err.message}`);
+    }
+    assert(
+      parsedSave && parsedSave.schema === 'living-settlement-sim/save/2',
+      `Pass C: exportSaveJson() expected schema "living-settlement-sim/save/2", got ${parsedSave && parsedSave.schema}`
     );
     const cashAtSave = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
+
+    const v1Payload = JSON.parse(savedJson);
+    v1Payload.schema = 'living-settlement-sim/save/1';
+    for (const m2Section of [
+      'weather_sequence',
+      'bio_labs',
+      'kitchen',
+      'recreation',
+      'voice_settings',
+      'telemetry_cache',
+    ]) {
+      delete v1Payload[m2Section];
+    }
+    const v1Json = JSON.stringify(v1Payload);
+
+    // Enable STT/TTS briefly before loading save/1 to prove legacy migration restores Keyboard-Only defaults
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setVoiceSettings(true, true, 1.2));
+    const v1Load = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), v1Json);
+    const stateAfterV1 = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      v1Load &&
+        v1Load.ok === true &&
+        stateAfterV1.voiceSettings &&
+        stateAfterV1.voiceSettings.stt_enabled === false &&
+        stateAfterV1.voiceSettings.tts_enabled === false,
+      `Pass C: legacy save/1 load failed or did not restore Keyboard-Only defaults: ${JSON.stringify({
+        v1Load,
+        voiceSettings: stateAfterV1.voiceSettings,
+      })}`
+    );
+
+    const cashBeforeBadLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
     const badLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.loadSaveJson('{corrupt'));
     assert(
       badLoad && badLoad.ok === false,
       `Pass C: corrupt JSON load must return ok === false, got ${JSON.stringify(badLoad)}`
     );
+    const badV2Load = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.loadSaveJson('{"schema":"living-settlement-sim/save/2","clock":"bad"}')
+    );
+    assert(
+      badV2Load && badV2Load.ok === false,
+      `Pass C: corrupt save/2 load must return ok === false, got ${JSON.stringify(badV2Load)}`
+    );
     const cashAfterBadLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
     assert(
-      Math.abs(cashAfterBadLoad - cashAtSave) < 0.01,
-      `Pass C: corrupt save altered cashUsd (${cashAtSave} -> ${cashAfterBadLoad})`
+      Math.abs(cashAfterBadLoad - cashBeforeBadLoad) < 0.01,
+      `Pass C: corrupt save altered cashUsd (${cashBeforeBadLoad} -> ${cashAfterBadLoad})`
     );
     const goodLoad = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), savedJson);
     assert(
       goodLoad && goodLoad.ok === true,
-      `Pass C: valid save reload must return ok === true, got ${JSON.stringify(goodLoad)}`
+      `Pass C: valid save/2 reload must return ok === true, got ${JSON.stringify(goodLoad)}`
     );
-    const cashAfterGoodLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
+    const stateAfterGoodLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
     assert(
-      Math.abs(cashAfterGoodLoad - cashAtSave) < 0.01,
-      `Pass C: valid save restore drifted cashUsd (${cashAtSave} -> ${cashAfterGoodLoad})`
+      Math.abs(stateAfterGoodLoad.cashUsd - cashAtSave) < 0.01 &&
+        stateAfterGoodLoad.weatherSequence === 'storm_3d_fl',
+      `Pass C: valid save/2 restore drifted state (cash ${cashAtSave} -> ${stateAfterGoodLoad.cashUsd}, weatherSequence=${stateAfterGoodLoad.weatherSequence})`
     );
 
     guards.assertClean('Pass C (Desktop COOP/COEP MT)');
@@ -813,9 +1090,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       pass: 'C_Desktop_COOP_COEP_MT',
       navigationCount: navCount,
       boot,
+      voiceBridge: voiceBridgeInfo,
       canvasBox,
       thirdPersonStats: thirdPersonShot.stats,
       firstPersonStats: firstPersonShot.stats,
+      chatVoiceStats: chatVoiceShot.stats,
+      bioLabsStats: bioLabsShot.stats,
+      activitiesStats: activitiesShot.stats,
       growHeatStress: {
         cropHealthPct: growState.cropHealthPct,
         activeHazardIds: growState.activeHazards.map((h) => h.id),
@@ -827,10 +1108,28 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         instanceId: placeRes.instance_id || null,
         cashDeltaUsd: Math.round((cashAfterBuild - cashBeforeBuild) * 100) / 100,
       },
+      voiceControls: {
+        defaultKeyboardOnly: true,
+        voiceReplySpokenCount: stateAfterVoice.ttsSpokenCount,
+        lastTtsText: stateAfterVoice.lastTtsText,
+        keyboardOnlySilentReply: stateAfterKitchenCmd.ttsSpokenCount === ttsCountBeforeKb,
+      },
+      bioLabHazards: bioHazardIds,
+      activities: {
+        preparedMealsAfterCook: afterCook.kitchenSummary.prepared_meals,
+        roverObedienceAfterFetch: roverAfter.obedience_pct,
+        ballPositionAfterKick: kickRes.ball_position,
+        barbellPlatePairs: afterLift.activitiesSummary.barbell_plate_pairs,
+        strainWarningActive: afterLift.activitiesSummary.gym.strain_warning_active,
+        weatherSequence: afterStorm.weatherSequence,
+      },
       atomicSaveLoad: {
-        corruptRejected: badLoad.ok === false,
+        exportedSchema: parsedSave.schema,
+        v1LegacyMigrated: v1Load.ok === true,
+        corruptJsonRejected: badLoad.ok === false,
+        corruptV2Rejected: badV2Load.ok === false,
         validRestored: goodLoad.ok === true,
-        cashPreservedUsd: cashAfterGoodLoad,
+        cashPreservedUsd: stateAfterGoodLoad.cashUsd,
       },
       errors: guards.counts(),
     };

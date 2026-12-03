@@ -281,6 +281,233 @@
       };
       window.__LIVING_SETTLEMENT_BOOT__ = bootState;
 
+      // 100% client-side optional Web Speech STT/TTS bridge (zero external fetches,
+      // zero microphone permission prompts or speech on page load).
+      const SpeechRecognitionCtor =
+        window.SpeechRecognition || window.webkitSpeechRecognition || null;
+      const hasSpeechSynthesis = Boolean(
+        'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance !== 'undefined'
+      );
+      let activeRecognition = null;
+      let activeSpeakToken = 0;
+
+      function safeVoiceCallback(cb) {
+        if (typeof cb !== 'function') {
+          return;
+        }
+        try {
+          const args = Array.prototype.slice.call(arguments, 1);
+          cb.apply(null, args);
+        } catch (_) {
+          // Guard JS -> Godot callbacks so no uncaught page error can escape.
+        }
+      }
+
+      const voiceBridge = {
+        sttSupported: Boolean(SpeechRecognitionCtor),
+        ttsSupported: hasSpeechSynthesis,
+        isListening: false,
+        isSpeaking: false,
+        _onSttInterim: null,
+        _onSttFinal: null,
+        _onSttState: null,
+        _onSttError: null,
+        _onTtsState: null,
+
+        getCapabilities() {
+          return {
+            sttSupported: this.sttSupported,
+            ttsSupported: this.ttsSupported,
+          };
+        },
+
+        startListening(lang) {
+          if (!SpeechRecognitionCtor || !this.sttSupported) {
+            this.isListening = false;
+            safeVoiceCallback(
+              this._onSttError,
+              'not_supported',
+              'Browser STT unavailable - keyboard active'
+            );
+            return false;
+          }
+
+          this.stopListening();
+
+          try {
+            const recognition = new SpeechRecognitionCtor();
+            let recognitionHadError = false;
+            recognition.interimResults = true;
+            recognition.continuous = false;
+            recognition.maxAlternatives = 1;
+            recognition.lang =
+              typeof lang === 'string' && lang.trim().length > 0 ? lang.trim() : 'en-US';
+
+            activeRecognition = recognition;
+
+            recognition.onstart = () => {
+              if (activeRecognition !== recognition) return;
+              this.isListening = true;
+              safeVoiceCallback(this._onSttState, true, 'Listening (Web Speech STT)...');
+            };
+
+            recognition.onresult = (event) => {
+              if (activeRecognition !== recognition || !event || !event.results) return;
+              const interimParts = [];
+              const finalParts = [];
+              const startIdx = typeof event.resultIndex === 'number' ? event.resultIndex : 0;
+              for (let i = startIdx; i < event.results.length; i += 1) {
+                const res = event.results[i];
+                if (!res || !res[0]) continue;
+                const transcript = String(res[0].transcript || '').trim();
+                if (!transcript) continue;
+                if (res.isFinal) {
+                  finalParts.push(transcript);
+                } else {
+                  interimParts.push(transcript);
+                }
+              }
+              if (interimParts.length > 0) {
+                safeVoiceCallback(this._onSttInterim, interimParts.join(' '));
+              }
+              if (finalParts.length > 0) {
+                safeVoiceCallback(this._onSttFinal, finalParts.join(' '));
+              }
+            };
+
+            recognition.onerror = (event) => {
+              if (activeRecognition !== recognition) return;
+              recognitionHadError = true;
+              this.isListening = false;
+              const errCode = event && event.error ? String(event.error) : 'error';
+              const msg =
+                errCode === 'no-speech'
+                  ? 'No speech detected - keyboard active'
+                  : 'Browser STT unavailable - keyboard active';
+              safeVoiceCallback(this._onSttError, errCode, msg);
+            };
+
+            recognition.onend = () => {
+              if (activeRecognition !== recognition) return;
+              activeRecognition = null;
+              this.isListening = false;
+              if (!recognitionHadError) {
+                safeVoiceCallback(this._onSttState, false, '');
+              }
+            };
+
+            recognition.start();
+            this.isListening = true;
+            return true;
+          } catch (err) {
+            activeRecognition = null;
+            this.isListening = false;
+            const errCode = err && err.name ? String(err.name) : 'start_failed';
+            safeVoiceCallback(
+              this._onSttError,
+              errCode,
+              'Browser STT unavailable - keyboard active'
+            );
+            return false;
+          }
+        },
+
+        stopListening() {
+          const rec = activeRecognition;
+          activeRecognition = null;
+          const wasListening = this.isListening;
+          this.isListening = false;
+          if (rec) {
+            try {
+              rec.onstart = null;
+              rec.onresult = null;
+              rec.onerror = null;
+              rec.onend = null;
+              if (typeof rec.abort === 'function') {
+                rec.abort();
+              } else if (typeof rec.stop === 'function') {
+                rec.stop();
+              }
+            } catch (_) {
+              // Ignore stop/abort errors when recognition is already inactive.
+            }
+          }
+          if (wasListening) {
+            safeVoiceCallback(this._onSttState, false, '');
+          }
+        },
+
+        speak(text, rate) {
+          const strText = String(text == null ? '' : text).trim();
+          if (!strText) {
+            return false;
+          }
+          if (!this.ttsSupported) {
+            this.isSpeaking = false;
+            safeVoiceCallback(this._onTtsState, false, strText);
+            return false;
+          }
+
+          activeSpeakToken += 1;
+          const myToken = activeSpeakToken;
+          const numRate = Number(rate);
+          const clampedRate = Number.isFinite(numRate)
+            ? Math.max(0.6, Math.min(1.8, numRate))
+            : 1.0;
+
+          try {
+            window.speechSynthesis.cancel();
+            const utterance = new window.SpeechSynthesisUtterance(strText);
+            utterance.lang = 'en-US';
+            utterance.rate = clampedRate;
+
+            utterance.onstart = () => {
+              if (myToken !== activeSpeakToken) return;
+              this.isSpeaking = true;
+              safeVoiceCallback(this._onTtsState, true, strText);
+            };
+            utterance.onend = () => {
+              if (myToken !== activeSpeakToken) return;
+              this.isSpeaking = false;
+              safeVoiceCallback(this._onTtsState, false, strText);
+            };
+            utterance.onerror = () => {
+              if (myToken !== activeSpeakToken) return;
+              this.isSpeaking = false;
+              safeVoiceCallback(this._onTtsState, false, strText);
+            };
+
+            this.isSpeaking = true;
+            window.speechSynthesis.speak(utterance);
+            return true;
+          } catch (_) {
+            if (myToken === activeSpeakToken) {
+              this.isSpeaking = false;
+              safeVoiceCallback(this._onTtsState, false, strText);
+            }
+            return false;
+          }
+        },
+
+        stopSpeaking() {
+          activeSpeakToken += 1;
+          this.isSpeaking = false;
+          if (this.ttsSupported) {
+            try {
+              window.speechSynthesis.cancel();
+            } catch (_) {
+              // Ignore cancellation errors on platforms without active speech synthesis.
+            }
+          }
+          safeVoiceCallback(this._onTtsState, false, '');
+        },
+      };
+      window.__LIVING_SETTLEMENT_VOICE__ = voiceBridge;
+      window.addEventListener('pagehide', () => {
+        voiceBridge.stopListening();
+        voiceBridge.stopSpeaking();
+      });
+
       function safeGetSession(key) {
         try {
           return window.sessionStorage.getItem(key);
