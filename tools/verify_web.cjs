@@ -68,9 +68,7 @@ function resolvePlaywright() {
   }
   candidates.push(
     path.resolve(process.cwd(), 'node_modules'),
-    path.resolve(__dirname, '..', 'node_modules'),
-    path.resolve(__dirname, '..', '..', 'uniStemCourseSimulators', 'frontend', 'node_modules'),
-    path.resolve(__dirname, '..', '..', 'follow-me-drone-agent', 'node_modules')
+    path.resolve(__dirname, '..', 'node_modules')
   );
   try {
     const globalRoot = execFileSync('npm', ['root', '-g'], {
@@ -582,10 +580,57 @@ async function runPassB_PlainHttpDesktopCoiGuard(browser, plainPort, opts) {
     await ctx2.close();
   }
 
+  // Sub-pass B3: Blocked/throwing sessionStorage on plain HTTP — must NEVER register SW or reload,
+  // must set reloadGuardTripped === true, and must boot ST cleanly with navigationCount === 1.
+  let b3Result;
+  const ctx3 = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  try {
+    const page = await ctx3.newPage();
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'sessionStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('Blocked sessionStorage (hardened privacy mode)', 'SecurityError');
+        },
+      });
+    });
+    const guards = attachPageGuards(page, origin);
+    await guards.ready;
+
+    await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
+    await waitForSimulationReady(page, opts.timeoutMs);
+    await waitFrames(page, 450);
+
+    const navCount = guards.getNavigationCount();
+    assert(
+      navCount === 1,
+      `Pass B3: blocked sessionStorage must NOT reload (got navigationCount=${navCount})`
+    );
+    const boot = await page.evaluate(() => ({ ...window.__LIVING_SETTLEMENT_BOOT__ }));
+    const state = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(boot.mode === 'st', `Pass B3: expected fallback mode === "st", got ${JSON.stringify(boot)}`);
+    assert(
+      boot.reloadGuardTripped === true,
+      `Pass B3: expected reloadGuardTripped === true, got ${JSON.stringify(boot)}`
+    );
+    assert(boot.error === null, `Pass B3: unexpected boot.error: ${boot.error}`);
+    assert(state.ready === true, 'Pass B3: expected ready === true');
+
+    guards.assertClean('Pass B3 (Desktop Blocked sessionStorage Fallback)');
+    b3Result = {
+      navigationCount: navCount,
+      boot,
+      errors: guards.counts(),
+    };
+  } finally {
+    await ctx3.close();
+  }
+
   return {
     pass: 'B_Desktop_Plain_HTTP_COI_Guard',
     coiServiceWorkerUpgrade: b1Result,
     reloadGuardFallback: b2Result,
+    blockedSessionStorageFallback: b3Result,
   };
 }
 

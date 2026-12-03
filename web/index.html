@@ -251,7 +251,9 @@
       'use strict';
 
       const COI_ATTEMPT_KEY = 'lss_coi_attempted';
+      const FORCE_ST_KEY = 'lss_force_st';
       const COI_WAIT_TIMEOUT_MS = 2500;
+      let runtimeScriptLoaded = false;
 
       const overlayEl = document.getElementById('boot-overlay');
       const badgeEl = document.getElementById('mode-badge');
@@ -290,8 +292,10 @@
       function safeSetSession(key, value) {
         try {
           window.sessionStorage.setItem(key, value);
+          return window.sessionStorage.getItem(key) === value;
         } catch (_) {
-          // Ignore storage restrictions in hardened privacy modes.
+          // Storage blocked or unwritable in hardened privacy modes.
+          return false;
         }
       }
 
@@ -321,12 +325,22 @@
         }
       }
 
-      function showFatalError(message) {
+      function showFatalError(message, fallbackHref) {
         bootState.error = String(message);
         progressFillEl.classList.remove('indeterminate');
         progressFillEl.style.width = '100%';
         progressFillEl.style.background = 'var(--accent-red)';
         errorEl.textContent = String(message);
+        if (fallbackHref) {
+          errorEl.appendChild(document.createElement('br'));
+          errorEl.appendChild(document.createElement('br'));
+          const link = document.createElement('a');
+          link.href = fallbackHref;
+          link.textContent = 'Launch Single-Threaded Fallback (?mode=st)';
+          link.style.color = '#38bdf8';
+          link.style.fontWeight = '600';
+          errorEl.appendChild(link);
+        }
         errorEl.style.display = 'block';
         setStatus('Launch halted.');
       }
@@ -404,6 +418,10 @@
       }
 
       async function bootGodotMode(mode, labelText) {
+        if (runtimeScriptLoaded) {
+          throw new Error('Godot runtime script already loaded in this document; reload required to switch modes.');
+        }
+
         bootState.mode = mode;
         bootState.crossOriginIsolated = Boolean(window.crossOriginIsolated);
         setModeBadge(mode, labelText);
@@ -415,6 +433,7 @@
             ? manifest[mode].fileSizes
             : {};
 
+        runtimeScriptLoaded = true;
         await loadScript('./' + mode + '/index.js');
 
         if (typeof window.Engine !== 'function') {
@@ -424,10 +443,22 @@
         const threadsEnabled = mode === 'mt';
         const missing = window.Engine.getMissingFeatures({ threads: threadsEnabled });
         if (missing.length > 0) {
-          if (mode === 'mt' && forcedMode !== 'mt') {
-            // Unexpected missing MT capability after COI check — seamlessly fall back to ST.
+          if (mode === 'mt' && forcedMode !== 'st') {
+            // Never inject ./st/index.js into a document that already loaded ./mt/index.js
+            // (both declare top-level const Engine/Features bindings). Navigate once cleanly to ?mode=st
+            // when sessionStorage can guard against looping; otherwise present an explicit fallback link.
             bootState.reloadGuardTripped = true;
-            return bootGodotMode('st', 'Single-Threaded Fallback');
+            if (safeGetSession(FORCE_ST_KEY) !== '1' && safeSetSession(FORCE_ST_KEY, '1')) {
+              const fallbackUrl = new URL(window.location.href);
+              fallbackUrl.searchParams.set('mode', 'st');
+              window.location.replace(fallbackUrl.toString());
+              return;
+            }
+            showFatalError(
+              'Multi-Threaded WASM features unavailable:\n- ' + missing.join('\n- '),
+              './?mode=st'
+            );
+            return;
           }
           throw new Error(
             'Missing required browser features for ' + labelText + ':\n- ' + missing.join('\n- ')
@@ -462,6 +493,14 @@
       }
 
       async function main() {
+        if (typeof WebAssembly !== 'object') {
+          showFatalError(
+            'WebAssembly is not available in this browser context.\n' +
+              'Use a modern WebAssembly-capable browser or download the native desktop build.'
+          );
+          return;
+        }
+
         if (!hasWebGL2()) {
           showFatalError(
             'WebGL 2 is not available in this browser context.\n' +
@@ -470,34 +509,46 @@
           return;
         }
 
-        const canRunMT = Boolean(window.crossOriginIsolated) && typeof SharedArrayBuffer !== 'undefined';
+        const canRunMT =
+          Boolean(window.isSecureContext) &&
+          Boolean(window.crossOriginIsolated) &&
+          typeof SharedArrayBuffer !== 'undefined' &&
+          typeof Atomics !== 'undefined';
 
-        // 1. iOS / iPadOS Safari OR explicit ?mode=st override:
+        const forcedFallbackST = safeGetSession(FORCE_ST_KEY) === '1';
+
+        // 1. iOS / iPadOS Safari OR explicit ?mode=st / prior MT feature fallback:
         //    Never enter a Service Worker reload loop — boot Single-Threaded WASM-SIMD directly.
-        if (forcedMode === 'st' || isIOS) {
+        if (forcedMode === 'st' || isIOS || (forcedFallbackST && forcedMode !== 'mt')) {
           const label = isIOS
             ? 'Single-Threaded WASM-SIMD (iOS)'
-            : 'Single-Threaded WASM-SIMD';
+            : forcedFallbackST
+              ? 'Single-Threaded Fallback'
+              : 'Single-Threaded WASM-SIMD';
+          bootState.reloadGuardTripped = forcedFallbackST;
           await bootGodotMode('st', label);
           return;
         }
 
-        // 2. Cross-Origin Isolated desktop browser with SharedArrayBuffer: boot Multi-Threaded WASM.
+        // 2. Cross-Origin Isolated desktop browser with SharedArrayBuffer + Atomics: boot Multi-Threaded WASM.
         if (canRunMT) {
           await bootGodotMode('mt', 'Multi-Threaded WASM');
           return;
         }
 
         // 3. Plain static hosting on desktop browser: attempt COI Service Worker ONCE (1-reload guard).
+        //    Only register & reload when sessionStorage persists the guard flag; if storage is blocked
+        //    or unwritable, boot ST immediately so an infinite reload loop is impossible.
         const alreadyAttempted = safeGetSession(COI_ATTEMPT_KEY) === '1';
         if (!alreadyAttempted && 'serviceWorker' in navigator && window.isSecureContext) {
-          setModeBadge('mt', 'Enabling Cross-Origin Isolation…');
-          setStatus('Activating local Cross-Origin Isolation Service Worker (one-time reload)…');
-          safeSetSession(COI_ATTEMPT_KEY, '1');
-          const activated = await tryRegisterCoiServiceWorker();
-          if (activated) {
-            window.location.reload();
-            return;
+          if (safeSetSession(COI_ATTEMPT_KEY, '1')) {
+            setModeBadge('mt', 'Enabling Cross-Origin Isolation…');
+            setStatus('Activating local Cross-Origin Isolation Service Worker (one-time reload)…');
+            const activated = await tryRegisterCoiServiceWorker();
+            if (activated) {
+              window.location.reload();
+              return;
+            }
           }
           bootState.reloadGuardTripped = true;
           await bootGodotMode('st', 'Single-Threaded Fallback');
