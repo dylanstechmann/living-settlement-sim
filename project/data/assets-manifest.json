@@ -1,0 +1,524 @@
+{
+  "schema": "living-settlement-sim/assets-manifest/1",
+  "description": "Tier-0 metric procedural asset registry with per-module baked AO defaults; tier1_glb slots are reserved for Milestone 3 Blender/OpenSCAD PBR drop-ins.",
+  "assets": {
+    "hydro_rack_4tier": {
+      "tier0_procedural": {
+        "size_m": [
+          2.4,
+          2.3,
+          0.9
+        ],
+        "albedo_hex": "#3a7d44",
+        "roughness": 0.58,
+        "ao_strength": 0.42,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "battery_cabinet_20kwh": {
+      "tier0_procedural": {
+        "size_m": [
+          1.0,
+          2.0,
+          0.8
+        ],
+        "albedo_hex": "#3c4f65",
+        "roughness": 0.48,
+        "ao_strength": 0.38,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "solar_panel_row_5kw": {
+      "tier0_procedural": {
+        "size_m": [
+          4.8,
+          1.3,
+          2.2
+        ],
+        "albedo_hex": "#1f334d",
+        "roughness": 0.25,
+        "ao_strength": 0.32,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "water_cistern_200l": {
+      "tier0_procedural": {
+        "size_m": [
+          1.1,
+          1.4,
+          1.1
+        ],
+        "albedo_hex": "#2f6f8f",
+        "roughness": 0.42,
+        "ao_strength": 0.36,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "drone_printer_r2": {
+      "tier0_procedural": {
+        "size_m": [
+          0.8,
+          1.4,
+          0.8
+        ],
+        "albedo_hex": "#d4882a",
+        "roughness": 0.45,
+        "ao_strength": 0.4,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "lab_workbench": {
+      "tier0_procedural": {
+        "size_m": [
+          2.2,
+          0.95,
+          1.0
+        ],
+        "albedo_hex": "#aeb6bf",
+        "roughness": 0.35,
+        "ao_strength": 0.34,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "partition_wall_4m": {
+      "tier0_procedural": {
+        "size_m": [
+          4.0,
+          3.6,
+          0.25
+        ],
+        "albedo_hex": "#d2d6dc",
+        "roughness": 0.72,
+        "ao_strength": 0.38,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "storage_shelf": {
+      "tier0_procedural": {
+        "size_m": [
+          1.8,
+          2.1,
+          0.7
+        ],
+        "albedo_hex": "#6d7782",
+        "roughness": 0.55,
+        "ao_strength": 0.42,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "robot_charger_pad": {
+      "tier0_procedural": {
+        "size_m": [
+          1.4,
+          0.18,
+          1.4
+        ],
+        "albedo_hex": "#2c3e50",
+        "roughness": 0.4,
+        "ao_strength": 0.35,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "air_scrubber_unit": {
+      "tier0_procedural": {
+        "size_m": [
+          1.0,
+          1.8,
+          0.9
+        ],
+        "albedo_hex": "#85929e",
+        "roughness": 0.5,
+        "ao_strength": 0.4,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "grow_led_bar": {
+      "tier0_procedural": {
+        "size_m": [
+          2.2,
+          0.15,
+          0.4
+        ],
+        "albedo_hex": "#f2e6ff",
+        "roughness": 0.28,
+        "ao_strength": 0.22,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "surface_shed_module": {
+      "tier0_procedural": {
+        "size_m": [
+          4.5,
+          3.2,
+          3.8
+        ],
+        "albedo_hex": "#5c6b57",
+        "roughness": 0.78,
+        "ao_strength": 0.45,
+        "category": "buildable"
+      },
+      "tier1_glb": null
+    },
+    "chassis_humanoid_std": {
+      "tier0_procedural": {
+        "size_m": [
+          0.44,
+          0.95,
+          0.28
+        ],
+        "albedo_hex": "#c2cad2",
+        "roughness": 0.42,
+        "ao_strength": 0.38,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "chassis_carbon_agile": {
+      "tier0_procedural": {
+        "size_m": [
+          0.4,
+          0.94,
+          0.25
+        ],
+        "albedo_hex": "#2c3138",
+        "roughness": 0.36,
+        "ao_strength": 0.42,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "arm_utility_6dof": {
+      "tier0_procedural": {
+        "size_m": [
+          0.14,
+          0.68,
+          0.14
+        ],
+        "albedo_hex": "#8f9aa6",
+        "roughness": 0.44,
+        "ao_strength": 0.36,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "arm_heavy_actuator": {
+      "tier0_procedural": {
+        "size_m": [
+          0.19,
+          0.72,
+          0.19
+        ],
+        "albedo_hex": "#c96f28",
+        "roughness": 0.48,
+        "ao_strength": 0.42,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "arm_precision_micro": {
+      "tier0_procedural": {
+        "size_m": [
+          0.11,
+          0.66,
+          0.11
+        ],
+        "albedo_hex": "#d5dce2",
+        "roughness": 0.3,
+        "ao_strength": 0.32,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "gripper_parallel_std": {
+      "tier0_procedural": {
+        "size_m": [
+          0.1,
+          0.14,
+          0.08
+        ],
+        "albedo_hex": "#4c5661",
+        "roughness": 0.5,
+        "ao_strength": 0.38,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "gripper_dexterous_5f": {
+      "tier0_procedural": {
+        "size_m": [
+          0.11,
+          0.17,
+          0.08
+        ],
+        "albedo_hex": "#5d9aa8",
+        "roughness": 0.45,
+        "ao_strength": 0.35,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "gripper_heavy_clamp": {
+      "tier0_procedural": {
+        "size_m": [
+          0.14,
+          0.18,
+          0.12
+        ],
+        "albedo_hex": "#7a3e24",
+        "roughness": 0.55,
+        "ao_strength": 0.44,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "battery_pack_1200wh": {
+      "tier0_procedural": {
+        "size_m": [
+          0.3,
+          0.36,
+          0.16
+        ],
+        "albedo_hex": "#2b7a5b",
+        "roughness": 0.46,
+        "ao_strength": 0.36,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "battery_pack_2400wh": {
+      "tier0_procedural": {
+        "size_m": [
+          0.34,
+          0.44,
+          0.22
+        ],
+        "albedo_hex": "#1e5688",
+        "roughness": 0.44,
+        "ao_strength": 0.4,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "sensor_head_rgb_imu": {
+      "tier0_procedural": {
+        "size_m": [
+          0.2,
+          0.22,
+          0.22
+        ],
+        "albedo_hex": "#dbe2e8",
+        "roughness": 0.32,
+        "ao_strength": 0.34,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "sensor_head_lidar_bio": {
+      "tier0_procedural": {
+        "size_m": [
+          0.22,
+          0.26,
+          0.24
+        ],
+        "albedo_hex": "#365f7a",
+        "roughness": 0.28,
+        "ao_strength": 0.36,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "tool_mount_sanitation": {
+      "tier0_procedural": {
+        "size_m": [
+          0.16,
+          0.24,
+          0.16
+        ],
+        "albedo_hex": "#6ab08c",
+        "roughness": 0.4,
+        "ao_strength": 0.35,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "tool_mount_diagnostics": {
+      "tier0_procedural": {
+        "size_m": [
+          0.16,
+          0.22,
+          0.16
+        ],
+        "albedo_hex": "#b8963e",
+        "roughness": 0.38,
+        "ao_strength": 0.35,
+        "category": "robot_part"
+      },
+      "tier1_glb": null
+    },
+    "room_central_atrium": {
+      "tier0_procedural": {
+        "size_m": [
+          18.0,
+          4.2,
+          16.0
+        ],
+        "albedo_hex": "#cfd4d9",
+        "roughness": 0.74,
+        "ao_strength": 0.42,
+        "category": "room_shell"
+      },
+      "tier1_glb": null
+    },
+    "room_grow_house": {
+      "tier0_procedural": {
+        "size_m": [
+          14.0,
+          4.2,
+          12.0
+        ],
+        "albedo_hex": "#c8d6cb",
+        "roughness": 0.68,
+        "ao_strength": 0.38,
+        "category": "room_shell"
+      },
+      "tier1_glb": null
+    },
+    "room_robot_workshop": {
+      "tier0_procedural": {
+        "size_m": [
+          14.0,
+          4.2,
+          12.0
+        ],
+        "albedo_hex": "#bfc6ce",
+        "roughness": 0.66,
+        "ao_strength": 0.42,
+        "category": "room_shell"
+      },
+      "tier1_glb": null
+    },
+    "room_drone_fab_lab": {
+      "tier0_procedural": {
+        "size_m": [
+          12.0,
+          4.2,
+          10.0
+        ],
+        "albedo_hex": "#d4cfc4",
+        "roughness": 0.65,
+        "ao_strength": 0.38,
+        "category": "room_shell"
+      },
+      "tier1_glb": null
+    },
+    "room_bio_regen_wing": {
+      "tier0_procedural": {
+        "size_m": [
+          16.0,
+          4.2,
+          12.0
+        ],
+        "albedo_hex": "#dce4ea",
+        "roughness": 0.55,
+        "ao_strength": 0.34,
+        "category": "room_shell"
+      },
+      "tier1_glb": null
+    },
+    "room_kitchen_quarters": {
+      "tier0_procedural": {
+        "size_m": [
+          12.0,
+          4.2,
+          10.0
+        ],
+        "albedo_hex": "#ddd3c5",
+        "roughness": 0.72,
+        "ao_strength": 0.36,
+        "category": "room_shell"
+      },
+      "tier1_glb": null
+    },
+    "room_satellite_comms": {
+      "tier0_procedural": {
+        "size_m": [
+          10.0,
+          4.2,
+          10.0
+        ],
+        "albedo_hex": "#b6c2cc",
+        "roughness": 0.6,
+        "ao_strength": 0.4,
+        "category": "room_shell"
+      },
+      "tier1_glb": null
+    },
+    "room_utility_core": {
+      "tier0_procedural": {
+        "size_m": [
+          12.0,
+          4.2,
+          10.0
+        ],
+        "albedo_hex": "#9ca4ac",
+        "roughness": 0.75,
+        "ao_strength": 0.46,
+        "category": "room_shell"
+      },
+      "tier1_glb": null
+    },
+    "room_surface_parcel": {
+      "tier0_procedural": {
+        "size_m": [
+          80.0,
+          0.4,
+          80.0
+        ],
+        "albedo_hex": "#4f6d43",
+        "roughness": 0.88,
+        "ao_strength": 0.3,
+        "category": "room_shell"
+      },
+      "tier1_glb": null
+    },
+    "robot_humanoid_atlas": {
+      "tier0_procedural": {
+        "size_m": [
+          0.55,
+          1.76,
+          0.35
+        ],
+        "albedo_hex": "#bcc6d0",
+        "roughness": 0.42,
+        "ao_strength": 0.38,
+        "category": "robot_rig"
+      },
+      "tier1_glb": null
+    },
+    "robot_humanoid_pocketpal": {
+      "tier0_procedural": {
+        "size_m": [
+          0.48,
+          1.52,
+          0.3
+        ],
+        "albedo_hex": "#79a3b8",
+        "roughness": 0.4,
+        "ao_strength": 0.36,
+        "category": "robot_rig"
+      },
+      "tier1_glb": null
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "living-settlement-sim/godot-tools-lock/1",
+  "release_tag": "4.7.2-stable",
+  "template_dir_name": "4.7.2.stable",
+  "artifacts": {
+    "linux_x86_64": {
+      "filename": "Godot_v4.7.2-stable_linux.x86_64.zip",
+      "binary_name": "Godot_v4.7.2-stable_linux.x86_64",
+      "url": "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip",
+      "sha256": "cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4"
+    },
+    "export_templates": {
+      "filename": "Godot_v4.7.2-stable_export_templates.tpz",
+      "url": "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz",
+      "sha256": "f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011",
+      "extract_entries": [
+        "templates/web_nothreads_release.zip",
+        "templates/web_nothreads_debug.zip",
+        "templates/web_release.zip",
+        "templates/web_debug.zip",
+        "templates/linux_release.x86_64",
+        "templates/windows_release_x86_64.exe",
+        "templates/macos.zip",
+        "templates/version.txt"
+      ]
+    }
+  }
+}

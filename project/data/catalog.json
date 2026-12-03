@@ -1,0 +1,824 @@
+{
+  "schema": "living-settlement-sim/catalog/1",
+  "disclaimer": "AI-assisted personal hobby and learning simulation catalog. Verified anchors are imported read-only from settlement-007 artifacts; open-reference engineering estimates and illustrative biology models are explicitly tagged and carry no real-world clinical, flight, electrical, or structural certification claims.",
+  "sources": [
+    {
+      "id": "rural_fl",
+      "source_path": "portfolio-settlement-007-2026-12-02/artifacts/rural-fl-multiday-storm-and-30d-nutrient-ledger.json",
+      "repo": "rural-florida-agriculture",
+      "scenario_id": "settlement-007",
+      "schema": "floridafarm-multiday-storm-and-30d-nutrient-ledger/1",
+      "sha256": "7737a5e8375b43939674bb1bbd2f7ff201127776f8f9480cd4e088f82d4517cd"
+    },
+    {
+      "id": "drone_r3",
+      "source_path": "portfolio-settlement-007-2026-12-02/artifacts/drone-r3-spc-batch-and-lip-trade.json",
+      "repo": "follow-me-drone-agent",
+      "scenario_id": "settlement-007",
+      "schema": "follow-me-drone-r3-spc-batch-and-lip-trade/1",
+      "sha256": "7e3c591198a2129f7ab61553abcf9dc34d2f08fc310c6ef0395b30575b533c12"
+    },
+    {
+      "id": "deep_space_o2",
+      "source_path": "portfolio-settlement-007-2026-12-02/artifacts/deep-space-o2-pyrolysis-bosch-trade.json",
+      "repo": "habitat-resource-sandbox",
+      "scenario_id": "settlement-007",
+      "schema": "deep-space-o2-pyrolysis-bosch-trade/1",
+      "sha256": "c7044a0a40e5946a1acf4f17b19bf0d85c8da8d058649a1ee42bad5d3d64a8ec"
+    },
+    {
+      "id": "oce_workshop",
+      "source_path": "portfolio-settlement-007-2026-12-02/artifacts/oce-workshop-campaign-energy-and-bom-rollup.json",
+      "repo": "open-construction-equipment",
+      "scenario_id": "settlement-007",
+      "schema": "open-construction-equipment/workshop-campaign-energy-and-bom-rollup/1",
+      "sha256": "4b2221b61e673bebd2f29013f2be60845dbfebfa30656db1bb9b64c164360832"
+    }
+  ],
+  "verified_anchors": {
+    "fl_day2_c_min_kwh": 135.421655,
+    "fl_recommended_battery_kwh": 140.0,
+    "fl_generator_kw": 25.0,
+    "fl_generator_fuel_l_per_kwh": 0.3,
+    "fl_water_prefill_zero_shortfall_l": 54.0,
+    "fl_water_prefill_reserve_protected_l": 94.0,
+    "fl_water_reserve_floor_l": 40.0,
+    "fl_water_tank_capacity_l": 1200.0,
+    "fl_squall_solar_mult": 0.25,
+    "drone_tag_enclosure_pla_g": 13.33,
+    "drone_tag_enclosure_print_s": 4793,
+    "drone_thrust_stand_petg_g": 36.16,
+    "drone_thrust_stand_print_s": 10564,
+    "drone_flex_test_bars_pla_g": 7.47,
+    "drone_fit_gauge_pla_g": 4.68,
+    "oce_fab_hours_per_week": 80.652354,
+    "o2_co2_ceiling_pct": 83.095825
+  },
+  "consumables": [
+    {
+      "id": "vitamins_doses",
+      "name": "Broad-Spectrum Micronutrient Vitamins (30 Doses)",
+      "unit_label": "pack",
+      "pack_units": 30,
+      "daily_burn_units": 1.0,
+      "lead_time_hours": 72.0,
+      "unit_cost_usd": 28.0,
+      "mass_kg": 0.18,
+      "power_kw": 0.0,
+      "provenance": "illustrative_biology_model",
+      "material_class": "bio_micronutrient"
+    },
+    {
+      "id": "supplements_doses",
+      "name": "Metabolic & Longevity Support Supplements (30 Doses)",
+      "unit_label": "pack",
+      "pack_units": 30,
+      "daily_burn_units": 1.0,
+      "lead_time_hours": 96.0,
+      "unit_cost_usd": 65.0,
+      "mass_kg": 0.25,
+      "power_kw": 0.0,
+      "provenance": "illustrative_biology_model",
+      "material_class": "bio_supplement"
+    },
+    {
+      "id": "peptides_vials",
+      "name": "Specialty Research Peptide Vial (Cold-Pack)",
+      "unit_label": "vial",
+      "pack_units": 1,
+      "daily_burn_units": 0.1,
+      "lead_time_hours": 120.0,
+      "unit_cost_usd": 140.0,
+      "mass_kg": 0.12,
+      "power_kw": 0.0,
+      "provenance": "illustrative_biology_model",
+      "material_class": "bio_peptide"
+    },
+    {
+      "id": "reagents_kits",
+      "name": "Cell-Culture & Longevity Assay Reagent Kit",
+      "unit_label": "kit",
+      "pack_units": 1,
+      "daily_burn_units": 0.05,
+      "lead_time_hours": 120.0,
+      "unit_cost_usd": 185.0,
+      "mass_kg": 1.4,
+      "power_kw": 0.0,
+      "provenance": "illustrative_biology_model",
+      "material_class": "lab_reagent"
+    },
+    {
+      "id": "filament_pla_spools",
+      "name": "PLA 1.75 mm Filament Spool (1 kg, R2 Drone Spec)",
+      "unit_label": "spool",
+      "pack_units": 1000,
+      "daily_burn_units": 0.0,
+      "lead_time_hours": 72.0,
+      "unit_cost_usd": 22.0,
+      "mass_kg": 1.0,
+      "power_kw": 0.0,
+      "provenance": "verified_settlement_007",
+      "material_class": "polymer_pla"
+    },
+    {
+      "id": "filament_petg_spools",
+      "name": "PETG 1.75 mm Filament Spool (1 kg, R2 Thrust-Stand Spec)",
+      "unit_label": "spool",
+      "pack_units": 1000,
+      "daily_burn_units": 0.0,
+      "lead_time_hours": 72.0,
+      "unit_cost_usd": 26.0,
+      "mass_kg": 1.0,
+      "power_kw": 0.0,
+      "provenance": "verified_settlement_007",
+      "material_class": "polymer_petg"
+    },
+    {
+      "id": "salt_a_bags",
+      "name": "Hydroponic Nutrient Salt A (10 kg Bag)",
+      "unit_label": "bag",
+      "pack_units": 10,
+      "daily_burn_units": 0.0,
+      "lead_time_hours": 72.0,
+      "unit_cost_usd": 42.0,
+      "mass_kg": 10.0,
+      "power_kw": 0.0,
+      "provenance": "verified_settlement_007",
+      "material_class": "hydroponic_salt"
+    },
+    {
+      "id": "salt_b_bags",
+      "name": "Hydroponic Nutrient Salt B (10 kg Bag)",
+      "unit_label": "bag",
+      "pack_units": 10,
+      "daily_burn_units": 0.0,
+      "lead_time_hours": 72.0,
+      "unit_cost_usd": 44.0,
+      "mass_kg": 10.0,
+      "power_kw": 0.0,
+      "provenance": "verified_settlement_007",
+      "material_class": "hydroponic_salt"
+    },
+    {
+      "id": "fuel_drums",
+      "name": "Backup Generator Diesel Fuel Drum (50 L)",
+      "unit_label": "drum",
+      "pack_units": 50,
+      "daily_burn_units": 0.0,
+      "lead_time_hours": 48.0,
+      "unit_cost_usd": 65.0,
+      "mass_kg": 42.5,
+      "power_kw": 0.0,
+      "provenance": "verified_settlement_007",
+      "material_class": "liquid_fuel"
+    }
+  ],
+  "robot_parts": [
+    {
+      "id": "chassis_humanoid_std",
+      "name": "Standard 6061 Aluminum Humanoid Chassis",
+      "slot": "chassis",
+      "mass_kg": 28.0,
+      "power_kw": 0.12,
+      "battery_wh_bonus": 600.0,
+      "speed_mult": 1.0,
+      "motor_heat_factor": 1.0,
+      "skills_unlocked": [
+        "walk",
+        "cleaning",
+        "kitchen_prep"
+      ],
+      "unit_cost_usd": 1800.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "aluminum_6061"
+    },
+    {
+      "id": "chassis_carbon_agile",
+      "name": "Carbon-Reinforced Agile Humanoid Chassis",
+      "slot": "chassis",
+      "mass_kg": 21.5,
+      "power_kw": 0.1,
+      "battery_wh_bonus": 650.0,
+      "speed_mult": 1.2,
+      "motor_heat_factor": 0.85,
+      "skills_unlocked": [
+        "walk",
+        "cleaning",
+        "kitchen_prep",
+        "sports_soccer_tennis"
+      ],
+      "unit_cost_usd": 3200.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "carbon_composite"
+    },
+    {
+      "id": "arm_utility_6dof",
+      "name": "6-DoF Utility Manipulator Arm Pair",
+      "slot": "arm",
+      "mass_kg": 9.5,
+      "power_kw": 0.18,
+      "battery_wh_bonus": 0.0,
+      "speed_mult": 1.0,
+      "motor_heat_factor": 1.0,
+      "skills_unlocked": [
+        "grow_room_tending",
+        "drone_fabrication",
+        "maintenance"
+      ],
+      "unit_cost_usd": 950.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "aluminum_actuator"
+    },
+    {
+      "id": "arm_heavy_actuator",
+      "name": "High-Torque Heavy Actuator Arm Pair",
+      "slot": "arm",
+      "mass_kg": 16.0,
+      "power_kw": 0.32,
+      "battery_wh_bonus": 0.0,
+      "speed_mult": 0.92,
+      "motor_heat_factor": 0.65,
+      "skills_unlocked": [
+        "weightlifting",
+        "maintenance",
+        "heavy_lift",
+        "grow_room_tending"
+      ],
+      "unit_cost_usd": 1650.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "steel_actuator"
+    },
+    {
+      "id": "arm_precision_micro",
+      "name": "Micro-Precision Bio-Lab Arm Pair",
+      "slot": "arm",
+      "mass_kg": 7.2,
+      "power_kw": 0.14,
+      "battery_wh_bonus": 0.0,
+      "speed_mult": 1.05,
+      "motor_heat_factor": 0.9,
+      "skills_unlocked": [
+        "bioprinting_assist",
+        "regen_lab_assist",
+        "drone_fabrication"
+      ],
+      "unit_cost_usd": 2100.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "titanium_precision"
+    },
+    {
+      "id": "gripper_parallel_std",
+      "name": "Standard Parallel Jaw Gripper",
+      "slot": "gripper",
+      "mass_kg": 1.4,
+      "power_kw": 0.03,
+      "battery_wh_bonus": 0.0,
+      "speed_mult": 1.0,
+      "motor_heat_factor": 1.0,
+      "skills_unlocked": [
+        "cleaning",
+        "drone_fabrication",
+        "maintenance"
+      ],
+      "unit_cost_usd": 240.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "polymer_aluminum"
+    },
+    {
+      "id": "gripper_dexterous_5f",
+      "name": "Soft-Tactile 5-Finger Dexterous Hand",
+      "slot": "gripper",
+      "mass_kg": 2.1,
+      "power_kw": 0.05,
+      "battery_wh_bonus": 0.0,
+      "speed_mult": 1.0,
+      "motor_heat_factor": 0.95,
+      "skills_unlocked": [
+        "grow_room_tending",
+        "kitchen_prep",
+        "bioprinting_assist",
+        "regen_lab_assist",
+        "animal_training"
+      ],
+      "unit_cost_usd": 780.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "silicone_composite"
+    },
+    {
+      "id": "gripper_heavy_clamp",
+      "name": "Reinforced High-Load Steel Clamp",
+      "slot": "gripper",
+      "mass_kg": 3.4,
+      "power_kw": 0.07,
+      "battery_wh_bonus": 0.0,
+      "speed_mult": 0.96,
+      "motor_heat_factor": 0.75,
+      "skills_unlocked": [
+        "weightlifting",
+        "maintenance"
+      ],
+      "unit_cost_usd": 460.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "hardened_steel"
+    },
+    {
+      "id": "battery_pack_1200wh",
+      "name": "1.2 kWh Modular LiFePO4 Chest Pack",
+      "slot": "battery_pack",
+      "mass_kg": 10.5,
+      "power_kw": 0.0,
+      "battery_wh_bonus": 1200.0,
+      "speed_mult": 1.0,
+      "motor_heat_factor": 1.0,
+      "skills_unlocked": [],
+      "unit_cost_usd": 420.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "lifepo4_cell"
+    },
+    {
+      "id": "battery_pack_2400wh",
+      "name": "2.4 kWh High-Endurance LiFePO4 Pack",
+      "slot": "battery_pack",
+      "mass_kg": 16.8,
+      "power_kw": 0.0,
+      "battery_wh_bonus": 2400.0,
+      "speed_mult": 0.95,
+      "motor_heat_factor": 0.92,
+      "skills_unlocked": [
+        "extended_shift"
+      ],
+      "unit_cost_usd": 860.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "lifepo4_cell"
+    },
+    {
+      "id": "sensor_head_rgb_imu",
+      "name": "Stereo RGB + IMU Navigation Sensor Head",
+      "slot": "sensor_head",
+      "mass_kg": 1.8,
+      "power_kw": 0.04,
+      "battery_wh_bonus": 0.0,
+      "speed_mult": 1.0,
+      "motor_heat_factor": 1.0,
+      "skills_unlocked": [
+        "cleaning",
+        "drone_fabrication",
+        "animal_training"
+      ],
+      "unit_cost_usd": 380.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "optics_electronics"
+    },
+    {
+      "id": "sensor_head_lidar_bio",
+      "name": "Solid-State LiDAR + Multispectral Bio Head",
+      "slot": "sensor_head",
+      "mass_kg": 2.6,
+      "power_kw": 0.08,
+      "battery_wh_bonus": 0.0,
+      "speed_mult": 1.08,
+      "motor_heat_factor": 1.05,
+      "skills_unlocked": [
+        "grow_room_tending",
+        "bioprinting_assist",
+        "regen_lab_assist",
+        "sports_soccer_tennis"
+      ],
+      "unit_cost_usd": 1150.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "lidar_optics"
+    },
+    {
+      "id": "tool_mount_sanitation",
+      "name": "UV-C Scrubber & Canopy Pruner Tool Pod",
+      "slot": "tool_mount",
+      "mass_kg": 2.8,
+      "power_kw": 0.09,
+      "battery_wh_bonus": 0.0,
+      "speed_mult": 0.98,
+      "motor_heat_factor": 1.0,
+      "skills_unlocked": [
+        "cleaning",
+        "grow_room_tending",
+        "kitchen_prep"
+      ],
+      "unit_cost_usd": 310.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "stainless_tool"
+    },
+    {
+      "id": "tool_mount_diagnostics",
+      "name": "Torque, Caliper & Assay Pipette Tool Pod",
+      "slot": "tool_mount",
+      "mass_kg": 2.4,
+      "power_kw": 0.06,
+      "battery_wh_bonus": 0.0,
+      "speed_mult": 1.0,
+      "motor_heat_factor": 0.95,
+      "skills_unlocked": [
+        "maintenance",
+        "drone_fabrication",
+        "bioprinting_assist",
+        "regen_lab_assist"
+      ],
+      "unit_cost_usd": 540.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "precision_instrument"
+    }
+  ],
+  "buildables": [
+    {
+      "id": "hydro_rack_4tier",
+      "name": "4-Tier Vertical Hydroponic Grow Rack",
+      "size_m": [
+        2.4,
+        2.3,
+        0.9
+      ],
+      "unit_cost_usd": 680.0,
+      "mass_kg": 115.0,
+      "power_kw": 0.95,
+      "capacity_effect": {
+        "grow_rack_count": 1
+      },
+      "allowed_levels": [
+        "underground",
+        "surface"
+      ],
+      "provenance": "open_reference_estimate",
+      "material_class": "anodized_aluminum_pvc"
+    },
+    {
+      "id": "battery_cabinet_20kwh",
+      "name": "20 kWh Modular LiFePO4 Battery Cabinet",
+      "size_m": [
+        1.0,
+        2.0,
+        0.8
+      ],
+      "unit_cost_usd": 4200.0,
+      "mass_kg": 195.0,
+      "power_kw": 0.05,
+      "capacity_effect": {
+        "extra_battery_kwh": 20.0
+      },
+      "allowed_levels": [
+        "underground",
+        "surface"
+      ],
+      "provenance": "verified_settlement_007",
+      "material_class": "steel_lifepo4"
+    },
+    {
+      "id": "solar_panel_row_5kw",
+      "name": "5 kW Concealed Low-Glare Solar Panel Row",
+      "size_m": [
+        4.8,
+        1.3,
+        2.2
+      ],
+      "unit_cost_usd": 2600.0,
+      "mass_kg": 240.0,
+      "power_kw": -5.0,
+      "capacity_effect": {
+        "extra_solar_kw": 5.0
+      },
+      "allowed_levels": [
+        "surface"
+      ],
+      "provenance": "verified_settlement_007",
+      "material_class": "silicon_glass_aluminum"
+    },
+    {
+      "id": "water_cistern_200l",
+      "name": "200 L Potable Water Storage Cistern",
+      "size_m": [
+        1.1,
+        1.4,
+        1.1
+      ],
+      "unit_cost_usd": 340.0,
+      "mass_kg": 28.0,
+      "power_kw": 0.02,
+      "capacity_effect": {
+        "extra_cistern_l": 200.0
+      },
+      "allowed_levels": [
+        "underground",
+        "surface"
+      ],
+      "provenance": "verified_settlement_007",
+      "material_class": "hdpe_tank"
+    },
+    {
+      "id": "drone_printer_r2",
+      "name": "Enclosed FDM 3D Printer Bay (R2 220 mm Spec)",
+      "size_m": [
+        0.8,
+        1.4,
+        0.8
+      ],
+      "unit_cost_usd": 890.0,
+      "mass_kg": 42.0,
+      "power_kw": 0.35,
+      "capacity_effect": {
+        "printer_count": 1
+      },
+      "allowed_levels": [
+        "underground"
+      ],
+      "provenance": "verified_settlement_007",
+      "material_class": "steel_extrusion"
+    },
+    {
+      "id": "lab_workbench",
+      "name": "Stainless Research & Assay Workbench",
+      "size_m": [
+        2.2,
+        0.95,
+        1.0
+      ],
+      "unit_cost_usd": 520.0,
+      "mass_kg": 88.0,
+      "power_kw": 0.15,
+      "capacity_effect": {
+        "research_rate_bonus": 0.15
+      },
+      "allowed_levels": [
+        "underground"
+      ],
+      "provenance": "open_reference_estimate",
+      "material_class": "stainless_steel"
+    },
+    {
+      "id": "partition_wall_4m",
+      "name": "Modular Acoustic & Cleanroom Partition Wall (4 m)",
+      "size_m": [
+        4.0,
+        3.6,
+        0.25
+      ],
+      "unit_cost_usd": 290.0,
+      "mass_kg": 160.0,
+      "power_kw": 0.0,
+      "capacity_effect": {
+        "thermal_isolation_bonus": 0.05
+      },
+      "allowed_levels": [
+        "underground",
+        "surface"
+      ],
+      "provenance": "open_reference_estimate",
+      "material_class": "insulated_panel"
+    },
+    {
+      "id": "storage_shelf",
+      "name": "Heavy-Duty Consumables & Parts Storage Rack",
+      "size_m": [
+        1.8,
+        2.1,
+        0.7
+      ],
+      "unit_cost_usd": 180.0,
+      "mass_kg": 55.0,
+      "power_kw": 0.0,
+      "capacity_effect": {
+        "storage_slots": 8
+      },
+      "allowed_levels": [
+        "underground",
+        "surface"
+      ],
+      "provenance": "open_reference_estimate",
+      "material_class": "powder_coated_steel"
+    },
+    {
+      "id": "robot_charger_pad",
+      "name": "High-Current Humanoid Docking & Charger Pad",
+      "size_m": [
+        1.4,
+        0.18,
+        1.4
+      ],
+      "unit_cost_usd": 640.0,
+      "mass_kg": 46.0,
+      "power_kw": 1.5,
+      "capacity_effect": {
+        "charger_bay_count": 1
+      },
+      "allowed_levels": [
+        "underground",
+        "surface"
+      ],
+      "provenance": "open_reference_estimate",
+      "material_class": "copper_steel"
+    },
+    {
+      "id": "air_scrubber_unit",
+      "name": "Subsurface HEPA + CO2/Humidity Air Scrubber",
+      "size_m": [
+        1.0,
+        1.8,
+        0.9
+      ],
+      "unit_cost_usd": 1150.0,
+      "mass_kg": 92.0,
+      "power_kw": 0.65,
+      "capacity_effect": {
+        "hvac_cooling_kw": 2.5,
+        "dehumidify_bonus": 0.2
+      },
+      "allowed_levels": [
+        "underground"
+      ],
+      "provenance": "verified_settlement_007",
+      "material_class": "galvanized_hvac"
+    },
+    {
+      "id": "grow_led_bar",
+      "name": "Full-Spectrum High-PPFD LED Canopy Bar",
+      "size_m": [
+        2.2,
+        0.15,
+        0.4
+      ],
+      "unit_cost_usd": 210.0,
+      "mass_kg": 9.5,
+      "power_kw": 0.45,
+      "capacity_effect": {
+        "ppfd_efficiency_bonus": 0.08
+      },
+      "allowed_levels": [
+        "underground"
+      ],
+      "provenance": "open_reference_estimate",
+      "material_class": "aluminum_led"
+    },
+    {
+      "id": "surface_shed_module",
+      "name": "Camouflaged Surface Utility Shed (Climbable Roof)",
+      "size_m": [
+        4.5,
+        3.2,
+        3.8
+      ],
+      "unit_cost_usd": 1450.0,
+      "mass_kg": 620.0,
+      "power_kw": 0.0,
+      "capacity_effect": {
+        "surface_shelter_m2": 17.1
+      },
+      "allowed_levels": [
+        "surface"
+      ],
+      "provenance": "open_reference_estimate",
+      "material_class": "weather_clad_steel"
+    }
+  ],
+  "research_milestones": [
+    {
+      "id": "on_site_vitamin_fermentation",
+      "title": "On-Site Vitamin & Micronutrient Fermentation",
+      "description": "Bench-scale microbial fermentation eliminating recurring external vitamin purchases.",
+      "research_points_cost": 120.0,
+      "reagent_kits_cost": 2,
+      "monthly_burn_reduction_usd": 95.0,
+      "autonomy_bonus_pct": 12.0,
+      "unit_cost_usd": 0.0,
+      "mass_kg": 0.0,
+      "power_kw": 0.25,
+      "provenance": "illustrative_biology_model",
+      "material_class": "bioreactor_protocol"
+    },
+    {
+      "id": "closed_loop_peptide_synthesis",
+      "title": "Closed-Loop Solid-Phase Peptide Synthesis",
+      "description": "Automated micro-column peptide synthesizer reducing external research peptide spend.",
+      "research_points_cost": 240.0,
+      "reagent_kits_cost": 4,
+      "monthly_burn_reduction_usd": 165.0,
+      "autonomy_bonus_pct": 16.0,
+      "unit_cost_usd": 0.0,
+      "mass_kg": 0.0,
+      "power_kw": 0.4,
+      "provenance": "illustrative_biology_model",
+      "material_class": "peptide_synthesis_protocol"
+    },
+    {
+      "id": "automated_filament_recycling",
+      "title": "Automated PLA/PETG Shredder & Spool Extruder",
+      "description": "Reclaims failed R2/R3 prints and scrap purge material into reusable 1.75 mm spools.",
+      "research_points_cost": 150.0,
+      "reagent_kits_cost": 1,
+      "monthly_burn_reduction_usd": 75.0,
+      "autonomy_bonus_pct": 10.0,
+      "unit_cost_usd": 0.0,
+      "mass_kg": 0.0,
+      "power_kw": 0.6,
+      "provenance": "verified_settlement_007",
+      "material_class": "polymer_recycling"
+    },
+    {
+      "id": "longevity_biomarker_pipeline",
+      "title": "Automated Cellular & Longevity Biomarker Pipeline",
+      "description": "In-house virtual-cell calibration and assay loop advancing closed-loop eternal-youth R&D.",
+      "research_points_cost": 320.0,
+      "reagent_kits_cost": 5,
+      "monthly_burn_reduction_usd": 140.0,
+      "autonomy_bonus_pct": 18.0,
+      "unit_cost_usd": 0.0,
+      "mass_kg": 0.0,
+      "power_kw": 0.35,
+      "provenance": "illustrative_biology_model",
+      "material_class": "longevity_assay"
+    }
+  ],
+  "freelance_contracts": [
+    {
+      "id": "sat_embedded_firmware",
+      "title": "Embedded Motor-Controller Firmware Audit",
+      "reward_usd": 420.0,
+      "hours_required": 4.0,
+      "category": "robotics_firmware",
+      "unit_cost_usd": 0.0,
+      "mass_kg": 0.0,
+      "power_kw": 0.15,
+      "provenance": "open_reference_estimate",
+      "material_class": "remote_engineering"
+    },
+    {
+      "id": "sat_bioinformatics_qc",
+      "title": "Open-Source Single-Cell RNA Pipeline QC",
+      "reward_usd": 560.0,
+      "hours_required": 5.5,
+      "category": "bioinformatics",
+      "unit_cost_usd": 0.0,
+      "mass_kg": 0.0,
+      "power_kw": 0.25,
+      "provenance": "illustrative_biology_model",
+      "material_class": "remote_computation"
+    },
+    {
+      "id": "sat_microgrid_model",
+      "title": "Solar-Storage Microgrid Sizing Study",
+      "reward_usd": 360.0,
+      "hours_required": 3.5,
+      "category": "energy_systems",
+      "unit_cost_usd": 0.0,
+      "mass_kg": 0.0,
+      "power_kw": 0.12,
+      "provenance": "verified_settlement_007",
+      "material_class": "remote_engineering"
+    },
+    {
+      "id": "sat_cad_parametric",
+      "title": "Parametric OpenSCAD Enclosure & Tolerance Pack",
+      "reward_usd": 280.0,
+      "hours_required": 2.5,
+      "category": "mechanical_cad",
+      "unit_cost_usd": 0.0,
+      "mass_kg": 0.0,
+      "power_kw": 0.1,
+      "provenance": "verified_settlement_007",
+      "material_class": "remote_cad"
+    }
+  ],
+  "gig_outings": [
+    {
+      "id": "gig_solar_inverter_repair",
+      "title": "Local Rural Farm Solar Inverter Repair",
+      "reward_usd": 340.0,
+      "hours_required": 4.0,
+      "stealth_risk_delta_pct": 14.0,
+      "unit_cost_usd": 0.0,
+      "mass_kg": 0.0,
+      "power_kw": 0.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "surface_field_work"
+    },
+    {
+      "id": "gig_equipment_weld_fab",
+      "title": "County Machine-Shop Fabrication & Welding Shift",
+      "reward_usd": 490.0,
+      "hours_required": 6.0,
+      "stealth_risk_delta_pct": 22.0,
+      "unit_cost_usd": 0.0,
+      "mass_kg": 0.0,
+      "power_kw": 0.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "surface_field_work"
+    },
+    {
+      "id": "gig_night_courier_run",
+      "title": "Overnight Regional Parts & Lab-Supply Courier Run",
+      "reward_usd": 260.0,
+      "hours_required": 3.0,
+      "stealth_risk_delta_pct": 10.0,
+      "unit_cost_usd": 0.0,
+      "mass_kg": 0.0,
+      "power_kw": 0.0,
+      "provenance": "open_reference_estimate",
+      "material_class": "surface_logistics"
+    }
+  ]
+}

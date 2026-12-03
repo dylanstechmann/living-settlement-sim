@@ -1,0 +1,28 @@
+# Godot 4 generated caches and local editor state
+project/.godot/
+.godot/
+*.translation
+
+# Local build outputs (web & native desktop)
+builds/
+
+# Superpowers orchestration scratch files
+.superpowers/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Node / Playwright artifacts
+node_modules/
+playwright-report/
+test-results/
+
+# OS / Editor cruft
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
