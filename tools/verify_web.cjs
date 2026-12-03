@@ -719,6 +719,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     await captureAndVerify(page, opts.shotsDir, 'passC-03-grow-heat-stress.png');
     await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
 
+    // 2b. Workshop modal visual verification (zero missing-glyph tofu boxes on Close & dMass/dPwr labels)
+    const openedWorkshop = await page.evaluate(() => window.__LIVING_SETTLEMENT__.openPanel('workshop'));
+    assert(openedWorkshop === true, `Pass C: openPanel("workshop") failed (${openedWorkshop})`);
+    await waitFrames(page, 350);
+    await captureAndVerify(page, opts.shotsDir, 'passC-05-workshop.png');
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
+
     // 3. Robot dialogue & live progress
     const followRes = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.sendRobotCommand('atlas-01', 'follow me')

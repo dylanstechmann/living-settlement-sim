@@ -81,6 +81,15 @@ var _status_toast_label: Label = null
 var _modal_backdrop: Control = null
 var _build_bar: PanelContainer = null
 var _mobile_touch_hud: Control = null
+var _mobile_dpad_panel: PanelContainer = null
+var _mobile_dpad_grid: GridContainer = null
+var _mobile_dpad_cells: Array[Control] = []
+var _mobile_dpad_buttons: Array[Button] = []
+var _mobile_act_panel: PanelContainer = null
+var _mobile_act_grid: GridContainer = null
+var _mobile_act_buttons: Array[Button] = []
+var _mobile_portrait_layout_active: bool = false
+var _mobile_layout_initialized: bool = false
 
 # Top bar controls
 var _lbl_time: Label = null
@@ -174,6 +183,7 @@ var _save_status_label: Label = null
 func _ready() -> void:
 	layer = 10
 	_ensure_ui_built()
+	_connect_viewport_resize()
 
 
 func setup(
@@ -190,10 +200,24 @@ func setup(
 	main_ref = p_main
 
 	_ensure_ui_built()
+	_connect_viewport_resize()
 	_populate_catalog_driven_panels()
 	_sync_grow_controls_from_sim()
 	_detect_mobile_controls()
+	apply_responsive_mobile_layout()
 	refresh_hud()
+
+
+func _connect_viewport_resize() -> void:
+	if not is_inside_tree():
+		return
+	var vp := get_viewport()
+	if vp != null and not vp.size_changed.is_connected(_on_viewport_size_changed):
+		vp.size_changed.connect(_on_viewport_size_changed)
+
+
+func _on_viewport_size_changed() -> void:
+	apply_responsive_mobile_layout()
 
 
 func _input(event: InputEvent) -> void:
@@ -261,6 +285,119 @@ func set_mobile_controls_visible(visible_flag: bool) -> void:
 	_mobile_override_active = true
 	if _mobile_touch_hud != null:
 		_mobile_touch_hud.visible = visible_flag
+	apply_responsive_mobile_layout()
+
+
+func is_mobile_portrait_layout_active() -> bool:
+	return _mobile_portrait_layout_active
+
+
+func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bool:
+	_ensure_ui_built()
+	var vp := viewport_size
+	if vp.x <= 0.0 or vp.y <= 0.0:
+		if is_inside_tree() and get_viewport() != null:
+			vp = get_viewport().get_visible_rect().size
+		else:
+			vp = Vector2(1280.0, 720.0)
+
+	var mobile_vis := _mobile_touch_hud != null and _mobile_touch_hud.visible
+	var portrait_or_narrow := (vp.y > vp.x) or (minf(vp.x, vp.y) > 0.0 and minf(vp.x, vp.y) < 700.0)
+	var use_portrait := mobile_vis and portrait_or_narrow
+
+	if _mobile_layout_initialized and use_portrait == _mobile_portrait_layout_active:
+		return _mobile_portrait_layout_active
+
+	_mobile_layout_initialized = true
+	_mobile_portrait_layout_active = use_portrait
+
+	if use_portrait:
+		if _mobile_dpad_panel != null:
+			_mobile_dpad_panel.offset_left = 24.0
+			_mobile_dpad_panel.offset_right = 400.0
+			_mobile_dpad_panel.offset_top = -408.0
+			_mobile_dpad_panel.offset_bottom = -32.0
+			_mobile_dpad_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.13, 0.72), COL_BORDER, 18, 2, 12, 12))
+		if _mobile_dpad_grid != null:
+			_mobile_dpad_grid.add_theme_constant_override("h_separation", 8)
+			_mobile_dpad_grid.add_theme_constant_override("v_separation", 8)
+		for cell in _mobile_dpad_cells:
+			if cell != null:
+				cell.custom_minimum_size = Vector2(112.0, 112.0)
+		for dbtn in _mobile_dpad_buttons:
+			if dbtn != null:
+				dbtn.add_theme_font_size_override("font_size", 38)
+
+		if _mobile_act_panel != null:
+			_mobile_act_panel.offset_left = -410.0
+			_mobile_act_panel.offset_right = -24.0
+			_mobile_act_panel.offset_top = -394.0
+			_mobile_act_panel.offset_bottom = -32.0
+			_mobile_act_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.13, 0.72), COL_BORDER, 18, 2, 12, 12))
+		if _mobile_act_grid != null:
+			_mobile_act_grid.add_theme_constant_override("h_separation", 10)
+			_mobile_act_grid.add_theme_constant_override("v_separation", 10)
+		for abtn in _mobile_act_buttons:
+			if abtn != null:
+				abtn.custom_minimum_size = Vector2(176.0, 106.0)
+				abtn.add_theme_font_size_override("font_size", 26)
+
+		if _interact_prompt != null:
+			_interact_prompt.offset_left = -280.0
+			_interact_prompt.offset_right = 280.0
+			_interact_prompt.offset_top = -492.0
+			_interact_prompt.offset_bottom = -428.0
+		if _btn_interact_prompt != null:
+			_btn_interact_prompt.add_theme_font_size_override("font_size", 26)
+	else:
+		if _mobile_dpad_panel != null:
+			_mobile_dpad_panel.offset_left = 18.0
+			_mobile_dpad_panel.offset_right = 178.0
+			_mobile_dpad_panel.offset_top = -178.0
+			_mobile_dpad_panel.offset_bottom = -18.0
+			_mobile_dpad_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.13, 0.65), COL_BORDER, 14, 1, 8, 8))
+		if _mobile_dpad_grid != null:
+			_mobile_dpad_grid.add_theme_constant_override("h_separation", 4)
+			_mobile_dpad_grid.add_theme_constant_override("v_separation", 4)
+		for cell in _mobile_dpad_cells:
+			if cell != null:
+				cell.custom_minimum_size = Vector2(44.0, 44.0)
+		for dbtn in _mobile_dpad_buttons:
+			if dbtn != null:
+				dbtn.remove_theme_font_size_override("font_size")
+
+		if _mobile_act_panel != null:
+			_mobile_act_panel.offset_left = -226.0
+			_mobile_act_panel.offset_right = -16.0
+			_mobile_act_panel.offset_top = -172.0
+			_mobile_act_panel.offset_bottom = -18.0
+			_mobile_act_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.13, 0.65), COL_BORDER, 14, 1, 8, 8))
+		if _mobile_act_grid != null:
+			_mobile_act_grid.add_theme_constant_override("h_separation", 6)
+			_mobile_act_grid.add_theme_constant_override("v_separation", 6)
+		for abtn in _mobile_act_buttons:
+			if abtn != null:
+				abtn.custom_minimum_size = Vector2(92.0, 40.0)
+				abtn.remove_theme_font_size_override("font_size")
+
+		if _interact_prompt != null:
+			_interact_prompt.offset_left = -180.0
+			_interact_prompt.offset_right = 180.0
+			_interact_prompt.offset_top = -126.0
+			_interact_prompt.offset_bottom = -86.0
+		if _btn_interact_prompt != null:
+			_btn_interact_prompt.remove_theme_font_size_override("font_size")
+
+	return _mobile_portrait_layout_active
+
+
+func sync_controls_from_sim() -> void:
+	_ensure_ui_built()
+	if sim == null:
+		return
+	_sync_grow_controls_from_sim()
+	_rebuild_workshop_slots()
+	refresh_hud()
 
 
 func select_chat_robot(robot_id: String) -> void:
@@ -317,6 +454,7 @@ func open_panel(panel_name: String) -> bool:
 
 	if not _mobile_override_active and _mobile_touch_hud != null:
 		_mobile_touch_hud.visible = false
+	apply_responsive_mobile_layout()
 
 	# Sync panel-specific interactive controls upon open
 	if key == "grow":
@@ -367,6 +505,7 @@ func close_all_panels() -> void:
 
 	if not _mobile_override_active and _mobile_touch_hud != null:
 		_mobile_touch_hud.visible = _mobile_auto_enabled
+	apply_responsive_mobile_layout()
 
 	refresh_hud()
 	if was_open:
@@ -661,15 +800,14 @@ func import_save_json(raw_json: String) -> Dictionary:
 		if _save_status_label != null:
 			_save_status_label.text = ok_msg
 			_save_status_label.add_theme_color_override("font_color", COL_EMERALD)
-		_sync_grow_controls_from_sim()
-		_rebuild_workshop_slots()
+		sync_controls_from_sim()
 	else:
 		var err_msg := "Invalid save JSON (live state untouched): %s" % str(res.get("error", "parse_error"))
 		show_toast(err_msg, true)
 		if _save_status_label != null:
 			_save_status_label.text = err_msg
 			_save_status_label.add_theme_color_override("font_color", COL_RED)
-	refresh_hud()
+		refresh_hud()
 	return res
 
 
@@ -721,6 +859,7 @@ func refresh_hud() -> void:
 	if sim == null:
 		return
 
+	apply_responsive_mobile_layout()
 	_syncing_ui = true
 	_refresh_top_bar()
 	_refresh_hazard_ticker()
@@ -968,7 +1107,7 @@ func _refresh_workshop_panel() -> void:
 			_ws_dock_badge.text = "DOCKED AT WORKSHOP (READY FOR PART SWAPS & REPAIR)"
 			_ws_dock_badge.add_theme_color_override("font_color", COL_EMERALD)
 		else:
-			_ws_dock_badge.text = "IN %s — CALL TO WORKSHOP TO SWAP PARTS OR REPAIR" % str(r.get("zone", "")).to_upper()
+			_ws_dock_badge.text = "IN %s - CALL TO WORKSHOP TO SWAP PARTS OR REPAIR" % str(r.get("zone", "")).to_upper()
 			_ws_dock_badge.add_theme_color_override("font_color", COL_AMBER)
 
 	if _ws_telemetry_label != null:
@@ -1007,7 +1146,7 @@ func _refresh_satellite_panel() -> void:
 			_sat_status_badge.text = "SATELLITE UPLINK: ONLINE ($%.0f / 30d)" % econ.satellite_bill_usd_per_30d
 			_sat_status_badge.add_theme_color_override("font_color", COL_EMERALD)
 		else:
-			_sat_status_badge.text = "SATELLITE UPLINK: SUSPENDED — PAY BILL TO RESTORE REMOTE CONTRACTS"
+			_sat_status_badge.text = "SATELLITE UPLINK: SUSPENDED - PAY BILL TO RESTORE REMOTE CONTRACTS"
 			_sat_status_badge.add_theme_color_override("font_color", COL_RED)
 
 	if _sat_pay_bill_btn != null:
@@ -1027,7 +1166,7 @@ func _refresh_satellite_panel() -> void:
 		var delayed := sim.weather.is_delivery_delayed()
 		_sat_storm_banner.visible = delayed
 		if delayed:
-			_sat_storm_banner.text = "WEATHER DELAY (%s): Supply shipments delayed 1.5x–1.75x!" % sim.weather.regime.to_upper()
+			_sat_storm_banner.text = "WEATHER DELAY (%s): Supply shipments delayed 1.5x-1.75x!" % sim.weather.regime.to_upper()
 
 	var cons_cat := econ.get_consumable_catalog()
 	var delay_mult := (1.75 if sim.weather.regime == "hurricane_squall" else 1.5) if sim.weather.is_delivery_delayed() else 1.0
@@ -1055,7 +1194,7 @@ func _refresh_satellite_panel() -> void:
 			for order in econ.pending_deliveries:
 				var ol := Label.new()
 				var d_tag := " [STORM DELAYED]" if bool(order.get("weather_delayed", false)) else ""
-				ol.text = "• %dx %s (%.0f units) — %.1fh remaining%s" % [
+				ol.text = "- %dx %s (%.0f units) - %.1fh remaining%s" % [
 					int(order.get("qty", 1)),
 					str(order.get("item_id", "")),
 					float(order.get("units_total", 0.0)),
@@ -1090,11 +1229,11 @@ func _refresh_gig_modal() -> void:
 	if _gig_stealth_label != null:
 		var warn := ""
 		if stealth >= 85.0:
-			warn = " — CRITICAL SCRUTINY (1.5x evasion time; still allowed, no lockout)"
+			warn = " - CRITICAL SCRUTINY (1.5x evasion time; still allowed, no lockout)"
 		elif stealth >= 60.0:
-			warn = " — ELEVATED SCRUTINY (1.25x evasion time)"
+			warn = " - ELEVATED SCRUTINY (1.25x evasion time)"
 		else:
-			warn = " — Concealment low profile"
+			warn = " - Concealment low profile"
 		_gig_stealth_label.text = "Surface Stealth Exposure: %.0f%%%s" % [stealth, warn]
 		_gig_stealth_label.add_theme_color_override("font_color", COL_RED if stealth >= 85.0 else (COL_AMBER if stealth >= 60.0 else COL_EMERALD))
 
@@ -1748,23 +1887,29 @@ func _build_mobile_touch_hud() -> void:
 	_root.add_child(_mobile_touch_hud)
 
 	# Left virtual D-Pad
-	var dpad_panel := PanelContainer.new()
-	dpad_panel.anchor_left = 0.0
-	dpad_panel.anchor_top = 1.0
-	dpad_panel.anchor_bottom = 1.0
-	dpad_panel.offset_left = 18.0
-	dpad_panel.offset_top = -178.0
-	dpad_panel.offset_right = 178.0
-	dpad_panel.offset_bottom = -18.0
-	dpad_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	dpad_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.13, 0.65), COL_BORDER, 14, 1, 8, 8))
-	_mobile_touch_hud.add_child(dpad_panel)
+	_mobile_dpad_cells.clear()
+	_mobile_dpad_buttons.clear()
+	_mobile_act_buttons.clear()
+	_mobile_layout_initialized = false
 
-	var grid := GridContainer.new()
-	grid.columns = 3
-	grid.add_theme_constant_override("h_separation", 4)
-	grid.add_theme_constant_override("v_separation", 4)
-	dpad_panel.add_child(grid)
+	_mobile_dpad_panel = PanelContainer.new()
+	_mobile_dpad_panel.name = "MobileDpadPanel"
+	_mobile_dpad_panel.anchor_left = 0.0
+	_mobile_dpad_panel.anchor_top = 1.0
+	_mobile_dpad_panel.anchor_bottom = 1.0
+	_mobile_dpad_panel.offset_left = 18.0
+	_mobile_dpad_panel.offset_top = -178.0
+	_mobile_dpad_panel.offset_right = 178.0
+	_mobile_dpad_panel.offset_bottom = -18.0
+	_mobile_dpad_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_mobile_dpad_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.13, 0.65), COL_BORDER, 14, 1, 8, 8))
+	_mobile_touch_hud.add_child(_mobile_dpad_panel)
+
+	_mobile_dpad_grid = GridContainer.new()
+	_mobile_dpad_grid.columns = 3
+	_mobile_dpad_grid.add_theme_constant_override("h_separation", 4)
+	_mobile_dpad_grid.add_theme_constant_override("v_separation", 4)
+	_mobile_dpad_panel.add_child(_mobile_dpad_grid)
 
 	var dirs := [
 		"", "up", "",
@@ -1772,16 +1917,17 @@ func _build_mobile_touch_hud() -> void:
 		"", "down", "",
 	]
 	var glyphs := {
-		"up": "▲",
-		"down": "▼",
-		"left": "◀",
-		"right": "▶",
+		"up": "^",
+		"down": "v",
+		"left": "<",
+		"right": ">",
 	}
 	for d in dirs:
 		if str(d).is_empty():
 			var blank := Control.new()
 			blank.custom_minimum_size = Vector2(44.0, 44.0)
-			grid.add_child(blank)
+			_mobile_dpad_grid.add_child(blank)
+			_mobile_dpad_cells.append(blank)
 		else:
 			var dkey := str(d)
 			var btn := Button.new()
@@ -1791,7 +1937,9 @@ func _build_mobile_touch_hud() -> void:
 			_configure_non_modal_button(btn)
 			btn.button_down.connect(_on_dpad_changed.bind(dkey, true))
 			btn.button_up.connect(_on_dpad_changed.bind(dkey, false))
-			grid.add_child(btn)
+			_mobile_dpad_grid.add_child(btn)
+			_mobile_dpad_cells.append(btn)
+			_mobile_dpad_buttons.append(btn)
 
 	# Right look-drag zone
 	var look_pad := Control.new()
@@ -1805,24 +1953,25 @@ func _build_mobile_touch_hud() -> void:
 	_mobile_touch_hud.add_child(look_pad)
 
 	# Right action buttons cluster (2x3 grid: Jump, Climb, Interact, 1st/3rd, Chat, Build)
-	var act_panel := PanelContainer.new()
-	act_panel.anchor_left = 1.0
-	act_panel.anchor_right = 1.0
-	act_panel.anchor_top = 1.0
-	act_panel.anchor_bottom = 1.0
-	act_panel.offset_left = -226.0
-	act_panel.offset_right = -16.0
-	act_panel.offset_top = -172.0
-	act_panel.offset_bottom = -18.0
-	act_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	act_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.13, 0.65), COL_BORDER, 14, 1, 8, 8))
-	_mobile_touch_hud.add_child(act_panel)
+	_mobile_act_panel = PanelContainer.new()
+	_mobile_act_panel.name = "MobileActionsPanel"
+	_mobile_act_panel.anchor_left = 1.0
+	_mobile_act_panel.anchor_right = 1.0
+	_mobile_act_panel.anchor_top = 1.0
+	_mobile_act_panel.anchor_bottom = 1.0
+	_mobile_act_panel.offset_left = -226.0
+	_mobile_act_panel.offset_right = -16.0
+	_mobile_act_panel.offset_top = -172.0
+	_mobile_act_panel.offset_bottom = -18.0
+	_mobile_act_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_mobile_act_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.13, 0.65), COL_BORDER, 14, 1, 8, 8))
+	_mobile_touch_hud.add_child(_mobile_act_panel)
 
-	var agrid := GridContainer.new()
-	agrid.columns = 2
-	agrid.add_theme_constant_override("h_separation", 6)
-	agrid.add_theme_constant_override("v_separation", 6)
-	act_panel.add_child(agrid)
+	_mobile_act_grid = GridContainer.new()
+	_mobile_act_grid.columns = 2
+	_mobile_act_grid.add_theme_constant_override("h_separation", 6)
+	_mobile_act_grid.add_theme_constant_override("v_separation", 6)
+	_mobile_act_panel.add_child(_mobile_act_grid)
 
 	var m_jump := Button.new()
 	m_jump.name = "MobileJumpButton"
@@ -1833,7 +1982,8 @@ func _build_mobile_touch_hud() -> void:
 		if player != null:
 			player.trigger_virtual_jump()
 	)
-	agrid.add_child(m_jump)
+	_mobile_act_grid.add_child(m_jump)
+	_mobile_act_buttons.append(m_jump)
 
 	var m_climb := Button.new()
 	m_climb.name = "MobileClimbButton"
@@ -1842,7 +1992,8 @@ func _build_mobile_touch_hud() -> void:
 	_configure_non_modal_button(m_climb)
 	m_climb.button_down.connect(_on_mobile_climb_changed.bind(true))
 	m_climb.button_up.connect(_on_mobile_climb_changed.bind(false))
-	agrid.add_child(m_climb)
+	_mobile_act_grid.add_child(m_climb)
+	_mobile_act_buttons.append(m_climb)
 
 	var m_inter := Button.new()
 	m_inter.name = "MobileInteractButton"
@@ -1853,7 +2004,8 @@ func _build_mobile_touch_hud() -> void:
 		if player != null:
 			player.trigger_virtual_interact()
 	)
-	agrid.add_child(m_inter)
+	_mobile_act_grid.add_child(m_inter)
+	_mobile_act_buttons.append(m_inter)
 
 	var m_cam := Button.new()
 	m_cam.name = "MobileCameraButton"
@@ -1865,7 +2017,8 @@ func _build_mobile_touch_hud() -> void:
 			player.toggle_camera_mode()
 			refresh_hud()
 	)
-	agrid.add_child(m_cam)
+	_mobile_act_grid.add_child(m_cam)
+	_mobile_act_buttons.append(m_cam)
 
 	var m_chat := Button.new()
 	m_chat.name = "MobileChatButton"
@@ -1875,7 +2028,8 @@ func _build_mobile_touch_hud() -> void:
 	m_chat.pressed.connect(func() -> void:
 		open_panel("chat")
 	)
-	agrid.add_child(m_chat)
+	_mobile_act_grid.add_child(m_chat)
+	_mobile_act_buttons.append(m_chat)
 
 	var m_build := Button.new()
 	m_build.name = "MobileBuildButton"
@@ -1887,7 +2041,8 @@ func _build_mobile_touch_hud() -> void:
 			build_mode.toggle_active()
 			refresh_hud()
 	)
-	agrid.add_child(m_build)
+	_mobile_act_grid.add_child(m_build)
+	_mobile_act_buttons.append(m_build)
 
 
 func _build_modal_layer() -> void:
@@ -1945,7 +2100,8 @@ func _create_modal_shell(node_name: String, panel_key: String, title_text: Strin
 	hdr.add_child(title)
 
 	var close_btn := Button.new()
-	close_btn.text = "✕ Close [Esc]"
+	close_btn.name = "ModalCloseButton"
+	close_btn.text = "X Close [Esc]"
 	close_btn.pressed.connect(close_all_panels)
 	hdr.add_child(close_btn)
 
@@ -1976,22 +2132,27 @@ func _build_grow_console_modal() -> void:
 	var temp_pair := _add_slider_spin_row(grid, "Target Temp (°C) [5..55]", 5.0, 55.0, 0.5, 22.0)
 	_grow_temp_slider = temp_pair["slider"]
 	_grow_temp_spin = temp_pair["spin"]
+	_grow_temp_spin.name = "GrowTempSpin"
 
 	var rh_pair := _add_slider_spin_row(grid, "Target RH (%) [10..100]", 10.0, 100.0, 1.0, 62.0)
 	_grow_rh_slider = rh_pair["slider"]
 	_grow_rh_spin = rh_pair["spin"]
+	_grow_rh_spin.name = "GrowRhSpin"
 
 	var ppfd_pair := _add_slider_spin_row(grid, "PPFD (µmol/m²/s) [0..2000]", 0.0, 2000.0, 25.0, 350.0)
 	_grow_ppfd_slider = ppfd_pair["slider"]
 	_grow_ppfd_spin = ppfd_pair["spin"]
+	_grow_ppfd_spin.name = "GrowPpfdSpin"
 
 	var ec_pair := _add_slider_spin_row(grid, "Nutrient Salt EC (mS/cm) [0..10]", 0.0, 10.0, 0.1, 1.8)
 	_grow_ec_slider = ec_pair["slider"]
 	_grow_ec_spin = ec_pair["spin"]
+	_grow_ec_spin.name = "GrowEcSpin"
 
 	var irrig_pair := _add_slider_spin_row(grid, "Irrigation (L/h) [0..30]", 0.0, 30.0, 0.5, 6.0)
 	_grow_irrig_slider = irrig_pair["slider"]
 	_grow_irrig_spin = irrig_pair["spin"]
+	_grow_irrig_spin.name = "GrowIrrigSpin"
 
 	var extra_row := HBoxContainer.new()
 	extra_row.add_theme_constant_override("separation", 12)
@@ -2001,6 +2162,7 @@ func _build_grow_console_modal() -> void:
 	photo_lbl.text = "Photoperiod (h/d):"
 	extra_row.add_child(photo_lbl)
 	_grow_photo_spin = SpinBox.new()
+	_grow_photo_spin.name = "GrowPhotoSpin"
 	_grow_photo_spin.min_value = 0.0
 	_grow_photo_spin.max_value = 24.0
 	_grow_photo_spin.step = 0.5
@@ -2011,6 +2173,7 @@ func _build_grow_console_modal() -> void:
 	co2_lbl.text = "CO₂ (ppm):"
 	extra_row.add_child(co2_lbl)
 	_grow_co2_spin = SpinBox.new()
+	_grow_co2_spin.name = "GrowCo2Spin"
 	_grow_co2_spin.min_value = 200.0
 	_grow_co2_spin.max_value = 3000.0
 	_grow_co2_spin.step = 50.0
@@ -2284,6 +2447,9 @@ func _build_workshop_modal() -> void:
 		var opt := OptionButton.new()
 		opt.name = "SlotOption_%s" % slot
 		opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		opt.fit_to_longest_item = false
+		opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		opt.clip_text = true
 		row.add_child(opt)
 		_ws_slot_options[slot] = opt
 
@@ -2788,7 +2954,7 @@ func _rebuild_workshop_slots() -> void:
 			var sk_arr: Array = p.get("skills_unlocked", [])
 			var sk_str := (" (%s)" % ", ".join(PackedStringArray(sk_arr))) if not sk_arr.is_empty() else ""
 			var prov := str(p.get("provenance", "open_reference_estimate"))
-			var label := "%s (%s | Δmass %+.1f kg | Δpwr %+.2f kW%s)%s [%s]" % [
+			var label := "%s (%s | dMass %+.1f kg | dPwr %+.2f kW%s)%s [%s]" % [
 				str(p.get("name", pid)),
 				cost_tag,
 				d_mass,
@@ -2838,6 +3004,7 @@ func _detect_mobile_controls() -> void:
 	_mobile_auto_enabled = is_touch
 	if not _mobile_override_active and _mobile_touch_hud != null:
 		_mobile_touch_hud.visible = _mobile_auto_enabled and active_panel.is_empty()
+	apply_responsive_mobile_layout()
 
 
 # ==============================================================================
@@ -2902,6 +3069,17 @@ func _on_reset_breaker_pressed() -> void:
 func _on_grow_apply_pressed() -> void:
 	if sim == null:
 		return
+	for sb in [
+		_grow_temp_spin,
+		_grow_rh_spin,
+		_grow_ppfd_spin,
+		_grow_ec_spin,
+		_grow_irrig_spin,
+		_grow_photo_spin,
+		_grow_co2_spin,
+	]:
+		if sb != null:
+			(sb as SpinBox).apply()
 	sim.hydro.breaker_override_bypass = _grow_breaker_bypass_check.button_pressed
 	apply_grow_controls(
 		_grow_temp_spin.value,

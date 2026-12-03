@@ -789,11 +789,12 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 		_face_horizontal(dir_norm, safe_dt)
 		var next_pos := cur_pos + dir_norm * step_len
 		next_pos.y = cur_pos.y
+		var prev_vy := velocity.y
 		var applied_speed := step_len / maxf(safe_dt, 1e-4)
 		velocity = dir_norm * applied_speed
 		if is_inside_tree() and Engine.is_in_physics_frame():
 			if not is_on_floor():
-				velocity.y -= 14.5 * safe_dt
+				velocity.y = maxf(prev_vy - 14.5 * safe_dt, -20.0)
 			move_and_slide()
 		else:
 			_set_world_pos(next_pos)

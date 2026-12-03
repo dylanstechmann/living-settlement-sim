@@ -990,7 +990,9 @@ func _build_surface_sports_court() -> void:
 	# Anchor at (18, 0, -12); doorway surface_sports_court at (14, 0, -8) -> local (-4, 0, 4)
 	var parent: Node3D = _zone_anchors["sports_court"]
 	_add_static_box(parent, "SportsCourt_Slab", Vector3(0.0, 0.03, 0.0), Vector3(11.0, 0.06, 13.0), Color.html("#2f684e"), 0.76, 0.22, true)
-	_add_static_box(parent, "SportsCourt_Net", Vector3(0.0, 0.55, 0.0), Vector3(9.0, 0.9, 0.08), Color.html("#e4eaef"), 0.55, 0.25, false)
+	# Offset net to local z = -2.2 with nav_source = true so ZONE_WAYPOINTS["sports_court"] at local (0, 0, 0)
+	# stays 2.2 m clear on unobstructed court floor and NavMesh routes cleanly around the net.
+	_add_static_box(parent, "SportsCourt_Net", Vector3(0.0, 0.55, -2.2), Vector3(8.4, 0.9, 0.08), Color.html("#e4eaef"), 0.55, 0.25, true)
 	_add_static_box(parent, "SportsCourt_GoalN", Vector3(0.0, 0.95, -6.1), Vector3(3.2, 1.9, 0.3), Color.html("#dfe5eb"), 0.45, 0.32, true)
 	_add_static_box(parent, "SportsCourt_GoalS", Vector3(0.0, 0.95, 6.1), Vector3(3.2, 1.9, 0.3), Color.html("#dfe5eb"), 0.45, 0.32, true)
 	_add_sign(parent, "Sign_SportsCourt", Vector3(0.0, 2.4, -6.2), "SOCCER & TENNIS COURT", 0.22, Color(0.88, 1.0, 0.92))

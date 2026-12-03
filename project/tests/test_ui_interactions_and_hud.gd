@@ -11,6 +11,7 @@ func run(t: TestHarness) -> void:
 	_test_web_js_bridge_state_and_methods(t)
 	_test_interactable_routing_widgets_and_null_safe_bridge(t)
 	_test_fix_round_1_regressions(t)
+	_test_final_review_fix_wave_regressions(t)
 
 
 func _spawn_main_scene(t: TestHarness) -> Node:
@@ -574,7 +575,7 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 				"non-modal button %s/%s has FOCUS_NONE" % [container_name, btn.name]
 			)
 
-	# 2) Workshop part options display Δmass, Δpwr (kW), USD cost, and provenance tag
+	# 2) Workshop part options display dMass, dPwr (kW), USD cost, and provenance tag (ASCII-safe)
 	hud.open_panel("workshop")
 	var arm_opt := hud.find_child("SlotOption_arm", true, false) as OptionButton
 	t.assert_true(arm_opt != null and arm_opt.item_count >= 2, "Workshop SlotOption_arm populated")
@@ -582,15 +583,15 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 		var found_heavy := false
 		for i in range(arm_opt.item_count):
 			var txt := arm_opt.get_item_text(i)
-			t.assert_contains(txt, "Δmass", "workshop part row includes Δmass: " + txt)
-			t.assert_contains(txt, "Δpwr", "workshop part row includes Δpwr: " + txt)
+			t.assert_contains(txt, "dMass", "workshop part row includes dMass: " + txt)
+			t.assert_contains(txt, "dPwr", "workshop part row includes dPwr: " + txt)
 			t.assert_contains(txt, "kW", "workshop part row includes kW: " + txt)
 			t.assert_contains(txt, "$", "workshop part row includes USD cost: " + txt)
 			t.assert_contains(txt, "[open_reference_estimate]", "workshop part row includes provenance tag: " + txt)
 			if txt.contains("High-Torque Heavy Actuator"):
 				found_heavy = true
-				t.assert_contains(txt, "Δmass +6.5 kg", "heavy actuator shows accurate +6.5 kg delta vs utility arm")
-				t.assert_contains(txt, "Δpwr +0.14 kW", "heavy actuator shows accurate +0.14 kW delta vs utility arm")
+				t.assert_contains(txt, "dMass +6.5 kg", "heavy actuator shows accurate +6.5 kg delta vs utility arm")
+				t.assert_contains(txt, "dPwr +0.14 kW", "heavy actuator shows accurate +0.14 kW delta vs utility arm")
 		t.assert_true(found_heavy, "found heavy actuator option in Workshop arm slot")
 
 	# 3) Chat transcript is NOT rewritten at 8 Hz when unchanged, and BBCode is escaped with [lb]
@@ -668,5 +669,185 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 		hud.open_panel("grow")
 		var vstate_after_modal := player.get_virtual_input_state()
 		t.assert_near((vstate_after_modal["move"] as Vector2).length(), 0.0, 1e-4, "open_panel clears held mobile climb/D-pad input")
+
+	_free_node(main)
+
+
+func _test_final_review_fix_wave_regressions(t: TestHarness) -> void:
+	var main := _spawn_main_scene(t)
+	if not (main is SettlementMain):
+		_free_node(main)
+		return
+	var sm := main as SettlementMain
+	var hud: HudController = sm.hud
+	var player: PlayerController = sm.player
+
+	# 1) SettlementMain steps RobotVisual3D in _physics_process (NOT _process) so Jolt move_and_slide runs live
+	t.assert_true(sm.has_method("_physics_process"), "SettlementMain defines _physics_process")
+	t.assert_true(sm.is_physics_processing(), "SettlementMain physics processing is active")
+	var atlas := sm.get_robot_visual("atlas-01")
+	t.assert_true(atlas != null, "atlas-01 visual exists on Main")
+	if atlas != null:
+		player.global_position = Vector3(6.5, -8.0, 0.0)
+		sm.sim.robots.command_follow("atlas-01", sm.sim.clock)
+		var pos_before_process := atlas.global_position
+		sm._process(0.1)
+		t.assert_near(
+			atlas.global_position.distance_to(pos_before_process),
+			0.0,
+			1e-4,
+			"SettlementMain._process does not directly move RobotVisual3D outside physics frame"
+		)
+		for _i in range(8):
+			sm._physics_process(0.1)
+		t.assert_gt(
+			atlas.global_position.distance_to(pos_before_process),
+			0.4,
+			"SettlementMain._physics_process steps RobotVisual3D cleanly toward follow target"
+		)
+
+	# 2) SportsCourt_Net is offset >= 1.5 m clear of ZONE_WAYPOINTS["sports_court"] and baked into nav_source
+	var sc_net := sm.world_builder.find_child("SportsCourt_Net", true, false) as StaticBody3D
+	t.assert_true(sc_net != null, "SportsCourt_Net StaticBody3D exists in WorldBuilder")
+	if sc_net != null:
+		t.assert_true(sc_net.is_in_group("nav_source"), "SportsCourt_Net belongs to nav_source group for NavMesh routing")
+		var wp_sc: Vector3 = RobotFleetSim.ZONE_WAYPOINTS["sports_court"]
+		var net_pos := sc_net.global_position
+		var horiz_clear := Vector2(net_pos.x - wp_sc.x, net_pos.z - wp_sc.z).length() - 0.04
+		t.assert_true(
+			horiz_clear >= 1.5,
+			"SportsCourt_Net clears ZONE_WAYPOINTS['sports_court'] by >= 1.5 m (got %.2f m)" % horiz_clear
+		)
+
+	# 3) Zero Unicode tofu glyphs (▲▼◀▶✕Δ) in HUD UI controls or hud_controller.gd source
+	var forbidden_glyphs := ["▲", "▼", "◀", "▶", "✕", "Δ"]
+	var dpad_expected := {"up": "^", "down": "v", "left": "<", "right": ">"}
+	for dkey in dpad_expected.keys():
+		var dbtn := hud.find_child("MobileDpad_%s" % dkey, true, false) as Button
+		t.assert_true(dbtn != null, "MobileDpad_%s button exists" % dkey)
+		if dbtn != null:
+			t.assert_eq(dbtn.text, str(dpad_expected[dkey]), "MobileDpad_%s uses crisp ASCII glyph" % dkey)
+
+	var close_btns_checked := 0
+	var ui_stack: Array[Node] = [hud]
+	while not ui_stack.is_empty():
+		var cur: Node = ui_stack.pop_back()
+		var texts_to_check: Array[String] = []
+		if cur is Button:
+			var b := cur as Button
+			texts_to_check.append(b.text)
+			if b.name == "ModalCloseButton":
+				t.assert_eq(b.text, "X Close [Esc]", "ModalCloseButton uses ASCII 'X Close [Esc]'")
+				close_btns_checked += 1
+		if cur is OptionButton:
+			var ob := cur as OptionButton
+			for oi in range(ob.item_count):
+				texts_to_check.append(ob.get_item_text(oi))
+		if cur is Label:
+			texts_to_check.append((cur as Label).text)
+		for txt in texts_to_check:
+			for bad_g in forbidden_glyphs:
+				t.assert_false(
+					txt.contains(bad_g),
+					"HUD node %s contains forbidden missing-glyph char '%s': %s" % [cur.name, bad_g, txt]
+				)
+		for ch in cur.get_children():
+			ui_stack.append(ch)
+	t.assert_true(close_btns_checked >= 6, "verified all modal close buttons use ASCII 'X Close [Esc]'")
+
+	var hud_src := FileAccess.get_file_as_string("res://scripts/hud_controller.gd")
+	for bad_g in forbidden_glyphs:
+		t.assert_false(
+			hud_src.contains(bad_g),
+			"hud_controller.gd contains zero forbidden tofu glyph '%s'" % bad_g
+		)
+
+	# 4) Typed Grow SpinBox edits commit on Apply button click without requiring blur/Enter
+	hud.open_panel("grow")
+	var spin_temp := hud.find_child("GrowTempSpin", true, false) as SpinBox
+	var spin_rh := hud.find_child("GrowRhSpin", true, false) as SpinBox
+	var spin_ppfd := hud.find_child("GrowPpfdSpin", true, false) as SpinBox
+	var spin_ec := hud.find_child("GrowEcSpin", true, false) as SpinBox
+	var spin_irrig := hud.find_child("GrowIrrigSpin", true, false) as SpinBox
+	var spin_photo := hud.find_child("GrowPhotoSpin", true, false) as SpinBox
+	var spin_co2 := hud.find_child("GrowCo2Spin", true, false) as SpinBox
+	var grow_apply := hud.find_child("GrowApplyButton", true, false) as Button
+	t.assert_true(
+		spin_temp != null and spin_rh != null and spin_ppfd != null and spin_ec != null
+		and spin_irrig != null and spin_photo != null and spin_co2 != null and grow_apply != null,
+		"all Grow SpinBox controls and Apply button exist"
+	)
+	if spin_temp != null and grow_apply != null:
+		spin_temp.get_line_edit().text = "39.5"
+		spin_rh.get_line_edit().text = "84"
+		spin_ppfd.get_line_edit().text = "1150"
+		spin_ec.get_line_edit().text = "4.4"
+		spin_irrig.get_line_edit().text = "14.5"
+		spin_photo.get_line_edit().text = "20.0"
+		spin_co2.get_line_edit().text = "1450"
+		grow_apply.pressed.emit()
+		t.assert_near(sm.sim.hydro.target_temp_c, 39.5, 0.01, "typed GrowTempSpin commits 39.5 C on Apply")
+		t.assert_near(sm.sim.hydro.target_rh_pct, 84.0, 0.01, "typed GrowRhSpin commits 84% RH on Apply")
+		t.assert_near(sm.sim.hydro.ppfd_umol, 1150.0, 0.1, "typed GrowPpfdSpin commits 1150 PPFD on Apply")
+		t.assert_near(sm.sim.hydro.salt_ec_ms, 4.4, 0.01, "typed GrowEcSpin commits 4.4 EC on Apply")
+		t.assert_near(sm.sim.hydro.irrigation_l_per_h, 14.5, 0.01, "typed GrowIrrigSpin commits 14.5 L/h on Apply")
+		t.assert_near(sm.sim.hydro.photoperiod_h, 20.0, 0.01, "typed GrowPhotoSpin commits 20.0 h on Apply")
+		t.assert_near(sm.sim.hydro.co2_ppm, 1450.0, 0.1, "typed GrowCo2Spin commits 1450 ppm on Apply")
+
+	# 5) Direct SettlementMain.load_save_json() immediately syncs Grow SpinBoxes and Workshop slots
+	sm.sim.economy.cash_usd = 10000.0
+	sm.sim.robots.set_robot_zone("atlas-01", "robot_workshop")
+	t.assert_true(bool(hud.swap_robot_part("atlas-01", "battery_pack", "battery_pack_2400wh").get("ok", false)), "swap atlas battery to 2400Wh before save")
+	hud.apply_grow_controls(29.5, 74.0, 650.0, 2.7, false)
+	var saved_snap := sm.sim.serialize_save_json()
+
+	# Mutate live sim & UI to a different state
+	t.assert_true(bool(hud.swap_robot_part("atlas-01", "battery_pack", "battery_pack_1200wh").get("ok", false)), "swap atlas battery back to 1200Wh")
+	hud.apply_grow_controls(18.0, 50.0, 250.0, 1.2, true)
+	t.assert_near(spin_temp.value, 18.0, 0.01, "GrowTempSpin shows mutated 18.0 C prior to load")
+
+	# Call SettlementMain.load_save_json() DIRECTLY (not via hud.import_save_json)
+	var direct_load := sm.load_save_json(saved_snap)
+	t.assert_true(bool(direct_load.get("ok", false)), "direct main.load_save_json succeeds")
+	t.assert_near(spin_temp.value, 29.5, 0.01, "direct main.load_save_json syncs GrowTempSpin to 29.5 C")
+	t.assert_near(spin_rh.value, 74.0, 0.01, "direct main.load_save_json syncs GrowRhSpin to 74%")
+	var bat_opt := hud.find_child("SlotOption_battery_pack", true, false) as OptionButton
+	t.assert_true(bat_opt != null, "Workshop SlotOption_battery_pack exists")
+	if bat_opt != null and bat_opt.selected >= 0:
+		var sel_txt := bat_opt.get_item_text(bat_opt.selected)
+		t.assert_contains(sel_txt, "2400Wh", "direct main.load_save_json rebuilds Workshop battery option to 2400Wh")
+		t.assert_contains(sel_txt, "INSTALLED ($0)", "direct main.load_save_json marks restored 2400Wh pack as INSTALLED ($0)")
+
+	# 6) Portrait mobile (430x932 -> 1280x2774 virtual) scales touch targets cleanly without touching desktop 1280x720
+	hud.close_all_panels()
+	hud.set_mobile_controls_visible(true)
+	t.assert_false(
+		hud.apply_responsive_mobile_layout(Vector2(1280.0, 720.0)),
+		"1280x720 desktop keeps standard non-portrait mobile layout"
+	)
+	var dpad_up := hud.find_child("MobileDpad_up", true, false) as Button
+	var act_jump := hud.find_child("MobileJumpButton", true, false) as Button
+	var dpad_panel := hud.find_child("MobileDpadPanel", true, false) as PanelContainer
+	var act_panel := hud.find_child("MobileActionsPanel", true, false) as PanelContainer
+	var interact_prompt := hud.find_child("InteractPrompt", true, false) as PanelContainer
+	t.assert_near(dpad_up.custom_minimum_size.x, 44.0, 0.1, "desktop D-pad button width remains 44px")
+	t.assert_near(act_jump.custom_minimum_size.x, 92.0, 0.1, "desktop action button width remains 92px")
+
+	t.assert_true(
+		hud.apply_responsive_mobile_layout(Vector2(1280.0, 2774.0)),
+		"portrait 430x932 (1280x2774 virtual) activates enlarged portrait touch layout"
+	)
+	t.assert_true(dpad_up.custom_minimum_size.x >= 100.0 and dpad_up.custom_minimum_size.y >= 100.0, "portrait D-pad buttons scale up >= 100x100 virtual px")
+	t.assert_true(act_jump.custom_minimum_size.x >= 160.0 and act_jump.custom_minimum_size.y >= 96.0, "portrait action buttons scale up >= 160x96 virtual px")
+	t.assert_true(dpad_panel.offset_right < (1280.0 + act_panel.offset_left - 200.0), "portrait D-pad and Action panels maintain wide non-overlapping center gap")
+	t.assert_true(interact_prompt.offset_bottom < dpad_panel.offset_top, "portrait InteractPrompt sits cleanly above bottom touch pads")
+
+	# Switching back to 1280x720 restores desktop layout cleanly
+	t.assert_false(
+		hud.apply_responsive_mobile_layout(Vector2(1280.0, 720.0)),
+		"returning to 1280x720 restores desktop mobile touch layout"
+	)
+	t.assert_near(dpad_up.custom_minimum_size.x, 44.0, 0.1, "D-pad width restored to 44px on desktop")
+	t.assert_near(act_jump.custom_minimum_size.x, 92.0, 0.1, "Action button width restored to 92px on desktop")
 
 	_free_node(main)

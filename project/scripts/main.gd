@@ -216,18 +216,24 @@ func _unhandled_input(event: InputEvent) -> void:
 				vp.set_input_as_handled()
 
 
+func _physics_process(delta: float) -> void:
+	if not is_ready or sim == null:
+		return
+
+	var safe_dt := clampf(delta, 0.0, 0.25)
+	var p_pos := player.global_position if (player != null and player.is_inside_tree()) else Vector3(0.0, -8.0, 2.0)
+	for rid in robot_visuals.keys():
+		var rv := robot_visuals[rid] as RobotVisual3D
+		if rv != null and is_instance_valid(rv):
+			rv.step_visual(safe_dt, p_pos, world_builder)
+
+
 func _process(delta: float) -> void:
 	if not is_ready or sim == null:
 		return
 
 	var safe_dt := clampf(delta, 0.0, 0.25)
 	sim.step_real_dt(safe_dt)
-
-	var p_pos := player.global_position if (player != null and player.is_inside_tree()) else Vector3(0.0, -8.0, 2.0)
-	for rid in robot_visuals.keys():
-		var rv := robot_visuals[rid] as RobotVisual3D
-		if rv != null and is_instance_valid(rv):
-			rv.step_visual(safe_dt, p_pos, world_builder)
 
 	if build_mode != null and build_mode.active:
 		build_mode.update_ghost_from_camera()
@@ -361,7 +367,7 @@ func load_save_json(raw_json: String) -> Dictionary:
 		if consequence_vfx != null:
 			consequence_vfx.update_from_sim(0.016)
 		if hud != null:
-			hud.refresh_hud()
+			hud.sync_controls_from_sim()
 		_push_js_bridge_state()
 	return res
 
