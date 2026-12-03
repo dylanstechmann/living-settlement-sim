@@ -3,6 +3,7 @@ extends RefCounted
 
 func run(t: TestHarness) -> void:
 	_test_hydroponics_optimal_growth_and_harvest(t)
+	_test_hydroponics_step_size_invariance(t)
 	_test_hydroponics_rack_scaling(t)
 	_test_hydroponics_extreme_unsafe_controls_and_consequences(t)
 	_test_drone_fab_prints_filament_spc_and_summary(t)
@@ -40,6 +41,45 @@ func _test_hydroponics_optimal_growth_and_harvest(t: TestHarness) -> void:
 	t.assert_gt(hydro.crop_health_pct, 90.0, "crop health stays > 90% under optimal conditions")
 	t.assert_eq(hydro.visual_tint_state, "healthy", "visual_tint_state remains healthy after harvest cycle")
 	t.assert_false(hazards.has_severity("red"), "zero red hazards during optimal 72h run")
+
+
+func _test_hydroponics_step_size_invariance(t: TestHarness) -> void:
+	var h_quarter := HydroponicCropSim.new()
+	var h_hourly := HydroponicCropSim.new()
+	var h_daily := HydroponicCropSim.new()
+	var hazards := HazardEngine.new()
+
+	h_quarter.biomass_kg = 0.0
+	h_hourly.biomass_kg = 0.0
+	h_daily.biomass_kg = 0.0
+
+	# Verify dark hour (02:00, dt=1.0) produces zero biomass growth
+	var dark_step := h_hourly.step_hours(1.0, 2.0, 1.0, 1.0, hazards, 2.0)
+	t.assert_near(float(dark_step["biomass_delta_kg"]), 0.0, 1e-6, "dark hour yields 0 biomass growth even at dt=1.0")
+	h_hourly.biomass_kg = 0.0
+	h_hourly.grime_pct = 0.0
+
+	var kwh_quarter := 0.0
+	for i in range(96):
+		var hod := fposmod(float(i) * 0.25, 24.0)
+		var res := h_quarter.step_hours(0.25, hod, 1.0, 1.0, hazards, float(i) * 0.25)
+		kwh_quarter += float(res["electrical_kw"]) * 0.25
+
+	var kwh_hourly := 0.0
+	for i in range(24):
+		var hod := fposmod(float(i), 24.0)
+		var res := h_hourly.step_hours(1.0, hod, 1.0, 1.0, hazards, float(i))
+		kwh_hourly += float(res["electrical_kw"]) * 1.0
+
+	var daily_res := h_daily.step_hours(24.0, 0.0, 1.0, 1.0, hazards, 0.0)
+	var kwh_daily := float(daily_res["electrical_kw"]) * 24.0
+	var kwh_est := h_daily.estimate_electrical_kw(0.0, 24.0) * 24.0
+
+	t.assert_near(h_quarter.biomass_kg, h_hourly.biomass_kg, 0.02, "96x0.25h vs 24x1.0h biomass invariance")
+	t.assert_near(h_daily.biomass_kg, h_quarter.biomass_kg, 0.02, "1x24h vs 96x0.25h biomass invariance")
+	t.assert_near(kwh_quarter, kwh_hourly, 1e-3, "96x0.25h vs 24x1.0h electrical energy invariance")
+	t.assert_near(kwh_daily, kwh_quarter, 1e-3, "1x24h vs 96x0.25h electrical energy invariance")
+	t.assert_near(kwh_est, kwh_daily, 1e-3, "estimate_electrical_kw matches step_hours LED power")
 
 
 func _test_hydroponics_rack_scaling(t: TestHarness) -> void:

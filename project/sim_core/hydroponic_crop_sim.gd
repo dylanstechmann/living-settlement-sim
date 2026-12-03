@@ -84,13 +84,29 @@ func _compute_tetens_vpd_kpa(temp_c: float, rh_pct: float) -> float:
 	return maxf(0.0, es_kpa * (1.0 - rh / 100.0))
 
 
-func _lights_are_on(hour_of_day: float, safe_photo_h: float) -> bool:
+const LIGHTS_START_H := 6.0
+
+
+func _compute_lit_fraction(hour_of_day: float, dt_h: float, safe_photo_h: float) -> float:
 	if safe_photo_h <= 0.0:
-		return false
+		return 0.0
 	if safe_photo_h >= 24.0:
-		return true
+		return 1.0
 	var hod := fposmod(_sanitize_nonneg(hour_of_day, 12.0), 24.0)
-	return fposmod(hod - 6.0, 24.0) < safe_photo_h
+	var t0 := fposmod(hod - LIGHTS_START_H, 24.0)
+	if is_nan(dt_h) or is_inf(dt_h) or dt_h <= 0.0:
+		return 1.0 if t0 < safe_photo_h else 0.0
+	var full_days := int(floor(dt_h / 24.0))
+	var lit_h := float(full_days) * safe_photo_h
+	var rem_h := dt_h - float(full_days) * 24.0
+	var t1 := t0 + rem_h
+	var overlap0 := maxf(0.0, minf(t1, safe_photo_h) - maxf(t0, 0.0))
+	var overlap1 := maxf(0.0, minf(t1, 24.0 + safe_photo_h) - maxf(t0, 24.0))
+	return clampf((lit_h + overlap0 + overlap1) / dt_h, 0.0, 1.0)
+
+
+func _lights_are_on(hour_of_day: float, safe_photo_h: float) -> bool:
+	return _compute_lit_fraction(hour_of_day, 0.0, safe_photo_h) > 0.5
 
 
 func _raise(hazards: HazardEngine, id: String, severity: String, message: String, now_h: float) -> void:
@@ -128,18 +144,22 @@ func set_controls(
 		co2_ppm = p_co2_ppm
 
 
-func compute_electrical_load_kw(hour_of_day: float) -> float:
+func compute_electrical_load_kw(hour_of_day: float, dt_h: float = 0.0) -> float:
 	var racks := maxi(0, rack_count)
 	if racks == 0:
 		return 0.0
 	var safe_ppfd := _sanitize_nonneg(ppfd_umol, 350.0)
 	var safe_photo := clampf(_sanitize_nonneg(photoperiod_h, 16.0), 0.0, 24.0)
-	var lights_on := _lights_are_on(hour_of_day, safe_photo)
+	var lit_frac := _compute_lit_fraction(hour_of_day, dt_h, safe_photo)
 	var base_per_rack_kw := maxf(0.1, _rack_rated_kw - 0.75)
-	var led_per_rack_kw := (0.75 * (safe_ppfd / 350.0)) if lights_on else 0.0
+	var led_per_rack_kw := 0.75 * (safe_ppfd / 350.0) * lit_frac
 	var dehum_per_rack_kw := 0.15 if dehumidifier_on else 0.0
 	var climate_per_rack_kw := absf(_sanitize_finite(target_temp_c, 22.0) - 21.5) * 0.02
 	return float(racks) * (base_per_rack_kw + led_per_rack_kw + dehum_per_rack_kw + climate_per_rack_kw)
+
+
+func estimate_electrical_kw(hour_of_day: float, dt_h: float = 0.0) -> float:
+	return compute_electrical_load_kw(hour_of_day, dt_h)
 
 
 func compute_water_demand_l(dt_h: float) -> float:
@@ -222,10 +242,11 @@ func step_hours(
 			"visual_tint_state": visual_tint_state,
 		}
 
-	var lights_on := _lights_are_on(safe_hod, photoperiod_h) and p_frac > 0.1
+	var lit_frac := _compute_lit_fraction(safe_hod, dt_h, photoperiod_h)
+	var active_lit_frac := lit_frac if p_frac > 0.1 else 0.0
 
 	# Temperature relaxation toward player target (+ excessive lamp heat if PPFD extreme)
-	var lamp_heat_c := maxf(0.0, (ppfd_umol / 350.0) - 1.0) * 1.5 if lights_on else 0.0
+	var lamp_heat_c := maxf(0.0, (ppfd_umol / 350.0) - 1.0) * 1.5 * active_lit_frac
 	var lamp_heat_contrib := lamp_heat_c * (1.0 if (breaker_override_bypass or ppfd_umol > 900.0) else 0.25)
 	var eq_temp_c := lerpf(21.5, target_temp_c, p_frac) + lamp_heat_contrib
 	var temp_alpha := 1.0 - exp(-dt_h / 1.0)
@@ -244,7 +265,7 @@ func step_hours(
 
 	vpd_kpa = _compute_tetens_vpd_kpa(actual_temp_c, actual_rh_pct)
 
-	var elec_kw := compute_electrical_load_kw(safe_hod)
+	var elec_kw := compute_electrical_load_kw(safe_hod, dt_h)
 	var water_dem_l := compute_water_demand_l(dt_h)
 
 	if rack_count == 0:
@@ -272,8 +293,10 @@ func step_hours(
 	salt_b_kg = maxf(0.0, salt_b_kg - salt_used_each)
 
 	# Grime accumulation (faster under mold/high-RH conditions)
+	var grime_before := grime_pct
 	var grime_rate := 0.35 + (0.65 if actual_rh_pct >= 80.0 else 0.0)
 	grime_pct = clampf(grime_pct + grime_rate * dt_h, 0.0, 100.0)
+	var grime_mid := (grime_before + grime_pct) * 0.5
 
 	# Consequence physics & HazardEngine checks
 	var damage_rate_per_h := 0.0
@@ -353,14 +376,12 @@ func step_hours(
 
 	# 4. Light scorch / photobleaching
 	if photoperiod_h > 0.0 and ppfd_umol >= 1100.0:
-		if lights_on or dt_h >= 6.0:
-			damage_rate_per_h += 3.0 + (ppfd_umol - 1100.0) * 0.005
+		damage_rate_per_h += (3.0 + (ppfd_umol - 1100.0) * 0.005) * active_lit_frac
 		burn_active = true
 		any_stress = true
 		_raise(hazards, "crop_light_scorch", "red", "Extreme PPFD light scorch: %.0f umol/m2/s" % ppfd_umol, safe_now_h)
 	elif photoperiod_h > 0.0 and ppfd_umol >= 850.0:
-		if lights_on or dt_h >= 6.0:
-			damage_rate_per_h += 0.7
+		damage_rate_per_h += 0.7 * active_lit_frac
 		any_stress = true
 		_raise(hazards, "crop_light_scorch", "amber", "High PPFD canopy stress: %.0f umol/m2/s" % ppfd_umol, safe_now_h)
 	else:
@@ -401,15 +422,12 @@ func step_hours(
 	var harvested_before := harvested_food_kg
 	var nutrient_ok := salt_a_kg > 1e-6 and salt_b_kg > 1e-6 and salt_ec_ms >= 0.4
 	if crop_health_pct > 15.0 and effective_irrig > 0.5 and nutrient_ok and p_frac > 0.1:
-		var light_duty := clampf(photoperiod_h / 16.0, 0.0, 1.25) if lights_on or dt_h >= 1.0 else 0.0
-		if not lights_on and dt_h < 1.0:
-			light_duty = 0.0
 		var ppfd_factor := clampf(ppfd_umol / 350.0, 0.0, 1.35)
 		var co2_factor := clampf(co2_ppm / 900.0, 0.5, 1.25)
 		var health_factor := crop_health_pct / 100.0
-		var grime_factor := 1.0 - (grime_pct / 250.0)
+		var grime_factor := 1.0 - (grime_mid / 250.0)
 		var stress_penalty := 0.25 if damage_rate_per_h > 2.0 else (0.7 if damage_rate_per_h > 0.0 else 1.0)
-		var growth_kg := 0.06 * float(rack_count) * light_duty * ppfd_factor * co2_factor * health_factor * grime_factor * stress_penalty * dt_h
+		var growth_kg := 0.06 * float(rack_count) * active_lit_frac * ppfd_factor * co2_factor * health_factor * grime_factor * stress_penalty * dt_h
 		biomass_kg = maxf(0.0, biomass_kg + growth_kg)
 
 		var harvest_threshold_kg := 1.0 * float(rack_count)
