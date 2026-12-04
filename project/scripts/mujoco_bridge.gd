@@ -17,9 +17,12 @@ var status_message: String = DEFAULT_IDLE_STATUS
 var _js_callbacks: Array = []
 var _js_wired: bool = false
 var _web_available: bool = false
+var _web_worker_failed: bool = false
 var _last_backend: String = "analytical_soft_contact"
 var _sidecar_http: HTTPRequest = null
 var _sidecar_busy: bool = false
+var _sidecar_epoch: int = 0
+var _inflight_sidecar_epoch: int = 0
 
 
 func _ready() -> void:
@@ -38,11 +41,10 @@ func _exit_tree() -> void:
 	_js_wired = false
 	if _sidecar_http != null and is_instance_valid(_sidecar_http):
 		_sidecar_http.cancel_request()
-		if _sidecar_http.get_parent() == self:
-			remove_child(_sidecar_http)
-		_sidecar_http.free()
-		_sidecar_http = null
+		_sidecar_http.queue_free()
+	_sidecar_http = null
 	_sidecar_busy = false
+	_inflight_sidecar_epoch = 0
 
 
 func _ensure_adapter() -> void:
@@ -60,6 +62,7 @@ func setup(p_sim: SettlementSim) -> void:
 
 
 func bind_sim(p_sim: SettlementSim) -> void:
+	_bump_sidecar_epoch()
 	sim = p_sim
 	if sim != null:
 		if sim.soft_contact == null:
@@ -71,6 +74,7 @@ func bind_sim(p_sim: SettlementSim) -> void:
 		hazards = null
 
 	worker_started = false
+	_web_worker_failed = false
 	adapter.worker_started = false
 	_last_backend = adapter.backend_mode
 	status_message = DEFAULT_IDLE_STATUS
@@ -81,6 +85,7 @@ func bind_sim(p_sim: SettlementSim) -> void:
 func sync_from_sim() -> void:
 	if sim == null:
 		return
+	_bump_sidecar_epoch()
 	if sim.soft_contact == null:
 		sim.soft_contact = SoftContactSolverAdapter.new()
 	adapter = sim.soft_contact
@@ -103,25 +108,32 @@ func activate_bench(bench_id: String = "") -> Dictionary:
 				"bench_id": adapter.active_bench_id,
 			}
 
+	_bump_sidecar_epoch()
 	var target_id := adapter.active_bench_id
 	if OS.has_feature("web"):
-		_refresh_web_capability()
-		var mj_obj: Variant = _get_web_mujoco_interface()
-		if mj_obj != null:
-			var xml := adapter.get_bench_mjcf_xml(target_id)
-			var spec_json := build_bench_worker_spec_json(target_id)
-			var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json)
-			if _js_call_succeeded(loaded):
-				worker_started = true
-				adapter.worker_started = true
-				status_message = "MuJoCo %s WASM Worker Starting" % adapter.mujoco_version
-			else:
-				_fallback_to_analytical("Browser WASM unavailable - analytical fallback active")
-		else:
+		if _web_worker_failed:
 			_fallback_to_analytical(FALLBACK_STATUS)
+		else:
+			_refresh_web_capability()
+			var mj_obj: Variant = _get_web_mujoco_interface()
+			if mj_obj != null:
+				var xml := adapter.get_bench_mjcf_xml(target_id)
+				var spec_json := build_bench_worker_spec_json(target_id)
+				var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json)
+				if _js_call_succeeded(loaded):
+					worker_started = true
+					adapter.worker_started = true
+					status_message = "MuJoCo %s WASM Worker Starting" % adapter.mujoco_version
+				else:
+					_web_worker_failed = true
+					_fallback_to_analytical("Browser WASM unavailable - analytical fallback active")
+			else:
+				_web_worker_failed = true
+				_fallback_to_analytical(FALLBACK_STATUS)
 	else:
-		if try_local_sidecar and SoftContactSolverAdapter.is_loopback_url(adapter.sidecar_url) and not _is_headless() and is_inside_tree():
-			_request_sidecar_post("/reset", {"bench_id": target_id})
+		if _can_use_local_sidecar():
+			if not _request_sidecar_post("/reset", {"bench_id": target_id}):
+				_set_analytical_ready()
 		else:
 			_set_analytical_ready()
 
@@ -141,16 +153,19 @@ func select_bench(bench_id: String) -> Dictionary:
 			"bench_id": adapter.active_bench_id,
 		}
 
+	_bump_sidecar_epoch()
 	var target_id := adapter.active_bench_id
-	if OS.has_feature("web") and worker_started:
-		var mj_obj: Variant = _get_web_mujoco_interface()
-		if mj_obj != null:
-			var xml := adapter.get_bench_mjcf_xml(target_id)
-			var spec_json := build_bench_worker_spec_json(target_id)
-			var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json)
-			if not _js_call_succeeded(loaded):
-				_fallback_to_analytical(FALLBACK_STATUS)
-	elif try_local_sidecar and SoftContactSolverAdapter.is_loopback_url(adapter.sidecar_url) and not _is_headless() and is_inside_tree():
+	if OS.has_feature("web"):
+		if worker_started and not _web_worker_failed:
+			var mj_obj: Variant = _get_web_mujoco_interface()
+			if mj_obj != null:
+				var xml := adapter.get_bench_mjcf_xml(target_id)
+				var spec_json := build_bench_worker_spec_json(target_id)
+				var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json)
+				if not _js_call_succeeded(loaded):
+					_web_worker_failed = true
+					_fallback_to_analytical(FALLBACK_STATUS)
+	elif _can_use_local_sidecar():
 		_request_sidecar_post("/reset", {"bench_id": target_id})
 
 	var state := get_state()
@@ -186,44 +201,47 @@ func step_bench(steps: int = 25) -> Dictionary:
 	var target_id := adapter.active_bench_id
 
 	if OS.has_feature("web"):
-		_refresh_web_capability()
-		var mj_obj: Variant = _get_web_mujoco_interface()
-		if mj_obj != null:
-			var dispatched := true
-			if not worker_started:
-				var xml := adapter.get_bench_mjcf_xml(target_id)
-				var spec_json := build_bench_worker_spec_json(target_id)
-				var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json)
-				if _js_call_succeeded(loaded):
-					worker_started = true
-					adapter.worker_started = true
-				else:
-					dispatched = false
-			if dispatched:
-				var stepped: Variant = mj_obj.stepBench(
-					target_id,
-					adapter.target_force_n,
-					adapter.command_position_mm,
-					adapter.actuator_speed,
-					adapter.pad_compliance,
-					safe_steps
-				)
-				if _js_call_succeeded(stepped):
-					var pending_state := get_state()
-					pending_state["ok"] = true
-					pending_state["error"] = ""
-					pending_state["async_pending"] = true
-					return pending_state
+		if not _web_worker_failed:
+			_refresh_web_capability()
+			var mj_obj: Variant = _get_web_mujoco_interface()
+			if mj_obj != null:
+				var dispatched := true
+				if not worker_started:
+					var xml := adapter.get_bench_mjcf_xml(target_id)
+					var spec_json := build_bench_worker_spec_json(target_id)
+					var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json)
+					if _js_call_succeeded(loaded):
+						worker_started = true
+						adapter.worker_started = true
+					else:
+						dispatched = false
+				if dispatched:
+					var stepped: Variant = mj_obj.stepBench(
+						target_id,
+						adapter.target_force_n,
+						adapter.command_position_mm,
+						adapter.actuator_speed,
+						adapter.pad_compliance,
+						safe_steps
+					)
+					if _js_call_succeeded(stepped):
+						var pending_state := get_state()
+						pending_state["ok"] = true
+						pending_state["error"] = ""
+						pending_state["async_pending"] = true
+						return pending_state
+			_web_worker_failed = true
 			_fallback_to_analytical(FALLBACK_STATUS)
-
-	if try_local_sidecar and SoftContactSolverAdapter.is_loopback_url(adapter.sidecar_url) and not _is_headless() and is_inside_tree():
-		_request_sidecar_post("/step", {
+		else:
+			_fallback_to_analytical(FALLBACK_STATUS)
+	elif _can_use_local_sidecar():
+		var posted := _request_sidecar_post("/step", {
 			"bench_id": target_id,
 			"command_force_n": adapter.target_force_n,
 			"command_position_mm": adapter.command_position_mm,
 			"substeps": safe_steps,
 		})
-		if adapter.backend_mode == "local_mujoco_sidecar":
+		if posted and adapter.backend_mode == "local_mujoco_sidecar":
 			var sidecar_state := get_state()
 			sidecar_state["ok"] = true
 			sidecar_state["error"] = ""
@@ -242,14 +260,16 @@ func step_bench(steps: int = 25) -> Dictionary:
 
 func reset_bench() -> Dictionary:
 	_ensure_adapter()
+	_bump_sidecar_epoch()
 	adapter.reset_bench(hazards)
 
 	var target_id := adapter.active_bench_id
-	if OS.has_feature("web") and worker_started:
-		var mj_obj: Variant = _get_web_mujoco_interface()
-		if mj_obj != null:
-			mj_obj.resetBench(target_id)
-	elif try_local_sidecar and SoftContactSolverAdapter.is_loopback_url(adapter.sidecar_url) and not _is_headless() and is_inside_tree():
+	if OS.has_feature("web"):
+		if worker_started and not _web_worker_failed:
+			var mj_obj: Variant = _get_web_mujoco_interface()
+			if mj_obj != null:
+				mj_obj.resetBench(target_id)
+	elif _can_use_local_sidecar():
 		_request_sidecar_post("/reset", {"bench_id": target_id})
 
 	var state := get_state()
@@ -288,6 +308,7 @@ func get_state() -> Dictionary:
 	var summary := adapter.get_state_summary()
 	summary["worker_started"] = worker_started
 	summary["web_available"] = _web_available
+	summary["web_worker_failed"] = _web_worker_failed
 	summary["status_message"] = status_message
 	return summary
 
@@ -322,6 +343,25 @@ func _is_headless() -> bool:
 	return DisplayServer.get_name().to_lower().contains("headless")
 
 
+func _can_use_local_sidecar() -> bool:
+	return (
+		not OS.has_feature("web")
+		and try_local_sidecar
+		and adapter != null
+		and SoftContactSolverAdapter.is_loopback_url(adapter.sidecar_url)
+		and not _is_headless()
+		and is_inside_tree()
+	)
+
+
+func _bump_sidecar_epoch() -> void:
+	_sidecar_epoch += 1
+	_inflight_sidecar_epoch = 0
+	_sidecar_busy = false
+	if _sidecar_http != null and is_instance_valid(_sidecar_http):
+		_sidecar_http.cancel_request()
+
+
 func _emit_backend_if_changed() -> void:
 	if adapter == null:
 		return
@@ -354,11 +394,14 @@ func _js_call_succeeded(ret: Variant) -> bool:
 		return true
 	if ret is bool:
 		return bool(ret)
+	if ret is Dictionary:
+		return bool((ret as Dictionary).get("ok", false))
 	if ret is JavaScriptObject:
 		var ok_prop: Variant = ret.ok
 		if ok_prop is bool:
 			return bool(ok_prop)
-	return true
+		return true
+	return false
 
 
 func _get_web_mujoco_interface() -> Variant:
@@ -408,9 +451,9 @@ func _on_js_snapshot(js_args: Array) -> void:
 	var raw := str(js_args[0]).strip_edges()
 	if raw.is_empty():
 		return
-	var parsed: Variant = JSON.parse_string(raw)
-	if parsed is Dictionary:
-		ingest_external_snapshot(parsed as Dictionary)
+	var parser := JSON.new()
+	if parser.parse(raw) == OK and parser.data is Dictionary:
+		ingest_external_snapshot(parser.data as Dictionary)
 
 
 func _on_js_backend_state(js_args: Array) -> void:
@@ -435,15 +478,18 @@ func _on_js_backend_state(js_args: Array) -> void:
 
 
 func _on_js_error(js_args: Array) -> void:
+	_web_worker_failed = true
 	var err_text := str(js_args[0]).strip_edges() if js_args.size() > 0 else "worker_error"
 	_fallback_to_analytical("WASM fallback (%s)" % err_text)
 	snapshot_updated.emit(get_state())
 
 
-func _request_sidecar_post(endpoint: String, body_dict: Dictionary) -> void:
+func _request_sidecar_post(endpoint: String, body_dict: Dictionary) -> bool:
 	_ensure_adapter()
-	if _sidecar_busy or not SoftContactSolverAdapter.is_loopback_url(adapter.sidecar_url):
-		return
+	if OS.has_feature("web") or _sidecar_busy or not is_inside_tree():
+		return false
+	if not SoftContactSolverAdapter.is_loopback_url(adapter.sidecar_url):
+		return false
 	if _sidecar_http == null or not is_instance_valid(_sidecar_http):
 		_sidecar_http = HTTPRequest.new()
 		_sidecar_http.name = "SidecarHTTPRequest"
@@ -454,13 +500,16 @@ func _request_sidecar_post(endpoint: String, body_dict: Dictionary) -> void:
 	var base := adapter.sidecar_url.trim_suffix("/")
 	var full_url := "%s%s" % [base, endpoint]
 	if not SoftContactSolverAdapter.is_loopback_url(full_url):
-		return
+		return false
 
 	var headers := PackedStringArray(["Content-Type: application/json"])
 	var payload := JSON.stringify(body_dict)
 	var err := _sidecar_http.request(full_url, headers, HTTPClient.METHOD_POST, payload)
 	if err == OK:
 		_sidecar_busy = true
+		_inflight_sidecar_epoch = _sidecar_epoch
+		return true
+	return false
 
 
 func _on_sidecar_http_completed(
@@ -469,12 +518,27 @@ func _on_sidecar_http_completed(
 	_headers: PackedStringArray,
 	body: PackedByteArray
 ) -> void:
+	var completed_epoch := _inflight_sidecar_epoch
 	_sidecar_busy = false
+	_inflight_sidecar_epoch = 0
+	if completed_epoch != _sidecar_epoch:
+		return
+
 	if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
 		_fallback_to_analytical("Local sidecar unreachable - analytical fallback active")
 		snapshot_updated.emit(get_state())
 		return
+
 	var text := body.get_string_from_utf8()
-	var parsed: Variant = JSON.parse_string(text)
-	if parsed is Dictionary:
-		ingest_external_snapshot(parsed as Dictionary)
+	var parser := JSON.new()
+	if parser.parse(text) != OK or not (parser.data is Dictionary):
+		_fallback_to_analytical("Local sidecar invalid response - analytical fallback active")
+		snapshot_updated.emit(get_state())
+		return
+
+	var res := ingest_external_snapshot(parser.data as Dictionary)
+	if not bool(res.get("ok", false)):
+		if bool(res.get("ignored", false)):
+			return
+		_fallback_to_analytical("Local sidecar invalid snapshot - analytical fallback active")
+		snapshot_updated.emit(get_state())

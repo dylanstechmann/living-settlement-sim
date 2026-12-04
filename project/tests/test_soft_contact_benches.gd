@@ -7,6 +7,7 @@ func run(t: TestHarness) -> void:
 	_test_diaper_and_drone_benches_nominal_and_overload(t)
 	_test_loopback_sidecar_security(t)
 	_test_apply_external_snapshot_and_mujoco_bridge_lazy_init(t)
+	_test_extreme_analytical_parameter_sweeps(t)
 	_test_save_v1_and_v2_migration_to_v3_and_atomic_rollback(t)
 
 
@@ -209,6 +210,12 @@ func _test_loopback_sidecar_security(t: TestHarness) -> void:
 		"javascript:alert(1)",
 		"http://127.0.0.1:99999",
 		"http://[::1]evil.com",
+		"http://localhost.:8765",
+		"http://127.0.0.1:",
+		"http://[::1]:",
+		"http://[::1]:0",
+		"http://127.0.0.1:8765?q=1",
+		"http://127.0.0.1:8765#frag",
 	]:
 		var res := adapter.set_sidecar_url(bad_url)
 		t.assert_false(bool(res.get("ok", true)), "rejects non-loopback sidecar URL: %s" % bad_url)
@@ -349,9 +356,147 @@ func _test_apply_external_snapshot_and_mujoco_bridge_lazy_init(t: TestHarness) -
 	t.assert_false(sim.soft_contact.fault_active, "bridge.reset_bench clears fault_active")
 	t.assert_false(sim.hazards.has_hazard("mujoco_bioprint_crush"), "bridge.reset_bench clears mujoco_bioprint_crush")
 
+	# Fix Round 1 Important #1: stale mismatched bench_id snapshot rejected without mutating state or raising hazard
+	bridge.select_bench("diaper_soft_actuator_bench")
+	var pre_steps := sim.soft_contact.step_count
+	var pre_faults := sim.soft_contact.faulted_trials
+	var stale_res := bridge.ingest_external_snapshot(wasm_over)
+	t.assert_false(bool(stale_res.get("ok", true)), "stale mismatched bench_id snapshot rejected")
+	t.assert_eq(str(stale_res.get("error", "")), "stale_bench_snapshot", "stale bench error == stale_bench_snapshot")
+	t.assert_true(bool(stale_res.get("ignored", false)), "stale bench snapshot sets ignored == true")
+	t.assert_eq(sim.soft_contact.active_bench_id, "diaper_soft_actuator_bench", "active_bench_id preserved after stale snapshot")
+	t.assert_eq(sim.soft_contact.step_count, pre_steps, "step_count unchanged after stale snapshot")
+	t.assert_eq(sim.soft_contact.faulted_trials, pre_faults, "faulted_trials unchanged after stale snapshot")
+	t.assert_false(sim.soft_contact.fault_active, "fault_active unchanged after stale snapshot")
+	t.assert_false(sim.hazards.has_hazard("mujoco_bioprint_crush"), "stale bioprint overload raises zero bioprint hazard")
+	var stale_alias_res := sim.soft_contact.apply_external_snapshot({
+		"active_bench_id": "drone_fixture_assembly_bench",
+		"peak_force_n": 110.0,
+		"ncon": 12,
+	}, sim.hazards, 5.0)
+	t.assert_eq(str(stale_alias_res.get("error", "")), "stale_bench_snapshot", "active_bench_id mismatch rejected as stale_bench_snapshot")
+	t.assert_false(sim.hazards.has_hazard("mujoco_fixture_jam"), "stale active_bench_id raises zero hazard")
+
+	# Fix Round 1 Important #2: error payloads, non-bool all_finite, and empty-telemetry dicts rejected cleanly
+	var step_before_rej := sim.soft_contact.step_count
+	var err_snap := sim.soft_contact.apply_external_snapshot({
+		"ok": false,
+		"error": "worker_crash",
+		"bench_id": "diaper_soft_actuator_bench",
+		"peak_force_n": 95.0,
+	}, sim.hazards, 5.1)
+	t.assert_false(bool(err_snap.get("ok", true)), "ok=false snapshot rejected")
+	t.assert_eq(str(err_snap.get("error", "")), "snapshot_error", "ok=false returns snapshot_error")
+	t.assert_eq(sim.soft_contact.step_count, step_before_rej, "ok=false does not increment step_count")
+
+	var non_bool_ok := sim.soft_contact.apply_external_snapshot({
+		"ok": "true",
+		"bench_id": "diaper_soft_actuator_bench",
+		"peak_force_n": 10.0,
+	}, sim.hazards, 5.1)
+	t.assert_eq(str(non_bool_ok.get("error", "")), "snapshot_error", "non-bool ok field rejected")
+
+	var non_bool_finite := sim.soft_contact.apply_external_snapshot({
+		"bench_id": "diaper_soft_actuator_bench",
+		"all_finite": "false",
+		"peak_force_n": 10.0,
+	}, sim.hazards, 5.1)
+	t.assert_false(bool(non_bool_finite.get("ok", true)), "non-bool all_finite rejected")
+	t.assert_eq(str(non_bool_finite.get("error", "")), "non_finite_snapshot", "non-bool all_finite returns non_finite_snapshot")
+	t.assert_eq(sim.soft_contact.step_count, step_before_rej, "non-bool all_finite does not increment step_count")
+
+	var empty_telem := sim.soft_contact.apply_external_snapshot({"unrelated": 1}, sim.hazards, 5.1)
+	t.assert_false(bool(empty_telem.get("ok", true)), "empty-telemetry dict rejected")
+	t.assert_eq(str(empty_telem.get("error", "")), "missing_telemetry", "empty-telemetry returns missing_telemetry")
+	t.assert_eq(sim.soft_contact.step_count, step_before_rej, "empty-telemetry does not increment step_count")
+
+	var big_qpos: Array = []
+	for qi in range(65):
+		big_qpos.append(float(qi) * 0.001)
+	var big_q_snap := sim.soft_contact.apply_external_snapshot({
+		"bench_id": "diaper_soft_actuator_bench",
+		"qpos": big_qpos,
+	}, sim.hazards, 5.1)
+	t.assert_false(bool(big_q_snap.get("ok", true)), "oversized qpos (>64) snapshot rejected")
+	t.assert_eq(str(big_q_snap.get("error", "")), "invalid_qpos", "oversized qpos returns invalid_qpos")
+
+	# Fix Round 1 Important #4: _on_js_error latches _web_worker_failed and falls back cleanly; bind_sim resets latch
+	bridge._on_js_error(["wasm_instantiate_failed"])
+	t.assert_true(bridge._web_worker_failed, "_on_js_error latches _web_worker_failed == true")
+	t.assert_eq(sim.soft_contact.backend_mode, "analytical_soft_contact", "_on_js_error falls back to analytical_soft_contact")
+	t.assert_false(bridge.worker_started, "_on_js_error clears worker_started")
+	var latched_step := bridge.step_bench(10)
+	t.assert_true(bool(latched_step.get("ok", false)), "step_bench degrades seamlessly while web worker failure latched")
+	t.assert_eq(str(latched_step.get("backend_mode", "")), "analytical_soft_contact", "latched fallback executes analytical_soft_contact")
+
+	# Fix Round 1 Important #3: stale sidecar HTTP epoch response ignored after reset_bench(), invalid JSON falls back
+	bridge.select_bench("bioprint_gripper_bench")
+	bridge._inflight_sidecar_epoch = bridge._sidecar_epoch
+	bridge._sidecar_busy = true
+	bridge.reset_bench()
+	var overload_body := JSON.stringify(wasm_over).to_utf8_buffer()
+	bridge._on_sidecar_http_completed(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), overload_body)
+	t.assert_false(sim.soft_contact.fault_active, "stale sidecar HTTP response after reset_bench does not clobber reset state")
+	t.assert_false(sim.hazards.has_hazard("mujoco_bioprint_crush"), "stale sidecar HTTP response raises zero hazard")
+
+	sim.soft_contact.backend_mode = "local_mujoco_sidecar"
+	bridge._inflight_sidecar_epoch = bridge._sidecar_epoch
+	bridge._sidecar_busy = true
+	bridge._on_sidecar_http_completed(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), "{not-json".to_utf8_buffer())
+	t.assert_eq(sim.soft_contact.backend_mode, "analytical_soft_contact", "invalid sidecar JSON triggers analytical fallback")
+
+	sim.soft_contact.backend_mode = "local_mujoco_sidecar"
+	bridge._inflight_sidecar_epoch = bridge._sidecar_epoch
+	bridge._sidecar_busy = true
+	bridge._on_sidecar_http_completed(
+		HTTPRequest.RESULT_SUCCESS,
+		200,
+		PackedStringArray(),
+		JSON.stringify({"ok": false, "error": "sidecar_bad"}).to_utf8_buffer()
+	)
+	t.assert_eq(sim.soft_contact.backend_mode, "analytical_soft_contact", "sidecar error payload triggers analytical fallback")
+
+	# Re-binding sim resets _web_worker_failed latch cleanly
+	bridge.bind_sim(sim)
+	t.assert_false(bridge._web_worker_failed, "bind_sim resets _web_worker_failed latch")
+
 	if bridge.get_parent() != null:
 		bridge.get_parent().remove_child(bridge)
 	bridge.free()
+
+
+func _test_extreme_analytical_parameter_sweeps(t: TestHarness) -> void:
+	var adapter := SoftContactSolverAdapter.new()
+	var hazards := HazardEngine.new()
+	var all_finite := true
+	var sweeps_run := 0
+
+	for bid in adapter.get_bench_ids():
+		for comp in [0.2, 2.5]:
+			for spd in [0.1, 3.0]:
+				for force_n in [0.0, 200.0]:
+					for steps in [1, 500]:
+						adapter.select_bench(bid)
+						adapter.set_command(force_n, spd, comp, -180.0 if steps == 1 else 180.0)
+						adapter.step_analytical(steps, hazards, 10.0)
+						sweeps_run += 1
+						if (
+							not is_finite(adapter.contact_force_n)
+							or not is_finite(adapter.peak_force_n)
+							or not is_finite(adapter.indentation_mm)
+							or not is_finite(adapter.contact_pressure_kpa)
+							or not is_finite(adapter.sim_time_s)
+							or adapter.contact_force_n < 0.0
+							or adapter.peak_force_n < 0.0
+							or adapter.indentation_mm < 0.0
+						):
+							all_finite = false
+						for qv in adapter.qpos:
+							if not is_finite(qv):
+								all_finite = false
+
+	t.assert_eq(sweeps_run, 48, "ran all 48 extreme analytical parameter combinations across 3 benches")
+	t.assert_true(all_finite, "all 48 extreme compliance/speed/force/step sweeps stay finite and non-negative")
 
 
 func _test_save_v1_and_v2_migration_to_v3_and_atomic_rollback(t: TestHarness) -> void:
@@ -482,6 +627,13 @@ func _test_save_v1_and_v2_migration_to_v3_and_atomic_rollback(t: TestHarness) ->
 	var c_bad_qpos: Dictionary = JSON.parse_string(raw_v3)
 	(c_bad_qpos["soft_contact"] as Dictionary)["qpos"] = ["not_a_number"]
 	corrupt_cases.append({"name": "non_numeric_soft_contact_qpos", "payload": c_bad_qpos})
+
+	var c_big_qpos: Dictionary = JSON.parse_string(raw_v3)
+	var oversized_q: Array = []
+	for qi in range(65):
+		oversized_q.append(0.0)
+	(c_big_qpos["soft_contact"] as Dictionary)["qpos"] = oversized_q
+	corrupt_cases.append({"name": "oversized_soft_contact_qpos", "payload": c_big_qpos})
 
 	var c_missing_tier: Dictionary = JSON.parse_string(raw_v3)
 	(c_missing_tier["economy"] as Dictionary)["cash_usd"] = 4.0

@@ -26,6 +26,7 @@ const MIN_POSITION_MM := -180.0
 const MAX_POSITION_MM := 180.0
 const MIN_STEPS := 1
 const MAX_STEPS := 2000
+const MAX_QPOS_LEN := 64
 const ANALYTICAL_MICROSTEPS := 4
 
 var active_bench_id: String = "bioprint_gripper_bench"
@@ -81,11 +82,11 @@ func _load_benches(path: String) -> void:
 	var raw_text := FileAccess.get_file_as_string(path)
 	if raw_text.is_empty():
 		return
-	var parsed: Variant = JSON.parse_string(raw_text)
-	if not (parsed is Dictionary):
+	var parser := JSON.new()
+	if parser.parse(raw_text) != OK or not (parser.data is Dictionary):
 		return
 
-	var root: Dictionary = parsed
+	var root: Dictionary = parser.data
 	if typeof(root.get("mujoco_version", null)) == TYPE_STRING:
 		var ver := str(root["mujoco_version"]).strip_edges()
 		if not ver.is_empty():
@@ -304,6 +305,8 @@ static func is_loopback_url(url: String) -> bool:
 		var code := trimmed.unicode_at(i)
 		if code <= 32 or code >= 127 or code == 92: # Reject control/space/non-ASCII/backslash
 			return false
+	if trimmed.contains("?") or trimmed.contains("#"):
+		return false
 
 	var lower := trimmed.to_lower()
 	var rest := ""
@@ -400,19 +403,51 @@ func apply_external_snapshot(
 ) -> Dictionary:
 	if not (snapshot is Dictionary) or snapshot.is_empty():
 		return {"ok": false, "error": "invalid_snapshot"}
-	if snapshot.has("all_finite") and typeof(snapshot["all_finite"]) == TYPE_BOOL and not bool(snapshot["all_finite"]):
+	if snapshot.has("ok") and (typeof(snapshot["ok"]) != TYPE_BOOL or not bool(snapshot["ok"])):
+		return {"ok": false, "error": "snapshot_error"}
+	if snapshot.has("all_finite") and (typeof(snapshot["all_finite"]) != TYPE_BOOL or not bool(snapshot["all_finite"])):
 		return {"ok": false, "error": "non_finite_snapshot"}
 
-	var next_bench := active_bench_id
-	if snapshot.has("bench_id"):
-		if typeof(snapshot["bench_id"]) != TYPE_STRING:
+	var has_bid := snapshot.has("bench_id")
+	var has_abid := snapshot.has("active_bench_id")
+	if has_bid or has_abid:
+		var raw_bid: Variant = snapshot["bench_id"] if has_bid else snapshot["active_bench_id"]
+		if typeof(raw_bid) != TYPE_STRING:
 			return {"ok": false, "error": "invalid_bench_id"}
-		var cand_bench := str(snapshot["bench_id"]).strip_edges()
+		var cand_bench := str(raw_bid).strip_edges()
 		if not _benches.has(cand_bench):
 			return {"ok": false, "error": "unknown_bench_id"}
-		next_bench = cand_bench
+		if has_bid and has_abid:
+			if typeof(snapshot["active_bench_id"]) != TYPE_STRING or str(snapshot["active_bench_id"]).strip_edges() != cand_bench:
+				return {"ok": false, "error": "invalid_bench_id"}
+		if cand_bench != active_bench_id:
+			return {"ok": false, "error": "stale_bench_snapshot", "ignored": true}
 
-	var spec: Dictionary = _benches.get(next_bench, {})
+	var has_explicit_reset := (
+		snapshot.has("reset")
+		and typeof(snapshot["reset"]) == TYPE_BOOL
+		and bool(snapshot["reset"])
+	)
+	var has_telemetry := has_explicit_reset
+	if not has_telemetry:
+		for tkey in [
+			"sim_time_s",
+			"ncon",
+			"active_contacts",
+			"contact_force_n",
+			"peak_force_n",
+			"indentation_mm",
+			"compression_mm",
+			"qpos",
+			"joint_positions",
+		]:
+			if snapshot.has(tkey):
+				has_telemetry = true
+				break
+	if not has_telemetry:
+		return {"ok": false, "error": "missing_telemetry"}
+
+	var spec: Dictionary = _benches.get(active_bench_id, {})
 	var area_m2 := maxf(1e-8, float(spec.get("contact_area_m2", 0.001)))
 
 	var next_backend := backend_mode
@@ -521,7 +556,7 @@ func apply_external_snapshot(
 	elif snapshot.has("joint_positions"):
 		q_raw = snapshot["joint_positions"]
 	if q_raw != null:
-		if not (q_raw is Array):
+		if not (q_raw is Array) or (q_raw as Array).size() > MAX_QPOS_LEN:
 			return {"ok": false, "error": "invalid_qpos"}
 		for elem in (q_raw as Array):
 			var qv := _val_num(elem, -1e6, 1e6)
@@ -544,27 +579,32 @@ func apply_external_snapshot(
 		explicit_hazard = bool(snapshot["hazard_triggered"])
 
 	# Atomic commit of validated external snapshot
-	var bench_changed := (next_bench != active_bench_id)
-	var is_reset_snap := (
+	var is_reset_snap := has_explicit_reset or (
 		next_sim_time <= 1e-6
 		and next_peak_f <= 1e-6
 		and next_contact_f <= 1e-6
 		and next_ncon == 0
 		and not explicit_hazard
 	)
-	active_bench_id = next_bench
-	if bench_changed or is_reset_snap:
+	if is_reset_snap:
 		_trial_counted_pass = false
 		_trial_counted_fault = false
 		fault_active = false
 		fault_reason = ""
-		if is_reset_snap:
-			if not snapshot.has("step_count"):
-				next_step_count = 0
-			if hazards != null:
-				var reset_hid := str(spec.get("hazard_id", ""))
-				if not reset_hid.is_empty():
-					hazards.clear_hazard(reset_hid)
+		if has_explicit_reset:
+			next_sim_time = 0.0
+			next_ncon = 0
+			next_contact_f = 0.0
+			next_peak_f = 0.0
+			next_indent_mm = 0.0
+			next_pressure_kpa = 0.0
+			next_slip = false
+		if not snapshot.has("step_count"):
+			next_step_count = 0
+		if hazards != null:
+			var reset_hid := str(spec.get("hazard_id", ""))
+			if not reset_hid.is_empty():
+				hazards.clear_hazard(reset_hid)
 	backend_mode = next_backend
 	worker_started = next_worker_started
 	mujoco_version = next_version
@@ -874,7 +914,7 @@ func from_save_dict(d: Dictionary) -> bool:
 	if not v_steps["ok"] or not v_ncon["ok"] or not v_pass["ok"] or not v_fault["ok"]:
 		return false
 
-	if not d.has("qpos") or not (d["qpos"] is Array):
+	if not d.has("qpos") or not (d["qpos"] is Array) or (d["qpos"] as Array).size() > MAX_QPOS_LEN:
 		return false
 	var next_qpos: Array[float] = []
 	for q_item in (d["qpos"] as Array):
