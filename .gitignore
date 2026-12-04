@@ -8,6 +8,10 @@ builds/
 dist/
 web/vendor/
 
+# Large intermediate raw asset pipeline inputs (uncommitted; outputs live under project/assets/)
+assets_pipeline/raw_textures/
+assets_pipeline/raw_ai_glb/
+
 # Superpowers orchestration scratch files
 .superpowers/
 

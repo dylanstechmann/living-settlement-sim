@@ -1,0 +1,358 @@
+{
+  "max_total_bytes": 3670016,
+  "schema": "living-settlement-sim/pbr-textures-manifest/1",
+  "texture_set_count": 7,
+  "textures": {
+    "atrium_ceiling_acoustic": {
+      "albedo": "res://assets/textures/atrium_ceiling_acoustic_albedo.webp",
+      "description": "Perforated acoustic lab ceiling tiles framed in brushed aluminum T-bar rails.",
+      "maps": {
+        "albedo": {
+          "bytes": 165896,
+          "path": "res://assets/textures/atrium_ceiling_acoustic_albedo.webp",
+          "sha256": "304949a7f0223f42370d20ef8e60600f714413b2eaa6e5020e5cabdd816ded07",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "normal": {
+          "bytes": 158688,
+          "path": "res://assets/textures/atrium_ceiling_acoustic_normal.webp",
+          "sha256": "5a85879e9858d08a2f1f86d079845cbd968de7c64b668a900eb4b2f28366f3e2",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "roughness": {
+          "bytes": 33330,
+          "path": "res://assets/textures/atrium_ceiling_acoustic_roughness.webp",
+          "sha256": "1a70d97195ff852343e3eea36205f8a306e57f785ebb051c67de73e58b10bed1",
+          "size_px": [
+            1024,
+            1024
+          ]
+        }
+      },
+      "metallic_base": 0.12,
+      "normal": "res://assets/textures/atrium_ceiling_acoustic_normal.webp",
+      "normal_scale": 0.55,
+      "roughness": "res://assets/textures/atrium_ceiling_acoustic_roughness.webp",
+      "roughness_base": 1.0,
+      "roughness_range": [
+        0.78,
+        0.92
+      ],
+      "size_px": [
+        1024,
+        1024
+      ],
+      "sobel_strength": 1.65,
+      "toroidal_feathered": false,
+      "total_bytes": 357914,
+      "uv1_triplanar_scale": 0.35
+    },
+    "florida_grass_soil": {
+      "albedo": "res://assets/textures/florida_grass_soil_albedo.webp",
+      "description": "Natural rural Florida sandy soil, pine needles, and warm grass tufts.",
+      "maps": {
+        "albedo": {
+          "bytes": 475120,
+          "path": "res://assets/textures/florida_grass_soil_albedo.webp",
+          "sha256": "cf6d2f36f2ea4710ee808953b8b1ee66bc6ec758a02eed6aa4cd46691e0464de",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "normal": {
+          "bytes": 275542,
+          "path": "res://assets/textures/florida_grass_soil_normal.webp",
+          "sha256": "71ee2fc6b4fabc22db8c9be109e7cbb8b897a4fb5c851aa5bba8ab326842686b",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "roughness": {
+          "bytes": 101536,
+          "path": "res://assets/textures/florida_grass_soil_roughness.webp",
+          "sha256": "979f81e8d3164c1f6d0a7a65cae6fa057d29fe2112e16830e21dd1e4c443e0ea",
+          "size_px": [
+            1024,
+            1024
+          ]
+        }
+      },
+      "metallic_base": 0.0,
+      "normal": "res://assets/textures/florida_grass_soil_normal.webp",
+      "normal_scale": 0.85,
+      "roughness": "res://assets/textures/florida_grass_soil_roughness.webp",
+      "roughness_base": 1.0,
+      "roughness_range": [
+        0.76,
+        0.95
+      ],
+      "size_px": [
+        1024,
+        1024
+      ],
+      "sobel_strength": 2.6,
+      "toroidal_feathered": true,
+      "total_bytes": 852198,
+      "uv1_triplanar_scale": 0.22
+    },
+    "lab_concrete_floor": {
+      "albedo": "res://assets/textures/lab_concrete_floor_albedo.webp",
+      "description": "Subtle poured epoxy/concrete lab floor grid with fine aggregate and expansion joints.",
+      "maps": {
+        "albedo": {
+          "bytes": 169410,
+          "path": "res://assets/textures/lab_concrete_floor_albedo.webp",
+          "sha256": "add0a1532e820f64ab53839ccb4cd183f2f122012f52163eb198e3ef1c1b5087",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "normal": {
+          "bytes": 139918,
+          "path": "res://assets/textures/lab_concrete_floor_normal.webp",
+          "sha256": "1b116f0770c9594d1ffc3fed8b5b73a3bbbc64cf19fcc6b35e6d82bae8d9f559",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "roughness": {
+          "bytes": 110588,
+          "path": "res://assets/textures/lab_concrete_floor_roughness.webp",
+          "sha256": "b4c45b2a0ad9779acb8919a70d3bf9517c1cce23fce09189584eed16d4c8edb7",
+          "size_px": [
+            1024,
+            1024
+          ]
+        }
+      },
+      "metallic_base": 0.05,
+      "normal": "res://assets/textures/lab_concrete_floor_normal.webp",
+      "normal_scale": 0.65,
+      "roughness": "res://assets/textures/lab_concrete_floor_roughness.webp",
+      "roughness_base": 1.0,
+      "roughness_range": [
+        0.58,
+        0.78
+      ],
+      "size_px": [
+        1024,
+        1024
+      ],
+      "sobel_strength": 1.5,
+      "toroidal_feathered": false,
+      "total_bytes": 419916,
+      "uv1_triplanar_scale": 0.25
+    },
+    "lab_wall_panel": {
+      "albedo": "res://assets/textures/lab_wall_panel_albedo.webp",
+      "description": "Clean Bell Labs architectural brushed steel and acoustic wall paneling.",
+      "maps": {
+        "albedo": {
+          "bytes": 13198,
+          "path": "res://assets/textures/lab_wall_panel_albedo.webp",
+          "sha256": "d7bc1eb970987ed0173bd9baf9dd0ba9f3f3ad35bf981472c98f99a7ef7e38b0",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "normal": {
+          "bytes": 16912,
+          "path": "res://assets/textures/lab_wall_panel_normal.webp",
+          "sha256": "49264ab064a769926282b8d8b55946482039b15c3e919f044bb8237328e41721",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "roughness": {
+          "bytes": 19868,
+          "path": "res://assets/textures/lab_wall_panel_roughness.webp",
+          "sha256": "6c2010739c9d1cdacd738b88a9f3341f376b4721ec2cce150dd2df35ea393d07",
+          "size_px": [
+            1024,
+            1024
+          ]
+        }
+      },
+      "metallic_base": 0.28,
+      "normal": "res://assets/textures/lab_wall_panel_normal.webp",
+      "normal_scale": 0.6,
+      "roughness": "res://assets/textures/lab_wall_panel_roughness.webp",
+      "roughness_base": 1.0,
+      "roughness_range": [
+        0.42,
+        0.62
+      ],
+      "size_px": [
+        1024,
+        1024
+      ],
+      "sobel_strength": 1.35,
+      "toroidal_feathered": false,
+      "total_bytes": 49978,
+      "uv1_triplanar_scale": 0.25
+    },
+    "lunar_regolith": {
+      "albedo": "res://assets/textures/lunar_regolith_albedo.webp",
+      "description": "Cratered fine gray lunar south-pole regolith with angular micro-pebbles.",
+      "maps": {
+        "albedo": {
+          "bytes": 332042,
+          "path": "res://assets/textures/lunar_regolith_albedo.webp",
+          "sha256": "11510a109ad45aa98c9e7d18bc21dbed9abf86938472c249766c2e669ad65258",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "normal": {
+          "bytes": 321246,
+          "path": "res://assets/textures/lunar_regolith_normal.webp",
+          "sha256": "e4152dbdbe2ce907f3ea8231fd715824d3c05b99a255822747bcf3609a3acb05",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "roughness": {
+          "bytes": 56150,
+          "path": "res://assets/textures/lunar_regolith_roughness.webp",
+          "sha256": "63d4292100771d3db217318df354e315617d7d31bb4ea74f4d09992dc3b4844a",
+          "size_px": [
+            1024,
+            1024
+          ]
+        }
+      },
+      "metallic_base": 0.0,
+      "normal": "res://assets/textures/lunar_regolith_normal.webp",
+      "normal_scale": 0.95,
+      "roughness": "res://assets/textures/lunar_regolith_roughness.webp",
+      "roughness_base": 1.0,
+      "roughness_range": [
+        0.84,
+        0.98
+      ],
+      "size_px": [
+        1024,
+        1024
+      ],
+      "sobel_strength": 3.0,
+      "toroidal_feathered": true,
+      "total_bytes": 709438,
+      "uv1_triplanar_scale": 0.2
+    },
+    "mars_regolith": {
+      "albedo": "res://assets/textures/mars_regolith_albedo.webp",
+      "description": "Wind-rippled Martian iron-oxide sand with dark basaltic pebbles.",
+      "maps": {
+        "albedo": {
+          "bytes": 192976,
+          "path": "res://assets/textures/mars_regolith_albedo.webp",
+          "sha256": "c55595384826ba7671f48e807dc6fcc645c15648d06d15a00d6259eec1f03730",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "normal": {
+          "bytes": 243454,
+          "path": "res://assets/textures/mars_regolith_normal.webp",
+          "sha256": "18405de16a343cbd2db8786bc0f9cb811ae82369098f67f8003ae50ff83c4a36",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "roughness": {
+          "bytes": 50736,
+          "path": "res://assets/textures/mars_regolith_roughness.webp",
+          "sha256": "f91459d7de58cc7f72a4187f2dbb2f3ccafe761d225ebee001b369e83baef44c",
+          "size_px": [
+            1024,
+            1024
+          ]
+        }
+      },
+      "metallic_base": 0.0,
+      "normal": "res://assets/textures/mars_regolith_normal.webp",
+      "normal_scale": 0.9,
+      "roughness": "res://assets/textures/mars_regolith_roughness.webp",
+      "roughness_base": 1.0,
+      "roughness_range": [
+        0.82,
+        0.96
+      ],
+      "size_px": [
+        1024,
+        1024
+      ],
+      "sobel_strength": 2.8,
+      "toroidal_feathered": true,
+      "total_bytes": 487166,
+      "uv1_triplanar_scale": 0.2
+    },
+    "orbital_hull_deck": {
+      "albedo": "res://assets/textures/orbital_hull_deck_albedo.webp",
+      "description": "Brushed dark titanium diamond-plate orbital deck tiles with perimeter fasteners.",
+      "maps": {
+        "albedo": {
+          "bytes": 240572,
+          "path": "res://assets/textures/orbital_hull_deck_albedo.webp",
+          "sha256": "66216a3ef543824a23b5be775a318a982c3bcf54505f4ef7fbc6cba35b2bbf5c",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "normal": {
+          "bytes": 263084,
+          "path": "res://assets/textures/orbital_hull_deck_normal.webp",
+          "sha256": "4605375cae290d4661270b57df69caa2342ed2b34ea7999468b499319faa2a06",
+          "size_px": [
+            1024,
+            1024
+          ]
+        },
+        "roughness": {
+          "bytes": 104732,
+          "path": "res://assets/textures/orbital_hull_deck_roughness.webp",
+          "sha256": "4293c770f75ff1860bf3893ac71624abe242b8db8b55b3fc24c417d5ef90184e",
+          "size_px": [
+            1024,
+            1024
+          ]
+        }
+      },
+      "metallic_base": 0.65,
+      "normal": "res://assets/textures/orbital_hull_deck_normal.webp",
+      "normal_scale": 0.85,
+      "roughness": "res://assets/textures/orbital_hull_deck_roughness.webp",
+      "roughness_base": 1.0,
+      "roughness_range": [
+        0.36,
+        0.62
+      ],
+      "size_px": [
+        1024,
+        1024
+      ],
+      "sobel_strength": 2.5,
+      "toroidal_feathered": false,
+      "total_bytes": 608388,
+      "uv1_triplanar_scale": 0.4
+    }
+  },
+  "total_bytes": 3484998
+}

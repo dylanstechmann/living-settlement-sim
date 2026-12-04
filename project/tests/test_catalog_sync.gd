@@ -391,6 +391,7 @@ func run(t: TestHarness) -> void:
 		"docs/superpowers/plans/2026-12-03-milestone-2-voice-labs-and-activities.md",
 		"docs/superpowers/plans/2026-12-03-milestone-3-pbr-assets-and-mujoco.md",
 		"docs/superpowers/plans/2026-12-04-milestone-4-voice-llm-and-offworld-biomes.md",
+		"docs/superpowers/plans/2026-12-04-milestone-5-visual-polish-and-ai-3d-pipeline.md",
 	]:
 		var doc_path := repo_root.path_join(doc_rel)
 		var doc_text := FileAccess.get_file_as_string(doc_path)

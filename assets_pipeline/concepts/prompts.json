@@ -1,0 +1,60 @@
+{
+  "schema": "living-settlement-sim/concepts/1",
+  "target_gpu_profile": "RTX 3080 16GB VRAM (fp16/bf16 local open-weight Image-to-3D)",
+  "concepts": [
+    {
+      "asset_id": "researcher_avatar",
+      "concept_image": "assets_pipeline/concepts/researcher_avatar.jpg",
+      "target_height_m": 1.75,
+      "target_lod0_tris": 3800,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "Full-body neutral A-pose 3D game character of an underground Bell Labs field researcher wearing a tailored slate-teal lab utility jacket over a dark charcoal t-shirt, dark charcoal field trousers, rugged olive-brown hiking boots, dark slim AR optical visor glasses, and a rust-brown canvas expedition backpack with metal strap buckles. Clean PBR materials, smooth neutral studio lighting, isolated on pure white background, no ground shadow, watertight manifold silhouette.",
+      "rigging_notes": "Auto-rig with UniRig or free Mixamo humanoid biped skeleton (A-pose ready), OR split into articulated sub-meshes (Head, Visor, Torso, Backpack, Arm_L, Arm_R, Leg_L, Leg_R) under PlayerController AvatarRig with bottom-center pivot at y=0 and -Z forward."
+    },
+    {
+      "asset_id": "robot_atlas_01",
+      "concept_image": "assets_pipeline/concepts/robot_atlas_01.jpg",
+      "target_height_m": 1.65,
+      "target_lod0_tris": 3600,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "Full-body neutral A-pose 3D game asset of Atlas-01, a sleek industrial humanoid research robot with brushed aluminum chest and limb armor plates, royal-blue shoulder/forearm/shin fairings, dark gunmetal articulated servo joints, a smooth rounded helmet head with a glowing cyan horizontal optical visor bar, and twin-jaw parallel mechanical grippers. Clean PBR metallic roughness, isolated on pure white studio background, no floor shadow.",
+      "rigging_notes": "Auto-rig with UniRig humanoid skeleton OR segment into 6 modular swappable sub-meshes (chassis, arm, gripper, battery_pack, sensor_head, tool_mount) matching RobotVisual3D slot pivots so live Milestone 1 part swapping and LED telemetry bindings remain intact."
+    },
+    {
+      "asset_id": "robot_pocketpal_02",
+      "concept_image": "assets_pipeline/concepts/robot_pocketpal_02.jpg",
+      "target_height_m": 1.44,
+      "target_lod0_tris": 3400,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "Full-body neutral A-pose 3D game asset of PocketPal-02, a compact friendly humanoid laboratory assistant robot with matte off-white composite armor shells, muted teal inner bicep/thigh/abdomen accents, dark graphite mechanical elbow and knee servos, a large glossy dark dome visor head with a horizontal glowing cyan sensor bar, and articulated five-finger utility hands. Clean PBR materials, isolated on pure white studio background, no floor shadow.",
+      "rigging_notes": "Auto-rig with UniRig humanoid skeleton OR segment into articulated sub-meshes matching RobotVisual3D 0.87x scale rig (chassis, arm, gripper, battery_pack, sensor_head, tool_mount) with bottom-center pivot at y=0 and -Z forward."
+    },
+    {
+      "asset_id": "animal_rover_01",
+      "concept_image": "assets_pipeline/concepts/animal_rover_01.jpg",
+      "target_height_m": 0.78,
+      "target_lod0_tris": 3200,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "Full-body 3D game companion asset of Rover-01, an alert black-and-white Border Collie dog standing on all four paws in a clean three-quarter view, wearing a matte teal collar with dark buckle, white chest ruff, white facial blaze, feathered black tail with white tip, and natural matte fur shading. Isolated on pure white studio background, no ground shadow, watertight silhouette.",
+      "rigging_notes": "Auto-rig with UniRig quadruped skeleton (spine, neck/head, 4 legs, tail) OR partition into articulated BodyPivot, HeadPivot, LegFL/LegFR/LegBL/LegBR, and TailPivot sub-meshes compatible with ActivityEntities3D procedural gait and wagging animations."
+    },
+    {
+      "asset_id": "animal_clover_02",
+      "concept_image": "assets_pipeline/concepts/animal_clover_02.jpg",
+      "target_height_m": 0.85,
+      "target_lod0_tris": 3200,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "Full-body 3D game companion asset of Clover-02, a stylized friendly Nigerian Dwarf dairy goat standing cleanly on all four hooves in a three-quarter view, with warm tan-and-cream spotted short coat, small curved ribbed grey-brown horns, perked pink-lined ears, small chin beard, upright stub tail, and clean matte PBR fur shading. Isolated on pure white studio background, no floor shadow.",
+      "rigging_notes": "Auto-rig with UniRig quadruped skeleton OR partition into articulated BodyPivot, HeadPivot (including horns/ears), LegFL/LegFR/LegBL/LegBR, and TailPivot sub-meshes matching ActivityEntities3D graze/roam/shelter animations."
+    },
+    {
+      "asset_id": "offworld_fission_pod",
+      "concept_image": "assets_pipeline/concepts/offworld_fission_pod.jpg",
+      "target_height_m": 3.9,
+      "target_lod0_tris": 3500,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "3D aerospace game prop of a compact 43 kWe surface nuclear fission reactor power pod in isometric three-quarter studio view, featuring a brushed titanium cylindrical pressure vessel with structural rib panels, dense radial machined aluminum cooling fins crowning the top deck around a glowing cyan status telemetry dome, a crinkled gold Kapton MLI thermal blanket collar around the lower base, and eight sturdy leveling footpads. Clean PBR metallic materials, isolated on pure white background.",
+      "rigging_notes": "Static rigid multi-material aerospace prop (no skeletal rig required); normalize bottom footpads flush at y=0, preserve separate emissive top dome material slot or socket node for WorldBuilder fission_status_material live nominal/scram color updates and side mounting collar for RadiatorWings."
+    }
+  ]
+}
