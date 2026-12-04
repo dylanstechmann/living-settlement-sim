@@ -31,8 +31,17 @@ var status_led_material: StandardMaterial3D = null
 var thermal_glow_active: bool = false
 var last_nav_blocked: bool = false
 var last_step_mode: String = "idle"
+var visual_asset_tier: String = "tier1"
+var active_quality_tier: String = "medium"
 
 var _rig_root: Node3D = null
+var _tier1_pivot: Node3D = null
+var _tier1_visual: Node3D = null
+var _tier1_visor_material: StandardMaterial3D = null
+var _tier1_lidar_ring: MeshInstance3D = null
+var _tier1_battery_accent: MeshInstance3D = null
+var _tier1_tool_pod_accent: MeshInstance3D = null
+var _tier0_body_meshes: Array[Node3D] = []
 var _chassis_mesh: MeshInstance3D = null
 var _left_leg_pivot: Node3D = null
 var _right_leg_pivot: Node3D = null
@@ -356,6 +365,211 @@ func _ensure_rig() -> void:
 	status_label.text = display_name
 	add_child(status_label)
 
+	_tier0_body_meshes = [
+		_left_leg_mesh,
+		_right_leg_mesh,
+		_chassis_mesh,
+		_battery_pack_mesh,
+		_left_arm_mesh,
+		_right_arm_mesh,
+		_left_gripper_mesh,
+		_right_gripper_mesh,
+		_sensor_head_mesh,
+		_head_visor_mesh,
+		_tool_mount_mesh,
+	]
+
+	# Tier-1 sculpted robot pivot (unscaled 1:1 metric so Atlas=1.65m and PocketPal=1.44m match manifest exact sizes)
+	_tier1_pivot = Node3D.new()
+	_tier1_pivot.name = "Tier1Pivot"
+	add_child(_tier1_pivot)
+
+	var is_pp := _is_pocketpal()
+	var crown_y := 1.46 if is_pp else 1.67
+	_tier1_lidar_ring = MeshInstance3D.new()
+	_tier1_lidar_ring.name = "Tier1LidarCrown"
+	var crown_cyl := CylinderMesh.new()
+	crown_cyl.top_radius = 0.062
+	crown_cyl.bottom_radius = 0.072
+	crown_cyl.height = 0.055
+	crown_cyl.radial_segments = 14
+	_tier1_lidar_ring.mesh = crown_cyl
+	_tier1_lidar_ring.position = Vector3(0.0, crown_y, 0.0)
+	_tier1_lidar_ring.material_override = _make_mat(
+		Color.html("#1e4e68"),
+		0.22,
+		0.45,
+		Color(0.18, 0.95, 0.82),
+		1.45
+	)
+	_tier1_lidar_ring.visible = false
+	_tier1_pivot.add_child(_tier1_lidar_ring)
+
+	_tier1_battery_accent = _add_box_mesh(
+		_tier1_pivot,
+		"Tier1BatteryCellAccent",
+		Vector3(0.0, 1.00 if is_pp else 1.22, 0.195 if is_pp else 0.215),
+		Vector3(0.16, 0.22, 0.05),
+		_make_mat(Color.html("#1e5688"), 0.28, 0.30, Color(0.22, 0.72, 1.0), 1.35)
+	)
+	_tier1_battery_accent.visible = false
+
+	_tier1_tool_pod_accent = _add_box_mesh(
+		_tier1_pivot,
+		"Tier1ToolPodAccent",
+		Vector3(0.21 if is_pp else 0.23, 0.76 if is_pp else 0.86, 0.05),
+		Vector3(0.07, 0.15, 0.10),
+		_make_mat(Color.html("#6ab08c"), 0.34, 0.30, Color(0.32, 0.85, 0.65), 0.55)
+	)
+	_tier1_tool_pod_accent.visible = false
+
+	set_visual_asset_tier(visual_asset_tier, null, active_quality_tier)
+
+
+func _is_pocketpal() -> bool:
+	return robot_id.to_lower().contains("pocketpal")
+
+
+func _get_tier1_asset_id() -> String:
+	return "robot_pocketpal_02" if _is_pocketpal() else "robot_atlas_01"
+
+
+func _get_tier1_target_size() -> Vector3:
+	return Vector3(0.58, 1.44, 0.36) if _is_pocketpal() else Vector3(0.68, 1.65, 0.38)
+
+
+func has_tier1_visual() -> bool:
+	return (
+		_tier1_visual != null
+		and is_instance_valid(_tier1_visual)
+		and not _tier1_visual.is_queued_for_deletion()
+		and _tier1_pivot != null
+		and _tier1_visual.get_parent() == _tier1_pivot
+	)
+
+
+func get_tier1_visual() -> Node3D:
+	return _tier1_visual if has_tier1_visual() else null
+
+
+func apply_lod_quality_tier(quality_tier: String) -> int:
+	active_quality_tier = AssetLibrary.normalize_quality_tier(quality_tier)
+	if has_tier1_visual():
+		return AssetLibrary.apply_lod_tier_to_subtree(_tier1_visual, active_quality_tier)
+	return 0
+
+
+func set_visual_asset_tier(tier: String, lib: AssetLibrary = null, quality_tier: String = "") -> bool:
+	_ensure_rig()
+	visual_asset_tier = AssetLibrary.normalize_visual_tier(tier)
+	if not quality_tier.is_empty():
+		active_quality_tier = AssetLibrary.normalize_quality_tier(quality_tier)
+
+	if visual_asset_tier == "tier0":
+		_detach_tier1_visual()
+		_set_tier0_body_visible(true)
+		_sync_tier1_modular_accents()
+		return false
+
+	var wanted_id := _get_tier1_asset_id()
+	if has_tier1_visual() and str(_tier1_visual.get_meta("tier1_asset_id", "")) == wanted_id:
+		AssetLibrary.apply_lod_tier_to_subtree(_tier1_visual, active_quality_tier)
+		_set_tier0_body_visible(false)
+		_sync_tier1_modular_accents()
+		return true
+
+	_detach_tier1_visual()
+	var use_lib := lib if lib != null else AssetLibrary.new()
+	var prev_lib_tier := use_lib.visual_asset_tier
+	if AssetLibrary.normalize_visual_tier(prev_lib_tier) != "tier1":
+		use_lib.set_visual_asset_tier("tier1")
+	var vis := use_lib.instantiate_visual(wanted_id, _get_tier1_target_size(), active_quality_tier)
+	if lib != null and prev_lib_tier != use_lib.visual_asset_tier:
+		use_lib.set_visual_asset_tier(prev_lib_tier)
+
+	if vis != null and _tier1_pivot != null:
+		_bind_tier1_visor_material(vis)
+		_tier1_pivot.add_child(vis)
+		_tier1_visual = vis
+		_set_tier0_body_visible(false)
+		_sync_tier1_modular_accents()
+		if sim != null and not robot_id.is_empty():
+			var r_live := sim.robots.get_robot(robot_id)
+			if not r_live.is_empty():
+				_update_visual_indicators(r_live, last_nav_blocked, 0.0)
+		return true
+
+	_set_tier0_body_visible(true)
+	_sync_tier1_modular_accents()
+	return false
+
+
+func _detach_tier1_visual() -> void:
+	if _tier1_visual != null and is_instance_valid(_tier1_visual):
+		if _tier1_visual.get_parent() != null:
+			_tier1_visual.get_parent().remove_child(_tier1_visual)
+		_tier1_visual.free()
+	_tier1_visual = null
+	_tier1_visor_material = null
+
+
+func _set_tier0_body_visible(is_vis: bool) -> void:
+	for node in _tier0_body_meshes:
+		if node != null and is_instance_valid(node):
+			node.visible = is_vis
+
+
+func _bind_tier1_visor_material(vis: Node3D) -> void:
+	_tier1_visor_material = StandardMaterial3D.new()
+	_tier1_visor_material.vertex_color_use_as_albedo = true
+	_tier1_visor_material.albedo_color = Color.html("#2ce8ff")
+	_tier1_visor_material.roughness = 0.16
+	_tier1_visor_material.metallic = 0.05
+	_tier1_visor_material.emission_enabled = true
+	_tier1_visor_material.emission = Color.html("#3cf2ff")
+	_tier1_visor_material.emission_energy_multiplier = 1.6
+
+	var stack: Array[Node] = [vis]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			var mi := cur as MeshInstance3D
+			if mi.mesh != null:
+				for s_idx in range(mi.mesh.get_surface_count()):
+					var arrays := mi.mesh.surface_get_arrays(s_idx)
+					if arrays.size() <= Mesh.ARRAY_COLOR or arrays[Mesh.ARRAY_COLOR] == null:
+						continue
+					var cols: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+					if cols.is_empty():
+						continue
+					var bmat := mi.mesh.surface_get_material(s_idx)
+					if bmat != null and str(bmat.resource_name).strip_edges() == "PBR_robot_visor_emissive":
+						mi.set_surface_override_material(s_idx, _tier1_visor_material)
+		for ch in cur.get_children():
+			stack.append(ch)
+
+
+func _sync_tier1_modular_accents() -> void:
+	var active := has_tier1_visual()
+	var is_pp := _is_pocketpal()
+	if _tier1_lidar_ring != null:
+		_tier1_lidar_ring.position.y = 1.46 if is_pp else 1.67
+		_tier1_lidar_ring.visible = active and (str(current_visual_parts.get("sensor_head", "")) == "sensor_head_lidar_bio")
+	if _tier1_battery_accent != null:
+		_tier1_battery_accent.position = Vector3(0.0, 1.00 if is_pp else 1.22, 0.195 if is_pp else 0.215)
+		_tier1_battery_accent.visible = active and (str(current_visual_parts.get("battery_pack", "")) == "battery_pack_2400wh")
+	if _tier1_tool_pod_accent != null:
+		var t_id := str(current_visual_parts.get("tool_mount", ""))
+		var is_diag := (t_id == "tool_mount_diagnostics")
+		var x_side := -1.0 if is_diag else 1.0
+		_tier1_tool_pod_accent.position = Vector3(x_side * (0.21 if is_pp else 0.23), 0.76 if is_pp else 0.86, 0.05)
+		_tier1_tool_pod_accent.visible = active and not t_id.is_empty()
+		if _tier1_tool_pod_accent.material_override is StandardMaterial3D:
+			var tmat := _tier1_tool_pod_accent.material_override as StandardMaterial3D
+			tmat.albedo_color = Color.html("#b8963e") if is_diag else Color.html("#6ab08c")
+			tmat.emission = Color(0.98, 0.72, 0.20) if is_diag else Color(0.32, 0.85, 0.65)
+			tmat.emission_energy_multiplier = 0.75 if is_diag else 0.55
+
 
 func _add_box_mesh(parent: Node3D, node_name: String, pos: Vector3, size: Vector3, mat: StandardMaterial3D) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
@@ -403,6 +617,8 @@ func sync_installed_parts(installed_parts: Dictionary) -> void:
 		var tid := str(installed_parts["tool_mount"])
 		current_visual_parts["tool_mount"] = tid
 		_apply_tool_mount_visual(tid)
+
+	_sync_tier1_modular_accents()
 
 
 func _apply_chassis_visual(part_id: String) -> void:
@@ -1030,6 +1246,18 @@ func _update_visual_indicators(r: Dictionary, is_blocked: bool, _dt: float) -> v
 		status_led_material.emission = led_col
 		status_led_material.emission_energy_multiplier = led_energy
 
+		if _tier1_visor_material != null:
+			_tier1_visor_material.emission_enabled = true
+			if thermal_glow_active:
+				_tier1_visor_material.albedo_color = heat_col
+				_tier1_visor_material.emission = heat_col
+				_tier1_visor_material.emission_energy_multiplier = maxf(1.35, heat_energy)
+			else:
+				var visor_col := led_col.lerp(Color(0.22, 0.92, 1.0), 0.35)
+				_tier1_visor_material.albedo_color = visor_col
+				_tier1_visor_material.emission = visor_col
+				_tier1_visor_material.emission_energy_multiplier = maxf(1.2, led_energy)
+
 	# Overhead status badge
 	if status_label != null:
 		var nice_task := task.replace("_", " ").capitalize()
@@ -1046,6 +1274,7 @@ func _update_visual_indicators(r: Dictionary, is_blocked: bool, _dt: float) -> v
 func _animate_walk_limbs(speed: float, dt: float) -> void:
 	if _left_leg_pivot == null or _right_leg_pivot == null:
 		return
+	var alpha := clampf(dt * 10.0, 0.0, 1.0)
 	if speed > 0.15:
 		_walk_phase += dt * clampf(speed, 0.5, 4.0) * 4.5
 		var swing := sin(_walk_phase) * 0.42
@@ -1054,13 +1283,20 @@ func _animate_walk_limbs(speed: float, dt: float) -> void:
 		if _left_shoulder_pivot != null and _right_shoulder_pivot != null:
 			_left_shoulder_pivot.rotation.x = -swing * 0.7
 			_right_shoulder_pivot.rotation.x = swing * 0.7
+		if _tier1_pivot != null and has_tier1_visual():
+			_tier1_pivot.position.y = lerpf(_tier1_pivot.position.y, absf(sin(_walk_phase)) * 0.036, alpha)
+			_tier1_pivot.rotation.x = lerpf(_tier1_pivot.rotation.x, -clampf(speed * 0.025, 0.02, 0.08), alpha)
+			_tier1_pivot.rotation.z = lerpf(_tier1_pivot.rotation.z, sin(_walk_phase) * 0.026, alpha)
 	else:
-		var alpha := clampf(dt * 10.0, 0.0, 1.0)
 		_left_leg_pivot.rotation.x = lerpf(_left_leg_pivot.rotation.x, 0.0, alpha)
 		_right_leg_pivot.rotation.x = lerpf(_right_leg_pivot.rotation.x, 0.0, alpha)
 		if _left_shoulder_pivot != null and _right_shoulder_pivot != null:
 			_left_shoulder_pivot.rotation.x = lerpf(_left_shoulder_pivot.rotation.x, 0.0, alpha)
 			_right_shoulder_pivot.rotation.x = lerpf(_right_shoulder_pivot.rotation.x, 0.0, alpha)
+		if _tier1_pivot != null:
+			_tier1_pivot.position.y = lerpf(_tier1_pivot.position.y, 0.0, alpha)
+			_tier1_pivot.rotation.x = lerpf(_tier1_pivot.rotation.x, 0.0, alpha)
+			_tier1_pivot.rotation.z = lerpf(_tier1_pivot.rotation.z, 0.0, alpha)
 
 
 func _face_horizontal(dir: Vector3, dt: float) -> void:

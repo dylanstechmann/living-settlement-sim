@@ -12,6 +12,13 @@ const COLLISION_LAYER_WORLD := 1
 const COLLISION_LAYER_TRIGGER := 8
 const NAV_SOURCE_GROUP := &"nav_source"
 
+const BIOME_PBR_TEXTURE_MAP := {
+	"earth_underground_fl": "florida_grass_soil",
+	"lunar_south_pole": "lunar_regolith",
+	"martian_lava_tube": "mars_regolith",
+	"orbital_spin_ring": "orbital_hull_deck",
+}
+
 const ZONE_BOUNDS_UNDERGROUND := {
 	"central_atrium": {"min": Vector2(-9.0, -8.5), "max": Vector2(9.0, 9.5)},
 	"grow_room": {"min": Vector2(-23.0, -6.5), "max": Vector2(-9.0, 6.5)},
@@ -56,6 +63,9 @@ var _grow_room_root: Node3D = null
 var _dynamic_buildables_root: Node3D = null
 var _external_dynamic_root: Node3D = null
 
+var _ug_floor_material: StandardMaterial3D = null
+var _ug_wall_material: StandardMaterial3D = null
+var _ug_ceiling_material: StandardMaterial3D = null
 var _surface_ground_material: StandardMaterial3D = null
 var _surface_title_label: Label3D = null
 var _earth_foliage_nodes: Array[Node3D] = []
@@ -109,6 +119,24 @@ func get_sun_light() -> DirectionalLight3D:
 
 func get_surface_ground_material() -> StandardMaterial3D:
 	return _surface_ground_material
+
+
+func get_ug_floor_material() -> StandardMaterial3D:
+	return _ug_floor_material
+
+
+func get_ug_wall_material() -> StandardMaterial3D:
+	return _ug_wall_material
+
+
+func get_ug_ceiling_material() -> StandardMaterial3D:
+	return _ug_ceiling_material
+
+
+func get_pbr_texture_sets_applied() -> int:
+	if asset_library == null:
+		return 0
+	return asset_library.get_pbr_texture_sets_applied()
 
 
 func get_surface_title_label() -> Label3D:
@@ -289,6 +317,7 @@ func set_visual_asset_tier(tier: String, layout: CampusLayoutModel = null) -> in
 	if layout != null:
 		sync_dynamic_buildables(layout)
 
+	_apply_architectural_pbr_textures()
 	return _recount_tier1_visuals()
 
 
@@ -369,12 +398,13 @@ func _attach_tier1_visual_to_slot(slot: Dictionary) -> Node3D:
 func _bind_tier1_consequence_vfx_materials(asset_id: String, vis: Node3D) -> void:
 	if vis == null:
 		return
-	if asset_id != "hydro_rack_4tier" and asset_id != "grow_led_bar":
+	if asset_id != "hydro_rack_4tier" and asset_id != "grow_led_bar" and asset_id != "offworld_fission_pod":
 		return
-	if plant_canopy_material != null:
-		plant_canopy_material.vertex_color_use_as_albedo = true
-	if grow_led_material != null:
-		grow_led_material.vertex_color_use_as_albedo = true
+	if asset_id == "hydro_rack_4tier" or asset_id == "grow_led_bar":
+		if plant_canopy_material != null:
+			plant_canopy_material.vertex_color_use_as_albedo = true
+		if grow_led_material != null:
+			grow_led_material.vertex_color_use_as_albedo = true
 
 	var stack: Array[Node] = [vis]
 	while not stack.is_empty():
@@ -397,6 +427,8 @@ func _bind_tier1_consequence_vfx_materials(asset_id: String, vis: Node3D) -> voi
 						mi.set_surface_override_material(s_idx, plant_canopy_material)
 					elif mat_name == "PBR_led_grow_emissive" and grow_led_material != null:
 						mi.set_surface_override_material(s_idx, grow_led_material)
+					elif mat_name == "PBR_fission_beacon_emissive" and fission_status_material != null:
+						mi.set_surface_override_material(s_idx, fission_status_material)
 		for ch in cur.get_children():
 			stack.append(ch)
 
@@ -475,6 +507,9 @@ func _clear_built_world() -> void:
 	_offworld_beacon_material = null
 	offworld_surface_rig = null
 	radiator_wings_node = null
+	_ug_floor_material = null
+	_ug_wall_material = null
+	_ug_ceiling_material = null
 	_surface_ground_material = null
 	_surface_title_label = null
 	_earth_foliage_nodes.clear()
@@ -482,6 +517,8 @@ func _clear_built_world() -> void:
 	_dynamic_nodes.clear()
 	_material_cache.clear()
 	_mesh_cache.clear()
+	if asset_library != null:
+		asset_library.reset_applied_pbr_tracking()
 	world_environment = null
 	sun_light = null
 	_underground_root = null
@@ -569,6 +606,25 @@ func _init_shared_vfx_materials() -> void:
 	radiator_panel_material.emission = Color(0.55, 0.78, 0.95)
 	radiator_panel_material.emission_energy_multiplier = 0.18
 
+	# Dedicated architectural underground PBR surface materials (all applied to baked-AO ArrayMeshes)
+	_ug_floor_material = StandardMaterial3D.new()
+	_ug_floor_material.vertex_color_use_as_albedo = true
+	_ug_floor_material.albedo_color = Color.html("#7c8791")
+	_ug_floor_material.roughness = 0.62
+	_ug_floor_material.metallic = 0.08
+
+	_ug_wall_material = StandardMaterial3D.new()
+	_ug_wall_material.vertex_color_use_as_albedo = true
+	_ug_wall_material.albedo_color = Color.html("#cfd4d9")
+	_ug_wall_material.roughness = 0.72
+	_ug_wall_material.metallic = 0.08
+
+	_ug_ceiling_material = StandardMaterial3D.new()
+	_ug_ceiling_material.vertex_color_use_as_albedo = true
+	_ug_ceiling_material.albedo_color = Color.html("#b5bcc4")
+	_ug_ceiling_material.roughness = 0.75
+	_ug_ceiling_material.metallic = 0.08
+
 
 func _setup_lighting_and_environment() -> void:
 	world_environment = WorldEnvironment.new()
@@ -584,10 +640,12 @@ func _setup_lighting_and_environment() -> void:
 	sky.sky_material = sky_mat
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.42, 0.46, 0.52)
-	env.ambient_light_energy = 0.55
+	env.ambient_light_color = Color(0.46, 0.50, 0.56)
+	env.ambient_light_energy = 0.62
+	env.ambient_light_sky_contribution = 0.35
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.05
+	env.tonemap_exposure = 1.08
+	env.tonemap_white = 6.0
 	env.glow_enabled = true
 	env.glow_intensity = 0.35
 	env.fog_enabled = true
@@ -644,19 +702,19 @@ func _build_central_atrium() -> void:
 	var rough := float(spec["roughness"])
 
 	# Floor covering x in [-9, 9], z in [-8.5, 9.5] plus non-overlapping SW/SE vestibule strips (z in [9.5, 11.2])
-	_add_static_box(parent, "Floor_Atrium", Vector3(0.0, -0.2, 0.5), Vector3(18.0, 0.4, 18.0), floor_col, 0.62, 0.28, true)
-	_add_static_box(parent, "Floor_Vestibule_SW", Vector3(-8.1, -0.2, 10.35), Vector3(1.8, 0.4, 1.7), floor_col, 0.62, 0.28, true)
-	_add_static_box(parent, "Floor_Vestibule_SE", Vector3(8.1, -0.2, 10.35), Vector3(1.8, 0.4, 1.7), floor_col, 0.62, 0.28, true)
+	_add_static_box(parent, "Floor_Atrium", Vector3(0.0, -0.2, 0.5), Vector3(18.0, 0.4, 18.0), floor_col, 0.62, 0.28, true, _ug_floor_material)
+	_add_static_box(parent, "Floor_Vestibule_SW", Vector3(-8.1, -0.2, 10.35), Vector3(1.8, 0.4, 1.7), floor_col, 0.62, 0.28, true, _ug_floor_material)
+	_add_static_box(parent, "Floor_Vestibule_SE", Vector3(8.1, -0.2, 10.35), Vector3(1.8, 0.4, 1.7), floor_col, 0.62, 0.28, true, _ug_floor_material)
 
 	# Vaulted Atrium Ceiling at y = -1.6 (local y = +6.4) with 2.4m x 2.4m cutout at (0, 8.0) for Surface Access Shaft
-	_add_static_box(parent, "Ceil_Atrium_North", Vector3(0.0, ATRIUM_HEIGHT_M + 0.18, -0.85), Vector3(18.2, 0.36, 15.3), ceil_col, 0.75, 0.32, false)
-	_add_static_box(parent, "Ceil_Atrium_South", Vector3(0.0, ATRIUM_HEIGHT_M + 0.18, 9.35), Vector3(18.2, 0.36, 0.30), ceil_col, 0.75, 0.32, false)
-	_add_static_box(parent, "Ceil_Atrium_ShaftWest", Vector3(-5.15, ATRIUM_HEIGHT_M + 0.18, 8.0), Vector3(7.9, 0.36, 2.4), ceil_col, 0.75, 0.32, false)
-	_add_static_box(parent, "Ceil_Atrium_ShaftEast", Vector3(5.15, ATRIUM_HEIGHT_M + 0.18, 8.0), Vector3(7.9, 0.36, 2.4), ceil_col, 0.75, 0.32, false)
+	_add_static_box(parent, "Ceil_Atrium_North", Vector3(0.0, ATRIUM_HEIGHT_M + 0.18, -0.85), Vector3(18.2, 0.36, 15.3), ceil_col, 0.75, 0.32, false, _ug_ceiling_material)
+	_add_static_box(parent, "Ceil_Atrium_South", Vector3(0.0, ATRIUM_HEIGHT_M + 0.18, 9.35), Vector3(18.2, 0.36, 0.30), ceil_col, 0.75, 0.32, false, _ug_ceiling_material)
+	_add_static_box(parent, "Ceil_Atrium_ShaftWest", Vector3(-5.15, ATRIUM_HEIGHT_M + 0.18, 8.0), Vector3(7.9, 0.36, 2.4), ceil_col, 0.75, 0.32, false, _ug_ceiling_material)
+	_add_static_box(parent, "Ceil_Atrium_ShaftEast", Vector3(5.15, ATRIUM_HEIGHT_M + 0.18, 8.0), Vector3(7.9, 0.36, 2.4), ceil_col, 0.75, 0.32, false, _ug_ceiling_material)
 
 	# SW & SE vestibule ceilings at ROOM_HEIGHT_M (4.2 m) + upper bulkhead drop walls at z = 9.5 (no sky leak!)
-	_add_static_box(parent, "Ceil_Vestibule_SW", Vector3(-8.1, ROOM_HEIGHT_M + 0.18, 10.35), Vector3(1.8, 0.36, 1.7), ceil_col, 0.75, 0.32, false)
-	_add_static_box(parent, "Ceil_Vestibule_SE", Vector3(8.1, ROOM_HEIGHT_M + 0.18, 10.35), Vector3(1.8, 0.36, 1.7), ceil_col, 0.75, 0.32, false)
+	_add_static_box(parent, "Ceil_Vestibule_SW", Vector3(-8.1, ROOM_HEIGHT_M + 0.18, 10.35), Vector3(1.8, 0.36, 1.7), ceil_col, 0.75, 0.32, false, _ug_ceiling_material)
+	_add_static_box(parent, "Ceil_Vestibule_SE", Vector3(8.1, ROOM_HEIGHT_M + 0.18, 10.35), Vector3(1.8, 0.36, 1.7), ceil_col, 0.75, 0.32, false, _ug_ceiling_material)
 	_add_lintel_x(parent, "Bulkhead_Vestibule_SW", -9.0, -7.2, 9.5, ROOM_HEIGHT_M, ATRIUM_HEIGHT_M, wall_col, rough, ao)
 	_add_lintel_x(parent, "Bulkhead_Vestibule_SE", 7.2, 9.0, 9.5, ROOM_HEIGHT_M, ATRIUM_HEIGHT_M, wall_col, rough, ao)
 
@@ -748,14 +806,13 @@ func _build_central_atrium() -> void:
 	for px in [-5.5, 5.5]:
 		for pz in [-8.25, 9.25]:
 			pilaster_transforms.append(Transform3D(Basis.IDENTITY, Vector3(px, 0.0, pz)))
-	var mm_pilasters := _add_multimesh_boxes(
+	var mm_pilasters := _add_multimesh_boxes_with_material(
 		parent,
 		"MM_AtriumPilasters",
 		Vector3(0.28, ATRIUM_HEIGHT_M, 0.28),
-		Color.html("#8c99a6"),
-		0.46,
 		0.44,
 		pilaster_transforms,
+		_ug_wall_material,
 		true
 	)
 	mm_pilasters.add_to_group("quality_detail_prop")
@@ -768,8 +825,10 @@ func _build_central_atrium() -> void:
 	_add_sign(parent, "Sign_ToBio", Vector3(0.0, 3.55, -8.2), "BIO / REGEN / BIOPRINTING WING", 0.22, Color(0.75, 0.92, 1.0))
 	_add_sign(parent, "Sign_ToSat", Vector3(0.0, 3.55, 9.2), "SATELLITE COMMS & FREELANCE", 0.20, Color(0.75, 0.88, 1.0), Vector3(0.0, 180.0, 0.0))
 
-	_add_room_light(parent, "Light_Atrium_Main", Vector3(0.0, 5.4, 0.0), Color(0.96, 0.98, 1.0), 2.4, 22.0, true)
-	_add_room_light(parent, "Light_Atrium_South", Vector3(0.0, 4.4, 6.2), Color(0.92, 0.96, 1.0), 1.4, 14.0, false)
+	_add_room_light(parent, "Light_Atrium_Main", Vector3(0.0, 5.5, -0.5), Color(1.0, 0.96, 0.90), 2.6, 24.0, true)
+	_add_room_light(parent, "Light_Atrium_South", Vector3(0.0, 4.5, 6.2), Color(0.98, 0.96, 0.92), 1.5, 15.0, false)
+	_add_room_light(parent, "Light_Atrium_CyanFill", Vector3(0.0, 2.8, -4.0), Color(0.66, 0.90, 1.0), 0.95, 13.0, false)
+	_add_room_light(parent, "Light_Atrium_Mezzanine", Vector3(-6.8, 5.4, -1.5), Color(1.0, 0.93, 0.84), 1.15, 13.0, false)
 
 
 func _build_grow_room() -> void:
@@ -781,8 +840,8 @@ func _build_grow_room() -> void:
 	var ao := float(spec["ao_strength"])
 	var rough := float(spec["roughness"])
 
-	_add_static_box(parent, "Floor_GrowRoom", Vector3(0.0, -0.2, 0.0), Vector3(14.0, 0.4, 13.0), floor_col, 0.65, 0.30, true)
-	_add_static_box(parent, "Ceil_GrowRoom", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(14.2, 0.36, 13.2), Color.html("#b8c9bc"), 0.72, 0.30, false)
+	_add_static_box(parent, "Floor_GrowRoom", Vector3(0.0, -0.2, 0.0), Vector3(14.0, 0.4, 13.0), floor_col, 0.65, 0.30, true, _ug_floor_material)
+	_add_static_box(parent, "Ceil_GrowRoom", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(14.2, 0.36, 13.2), Color.html("#b8c9bc"), 0.72, 0.30, false, _ug_ceiling_material)
 
 	_add_wall_z(parent, "Wall_Grow_West", -6.5, 6.5, -7.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_x(parent, "Wall_Grow_North", -7.0, 7.0, -6.5, ROOM_HEIGHT_M, wall_col, rough, ao)
@@ -861,8 +920,8 @@ func _build_robot_workshop() -> void:
 	var ao := float(spec["ao_strength"])
 	var rough := float(spec["roughness"])
 
-	_add_static_box(parent, "Floor_Workshop", Vector3(0.0, -0.2, 0.0), Vector3(14.0, 0.4, 13.0), floor_col, 0.62, 0.32, true)
-	_add_static_box(parent, "Ceil_Workshop", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(14.2, 0.36, 13.2), Color.html("#aeb5bd"), 0.72, 0.32, false)
+	_add_static_box(parent, "Floor_Workshop", Vector3(0.0, -0.2, 0.0), Vector3(14.0, 0.4, 13.0), floor_col, 0.62, 0.32, true, _ug_floor_material)
+	_add_static_box(parent, "Ceil_Workshop", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(14.2, 0.36, 13.2), Color.html("#aeb5bd"), 0.72, 0.32, false, _ug_ceiling_material)
 
 	_add_wall_z(parent, "Wall_Workshop_East", -6.5, 6.5, 7.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_x(parent, "Wall_Workshop_South", -7.0, 7.0, 6.5, ROOM_HEIGHT_M, wall_col, rough, ao)
@@ -923,8 +982,8 @@ func _build_drone_lab() -> void:
 	var ao := float(spec["ao_strength"])
 	var rough := float(spec["roughness"])
 
-	_add_static_box(parent, "Floor_DroneLab", Vector3(0.0, -0.2, 0.0), Vector3(12.0, 0.4, 11.0), floor_col, 0.62, 0.30, true)
-	_add_static_box(parent, "Ceil_DroneLab", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(12.2, 0.36, 11.2), Color.html("#c4bfb4"), 0.72, 0.30, false)
+	_add_static_box(parent, "Floor_DroneLab", Vector3(0.0, -0.2, 0.0), Vector3(12.0, 0.4, 11.0), floor_col, 0.62, 0.30, true, _ug_floor_material)
+	_add_static_box(parent, "Ceil_DroneLab", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(12.2, 0.36, 11.2), Color.html("#c4bfb4"), 0.72, 0.30, false, _ug_ceiling_material)
 
 	_add_wall_z(parent, "Wall_Drone_West", -5.5, 5.5, -6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_z(parent, "Wall_Drone_East", -5.5, 5.5, 6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
@@ -989,8 +1048,8 @@ func _build_bio_wing() -> void:
 	var ao := float(spec["ao_strength"])
 	var rough := float(spec["roughness"])
 
-	_add_static_box(parent, "Floor_BioWing", Vector3(0.0, -0.2, 0.0), Vector3(18.0, 0.4, 13.0), floor_col, 0.45, 0.24, true)
-	_add_static_box(parent, "Ceil_BioWing", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(18.2, 0.36, 13.2), Color.html("#ced8e0"), 0.58, 0.26, false)
+	_add_static_box(parent, "Floor_BioWing", Vector3(0.0, -0.2, 0.0), Vector3(18.0, 0.4, 13.0), floor_col, 0.45, 0.24, true, _ug_floor_material)
+	_add_static_box(parent, "Ceil_BioWing", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(18.2, 0.36, 13.2), Color.html("#ced8e0"), 0.58, 0.26, false, _ug_ceiling_material)
 
 	_add_wall_z(parent, "Wall_Bio_West", -6.5, 6.5, -9.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_z(parent, "Wall_Bio_East", -6.5, 6.5, 9.0, ROOM_HEIGHT_M, wall_col, rough, ao)
@@ -1170,8 +1229,8 @@ func _build_kitchen_quarters() -> void:
 	var ao := float(spec["ao_strength"])
 	var rough := float(spec["roughness"])
 
-	_add_static_box(parent, "Floor_Kitchen", Vector3(0.0, -0.2, 0.0), Vector3(12.0, 0.4, 10.0), floor_col, 0.68, 0.28, true)
-	_add_static_box(parent, "Ceil_Kitchen", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(12.2, 0.36, 10.2), Color.html("#cfc5b7"), 0.72, 0.28, false)
+	_add_static_box(parent, "Floor_Kitchen", Vector3(0.0, -0.2, 0.0), Vector3(12.0, 0.4, 10.0), floor_col, 0.68, 0.28, true, _ug_floor_material)
+	_add_static_box(parent, "Ceil_Kitchen", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(12.2, 0.36, 10.2), Color.html("#cfc5b7"), 0.72, 0.28, false, _ug_ceiling_material)
 
 	_add_wall_z(parent, "Wall_Kitchen_West", -5.0, 5.0, -6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_x(parent, "Wall_Kitchen_North", -6.0, 6.0, -5.0, ROOM_HEIGHT_M, wall_col, rough, ao)
@@ -1229,8 +1288,8 @@ func _build_satellite_desk() -> void:
 	var ao := float(spec["ao_strength"])
 	var rough := float(spec["roughness"])
 
-	_add_static_box(parent, "Floor_SatDesk", Vector3(0.0, -0.2, 0.5), Vector3(14.4, 0.4, 8.0), floor_col, 0.58, 0.30, true)
-	_add_static_box(parent, "Ceil_SatDesk", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.5), Vector3(14.6, 0.36, 8.2), Color.html("#a4b0ba"), 0.68, 0.30, false)
+	_add_static_box(parent, "Floor_SatDesk", Vector3(0.0, -0.2, 0.5), Vector3(14.4, 0.4, 8.0), floor_col, 0.58, 0.30, true, _ug_floor_material)
+	_add_static_box(parent, "Ceil_SatDesk", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.5), Vector3(14.6, 0.36, 8.2), Color.html("#a4b0ba"), 0.68, 0.30, false, _ug_ceiling_material)
 
 	_add_wall_z(parent, "Wall_Sat_West", -3.5, 4.5, -7.2, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_z(parent, "Wall_Sat_East", -3.5, 4.5, 7.2, ROOM_HEIGHT_M, wall_col, rough, ao)
@@ -1265,8 +1324,8 @@ func _build_utility_core() -> void:
 	var ao := float(spec["ao_strength"])
 	var rough := float(spec["roughness"])
 
-	_add_static_box(parent, "Floor_Utility", Vector3(0.0, -0.2, 0.0), Vector3(12.0, 0.4, 10.0), floor_col, 0.72, 0.34, true)
-	_add_static_box(parent, "Ceil_Utility", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(12.2, 0.36, 10.2), Color.html("#8c949c"), 0.76, 0.34, false)
+	_add_static_box(parent, "Floor_Utility", Vector3(0.0, -0.2, 0.0), Vector3(12.0, 0.4, 10.0), floor_col, 0.72, 0.34, true, _ug_floor_material)
+	_add_static_box(parent, "Ceil_Utility", Vector3(0.0, ROOM_HEIGHT_M + 0.18, 0.0), Vector3(12.2, 0.36, 10.2), Color.html("#8c949c"), 0.76, 0.34, false, _ug_ceiling_material)
 
 	_add_wall_z(parent, "Wall_Utility_East", -5.0, 5.0, 6.0, ROOM_HEIGHT_M, wall_col, rough, ao)
 	_add_wall_x(parent, "Wall_Utility_North", -6.0, 6.0, -5.0, ROOM_HEIGHT_M, wall_col, rough, ao)
@@ -1360,10 +1419,10 @@ func _build_vertical_access_shaft() -> void:
 	# Concrete shaft collar walls from y = -3.6 (local y = +4.4) up to y = 0.0 (local y = +8.0)
 	var collar_h := 3.6
 	var collar_mid_y := 4.4 + collar_h * 0.5
-	_add_static_box(parent, "ShaftWall_North", Vector3(0.0, collar_mid_y, -1.35), Vector3(2.9, collar_h, 0.30), shaft_col, 0.72, 0.45, false)
-	_add_static_box(parent, "ShaftWall_South", Vector3(0.0, collar_mid_y, 1.35), Vector3(2.9, collar_h, 0.30), shaft_col, 0.72, 0.45, false)
-	_add_static_box(parent, "ShaftWall_West", Vector3(-1.35, collar_mid_y, 0.0), Vector3(0.30, collar_h, 2.4), shaft_col, 0.72, 0.45, false)
-	_add_static_box(parent, "ShaftWall_East", Vector3(1.35, collar_mid_y, 0.0), Vector3(0.30, collar_h, 2.4), shaft_col, 0.72, 0.45, false)
+	_add_static_box(parent, "ShaftWall_North", Vector3(0.0, collar_mid_y, -1.35), Vector3(2.9, collar_h, 0.30), shaft_col, 0.72, 0.45, false, _ug_wall_material)
+	_add_static_box(parent, "ShaftWall_South", Vector3(0.0, collar_mid_y, 1.35), Vector3(2.9, collar_h, 0.30), shaft_col, 0.72, 0.45, false, _ug_wall_material)
+	_add_static_box(parent, "ShaftWall_West", Vector3(-1.35, collar_mid_y, 0.0), Vector3(0.30, collar_h, 2.4), shaft_col, 0.72, 0.45, false, _ug_wall_material)
+	_add_static_box(parent, "ShaftWall_East", Vector3(1.35, collar_mid_y, 0.0), Vector3(0.30, collar_h, 2.4), shaft_col, 0.72, 0.45, false, _ug_wall_material)
 
 	# 4 slender steel support columns framing the atrium shaft bay without blocking north-south foot traffic
 	for sx in [-1.28, 1.28]:
@@ -1444,10 +1503,18 @@ func _build_surface_parcel() -> void:
 	# Concealed Hatch House sheltering (0, 0, 8) with open north entry so player steps out cleanly at z = 5.9
 	var shed_col := Color.html("#5c6b57")
 	var roof_col := Color.html("#465242")
-	_add_static_box(yard, "HatchHouse_West", Vector3(-2.1, 1.5, 0.0), Vector3(0.28, 3.0, 4.4), shed_col, 0.78, 0.42, true)
-	_add_static_box(yard, "HatchHouse_East", Vector3(2.1, 1.5, 0.0), Vector3(0.28, 3.0, 4.4), shed_col, 0.78, 0.42, true)
-	_add_static_box(yard, "HatchHouse_South", Vector3(0.0, 1.5, 2.1), Vector3(4.4, 3.0, 0.28), shed_col, 0.78, 0.42, true)
-	_add_static_box(yard, "HatchHouse_Roof", Vector3(0.0, 3.12, 0.0), Vector3(4.8, 0.24, 4.8), roof_col, 0.74, 0.36, true)
+	var hh_west := _add_static_box(yard, "HatchHouse_West", Vector3(-2.1, 1.5, 0.0), Vector3(0.28, 3.0, 4.4), shed_col, 0.78, 0.42, true)
+	var hh_east := _add_static_box(yard, "HatchHouse_East", Vector3(2.1, 1.5, 0.0), Vector3(0.28, 3.0, 4.4), shed_col, 0.78, 0.42, true)
+	var hh_south := _add_static_box(yard, "HatchHouse_South", Vector3(0.0, 1.5, 2.1), Vector3(4.4, 3.0, 0.28), shed_col, 0.78, 0.42, true)
+	var hh_roof := _add_static_box(yard, "HatchHouse_Roof", Vector3(0.0, 3.12, 0.0), Vector3(4.8, 0.24, 4.8), roof_col, 0.74, 0.36, true)
+	_register_tier1_slot(
+		yard,
+		"surface_hatch_house",
+		Vector3.ZERO,
+		Vector3(4.2, 3.2, 4.2),
+		[_mesh_of(hh_west), _mesh_of(hh_east), _mesh_of(hh_south), _mesh_of(hh_roof)],
+		0.0
+	)
 	_add_sign(yard, "Sign_HatchHouse", Vector3(0.0, 2.65, -2.25), "CONCEALED HATCH HOUSE (TO LAB)", 0.20, Color(0.92, 0.96, 0.88), Vector3(0.0, 180.0, 0.0))
 	_surface_title_label = _add_sign(yard, "SurfaceTitle", Vector3(0.0, 3.88, -2.68), str(earth_cfg.get("surface_title", "CONCEALED FLORIDA SURFACE PARCEL")), 0.24, Color(0.92, 0.98, 0.94), Vector3(0.0, 180.0, 0.0))
 
@@ -1724,10 +1791,53 @@ func _build_surface_perimeter_trees_and_fence() -> void:
 
 	_add_multimesh_boxes(_surface_root, "MM_PerimeterFencePosts", Vector3(0.22, 1.6, 0.22), Color.html("#695843"), 0.82, 0.40, post_transforms, true)
 
-	var mm_trees := _add_multimesh_boxes(_surface_root, "MM_WoodedBermTrees", Vector3(2.8, 5.4, 2.8), Color.html("#2f5233"), 0.84, 0.45, tree_transforms, true)
-	mm_trees.add_to_group("quality_detail_prop")
-	_detail_prop_nodes.append(mm_trees)
-	_earth_foliage_nodes.append(mm_trees)
+	# Perimeter wooded berm container (hidden on pressurized off-world biomes and on "low" quality)
+	var trees_group := Node3D.new()
+	trees_group.name = "MM_WoodedBermTrees"
+	trees_group.add_to_group("quality_detail_prop")
+	_surface_root.add_child(trees_group)
+	_detail_prop_nodes.append(trees_group)
+	_earth_foliage_nodes.append(trees_group)
+
+	var mm_trees_blockout := _add_multimesh_boxes(
+		trees_group,
+		"MM_WoodedBermTrees_Blockout",
+		Vector3(2.8, 5.4, 2.8),
+		Color.html("#2f5233"),
+		0.84,
+		0.45,
+		tree_transforms,
+		true
+	)
+
+	# 16 sculpted Florida slash pines framing the parcel perimeter well clear of all buildings, roads, pens & solar rows
+	var hero_pine_specs := [
+		{"pos": Vector3(-28.0, 0.0, -35.0), "yaw": 0.25},
+		{"pos": Vector3(-16.0, 0.0, -35.0), "yaw": 1.15},
+		{"pos": Vector3(-4.0, 0.0, -35.0), "yaw": 2.40},
+		{"pos": Vector3(8.0, 0.0, -35.0), "yaw": 0.75},
+		{"pos": Vector3(20.0, 0.0, -35.0), "yaw": 1.95},
+		{"pos": Vector3(30.0, 0.0, -35.0), "yaw": 3.05},
+		{"pos": Vector3(-26.0, 0.0, 35.0), "yaw": 0.60},
+		{"pos": Vector3(-12.0, 0.0, 35.0), "yaw": 2.10},
+		{"pos": Vector3(12.0, 0.0, 35.0), "yaw": 1.45},
+		{"pos": Vector3(26.0, 0.0, 35.0), "yaw": 2.85},
+		{"pos": Vector3(-35.2, 0.0, -22.0), "yaw": 0.45},
+		{"pos": Vector3(-35.2, 0.0, -6.0), "yaw": 1.80},
+		{"pos": Vector3(-35.2, 0.0, 10.0), "yaw": 2.65},
+		{"pos": Vector3(35.2, 0.0, -22.0), "yaw": 0.95},
+		{"pos": Vector3(35.2, 0.0, -6.0), "yaw": 2.25},
+		{"pos": Vector3(35.2, 0.0, 10.0), "yaw": 3.40},
+	]
+	for pspec in hero_pine_specs:
+		_register_tier1_slot(
+			trees_group,
+			"florida_pine_tree",
+			pspec["pos"] as Vector3,
+			Vector3(3.2, 6.2, 3.2),
+			[mm_trees_blockout],
+			float(pspec["yaw"])
+		)
 
 
 func _build_offworld_surface_rig() -> void:
@@ -1749,11 +1859,19 @@ func _build_offworld_surface_rig() -> void:
 	airlock.position = Vector3(0.0, 0.0, 8.0)
 	offworld_surface_rig.add_child(airlock)
 
-	_add_primitive_box(airlock, "AirlockPortal_West", Vector3(-2.38, 1.65, -2.42), Vector3(0.42, 3.30, 0.42), hull_mat)
-	_add_primitive_box(airlock, "AirlockPortal_East", Vector3(2.38, 1.65, -2.42), Vector3(0.42, 3.30, 0.42), hull_mat)
-	_add_primitive_box(airlock, "AirlockPortal_Header", Vector3(0.0, 3.42, -2.42), Vector3(5.18, 0.40, 0.48), hull_mat)
-	_add_primitive_box(airlock, "AirlockSeal_Trim", Vector3(0.0, 3.16, -2.68), Vector3(4.30, 0.12, 0.08), airlock_trim_mat)
-	_add_primitive_cylinder(airlock, "AirlockDome_Collar", Vector3(0.0, 3.52, 0.0), 1.65, 1.85, 0.56, dark_alloy_mat)
+	var al_west := _add_primitive_box(airlock, "AirlockPortal_West", Vector3(-2.38, 1.65, -2.42), Vector3(0.42, 3.30, 0.42), hull_mat)
+	var al_east := _add_primitive_box(airlock, "AirlockPortal_East", Vector3(2.38, 1.65, -2.42), Vector3(0.42, 3.30, 0.42), hull_mat)
+	var al_header := _add_primitive_box(airlock, "AirlockPortal_Header", Vector3(0.0, 3.42, -2.42), Vector3(5.18, 0.40, 0.48), hull_mat)
+	var al_trim := _add_primitive_box(airlock, "AirlockSeal_Trim", Vector3(0.0, 3.16, -2.68), Vector3(4.30, 0.12, 0.08), airlock_trim_mat)
+	var al_dome := _add_primitive_cylinder(airlock, "AirlockDome_Collar", Vector3(0.0, 3.52, 0.0), 1.65, 1.85, 0.56, dark_alloy_mat)
+	_register_tier1_slot(
+		airlock,
+		"offworld_airlock_collar",
+		Vector3.ZERO,
+		Vector3(4.8, 3.6, 4.8),
+		[al_west, al_east, al_header, al_trim, al_dome],
+		0.0
+	)
 	_add_sign(airlock, "Label_AirlockCollar", Vector3(0.0, 4.28, -2.68), "PRESSURIZED AIRLOCK COLLAR (101.3 kPa)", 0.18, Color(0.72, 0.94, 1.0), Vector3(0.0, 180.0, 0.0))
 
 	# 2) 43 kWe Surface Fission Reactor Pod in open north-west bay of the surface yard at world (-3.5, 0.0, -17.8)
@@ -1763,12 +1881,20 @@ func _build_offworld_surface_rig() -> void:
 	pod.position = Vector3(-3.5, 0.0, -17.8)
 	offworld_surface_rig.add_child(pod)
 
-	_add_primitive_box(pod, "Fission_BasePlinth", Vector3(0.0, 0.15, 0.0), Vector3(3.0, 0.30, 3.0), dark_alloy_mat)
-	_add_primitive_cylinder(pod, "Fission_CoreVessel", Vector3(0.0, 1.60, 0.0), 0.85, 0.95, 2.60, hull_mat)
-	_add_primitive_cylinder(pod, "Fission_ShieldCollar", Vector3(0.0, 0.65, 0.0), 1.15, 1.15, 0.45, shield_mat)
-	_add_primitive_cylinder(pod, "Fission_ConverterCap", Vector3(0.0, 3.22, 0.0), 0.68, 0.82, 0.65, dark_alloy_mat)
-	_add_primitive_cylinder(pod, "Fission_StatusRing", Vector3(0.0, 2.68, 0.0), 0.98, 0.98, 0.18, fission_status_material)
-	_add_primitive_sphere(pod, "Fission_StatusBeacon", Vector3(0.0, 3.82, 0.0), 0.34, fission_status_material)
+	var fis_plinth := _add_primitive_box(pod, "Fission_BasePlinth", Vector3(0.0, 0.15, 0.0), Vector3(3.0, 0.30, 3.0), dark_alloy_mat)
+	var fis_core := _add_primitive_cylinder(pod, "Fission_CoreVessel", Vector3(0.0, 1.60, 0.0), 0.85, 0.95, 2.60, hull_mat)
+	var fis_shield := _add_primitive_cylinder(pod, "Fission_ShieldCollar", Vector3(0.0, 0.65, 0.0), 1.15, 1.15, 0.45, shield_mat)
+	var fis_cap := _add_primitive_cylinder(pod, "Fission_ConverterCap", Vector3(0.0, 3.22, 0.0), 0.68, 0.82, 0.65, dark_alloy_mat)
+	var fis_ring := _add_primitive_cylinder(pod, "Fission_StatusRing", Vector3(0.0, 2.68, 0.0), 0.98, 0.98, 0.18, fission_status_material)
+	var fis_beacon := _add_primitive_sphere(pod, "Fission_StatusBeacon", Vector3(0.0, 3.82, 0.0), 0.34, fission_status_material)
+	_register_tier1_slot(
+		pod,
+		"offworld_fission_pod",
+		Vector3.ZERO,
+		Vector3(2.4, 3.3, 2.4),
+		[fis_plinth, fis_core, fis_shield, fis_cap, fis_ring, fis_beacon],
+		0.0
+	)
 	_add_primitive_box(pod, "Radiator_MountStrut", Vector3(0.0, 1.85, 0.575), Vector3(0.32, 0.24, 1.15), dark_alloy_mat)
 	_add_sign(pod, "Label_FissionPod", Vector3(0.0, 4.48, 0.0), "43 kWe SURFACE FISSION REACTOR", 0.20, Color(0.78, 0.95, 1.0))
 	_add_sign(pod, "Label_RadiatorArray", Vector3(0.0, 3.08, 1.18), "290 K PASSIVE RADIATOR ARRAY", 0.16, Color(0.86, 0.94, 1.0))
@@ -1843,6 +1969,7 @@ func apply_biome_visuals(p_biome_id: String, catalog: Dictionary = {}) -> Dictio
 		else:
 			_surface_ground_material.roughness = 0.85
 			_surface_ground_material.metallic = 0.08
+	_apply_architectural_pbr_textures()
 
 	if _surface_title_label != null and is_instance_valid(_surface_title_label):
 		_surface_title_label.text = surface_title
@@ -1861,6 +1988,71 @@ func apply_biome_visuals(p_biome_id: String, catalog: Dictionary = {}) -> Dictio
 		"pressurized_habitat": is_pressurized,
 		"gravity_scale": float(cfg.get("gravity_scale", 1.0)),
 	}
+
+
+func _apply_architectural_pbr_textures() -> void:
+	if asset_library == null:
+		return
+	var use_pbr := (AssetLibrary.normalize_visual_tier(visual_asset_tier) == "tier1")
+
+	if _ug_floor_material != null:
+		if use_pbr:
+			asset_library.apply_pbr_textures_to_material(_ug_floor_material, "lab_concrete_floor", true, Color.WHITE)
+		else:
+			asset_library.apply_pbr_textures_to_material(_ug_floor_material, "lab_concrete_floor", false, Color.html("#7c8791"), 0.62)
+			_ug_floor_material.metallic = 0.08
+		_ug_floor_material.vertex_color_use_as_albedo = true
+
+	if _ug_wall_material != null:
+		if use_pbr:
+			asset_library.apply_pbr_textures_to_material(_ug_wall_material, "lab_wall_panel", true, Color.WHITE)
+		else:
+			asset_library.apply_pbr_textures_to_material(_ug_wall_material, "lab_wall_panel", false, Color.html("#cfd4d9"), 0.72)
+			_ug_wall_material.metallic = 0.08
+		_ug_wall_material.vertex_color_use_as_albedo = true
+
+	if _ug_ceiling_material != null:
+		if use_pbr:
+			asset_library.apply_pbr_textures_to_material(_ug_ceiling_material, "atrium_ceiling_acoustic", true, Color.WHITE)
+		else:
+			asset_library.apply_pbr_textures_to_material(_ug_ceiling_material, "atrium_ceiling_acoustic", false, Color.html("#b5bcc4"), 0.75)
+			_ug_ceiling_material.metallic = 0.08
+		_ug_ceiling_material.vertex_color_use_as_albedo = true
+
+	if _surface_ground_material != null:
+		var norm_id := BiomeConfig.normalize_biome_id(active_biome_id)
+		var cfg := _active_biome_cfg if not _active_biome_cfg.is_empty() else BiomeConfig.get_biome(norm_id)
+		var ground_col := Color.html(str(cfg.get("ground_hex", "#3f5938")))
+		var biome_set_id := str(BIOME_PBR_TEXTURE_MAP.get(norm_id, "florida_grass_soil"))
+		var biome_rough := 0.85
+		var fallback_metal := 0.08
+		if norm_id == "orbital_spin_ring":
+			biome_rough = 0.45
+			fallback_metal = 0.42
+		elif norm_id == "lunar_south_pole" or norm_id == "martian_lava_tube":
+			biome_rough = 0.92
+			fallback_metal = 0.04
+
+		if use_pbr:
+			asset_library.apply_pbr_textures_to_material(
+				_surface_ground_material,
+				biome_set_id,
+				true,
+				ground_col,
+				biome_rough,
+				true
+			)
+		else:
+			asset_library.apply_pbr_textures_to_material(
+				_surface_ground_material,
+				biome_set_id,
+				false,
+				ground_col,
+				biome_rough,
+				false
+			)
+			_surface_ground_material.metallic = fallback_metal
+		_surface_ground_material.vertex_color_use_as_albedo = true
 
 
 func _apply_active_biome_fog(cfg: Dictionary) -> void:
@@ -2319,28 +2511,28 @@ func _add_wall_x(parent: Node3D, wall_name: String, x0: float, x1: float, z: flo
 	var w := absf(x1 - x0)
 	if w < 0.05:
 		return null
-	return _add_static_box(parent, wall_name, Vector3((x0 + x1) * 0.5, h * 0.5, z), Vector3(w, h, WALL_THICKNESS), col, rough, ao, true)
+	return _add_static_box(parent, wall_name, Vector3((x0 + x1) * 0.5, h * 0.5, z), Vector3(w, h, WALL_THICKNESS), col, rough, ao, true, _ug_wall_material)
 
 
 func _add_wall_z(parent: Node3D, wall_name: String, z0: float, z1: float, x: float, h: float, col: Color, rough: float, ao: float) -> StaticBody3D:
 	var d := absf(z1 - z0)
 	if d < 0.05:
 		return null
-	return _add_static_box(parent, wall_name, Vector3(x, h * 0.5, (z0 + z1) * 0.5), Vector3(WALL_THICKNESS, h, d), col, rough, ao, true)
+	return _add_static_box(parent, wall_name, Vector3(x, h * 0.5, (z0 + z1) * 0.5), Vector3(WALL_THICKNESS, h, d), col, rough, ao, true, _ug_wall_material)
 
 
 func _add_lintel_x(parent: Node3D, lintel_name: String, x0: float, x1: float, z: float, y_bot: float, y_top: float, col: Color, rough: float, ao: float) -> StaticBody3D:
 	var h := y_top - y_bot
 	if h < 0.05:
 		return null
-	return _add_static_box(parent, lintel_name, Vector3((x0 + x1) * 0.5, y_bot + h * 0.5, z), Vector3(absf(x1 - x0), h, WALL_THICKNESS), col, rough, ao, false)
+	return _add_static_box(parent, lintel_name, Vector3((x0 + x1) * 0.5, y_bot + h * 0.5, z), Vector3(absf(x1 - x0), h, WALL_THICKNESS), col, rough, ao, false, _ug_wall_material)
 
 
 func _add_lintel_z(parent: Node3D, lintel_name: String, z0: float, z1: float, x: float, y_bot: float, y_top: float, col: Color, rough: float, ao: float) -> StaticBody3D:
 	var h := y_top - y_bot
 	if h < 0.05:
 		return null
-	return _add_static_box(parent, lintel_name, Vector3(x, y_bot + h * 0.5, (z0 + z1) * 0.5), Vector3(WALL_THICKNESS, h, absf(z1 - z0)), col, rough, ao, false)
+	return _add_static_box(parent, lintel_name, Vector3(x, y_bot + h * 0.5, (z0 + z1) * 0.5), Vector3(WALL_THICKNESS, h, absf(z1 - z0)), col, rough, ao, false, _ug_wall_material)
 
 
 func _add_static_box(
@@ -2351,7 +2543,8 @@ func _add_static_box(
 	color: Color,
 	roughness: float,
 	ao_strength: float,
-	nav_source: bool
+	nav_source: bool,
+	override_mat: StandardMaterial3D = null
 ) -> StaticBody3D:
 	var body := StaticBody3D.new()
 	body.name = node_name
@@ -2364,7 +2557,7 @@ func _add_static_box(
 	var mi := MeshInstance3D.new()
 	mi.name = "Mesh"
 	mi.mesh = create_ao_box_mesh(size, ao_strength, false)
-	mi.material_override = _get_ao_material(color, roughness)
+	mi.material_override = override_mat if override_mat != null else _get_ao_material(color, roughness)
 	body.add_child(mi)
 
 	var cs := CollisionShape3D.new()

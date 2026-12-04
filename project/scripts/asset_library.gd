@@ -2,19 +2,29 @@ class_name AssetLibrary
 extends RefCounted
 
 const DEFAULT_MANIFEST_PATH := "res://data/assets-manifest.json"
+const DEFAULT_TEXTURE_MANIFEST_PATH := "res://data/pbr-textures-manifest.json"
 const VALID_VISUAL_TIERS: Array[String] = ["tier1", "tier0"]
 const VALID_QUALITY_TIERS: Array[String] = ["low", "medium", "high"]
 
 var manifest_path: String = DEFAULT_MANIFEST_PATH
+var texture_manifest_path: String = DEFAULT_TEXTURE_MANIFEST_PATH
 var visual_asset_tier: String = "tier1"
+var pbr_texture_sets_applied: int = 0
 
 var _manifest_assets: Dictionary = {}
 var _scene_cache: Dictionary = {}
 var _ao_material_cache: Dictionary = {}
+var _texture_manifest: Dictionary = {}
+var _texture_cache: Dictionary = {}
+var _applied_pbr_materials: Dictionary = {}
 
 
-func _init(p_manifest_path: String = DEFAULT_MANIFEST_PATH) -> void:
+func _init(
+	p_manifest_path: String = DEFAULT_MANIFEST_PATH,
+	p_texture_manifest_path: String = DEFAULT_TEXTURE_MANIFEST_PATH
+) -> void:
 	reload_manifest(p_manifest_path)
+	reload_texture_manifest(p_texture_manifest_path)
 
 
 static func normalize_visual_tier(tier: String) -> String:
@@ -52,9 +62,172 @@ func reload_manifest(p_manifest_path: String = "") -> int:
 	return _manifest_assets.size()
 
 
+func reload_texture_manifest(p_texture_manifest_path: String = "") -> int:
+	if not p_texture_manifest_path.is_empty():
+		if p_texture_manifest_path != texture_manifest_path:
+			_texture_cache.clear()
+		texture_manifest_path = p_texture_manifest_path
+	_texture_manifest.clear()
+	if not FileAccess.file_exists(texture_manifest_path):
+		return 0
+	var raw := FileAccess.get_file_as_string(texture_manifest_path)
+	if raw.is_empty():
+		return 0
+	var parsed: Variant = JSON.parse_string(raw)
+	if parsed is Dictionary:
+		var d: Dictionary = parsed
+		if d.get("textures", null) is Dictionary:
+			_texture_manifest = (d["textures"] as Dictionary).duplicate(true)
+	return _texture_manifest.size()
+
+
 func clear_cache() -> void:
 	_scene_cache.clear()
 	_ao_material_cache.clear()
+	_texture_cache.clear()
+	_applied_pbr_materials.clear()
+	pbr_texture_sets_applied = 0
+
+
+func reset_applied_pbr_tracking() -> void:
+	_applied_pbr_materials.clear()
+	pbr_texture_sets_applied = 0
+
+
+func get_pbr_texture_set_ids() -> Array[String]:
+	var ids: Array[String] = []
+	for k in _texture_manifest.keys():
+		ids.append(str(k))
+	ids.sort()
+	return ids
+
+
+func get_pbr_texture_set_spec(set_id: String) -> Dictionary:
+	if _texture_manifest.has(set_id):
+		return (_texture_manifest[set_id] as Dictionary).duplicate(true)
+	return {}
+
+
+func has_pbr_texture_set(set_id: String) -> bool:
+	if not _texture_manifest.has(set_id):
+		return false
+	var spec: Dictionary = _texture_manifest[set_id]
+	for kind in ["albedo", "normal", "roughness"]:
+		var p := str(spec.get(kind, "")).strip_edges()
+		if p.is_empty() or not (ResourceLoader.exists(p) or FileAccess.file_exists(p)):
+			return false
+	return true
+
+
+func get_loaded_texture_set_count() -> int:
+	return _texture_cache.size()
+
+
+func get_pbr_texture_sets_applied() -> int:
+	return _applied_pbr_materials.size()
+
+
+func load_pbr_texture_set(set_id: String) -> Dictionary:
+	if _texture_cache.has(set_id):
+		return _texture_cache[set_id] as Dictionary
+	if not _texture_manifest.has(set_id):
+		return {}
+	var spec: Dictionary = _texture_manifest[set_id]
+	var albedo_path := str(spec.get("albedo", "")).strip_edges()
+	var normal_path := str(spec.get("normal", "")).strip_edges()
+	var rough_path := str(spec.get("roughness", "")).strip_edges()
+	if albedo_path.is_empty() or normal_path.is_empty() or rough_path.is_empty():
+		return {}
+	if not (ResourceLoader.exists(albedo_path) or FileAccess.file_exists(albedo_path)):
+		return {}
+	if not (ResourceLoader.exists(normal_path) or FileAccess.file_exists(normal_path)):
+		return {}
+	if not (ResourceLoader.exists(rough_path) or FileAccess.file_exists(rough_path)):
+		return {}
+
+	var albedo_tex := ResourceLoader.load(albedo_path) as Texture2D
+	var normal_tex := ResourceLoader.load(normal_path) as Texture2D
+	var rough_tex := ResourceLoader.load(rough_path) as Texture2D
+	if albedo_tex == null or normal_tex == null or rough_tex == null:
+		return {}
+
+	var bundle := {
+		"albedo": albedo_tex,
+		"normal": normal_tex,
+		"roughness": rough_tex,
+		"spec": spec.duplicate(true),
+	}
+	_texture_cache[set_id] = bundle
+	return bundle
+
+
+func apply_pbr_textures_to_material(
+	mat: StandardMaterial3D,
+	set_id: String,
+	enabled: bool = true,
+	tint_color: Color = Color.WHITE,
+	roughness_override: float = -1.0,
+	preserve_tint_with_detail_albedo: bool = false
+) -> bool:
+	if mat == null:
+		return false
+	var mat_key := mat.get_instance_id()
+	if not enabled:
+		mat.albedo_texture = null
+		mat.albedo_color = tint_color
+		mat.normal_enabled = false
+		mat.normal_texture = null
+		mat.normal_scale = 1.0
+		mat.roughness_texture = null
+		if roughness_override >= 0.0:
+			mat.roughness = clampf(roughness_override, 0.05, 1.0)
+		mat.uv1_triplanar = false
+		mat.uv1_world_triplanar = false
+		mat.uv1_scale = Vector3.ONE
+		mat.detail_enabled = false
+		mat.detail_albedo = null
+		_applied_pbr_materials.erase(mat_key)
+		pbr_texture_sets_applied = _applied_pbr_materials.size()
+		return true
+
+	var tex_set := load_pbr_texture_set(set_id)
+	if tex_set.is_empty():
+		_applied_pbr_materials.erase(mat_key)
+		pbr_texture_sets_applied = _applied_pbr_materials.size()
+		return false
+
+	var spec: Dictionary = tex_set["spec"]
+	var albedo_tex := tex_set["albedo"] as Texture2D
+	var normal_tex := tex_set["normal"] as Texture2D
+	var rough_tex := tex_set["roughness"] as Texture2D
+
+	mat.albedo_texture = albedo_tex
+	mat.albedo_color = tint_color
+	mat.normal_enabled = true
+	mat.normal_texture = normal_tex
+	mat.normal_scale = float(spec.get("normal_scale", 0.75))
+	mat.roughness_texture = rough_tex
+	if roughness_override >= 0.0:
+		mat.roughness = clampf(roughness_override, 0.05, 1.0)
+	else:
+		mat.roughness = clampf(float(spec.get("roughness_base", 1.0)), 0.05, 1.0)
+	mat.metallic = clampf(float(spec.get("metallic_base", 0.0)), 0.0, 1.0)
+	mat.uv1_triplanar = true
+	mat.uv1_world_triplanar = true
+	mat.uv1_scale = Vector3.ONE * maxf(0.01, float(spec.get("uv1_triplanar_scale", 0.25)))
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	if preserve_tint_with_detail_albedo:
+		mat.detail_enabled = true
+		mat.detail_albedo = albedo_tex
+		mat.detail_uv_layer = BaseMaterial3D.DETAIL_UV_1
+		mat.detail_blend_mode = BaseMaterial3D.BLEND_MODE_MIX
+	else:
+		mat.detail_enabled = false
+		mat.detail_albedo = null
+
+	_applied_pbr_materials[mat_key] = set_id
+	pbr_texture_sets_applied = _applied_pbr_materials.size()
+	return true
 
 
 func set_visual_asset_tier(tier: String) -> String:

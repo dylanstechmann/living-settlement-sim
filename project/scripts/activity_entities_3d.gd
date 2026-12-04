@@ -52,6 +52,8 @@ var world_builder: WorldBuilder = null
 var barbell_plate_pairs: int = 0
 var barbell_height_m: float = BARBELL_REST_Y
 var lift_anim_active: bool = false
+var visual_asset_tier: String = "tier1"
+var active_quality_tier: String = "medium"
 
 var _shelter_pos: Vector3 = SHELTER_POS
 var _animal_entries: Dictionary = {} # animal_id -> Dictionary of rig refs & roaming state
@@ -83,6 +85,11 @@ func setup(p_sim: SettlementSim, p_world_builder: WorldBuilder = null) -> void:
 	_clear_entities()
 	sim = p_sim
 	world_builder = p_world_builder
+	if world_builder != null:
+		visual_asset_tier = AssetLibrary.normalize_visual_tier(world_builder.visual_asset_tier)
+		active_quality_tier = AssetLibrary.normalize_quality_tier(world_builder.active_quality_tier)
+	elif sim != null:
+		visual_asset_tier = AssetLibrary.normalize_visual_tier(sim.visual_asset_tier)
 	_shelter_pos = _resolve_shelter_pos()
 	_current_sport_mode = "soccer"
 	_kinematic_ball_vel = Vector3.ZERO
@@ -368,6 +375,14 @@ func _build_animals() -> void:
 			0.0,
 			clampf(_shelter_pos.z + off.z, PEN_MIN_Z, PEN_MAX_Z)
 		)
+		var tier1_pivot := Node3D.new()
+		tier1_pivot.name = "Tier1Pivot"
+		root.add_child(tier1_pivot)
+
+		var tier0_nodes: Array[Node3D] = [body_pivot]
+		for lp in leg_pivots:
+			tier0_nodes.append(lp)
+
 		_animal_entries[aid] = {
 			"id": aid,
 			"root": root,
@@ -375,6 +390,11 @@ func _build_animals() -> void:
 			"head_pivot": head_pivot,
 			"tail_pivot": tail_pivot,
 			"leg_pivots": leg_pivots,
+			"tier1_pivot": tier1_pivot,
+			"tier1_visual": null,
+			"tier0_nodes": tier0_nodes,
+			"asset_id": "animal_clover_02" if is_goat else "animal_rover_01",
+			"target_size_m": Vector3(0.38, 0.85, 0.88) if is_goat else Vector3(0.36, 0.78, 0.94),
 			"label": lbl,
 			"shelter_slot": shelter_slot,
 			"roam_points": roam_loops[idx % roam_loops.size()],
@@ -382,6 +402,104 @@ func _build_animals() -> void:
 			"walk_phase": float(idx) * 1.4,
 			"wag_phase": float(idx) * 0.9,
 		}
+
+	var lib_ref: AssetLibrary = world_builder.asset_library if (world_builder != null and is_instance_valid(world_builder)) else null
+	set_visual_asset_tier(visual_asset_tier, lib_ref, active_quality_tier)
+
+
+func get_tier1_visual_count() -> int:
+	var count := 0
+	for aid in _animal_entries.keys():
+		var entry: Dictionary = _animal_entries[aid]
+		var vis: Variant = entry.get("tier1_visual", null)
+		var piv: Variant = entry.get("tier1_pivot", null)
+		if vis is Node3D and is_instance_valid(vis) and not (vis as Node).is_queued_for_deletion():
+			if piv is Node3D and is_instance_valid(piv) and (vis as Node3D).get_parent() == piv:
+				count += 1
+	return count
+
+
+func get_animal_tier1_visual(animal_id: String) -> Node3D:
+	if not _animal_entries.has(animal_id):
+		return null
+	var entry: Dictionary = _animal_entries[animal_id]
+	var vis: Variant = entry.get("tier1_visual", null)
+	if vis is Node3D and is_instance_valid(vis) and not (vis as Node).is_queued_for_deletion():
+		return vis as Node3D
+	return null
+
+
+func apply_lod_quality_tier(quality_tier: String) -> int:
+	active_quality_tier = AssetLibrary.normalize_quality_tier(quality_tier)
+	var updated := 0
+	for aid in _animal_entries.keys():
+		var vis := get_animal_tier1_visual(str(aid))
+		if vis != null:
+			updated += AssetLibrary.apply_lod_tier_to_subtree(vis, active_quality_tier)
+	return updated
+
+
+func set_visual_asset_tier(tier: String, lib: AssetLibrary = null, quality_tier: String = "") -> bool:
+	visual_asset_tier = AssetLibrary.normalize_visual_tier(tier)
+	if not quality_tier.is_empty():
+		active_quality_tier = AssetLibrary.normalize_quality_tier(quality_tier)
+
+	var use_lib: AssetLibrary = lib
+	if use_lib == null and world_builder != null and is_instance_valid(world_builder):
+		use_lib = world_builder.asset_library
+	if use_lib == null and visual_asset_tier == "tier1":
+		use_lib = AssetLibrary.new()
+
+	var prev_lib_tier := use_lib.visual_asset_tier if use_lib != null else "tier1"
+	if visual_asset_tier == "tier1" and use_lib != null and AssetLibrary.normalize_visual_tier(prev_lib_tier) != "tier1":
+		use_lib.set_visual_asset_tier("tier1")
+
+	for aid in _animal_entries.keys():
+		var entry: Dictionary = _animal_entries[aid]
+		var tier1_pivot := entry.get("tier1_pivot", null) as Node3D
+		var tier0_nodes: Array = entry.get("tier0_nodes", [])
+		if visual_asset_tier == "tier0":
+			_detach_animal_tier1_visual(entry)
+			_set_nodes_visible(tier0_nodes, true)
+			continue
+
+		var existing := get_animal_tier1_visual(str(aid))
+		if existing != null and tier1_pivot != null and existing.get_parent() == tier1_pivot:
+			AssetLibrary.apply_lod_tier_to_subtree(existing, active_quality_tier)
+			_set_nodes_visible(tier0_nodes, false)
+			continue
+
+		_detach_animal_tier1_visual(entry)
+		var asset_id := str(entry.get("asset_id", "animal_rover_01"))
+		var target_sz: Vector3 = entry.get("target_size_m", Vector3(0.36, 0.78, 0.94))
+		var vis := use_lib.instantiate_visual(asset_id, target_sz, active_quality_tier) if use_lib != null else null
+		if vis != null and tier1_pivot != null and is_instance_valid(tier1_pivot):
+			tier1_pivot.add_child(vis)
+			entry["tier1_visual"] = vis
+			_set_nodes_visible(tier0_nodes, false)
+		else:
+			_set_nodes_visible(tier0_nodes, true)
+
+	if lib != null and use_lib == lib and prev_lib_tier != lib.visual_asset_tier:
+		lib.set_visual_asset_tier(prev_lib_tier)
+
+	return get_tier1_visual_count() > 0
+
+
+func _detach_animal_tier1_visual(entry: Dictionary) -> void:
+	var vis: Variant = entry.get("tier1_visual", null)
+	entry["tier1_visual"] = null
+	if vis is Node and is_instance_valid(vis):
+		var n := vis as Node
+		if n.get_parent() != null:
+			n.get_parent().remove_child(n)
+		n.free()
+
+
+func _set_nodes_visible(nodes: Array, is_vis: bool) -> void:
+	for item in nodes:
+		if item is Node3D and is_instance_valid(item):
+			(item as Node3D).visible = is_vis
 
 
 func _step_animals(dt: float, player_pos: Vector3, robot_visuals: Dictionary) -> Dictionary:
@@ -514,6 +632,32 @@ func _step_animals(dt: float, player_pos: Vector3, robot_visuals: Dictionary) ->
 		var tail_pivot := entry["tail_pivot"] as Node3D
 		if tail_pivot != null:
 			tail_pivot.rotation.y = sin(wag_phase) * (0.65 if is_drill else 0.38)
+
+		var tier1_pivot := entry.get("tier1_pivot", null) as Node3D
+		if tier1_pivot != null and is_instance_valid(tier1_pivot):
+			var anim_blend := clampf(dt * 10.0, 0.0, 1.0)
+			if last_cmd == "sit" and not sheltered:
+				tier1_pivot.position.y = lerpf(tier1_pivot.position.y, -0.05, anim_blend)
+				tier1_pivot.rotation.x = lerpf(tier1_pivot.rotation.x, deg_to_rad(11.0), anim_blend)
+				tier1_pivot.rotation.z = lerpf(tier1_pivot.rotation.z, sin(wag_phase) * 0.04, anim_blend)
+				tier1_pivot.scale = tier1_pivot.scale.lerp(Vector3.ONE, anim_blend)
+			elif moved_speed > 0.1:
+				var trot_y := absf(sin(walk_phase * 2.0)) * 0.045
+				tier1_pivot.position.y = lerpf(tier1_pivot.position.y, trot_y, anim_blend)
+				tier1_pivot.rotation.x = lerpf(tier1_pivot.rotation.x, sin(walk_phase) * 0.055, anim_blend)
+				tier1_pivot.rotation.z = lerpf(tier1_pivot.rotation.z, sin(wag_phase) * 0.045, anim_blend)
+				tier1_pivot.scale = tier1_pivot.scale.lerp(Vector3.ONE, anim_blend)
+			elif sheltered:
+				tier1_pivot.position.y = lerpf(tier1_pivot.position.y, -0.02, anim_blend)
+				tier1_pivot.rotation.x = lerpf(tier1_pivot.rotation.x, 0.0, anim_blend)
+				tier1_pivot.rotation.z = lerpf(tier1_pivot.rotation.z, 0.0, anim_blend)
+				var breathe := 1.0 + sin(wag_phase * 0.35) * 0.015
+				tier1_pivot.scale = tier1_pivot.scale.lerp(Vector3(1.0, breathe, 1.0), anim_blend)
+			else:
+				tier1_pivot.position.y = lerpf(tier1_pivot.position.y, 0.0, anim_blend)
+				tier1_pivot.rotation.x = lerpf(tier1_pivot.rotation.x, 0.0, anim_blend)
+				tier1_pivot.rotation.z = lerpf(tier1_pivot.rotation.z, sin(wag_phase) * 0.035, anim_blend)
+				tier1_pivot.scale = tier1_pivot.scale.lerp(Vector3.ONE, anim_blend)
 
 		var lbl := entry["label"] as Label3D
 		if lbl != null:

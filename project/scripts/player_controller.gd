@@ -36,6 +36,8 @@ const COLLISION_LAYER_TRIGGER := 8
 var camera_mode: String = "third_person"
 var is_climbing: bool = false
 var is_mantling: bool = false
+var visual_asset_tier: String = "tier1"
+var active_quality_tier: String = "medium"
 
 var _gravity_scale: float = 1.0
 var gravity_scale: float:
@@ -62,6 +64,8 @@ var _camera_pivot: Node3D = null
 var _spring_arm: SpringArm3D = null
 var _camera: Camera3D = null
 var _avatar_rig: Node3D = null
+var _tier1_avatar: Node3D = null
+var _tier0_avatar_parts: Array[Node3D] = []
 var _interact_ray: RayCast3D = null
 var _chest_ray: RayCast3D = null
 var _head_ray: RayCast3D = null
@@ -72,6 +76,9 @@ var _pitch_rad: float = -0.14
 var _coyote_timer: float = 0.0
 var _jump_buffer_timer: float = 0.0
 var _walk_bob_time: float = 0.0
+var _prev_yaw_rad: float = 0.0
+var _was_grounded: bool = true
+var _land_squash: float = 0.0
 
 var _active_ladder: Area3D = null
 var _mantle_start_pos: Vector3 = Vector3.ZERO
@@ -131,6 +138,10 @@ func _ensure_rig() -> void:
 	if _avatar_rig == null:
 		_avatar_rig = _build_procedural_avatar()
 		add_child(_avatar_rig)
+	else:
+		_collect_tier0_avatar_parts()
+	_prev_yaw_rad = rotation.y
+	set_visual_asset_tier(visual_asset_tier, null, active_quality_tier)
 
 	# Fable-II over-the-shoulder SpringArm3D + 1st/3rd person Camera3D rig
 	_camera_pivot = get_node_or_null("CameraPivot") as Node3D
@@ -250,7 +261,91 @@ func _build_procedural_avatar() -> Node3D:
 	_add_avatar_part(rig, "Head", Vector3(0.0, 1.56, 0.0), Vector3(0.24, 0.26, 0.24), skin_mat)
 	_add_avatar_part(rig, "Visor", Vector3(0.0, 1.58, -0.12), Vector3(0.22, 0.07, 0.04), visor_mat)
 
+	_tier0_avatar_parts.clear()
+	for ch in rig.get_children():
+		if ch is MeshInstance3D:
+			_tier0_avatar_parts.append(ch as Node3D)
+
 	return rig
+
+
+func _collect_tier0_avatar_parts() -> void:
+	_tier0_avatar_parts.clear()
+	if _avatar_rig == null:
+		return
+	for ch in _avatar_rig.get_children():
+		if ch is MeshInstance3D and not bool(ch.get_meta("tier1_visual_root", false)):
+			_tier0_avatar_parts.append(ch as Node3D)
+
+
+func has_tier1_visual() -> bool:
+	return (
+		_tier1_avatar != null
+		and is_instance_valid(_tier1_avatar)
+		and not _tier1_avatar.is_queued_for_deletion()
+		and _avatar_rig != null
+		and _tier1_avatar.get_parent() == _avatar_rig
+	)
+
+
+func get_tier1_visual() -> Node3D:
+	return _tier1_avatar if has_tier1_visual() else null
+
+
+func apply_lod_quality_tier(quality_tier: String) -> int:
+	active_quality_tier = AssetLibrary.normalize_quality_tier(quality_tier)
+	if has_tier1_visual():
+		return AssetLibrary.apply_lod_tier_to_subtree(_tier1_avatar, active_quality_tier)
+	return 0
+
+
+func set_visual_asset_tier(tier: String, lib: AssetLibrary = null, quality_tier: String = "") -> bool:
+	_ensure_rig()
+	visual_asset_tier = AssetLibrary.normalize_visual_tier(tier)
+	if not quality_tier.is_empty():
+		active_quality_tier = AssetLibrary.normalize_quality_tier(quality_tier)
+
+	if visual_asset_tier == "tier0":
+		_detach_tier1_avatar()
+		_set_tier0_avatar_visible(true)
+		return false
+
+	if has_tier1_visual():
+		AssetLibrary.apply_lod_tier_to_subtree(_tier1_avatar, active_quality_tier)
+		_set_tier0_avatar_visible(false)
+		return true
+
+	_detach_tier1_avatar()
+	var use_lib := lib if lib != null else AssetLibrary.new()
+	var prev_lib_tier := use_lib.visual_asset_tier
+	if AssetLibrary.normalize_visual_tier(prev_lib_tier) != "tier1":
+		use_lib.set_visual_asset_tier("tier1")
+	var vis := use_lib.instantiate_visual("researcher_avatar", Vector3(0.58, 1.75, 0.34), active_quality_tier)
+	if lib != null and prev_lib_tier != use_lib.visual_asset_tier:
+		use_lib.set_visual_asset_tier(prev_lib_tier)
+
+	if vis != null and _avatar_rig != null:
+		_avatar_rig.add_child(vis)
+		_tier1_avatar = vis
+		_set_tier0_avatar_visible(false)
+		return true
+
+	_set_tier0_avatar_visible(true)
+	return false
+
+
+func _detach_tier1_avatar() -> void:
+	if _tier1_avatar != null and is_instance_valid(_tier1_avatar):
+		if _tier1_avatar.get_parent() != null:
+			_tier1_avatar.get_parent().remove_child(_tier1_avatar)
+		_tier1_avatar.free()
+	_tier1_avatar = null
+
+
+func _set_tier0_avatar_visible(is_vis: bool) -> void:
+	for part in _tier0_avatar_parts:
+		if part != null and is_instance_valid(part):
+			part.visible = is_vis
 
 
 func _make_avatar_mat(col: Color, rough: float) -> StandardMaterial3D:
@@ -580,14 +675,47 @@ func _process(delta: float) -> void:
 		_spring_arm.spring_length = lerpf(_spring_arm.spring_length, target_len, alpha)
 		_spring_arm.position = _spring_arm.position.lerp(target_off, alpha)
 
-	# Subtle walk bob on 3rd-person avatar
+	# Subtle procedural motion on 3rd-person avatar (stride bob, sprint lean, turn bank, jump/land, climb sway)
 	if _avatar_rig != null and _avatar_rig.visible:
 		var horiz_speed := Vector2(velocity.x, velocity.z).length()
-		if horiz_speed > 0.35 and is_grounded() and not is_climbing and not is_mantling:
+		var grounded := is_grounded()
+		if grounded and not _was_grounded and not is_climbing and not is_mantling:
+			_land_squash = 0.08
+		_was_grounded = grounded
+		_land_squash = lerpf(_land_squash, 0.0, clampf(delta * 12.0, 0.0, 1.0))
+
+		var yaw_delta := wrapf(rotation.y - _prev_yaw_rad, -PI, PI)
+		var turn_rate := yaw_delta / maxf(delta, 0.008)
+		_prev_yaw_rad = rotation.y
+
+		var target_bob_y := 0.0
+		var target_pitch := 0.0
+		var target_roll := 0.0
+		if is_climbing:
+			_walk_bob_time += delta * (2.2 + absf(velocity.y) * 2.4)
+			target_bob_y = absf(sin(_walk_bob_time)) * 0.025
+			target_pitch = -0.06
+			target_roll = sin(_walk_bob_time) * 0.055
+		elif not grounded and not is_mantling:
+			target_bob_y = 0.03
+			target_pitch = clampf(-velocity.y * 0.015, -0.09, 0.09)
+			target_roll = clampf(turn_rate * 0.03, -0.06, 0.06)
+		elif horiz_speed > 0.35 and not is_mantling:
 			_walk_bob_time += delta * horiz_speed * 2.2
-			_avatar_rig.position.y = absf(sin(_walk_bob_time)) * 0.045
-		else:
-			_avatar_rig.position.y = lerpf(_avatar_rig.position.y, 0.0, clampf(delta * 10.0, 0.0, 1.0))
+			target_bob_y = absf(sin(_walk_bob_time)) * (0.052 if horiz_speed > 5.8 else 0.040)
+			target_pitch = -clampf((horiz_speed - 1.5) * 0.022, 0.0, 0.14)
+			target_roll = clampf(turn_rate * 0.05, -0.10, 0.10) + sin(_walk_bob_time) * 0.028
+
+		var anim_alpha := clampf(delta * 10.0, 0.0, 1.0)
+		_avatar_rig.position.y = lerpf(_avatar_rig.position.y, target_bob_y, anim_alpha)
+		if has_tier1_visual():
+			_tier1_avatar.rotation.x = lerpf(_tier1_avatar.rotation.x, target_pitch, anim_alpha)
+			_tier1_avatar.rotation.z = lerpf(_tier1_avatar.rotation.z, target_roll, anim_alpha)
+			var sq_xz := 1.0 + _land_squash * 0.5
+			var sq_y := 1.0 - _land_squash
+			_tier1_avatar.scale = Vector3(sq_xz, sq_y, sq_xz)
+	else:
+		_prev_yaw_rad = rotation.y
 
 
 func _physics_process(delta: float) -> void:

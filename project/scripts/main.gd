@@ -46,6 +46,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     activitiesSummary: {},
     visualAssetTier: "tier1",
     tier1LoadedCount: 0,
+    pbrTextureSetsApplied: 0,
     biomeId: "earth_underground_fl",
     biomeState: {
       id: "earth_underground_fl",
@@ -173,6 +174,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         activitiesSummary: this.activitiesSummary,
         visualAssetTier: this.visualAssetTier,
         tier1LoadedCount: this.tier1LoadedCount,
+        pbrTextureSetsApplied: this.pbrTextureSetsApplied,
         softContactState: this.softContactState,
         biomeId: this.biomeId,
         biomeState: this.biomeState,
@@ -341,15 +343,19 @@ func _ready() -> void:
 		nav_manager.bake_all_chunks(sync_bake)
 
 	# 4. Initialize PlayerController & initial biome gravity scaling
+	var boot_q_tier := quality_manager.current_tier if quality_manager != null else "medium"
+	var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
 	if player != null:
 		player.ensure_initialized()
 		var boot_biome := sim.get_biome_config()
 		player.set_gravity_scale(float(boot_biome.get("gravity_scale", 1.0)))
+		player.set_visual_asset_tier(sim.visual_asset_tier, shared_lib, boot_q_tier)
 
 	# 5. Spawn 3D articulated RobotVisual3D fleet & M2/M3/M4 bridges (MuJoCoBridge & DialogueBridge stay strictly lazy at boot!)
 	_ensure_robot_visuals()
 	if activity_entities != null:
 		activity_entities.setup(sim, world_builder)
+		activity_entities.set_visual_asset_tier(sim.visual_asset_tier, shared_lib, boot_q_tier)
 	if voice_bridge != null:
 		voice_bridge.setup(sim)
 	if dialogue_bridge != null:
@@ -508,11 +514,15 @@ func _ensure_robot_visuals() -> void:
 		robot_visuals.erase(sid)
 
 	# Spawn missing robot visuals
+	var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
+	var cur_q_tier := quality_manager.current_tier if quality_manager != null else "medium"
+	var cur_v_tier := sim.visual_asset_tier if sim != null else "tier1"
 	for rid in valid_ids:
 		if not robot_visuals.has(rid) or not is_instance_valid(robot_visuals[rid]):
 			var rv := RobotVisual3D.new()
 			robots_root.add_child(rv)
 			rv.setup(rid, sim)
+			rv.set_visual_asset_tier(cur_v_tier, shared_lib, cur_q_tier)
 			robot_visuals[rid] = rv
 
 
@@ -594,10 +604,49 @@ func start_weather_sequence(seq_id: String) -> bool:
 	return ok
 
 
+func get_world_environment() -> WorldEnvironment:
+	return world_builder.get_world_environment() if world_builder != null else null
+
+
+func get_sun_light() -> DirectionalLight3D:
+	return world_builder.get_sun_light() if world_builder != null else null
+
+
+func apply_lod_quality_tier(quality_tier: String) -> int:
+	var norm_tier := AssetLibrary.normalize_quality_tier(quality_tier)
+	var updated := 0
+	if world_builder != null:
+		updated += world_builder.apply_lod_quality_tier(norm_tier)
+	if player != null and is_instance_valid(player):
+		updated += player.apply_lod_quality_tier(norm_tier)
+	for rid in robot_visuals.keys():
+		var rv := robot_visuals[rid] as RobotVisual3D
+		if rv != null and is_instance_valid(rv):
+			updated += rv.apply_lod_quality_tier(norm_tier)
+	if activity_entities != null and is_instance_valid(activity_entities):
+		updated += activity_entities.apply_lod_quality_tier(norm_tier)
+	return updated
+
+
+func get_total_tier1_loaded_count() -> int:
+	var count := 0
+	if world_builder != null:
+		count += world_builder.tier1_visual_instance_count
+	if player != null and is_instance_valid(player) and player.has_tier1_visual():
+		count += 1
+	for rid in robot_visuals.keys():
+		var rv := robot_visuals[rid] as RobotVisual3D
+		if rv != null and is_instance_valid(rv) and rv.has_tier1_visual():
+			count += 1
+	if activity_entities != null and is_instance_valid(activity_entities):
+		count += activity_entities.get_tier1_visual_count()
+	return count
+
+
 func set_quality_tier(tier: String) -> Dictionary:
 	if quality_manager == null:
 		return {}
-	var cfg := quality_manager.apply_tier(tier, world_builder)
+	var cfg := quality_manager.apply_tier(tier, self)
 	if hud != null:
 		hud.refresh_hud()
 	_push_js_bridge_state()
@@ -608,13 +657,23 @@ func set_visual_asset_tier(tier: String) -> Dictionary:
 	var norm_tier := AssetLibrary.normalize_visual_tier(tier)
 	if sim != null:
 		norm_tier = sim.set_visual_asset_tier(norm_tier)
-	var loaded_count := 0
+	var cur_q_tier := quality_manager.current_tier if quality_manager != null else "medium"
+	var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
 	if world_builder != null:
 		var layout_ref := sim.layout if sim != null else null
-		loaded_count = world_builder.set_visual_asset_tier(norm_tier, layout_ref)
-		if norm_tier == "tier1" and quality_manager != null:
-			world_builder.apply_lod_quality_tier(quality_manager.current_tier)
-		loaded_count = world_builder.tier1_visual_instance_count
+		world_builder.set_visual_asset_tier(norm_tier, layout_ref)
+	if player != null and is_instance_valid(player):
+		player.set_visual_asset_tier(norm_tier, shared_lib, cur_q_tier)
+	for rid in robot_visuals.keys():
+		var rv := robot_visuals[rid] as RobotVisual3D
+		if rv != null and is_instance_valid(rv):
+			rv.set_visual_asset_tier(norm_tier, shared_lib, cur_q_tier)
+	if activity_entities != null and is_instance_valid(activity_entities):
+		activity_entities.set_visual_asset_tier(norm_tier, shared_lib, cur_q_tier)
+	if norm_tier == "tier1" and quality_manager != null:
+		apply_lod_quality_tier(cur_q_tier)
+	var loaded_count := get_total_tier1_loaded_count()
+	var pbr_applied := world_builder.get_pbr_texture_sets_applied() if world_builder != null else 0
 	if consequence_vfx != null:
 		consequence_vfx.update_from_sim(0.016)
 	if hud != null:
@@ -624,6 +683,7 @@ func set_visual_asset_tier(tier: String) -> Dictionary:
 		"ok": true,
 		"visual_asset_tier": norm_tier,
 		"tier1_loaded_count": loaded_count,
+		"pbr_texture_sets_applied": pbr_applied,
 	}
 
 
@@ -991,15 +1051,21 @@ func load_save_json(raw_json: String) -> Dictionary:
 				sim.clock.sim_hours
 			)
 			sim.power_water.last_fission_kw = sim.offworld_eclss.fission_output_kwe
+		var cur_q_tier := quality_manager.current_tier if quality_manager != null else "medium"
+		var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
 		if world_builder != null:
 			world_builder.set_visual_asset_tier(sim.visual_asset_tier, sim.layout)
-			if sim.visual_asset_tier == "tier1" and quality_manager != null:
-				world_builder.apply_lod_quality_tier(quality_manager.current_tier)
+		if player != null and is_instance_valid(player):
+			player.set_visual_asset_tier(sim.visual_asset_tier, shared_lib, cur_q_tier)
 		_sync_biome_and_gravity_visuals()
 		if nav_manager != null:
 			var sync_bake := not nav_manager.should_use_async_bake(false)
 			nav_manager.bake_all_chunks(sync_bake)
 		reconcile_all_robots()
+		for rid in robot_visuals.keys():
+			var rv := robot_visuals[rid] as RobotVisual3D
+			if rv != null and is_instance_valid(rv):
+				rv.set_visual_asset_tier(sim.visual_asset_tier, shared_lib, cur_q_tier)
 		if voice_bridge != null:
 			voice_bridge.sync_from_sim()
 		if dialogue_bridge != null:
@@ -1008,6 +1074,9 @@ func load_save_json(raw_json: String) -> Dictionary:
 			mujoco_bridge.sync_from_sim()
 		if activity_entities != null:
 			activity_entities.setup(sim, world_builder)
+			activity_entities.set_visual_asset_tier(sim.visual_asset_tier, shared_lib, cur_q_tier)
+		if sim.visual_asset_tier == "tier1" and quality_manager != null:
+			apply_lod_quality_tier(cur_q_tier)
 		if consequence_vfx != null:
 			consequence_vfx.update_from_sim(0.016)
 		if hud != null:
@@ -1461,7 +1530,8 @@ func get_bridge_state() -> Dictionary:
 		"kitchenSummary": kitchen_summary_out,
 		"activitiesSummary": activities_summary_out,
 		"visualAssetTier": sim.visual_asset_tier if sim != null else "tier1",
-		"tier1LoadedCount": world_builder.tier1_visual_instance_count if world_builder != null else 0,
+		"tier1LoadedCount": get_total_tier1_loaded_count(),
+		"pbrTextureSetsApplied": world_builder.get_pbr_texture_sets_applied() if world_builder != null else 0,
 		"softContactState": _build_bridge_soft_contact_state(),
 		"biomeId": sim.biome_id if sim != null else BiomeConfig.DEFAULT_BIOME_ID,
 		"biomeState": _build_bridge_biome_state(),
