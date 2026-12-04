@@ -16,6 +16,7 @@ const MODAL_PANELS: Array[String] = [
 	"bio_labs",
 	"kitchen",
 	"activities",
+	"soft_contact",
 ]
 
 const PANEL_ALIASES := {
@@ -58,6 +59,11 @@ const PANEL_ALIASES := {
 	"sports_court": "activities",
 	"gym": "activities",
 	"gym_rack": "activities",
+	"mujoco": "soft_contact",
+	"mujoco_bench": "soft_contact",
+	"soft_bench": "soft_contact",
+	"bench": "soft_contact",
+	"focus_bench": "soft_contact",
 }
 
 const WEATHER_OPTION_ITEMS: Array[Dictionary] = [
@@ -91,6 +97,7 @@ var quality_manager: QualityManager = null
 var main_ref: Node = null
 var voice_bridge: VoiceBridge = null
 var activity_entities: ActivityEntities3D = null
+var mujoco_bridge: MuJoCoBridge = null
 
 var active_panel: String = ""
 var chat_log: Array[Dictionary] = []
@@ -302,8 +309,36 @@ var _build_preview_label: RichTextLabel = null
 
 # Settings / Save controls
 var _settings_quality_buttons: Dictionary = {}
+var _visual_tier1_btn: Button = null
+var _visual_tier0_btn: Button = null
+var _visual_tier_status_label: Label = null
+var _sc_sidecar_url_input: LineEdit = null
+var _sc_sidecar_status_label: Label = null
 var _save_json_text: TextEdit = null
 var _save_status_label: Label = null
+
+# Soft-Contact Focus Bench controls (MuJoCo 4.1.0)
+var _sc_backend_pill: PanelContainer = null
+var _sc_backend_label: Label = null
+var _sc_bench_buttons: Dictionary = {}
+var _sc_bench_info_label: Label = null
+var _sc_force_slider: HSlider = null
+var _sc_force_spin: SpinBox = null
+var _sc_speed_slider: HSlider = null
+var _sc_speed_spin: SpinBox = null
+var _sc_compliance_slider: HSlider = null
+var _sc_compliance_spin: SpinBox = null
+var _sc_play_pause_btn: Button = null
+var _sc_hazard_banner: PanelContainer = null
+var _sc_hazard_label: Label = null
+var _sc_force_readout_label: Label = null
+var _sc_force_bar: ProgressBar = null
+var _sc_pressure_readout_label: Label = null
+var _sc_pressure_bar: ProgressBar = null
+var _sc_indent_readout_label: Label = null
+var _sc_indent_bar: ProgressBar = null
+var _sc_telemetry_label: Label = null
+var _sc_qpos_label: Label = null
 
 
 func _ready() -> void:
@@ -319,7 +354,8 @@ func setup(
 	p_quality_manager: QualityManager,
 	p_main: Node = null,
 	p_voice_bridge: VoiceBridge = null,
-	p_activity_entities: ActivityEntities3D = null
+	p_activity_entities: ActivityEntities3D = null,
+	p_mujoco_bridge: MuJoCoBridge = null
 ) -> void:
 	sim = p_sim
 	player = p_player
@@ -336,6 +372,11 @@ func setup(
 		var ma: Variant = main_ref.get("activity_entities")
 		if ma is ActivityEntities3D:
 			activity_entities = ma as ActivityEntities3D
+	mujoco_bridge = p_mujoco_bridge
+	if mujoco_bridge == null and main_ref != null:
+		var mm: Variant = main_ref.get("mujoco_bridge")
+		if mm is MuJoCoBridge:
+			mujoco_bridge = mm as MuJoCoBridge
 
 	_ensure_ui_built()
 	_connect_viewport_resize()
@@ -556,6 +597,8 @@ func sync_controls_from_sim() -> void:
 	_sync_activities_controls_from_sim()
 	sync_voice_controls_from_bridge()
 	_sync_provider_controls_from_bridge()
+	sync_soft_contact_controls_from_sim(true)
+	_sync_sidecar_controls_from_sim(true)
 	refresh_hud()
 
 
@@ -595,6 +638,10 @@ func open_panel(panel_name: String) -> bool:
 	if build_mode != null and build_mode.active:
 		build_mode.set_active(false)
 
+	# Leaving SoftContactPanel pauses continuous stepping cleanly
+	if active_panel == "soft_contact" and key != "soft_contact":
+		_stop_soft_contact_play_if_running()
+
 	# Reset any held mobile touch D-pad / Climb input so movement never sticks across modal open
 	_reset_mobile_touch_inputs()
 
@@ -626,11 +673,18 @@ func open_panel(panel_name: String) -> bool:
 		_sync_kitchen_controls_from_sim()
 	elif key == "activities":
 		_sync_activities_controls_from_sim()
+	elif key == "soft_contact":
+		if main_ref != null and main_ref.has_method("activate_soft_contact_bench"):
+			main_ref.call("activate_soft_contact_bench", "")
+		elif mujoco_bridge != null:
+			mujoco_bridge.activate_bench("")
+		sync_soft_contact_controls_from_sim(true)
 	elif key == "chat":
 		sync_voice_controls_from_bridge()
 	elif key == "settings":
 		sync_voice_controls_from_bridge()
 		_sync_provider_controls_from_bridge()
+		_sync_sidecar_controls_from_sim()
 		if _save_json_text != null and _save_json_text.text.strip_edges().is_empty() and sim != null:
 			_save_json_text.text = sim.serialize_save_json()
 
@@ -689,8 +743,12 @@ func open_activities_tab(tab_key: String) -> bool:
 
 func close_all_panels() -> void:
 	_ensure_ui_built()
-	var was_open := not active_panel.is_empty()
+	var prev_panel := active_panel
+	var was_open := not prev_panel.is_empty()
 	active_panel = ""
+
+	if prev_panel == "soft_contact":
+		_stop_soft_contact_play_if_running()
 
 	if _modal_backdrop != null:
 		_modal_backdrop.visible = false
@@ -706,6 +764,8 @@ func close_all_panels() -> void:
 		_save_json_text.release_focus()
 	if _provider_url_input != null and _provider_url_input.has_focus():
 		_provider_url_input.release_focus()
+	if _sc_sidecar_url_input != null and _sc_sidecar_url_input.has_focus():
+		_sc_sidecar_url_input.release_focus()
 	if is_inside_tree():
 		var vp := get_viewport()
 		if vp != null:
@@ -1500,6 +1560,8 @@ func refresh_hud() -> void:
 			_refresh_kitchen_panel()
 		"activities":
 			_refresh_activities_panel()
+		"soft_contact":
+			_refresh_soft_contact_panel()
 	_syncing_ui = false
 
 
@@ -1926,6 +1988,172 @@ func _refresh_settings_panel() -> void:
 			if btn != null:
 				var is_cur := (str(tier) == quality_manager.current_tier)
 				_style_chip_button(btn, COL_EMERALD if is_cur else COL_BORDER, is_cur)
+
+	var vtier := sim.visual_asset_tier if sim != null else "tier1"
+	var t1_count := _get_tier1_loaded_count()
+	var is_tier1 := (vtier == "tier1")
+	if _visual_tier1_btn != null:
+		_style_chip_button(_visual_tier1_btn, COL_EMERALD if is_tier1 else COL_BORDER, is_tier1)
+	if _visual_tier0_btn != null:
+		_style_chip_button(_visual_tier0_btn, COL_AMBER if not is_tier1 else COL_BORDER, not is_tier1)
+	if _visual_tier_status_label != null:
+		if is_tier1:
+			_visual_tier_status_label.text = "Active: Tier-1 PBR GLB (%d instances)" % t1_count
+			_visual_tier_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		else:
+			_visual_tier_status_label.text = "Active: Tier-0 Blockout (%d PBR instances)" % t1_count
+			_visual_tier_status_label.add_theme_color_override("font_color", COL_AMBER)
+
+
+func _get_tier1_loaded_count() -> int:
+	if main_ref != null:
+		var wb_raw: Variant = main_ref.get("world_builder")
+		if wb_raw is WorldBuilder:
+			return (wb_raw as WorldBuilder).tier1_visual_instance_count
+	return 0
+
+
+func _get_soft_contact_state_dict() -> Dictionary:
+	if main_ref != null and main_ref.has_method("get_soft_contact_state"):
+		var st: Variant = main_ref.call("get_soft_contact_state")
+		if st is Dictionary:
+			return st as Dictionary
+	if mujoco_bridge != null:
+		return mujoco_bridge.get_state()
+	if sim != null and sim.soft_contact != null:
+		return sim.soft_contact.get_state_summary()
+	return {}
+
+
+func _format_soft_contact_backend_label(backend_mode: String, version_str: String) -> String:
+	var ver := version_str if not version_str.is_empty() else "4.1.0"
+	match backend_mode:
+		"mujoco_wasm_worker":
+			return "Backend: MuJoCo %s WASM Worker" % ver
+		"local_mujoco_sidecar":
+			return "Backend: Local MuJoCo Sidecar"
+		_:
+			return "Backend: Analytical Soft-Contact Fallback"
+
+
+func _refresh_soft_contact_panel() -> void:
+	if sim == null or sim.soft_contact == null:
+		return
+	var st := _get_soft_contact_state_dict()
+	var active_bid := str(st.get("active_bench_id", sim.soft_contact.active_bench_id))
+	var backend_mode := str(st.get("backend_mode", sim.soft_contact.backend_mode))
+	var mj_ver := str(st.get("mujoco_version", sim.soft_contact.mujoco_version))
+	var bench_title := str(st.get("bench_title", active_bid))
+	var anchor_zone := str(st.get("anchor_zone", "bioprinting_lab"))
+	var threshold_n := maxf(0.1, float(st.get("hazard_threshold_n", 12.0)))
+	var hazard_label := str(st.get("hazard_label", "Soft-Contact Overload"))
+	var contact_f := float(st.get("contact_force_n", 0.0))
+	var peak_f := float(st.get("peak_force_n", 0.0))
+	var pressure_kpa := float(st.get("contact_pressure_kpa", 0.0))
+	var indent_mm := float(st.get("indentation_mm", 0.0))
+	var ncon_val := int(st.get("ncon", 0))
+	var steps_val := int(st.get("step_count", 0))
+	var sim_t := float(st.get("sim_time_s", 0.0))
+	var slip_val := bool(st.get("slip_detected", false))
+	var fault_val := bool(st.get("fault_active", false))
+	var fault_reason := str(st.get("fault_reason", ""))
+	var passed_val := int(st.get("passed_trials", 0))
+	var faulted_val := int(st.get("faulted_trials", 0))
+	var is_running := bool(st.get("running", sim.soft_contact.running))
+	var status_msg := str(st.get("status_message", ""))
+
+	# Backend status pill
+	if _sc_backend_label != null:
+		_sc_backend_label.text = _format_soft_contact_backend_label(backend_mode, mj_ver)
+		var pill_col := COL_EMERALD if backend_mode == "mujoco_wasm_worker" else (COL_CYAN if backend_mode == "local_mujoco_sidecar" else COL_AMBER)
+		_sc_backend_label.add_theme_color_override("font_color", pill_col)
+		if _sc_backend_pill != null:
+			_sc_backend_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.12, 0.17, 0.96), pill_col, 6, 1, 8, 4))
+
+	# Bench selector buttons highlight
+	for bid in _sc_bench_buttons.keys():
+		var bbtn := _sc_bench_buttons[bid] as Button
+		if bbtn != null:
+			var sel := (str(bid) == active_bid)
+			_style_chip_button(bbtn, COL_CYAN if sel else COL_BORDER, sel)
+
+	if _sc_bench_info_label != null:
+		_sc_bench_info_label.text = "%s | Zone: %s | Limit: %.1f N (%s)" % [
+			bench_title,
+			anchor_zone,
+			threshold_n,
+			hazard_label,
+		]
+
+	# Play / Pause button
+	if _sc_play_pause_btn != null:
+		_sc_play_pause_btn.text = "Pause" if is_running else "Play"
+		_style_chip_button(_sc_play_pause_btn, COL_AMBER if is_running else COL_EMERALD, true)
+
+	# Contact force progress bar (green -> amber -> red as force approaches/exceeds threshold)
+	var max_f := maxf(contact_f, peak_f)
+	var force_ratio := max_f / threshold_n
+	var force_pct := clampf(force_ratio * 100.0, 0.0, 100.0)
+	var force_col := COL_RED if (fault_val or force_ratio >= 1.0) else (COL_AMBER if force_ratio >= 0.8 else COL_EMERALD)
+	if _sc_force_readout_label != null:
+		_sc_force_readout_label.text = "Contact Force: %.2f N (Peak %.2f N / Limit %.1f N)" % [contact_f, peak_f, threshold_n]
+		_sc_force_readout_label.add_theme_color_override("font_color", force_col)
+	if _sc_force_bar != null:
+		_sc_force_bar.value = force_pct
+		_sc_force_bar.add_theme_stylebox_override("fill", _make_panel_style(force_col, force_col, 3, 0))
+
+	# Contact pressure bar
+	var pres_col := COL_RED if fault_val else (COL_AMBER if force_ratio >= 0.8 else COL_CYAN)
+	if _sc_pressure_readout_label != null:
+		_sc_pressure_readout_label.text = "Contact Pressure: %.2f kPa" % pressure_kpa
+		_sc_pressure_readout_label.add_theme_color_override("font_color", pres_col)
+	if _sc_pressure_bar != null:
+		_sc_pressure_bar.value = clampf(pressure_kpa, 0.0, _sc_pressure_bar.max_value)
+		_sc_pressure_bar.add_theme_stylebox_override("fill", _make_panel_style(pres_col, pres_col, 3, 0))
+
+	# Indentation bar
+	var ind_col := COL_RED if fault_val else (COL_AMBER if indent_mm >= 6.0 else COL_CYAN)
+	if _sc_indent_readout_label != null:
+		_sc_indent_readout_label.text = "Indentation: %.2f mm" % indent_mm
+		_sc_indent_readout_label.add_theme_color_override("font_color", ind_col)
+	if _sc_indent_bar != null:
+		_sc_indent_bar.value = clampf(indent_mm, 0.0, _sc_indent_bar.max_value)
+		_sc_indent_bar.add_theme_stylebox_override("fill", _make_panel_style(ind_col, ind_col, 3, 0))
+
+	# Hazard warning banner (amber when > 80% limit, red when fault_active)
+	if _sc_hazard_banner != null and _sc_hazard_label != null:
+		if fault_val:
+			_sc_hazard_banner.visible = true
+			_sc_hazard_banner.add_theme_stylebox_override("panel", _make_panel_style(Color(0.24, 0.06, 0.08, 0.96), COL_RED, 6, 2, 10, 6))
+			_sc_hazard_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.84))
+			var reason_txt := fault_reason if not fault_reason.is_empty() else ("%s: overload exceeded %.1f N limit" % [hazard_label, threshold_n])
+			_sc_hazard_label.text = "RED HAZARD: %s" % reason_txt
+		elif force_ratio > 0.8:
+			_sc_hazard_banner.visible = true
+			_sc_hazard_banner.add_theme_stylebox_override("panel", _make_panel_style(Color(0.22, 0.15, 0.04, 0.95), COL_AMBER, 6, 2, 10, 6))
+			_sc_hazard_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.72))
+			_sc_hazard_label.text = "AMBER WARNING: Force %.1f N approaching %.1f N limit (%s)" % [max_f, threshold_n, hazard_label]
+		else:
+			_sc_hazard_banner.visible = false
+			_sc_hazard_label.text = ""
+
+	# Telemetry summary & qpos preview
+	if _sc_telemetry_label != null:
+		var slip_str := "SLIP DETECTED" if slip_val else "NO"
+		var state_note := status_msg if not status_msg.is_empty() else ("RUNNING" if is_running else "READY")
+		_sc_telemetry_label.text = (
+			"Active Contacts (ncon): %d  |  Steps: %d  |  Sim Time: %.3f s  |  Slip: %s\n"
+			+ "Trials: %d passed / %d faulted  |  State: %s"
+		) % [ncon_val, steps_val, sim_t, slip_str, passed_val, faulted_val, state_note]
+
+	if _sc_qpos_label != null:
+		var q_arr: Variant = st.get("qpos", sim.soft_contact.qpos)
+		var q_parts: PackedStringArray = []
+		if q_arr is Array:
+			var limit_q := mini((q_arr as Array).size(), 8)
+			for qi in range(limit_q):
+				q_parts.append("%.3f" % float((q_arr as Array)[qi]))
+		_sc_qpos_label.text = "qpos: [%s]" % ", ".join(q_parts)
 
 
 func _refresh_bio_labs_panel() -> void:
@@ -2526,11 +2754,14 @@ func _build_top_telemetry_bar() -> void:
 		{"id": "bio_labs", "label": "Labs"},
 		{"id": "kitchen", "label": "Kitchen"},
 		{"id": "activities", "label": "Yard"},
+		{"id": "soft_contact", "label": "Bench"},
 	]:
 		var pid := str(pspec["id"])
 		var pb := Button.new()
 		pb.name = "QuickBtn_%s" % pid
 		pb.text = str(pspec["label"])
+		if pid == "soft_contact":
+			pb.tooltip_text = "Soft-Contact Focus Bench (MuJoCo 4.1.0)"
 		pb.add_theme_font_size_override("font_size", 10)
 		_configure_non_modal_button(pb)
 		_style_top_chip_button(pb, COL_BORDER, false)
@@ -2965,6 +3196,7 @@ func _build_modal_layer() -> void:
 	_build_bio_labs_modal()
 	_build_kitchen_modal()
 	_build_activities_modal()
+	_build_soft_contact_modal()
 
 
 func _create_modal_shell(node_name: String, panel_key: String, title_text: String, accent: Color, width_px: float, height_px: float) -> VBoxContainer:
@@ -3667,6 +3899,78 @@ func _build_settings_save_modal() -> void:
 		qrow.add_child(qb)
 		_settings_quality_buttons[t_str] = qb
 
+	# Visual Assets Tier Toggle (Tier-1 PBR GLB vs Tier-0 Blockout)
+	var vrow := HBoxContainer.new()
+	vrow.name = "VisualAssetsRow"
+	vrow.add_theme_constant_override("separation", 8)
+	body.add_child(vrow)
+
+	var vlbl := Label.new()
+	vlbl.text = "Visual Assets:"
+	vrow.add_child(vlbl)
+
+	_visual_tier1_btn = Button.new()
+	_visual_tier1_btn.name = "VisualTier1Button"
+	_visual_tier1_btn.text = "Tier-1 PBR GLB"
+	_style_chip_button(_visual_tier1_btn, COL_EMERALD, true)
+	_visual_tier1_btn.pressed.connect(_on_visual_tier_selected.bind("tier1"))
+	vrow.add_child(_visual_tier1_btn)
+
+	_visual_tier0_btn = Button.new()
+	_visual_tier0_btn.name = "VisualTier0Button"
+	_visual_tier0_btn.text = "Tier-0 Blockout"
+	_style_chip_button(_visual_tier0_btn, COL_BORDER, false)
+	_visual_tier0_btn.pressed.connect(_on_visual_tier_selected.bind("tier0"))
+	vrow.add_child(_visual_tier0_btn)
+
+	_visual_tier_status_label = Label.new()
+	_visual_tier_status_label.name = "VisualTierStatusLabel"
+	_visual_tier_status_label.text = "Active: Tier-1 PBR GLB (0 instances)"
+	_visual_tier_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_visual_tier_status_label.add_theme_font_size_override("font_size", 12)
+	_visual_tier_status_label.add_theme_color_override("font_color", COL_EMERALD)
+	vrow.add_child(_visual_tier_status_label)
+
+	# Optional loopback MuJoCo 4.1.0 desktop sidecar URL (focus-safe at 8 Hz)
+	var sc_card := PanelContainer.new()
+	sc_card.name = "SoftContactSidecarCard"
+	sc_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 8, 5))
+	body.add_child(sc_card)
+
+	var sc_vbox := VBoxContainer.new()
+	sc_vbox.add_theme_constant_override("separation", 4)
+	sc_card.add_child(sc_vbox)
+
+	var sc_row := HBoxContainer.new()
+	sc_row.add_theme_constant_override("separation", 6)
+	sc_vbox.add_child(sc_row)
+
+	var sc_lbl := Label.new()
+	sc_lbl.text = "MuJoCo Sidecar:"
+	sc_row.add_child(sc_lbl)
+
+	_sc_sidecar_url_input = LineEdit.new()
+	_sc_sidecar_url_input.name = "SoftContactSidecarUrlInput"
+	_sc_sidecar_url_input.text = SoftContactSolverAdapter.DEFAULT_SIDECAR_URL
+	_sc_sidecar_url_input.placeholder_text = "http://127.0.0.1:8765 (loopback only)"
+	_sc_sidecar_url_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc_row.add_child(_sc_sidecar_url_input)
+
+	var sc_apply := Button.new()
+	sc_apply.name = "ApplySidecarUrlButton"
+	sc_apply.text = "Apply Sidecar"
+	_style_chip_button(sc_apply, COL_CYAN, false)
+	sc_apply.pressed.connect(_on_apply_sidecar_url_pressed)
+	sc_row.add_child(sc_apply)
+
+	_sc_sidecar_status_label = Label.new()
+	_sc_sidecar_status_label.name = "SoftContactSidecarStatusLabel"
+	_sc_sidecar_status_label.text = "MuJoCo Sidecar: %s (optional desktop loopback; Web uses WASM worker)." % SoftContactSolverAdapter.DEFAULT_SIDECAR_URL
+	_sc_sidecar_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sc_sidecar_status_label.add_theme_font_size_override("font_size", 11)
+	_sc_sidecar_status_label.add_theme_color_override("font_color", COL_MUTED)
+	sc_vbox.add_child(_sc_sidecar_status_label)
+
 	# Save / Load action row
 	var srow := HBoxContainer.new()
 	srow.add_theme_constant_override("separation", 8)
@@ -3715,7 +4019,7 @@ func _build_settings_save_modal() -> void:
 	_save_json_text.name = "SaveJsonText"
 	_save_json_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_save_json_text.custom_minimum_size = Vector2(0.0, 140.0)
-	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a living-settlement-sim/save/2 JSON payload here..."
+	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a living-settlement-sim/save/3 JSON payload here..."
 	body.add_child(_save_json_text)
 
 	# Controls & Disclaimers card
@@ -4453,6 +4757,320 @@ func _build_activities_modal() -> void:
 	gm_wc.add_child(_gym_warnings_label)
 
 
+func _build_soft_contact_modal() -> void:
+	var outer := _create_modal_shell(
+		"SoftContactPanel",
+		"soft_contact",
+		"Soft-Contact Focus Bench (MuJoCo 4.1.0)",
+		COL_CYAN,
+		840.0,
+		560.0
+	)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer.add_child(scroll)
+
+	var body := VBoxContainer.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 8)
+	scroll.add_child(body)
+
+	# Row 1: Backend status pill + educational hobby-sim note
+	var hdr_card := PanelContainer.new()
+	hdr_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	body.add_child(hdr_card)
+
+	var hdr_vb := VBoxContainer.new()
+	hdr_vb.add_theme_constant_override("separation", 4)
+	hdr_card.add_child(hdr_vb)
+
+	var pill_row := HBoxContainer.new()
+	pill_row.add_theme_constant_override("separation", 8)
+	hdr_vb.add_child(pill_row)
+
+	_sc_backend_pill = PanelContainer.new()
+	_sc_backend_pill.name = "SoftContactBackendPill"
+	_sc_backend_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.12, 0.17, 0.96), COL_AMBER, 6, 1, 8, 4))
+	pill_row.add_child(_sc_backend_pill)
+
+	_sc_backend_label = Label.new()
+	_sc_backend_label.name = "SoftContactBackendLabel"
+	_sc_backend_label.text = "Backend: Analytical Soft-Contact Fallback"
+	_sc_backend_label.add_theme_font_size_override("font_size", 12)
+	_sc_backend_label.add_theme_color_override("font_color", COL_AMBER)
+	_sc_backend_pill.add_child(_sc_backend_label)
+
+	var disc_lbl := Label.new()
+	disc_lbl.name = "SoftContactDisclaimerLabel"
+	disc_lbl.text = "Real MuJoCo 4.1.0 MJCF models - zero safety lockouts; overload triggers hazard alerts. Personal hobby simulation; no clinical or certification claims."
+	disc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	disc_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	disc_lbl.add_theme_font_size_override("font_size", 11)
+	disc_lbl.add_theme_color_override("font_color", COL_MUTED)
+	hdr_vb.add_child(disc_lbl)
+
+	# Row 2: Bench selector buttons
+	var bench_row := HFlowContainer.new()
+	bench_row.name = "SoftContactBenchRow"
+	bench_row.add_theme_constant_override("h_separation", 8)
+	bench_row.add_theme_constant_override("v_separation", 4)
+	body.add_child(bench_row)
+
+	var bench_lbl := Label.new()
+	bench_lbl.text = "Bench:"
+	bench_row.add_child(bench_lbl)
+
+	for bspec in [
+		{"id": "bioprint_gripper_bench", "label": "Bioprint Soft Gripper"},
+		{"id": "diaper_soft_actuator_bench", "label": "Diaper M01 Soft Actuator"},
+		{"id": "drone_fixture_assembly_bench", "label": "Drone R2 Fixture"},
+	]:
+		var bid := str(bspec["id"])
+		var bbtn := Button.new()
+		bbtn.name = "SoftContactBenchBtn_%s" % bid
+		bbtn.text = str(bspec["label"])
+		_style_chip_button(bbtn, COL_BORDER, false)
+		bbtn.pressed.connect(_on_sc_bench_selected.bind(bid))
+		bench_row.add_child(bbtn)
+		_sc_bench_buttons[bid] = bbtn
+
+	_sc_bench_info_label = Label.new()
+	_sc_bench_info_label.name = "SoftContactBenchInfoLabel"
+	_sc_bench_info_label.text = "Bioprint Soft-Silicone Gripper Bench | Zone: bioprinting_lab | Limit: 12.0 N (Hydrogel Vascular Rupture)"
+	_sc_bench_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sc_bench_info_label.add_theme_font_size_override("font_size", 12)
+	_sc_bench_info_label.add_theme_color_override("font_color", COL_CYAN)
+	body.add_child(_sc_bench_info_label)
+
+	# Row 3: Unclamped actuator sliders & SpinBoxes
+	var ctrl_card := PanelContainer.new()
+	ctrl_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	body.add_child(ctrl_card)
+
+	var ctrl_grid := GridContainer.new()
+	ctrl_grid.columns = 3
+	ctrl_grid.add_theme_constant_override("h_separation", 10)
+	ctrl_grid.add_theme_constant_override("v_separation", 6)
+	ctrl_card.add_child(ctrl_grid)
+
+	var f_pair := _add_soft_contact_slider_spin_row(
+		ctrl_grid,
+		"Target Force (N) [0..200]",
+		SoftContactSolverAdapter.MIN_TARGET_FORCE_N,
+		SoftContactSolverAdapter.MAX_TARGET_FORCE_N,
+		0.5,
+		6.0,
+		"SoftContactForceSlider",
+		"SoftContactForceSpin"
+	)
+	_sc_force_slider = f_pair["slider"]
+	_sc_force_spin = f_pair["spin"]
+
+	var s_pair := _add_soft_contact_slider_spin_row(
+		ctrl_grid,
+		"Actuator Speed [0.1..3.0]",
+		SoftContactSolverAdapter.MIN_ACTUATOR_SPEED,
+		SoftContactSolverAdapter.MAX_ACTUATOR_SPEED,
+		0.05,
+		0.5,
+		"SoftContactSpeedSlider",
+		"SoftContactSpeedSpin"
+	)
+	_sc_speed_slider = s_pair["slider"]
+	_sc_speed_spin = s_pair["spin"]
+
+	var c_pair := _add_soft_contact_slider_spin_row(
+		ctrl_grid,
+		"Pad Compliance [0.2..2.5]",
+		SoftContactSolverAdapter.MIN_PAD_COMPLIANCE,
+		SoftContactSolverAdapter.MAX_PAD_COMPLIANCE,
+		0.05,
+		1.0,
+		"SoftContactComplianceSlider",
+		"SoftContactComplianceSpin"
+	)
+	_sc_compliance_slider = c_pair["slider"]
+	_sc_compliance_spin = c_pair["spin"]
+
+	# Row 4: Action buttons (Step Bench, Play/Pause, Reset Bench)
+	var act_row := HBoxContainer.new()
+	act_row.add_theme_constant_override("separation", 8)
+	body.add_child(act_row)
+
+	var step_btn := Button.new()
+	step_btn.name = "SoftContactStepButton"
+	step_btn.text = "Step Bench"
+	_style_chip_button(step_btn, COL_CYAN, true)
+	step_btn.pressed.connect(_on_sc_step_pressed)
+	act_row.add_child(step_btn)
+
+	_sc_play_pause_btn = Button.new()
+	_sc_play_pause_btn.name = "SoftContactPlayPauseButton"
+	_sc_play_pause_btn.text = "Play"
+	_style_chip_button(_sc_play_pause_btn, COL_EMERALD, true)
+	_sc_play_pause_btn.pressed.connect(_on_sc_play_pause_pressed)
+	act_row.add_child(_sc_play_pause_btn)
+
+	var reset_btn := Button.new()
+	reset_btn.name = "SoftContactResetButton"
+	reset_btn.text = "Reset Bench"
+	_style_chip_button(reset_btn, COL_AMBER, false)
+	reset_btn.pressed.connect(_on_sc_reset_pressed)
+	act_row.add_child(reset_btn)
+
+	# Row 5: Amber / Red Hazard Warning Banner
+	_sc_hazard_banner = PanelContainer.new()
+	_sc_hazard_banner.name = "SoftContactHazardBanner"
+	_sc_hazard_banner.visible = false
+	_sc_hazard_banner.add_theme_stylebox_override("panel", _make_panel_style(Color(0.24, 0.06, 0.08, 0.96), COL_RED, 6, 2, 10, 6))
+	body.add_child(_sc_hazard_banner)
+
+	_sc_hazard_label = Label.new()
+	_sc_hazard_label.name = "SoftContactHazardLabel"
+	_sc_hazard_label.text = ""
+	_sc_hazard_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sc_hazard_label.add_theme_font_size_override("font_size", 12)
+	_sc_hazard_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.84))
+	_sc_hazard_banner.add_child(_sc_hazard_label)
+
+	# Row 6: Live Telemetry Progress Bars & Readouts
+	var bars_card := PanelContainer.new()
+	bars_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	body.add_child(bars_card)
+
+	var b_grid := GridContainer.new()
+	b_grid.columns = 2
+	b_grid.add_theme_constant_override("h_separation", 12)
+	b_grid.add_theme_constant_override("v_separation", 6)
+	bars_card.add_child(b_grid)
+
+	_sc_force_readout_label = Label.new()
+	_sc_force_readout_label.name = "SoftContactForceReadoutLabel"
+	_sc_force_readout_label.text = "Contact Force: 0.00 N (Peak 0.00 N / Limit 12.0 N)"
+	_sc_force_readout_label.custom_minimum_size = Vector2(310.0, 0.0)
+	b_grid.add_child(_sc_force_readout_label)
+
+	_sc_force_bar = ProgressBar.new()
+	_sc_force_bar.name = "SoftContactForceBar"
+	_sc_force_bar.max_value = 100.0
+	_sc_force_bar.value = 0.0
+	_sc_force_bar.show_percentage = false
+	_sc_force_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sc_force_bar.custom_minimum_size = Vector2(0.0, 18.0)
+	b_grid.add_child(_sc_force_bar)
+
+	_sc_pressure_readout_label = Label.new()
+	_sc_pressure_readout_label.name = "SoftContactPressureReadoutLabel"
+	_sc_pressure_readout_label.text = "Contact Pressure: 0.00 kPa"
+	_sc_pressure_readout_label.custom_minimum_size = Vector2(310.0, 0.0)
+	b_grid.add_child(_sc_pressure_readout_label)
+
+	_sc_pressure_bar = ProgressBar.new()
+	_sc_pressure_bar.name = "SoftContactPressureBar"
+	_sc_pressure_bar.max_value = 100.0
+	_sc_pressure_bar.value = 0.0
+	_sc_pressure_bar.show_percentage = false
+	_sc_pressure_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sc_pressure_bar.custom_minimum_size = Vector2(0.0, 18.0)
+	b_grid.add_child(_sc_pressure_bar)
+
+	_sc_indent_readout_label = Label.new()
+	_sc_indent_readout_label.name = "SoftContactIndentReadoutLabel"
+	_sc_indent_readout_label.text = "Indentation: 0.00 mm"
+	_sc_indent_readout_label.custom_minimum_size = Vector2(310.0, 0.0)
+	b_grid.add_child(_sc_indent_readout_label)
+
+	_sc_indent_bar = ProgressBar.new()
+	_sc_indent_bar.name = "SoftContactIndentBar"
+	_sc_indent_bar.max_value = 15.0
+	_sc_indent_bar.value = 0.0
+	_sc_indent_bar.show_percentage = false
+	_sc_indent_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sc_indent_bar.custom_minimum_size = Vector2(0.0, 18.0)
+	b_grid.add_child(_sc_indent_bar)
+
+	# Row 7: Detailed telemetry & live qpos preview
+	var tele_card := PanelContainer.new()
+	tele_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_INPUT, COL_BORDER, 6, 1, 10, 8))
+	body.add_child(tele_card)
+
+	var tele_vb := VBoxContainer.new()
+	tele_vb.add_theme_constant_override("separation", 4)
+	tele_card.add_child(tele_vb)
+
+	_sc_telemetry_label = Label.new()
+	_sc_telemetry_label.name = "SoftContactTelemetryLabel"
+	_sc_telemetry_label.text = "Active Contacts (ncon): 0  |  Steps: 0  |  Sim Time: 0.000 s  |  Slip: NO\nTrials: 0 passed / 0 faulted  |  State: READY"
+	_sc_telemetry_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sc_telemetry_label.add_theme_font_size_override("font_size", 12)
+	tele_vb.add_child(_sc_telemetry_label)
+
+	_sc_qpos_label = Label.new()
+	_sc_qpos_label.name = "SoftContactQposLabel"
+	_sc_qpos_label.text = "qpos: [0.000, 0.000, 0.000]"
+	_sc_qpos_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sc_qpos_label.add_theme_font_size_override("font_size", 12)
+	_sc_qpos_label.add_theme_color_override("font_color", COL_CYAN)
+	tele_vb.add_child(_sc_qpos_label)
+
+
+func _add_soft_contact_slider_spin_row(
+	grid: GridContainer,
+	label_text: String,
+	min_v: float,
+	max_v: float,
+	step_v: float,
+	init_v: float,
+	slider_name: String,
+	spin_name: String
+) -> Dictionary:
+	var lbl := Label.new()
+	lbl.text = label_text
+	grid.add_child(lbl)
+
+	var sl := HSlider.new()
+	sl.name = slider_name
+	sl.min_value = min_v
+	sl.max_value = max_v
+	sl.step = step_v
+	sl.value = init_v
+	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sl.custom_minimum_size = Vector2(240.0, 20.0)
+	grid.add_child(sl)
+
+	var sp := SpinBox.new()
+	sp.name = spin_name
+	sp.min_value = min_v
+	sp.max_value = max_v
+	sp.step = step_v
+	sp.value = init_v
+	sp.custom_minimum_size = Vector2(96.0, 24.0)
+	grid.add_child(sp)
+
+	sl.value_changed.connect(func(v: float) -> void:
+		if _syncing_ui:
+			return
+		var prev_s := _syncing_ui
+		_syncing_ui = true
+		if not is_equal_approx(sp.value, v):
+			_set_spinbox_value_and_text(sp, v)
+		_syncing_ui = prev_s
+		_commit_soft_contact_command_from_widgets(false)
+	)
+	sp.value_changed.connect(func(v: float) -> void:
+		if _syncing_ui:
+			return
+		var prev_s := _syncing_ui
+		_syncing_ui = true
+		if not is_equal_approx(sl.value, v):
+			sl.value = v
+		_syncing_ui = prev_s
+		_commit_soft_contact_command_from_widgets(false)
+	)
+	return {"slider": sl, "spin": sp}
+
+
 # ==============================================================================
 # Catalog-Driven Population Helpers
 # ==============================================================================
@@ -4879,6 +5497,91 @@ func _sync_activities_controls_from_sim() -> void:
 	_syncing_ui = prev_sync
 
 
+static func _is_spinbox_focused(sb: SpinBox) -> bool:
+	if sb == null:
+		return false
+	if sb.has_focus():
+		return true
+	var le := sb.get_line_edit()
+	return le != null and le.has_focus()
+
+
+static func _set_spinbox_value_and_text(sb: SpinBox, val: float) -> void:
+	if sb == null:
+		return
+	sb.value = val
+	var le := sb.get_line_edit()
+	if le != null:
+		le.text = str(sb.value)
+
+
+func sync_soft_contact_controls_from_sim(force_overwrite: bool = false) -> void:
+	if sim == null or sim.soft_contact == null:
+		return
+	var sc := sim.soft_contact
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	if _sc_force_spin != null and (force_overwrite or not _is_spinbox_focused(_sc_force_spin)):
+		_set_spinbox_value_and_text(_sc_force_spin, sc.target_force_n)
+		if _sc_force_slider != null:
+			_sc_force_slider.value = sc.target_force_n
+	if _sc_speed_spin != null and (force_overwrite or not _is_spinbox_focused(_sc_speed_spin)):
+		_set_spinbox_value_and_text(_sc_speed_spin, sc.actuator_speed)
+		if _sc_speed_slider != null:
+			_sc_speed_slider.value = sc.actuator_speed
+	if _sc_compliance_spin != null and (force_overwrite or not _is_spinbox_focused(_sc_compliance_spin)):
+		_set_spinbox_value_and_text(_sc_compliance_spin, sc.pad_compliance)
+		if _sc_compliance_slider != null:
+			_sc_compliance_slider.value = sc.pad_compliance
+	_syncing_ui = prev_sync
+
+
+func _sync_sidecar_controls_from_sim(force_overwrite: bool = false) -> void:
+	if sim == null or sim.soft_contact == null:
+		return
+	var url_val := sim.soft_contact.sidecar_url
+	if _sc_sidecar_url_input != null and (force_overwrite or not _sc_sidecar_url_input.has_focus()):
+		_sc_sidecar_url_input.text = url_val
+	if _sc_sidecar_status_label != null:
+		_sc_sidecar_status_label.text = "MuJoCo Sidecar: %s (optional desktop loopback; Web uses WASM worker)." % url_val
+		_sc_sidecar_status_label.add_theme_color_override("font_color", COL_MUTED)
+
+
+func _stop_soft_contact_play_if_running() -> void:
+	if sim == null or sim.soft_contact == null or not sim.soft_contact.running:
+		return
+	if main_ref != null and main_ref.has_method("set_soft_contact_running"):
+		main_ref.call("set_soft_contact_running", false)
+	else:
+		sim.soft_contact.running = false
+
+
+func _commit_soft_contact_command_from_widgets(apply_spinboxes: bool) -> Dictionary:
+	if sim == null or sim.soft_contact == null:
+		return {"ok": false, "error": "soft_contact_unavailable"}
+	if apply_spinboxes:
+		var prev_sync := _syncing_ui
+		_syncing_ui = true
+		for sb in [_sc_force_spin, _sc_speed_spin, _sc_compliance_spin]:
+			if sb != null:
+				(sb as SpinBox).apply()
+		if _sc_force_slider != null and _sc_force_spin != null:
+			_sc_force_slider.value = _sc_force_spin.value
+		if _sc_speed_slider != null and _sc_speed_spin != null:
+			_sc_speed_slider.value = _sc_speed_spin.value
+		if _sc_compliance_slider != null and _sc_compliance_spin != null:
+			_sc_compliance_slider.value = _sc_compliance_spin.value
+		_syncing_ui = prev_sync
+	var force_n := _sc_force_spin.value if _sc_force_spin != null else sim.soft_contact.target_force_n
+	var speed_v := _sc_speed_spin.value if _sc_speed_spin != null else sim.soft_contact.actuator_speed
+	var comp_v := _sc_compliance_spin.value if _sc_compliance_spin != null else sim.soft_contact.pad_compliance
+	if main_ref != null and main_ref.has_method("set_soft_contact_command"):
+		return main_ref.call("set_soft_contact_command", force_n, speed_v, comp_v)
+	if mujoco_bridge != null:
+		return mujoco_bridge.set_command(force_n, speed_v, comp_v)
+	return sim.soft_contact.set_command(force_n, speed_v, comp_v)
+
+
 func _detect_mobile_controls() -> void:
 	var is_touch := (
 		OS.has_feature("mobile")
@@ -5175,6 +5878,110 @@ func _on_gym_lift_set_pressed() -> void:
 	var load_kg := _gym_load_spin.value if _gym_load_spin != null else 60.0
 	var reps := int(round(_gym_reps_spin.value)) if _gym_reps_spin != null else 5
 	perform_gym_lift_set(load_kg, reps)
+
+
+# --- M3 Visual Assets Tier, MuJoCo Sidecar & Soft-Contact Bench Handlers ---
+
+func _on_visual_tier_selected(tier: String) -> void:
+	var res: Dictionary = {"ok": false, "visual_asset_tier": tier, "tier1_loaded_count": 0}
+	if main_ref != null and main_ref.has_method("set_visual_asset_tier"):
+		res = main_ref.call("set_visual_asset_tier", tier)
+	elif sim != null:
+		var norm := sim.set_visual_asset_tier(tier)
+		res = {"ok": true, "visual_asset_tier": norm, "tier1_loaded_count": 0}
+	var active_tier := str(res.get("visual_asset_tier", tier))
+	var cnt := int(res.get("tier1_loaded_count", _get_tier1_loaded_count()))
+	if active_tier == "tier1":
+		show_toast("Visual assets set to Tier-1 PBR GLB (%d instances)." % cnt, false)
+	else:
+		show_toast("Visual assets set to Tier-0 Blockout (0 PBR instances).", false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func _on_apply_sidecar_url_pressed() -> void:
+	if _sc_sidecar_url_input == null:
+		return
+	var url_txt := _sc_sidecar_url_input.text.strip_edges()
+	var res: Dictionary = {"ok": false, "reason": "soft_contact_unavailable"}
+	if main_ref != null and main_ref.has_method("set_soft_contact_sidecar_url"):
+		res = main_ref.call("set_soft_contact_sidecar_url", url_txt)
+	elif mujoco_bridge != null:
+		res = mujoco_bridge.set_sidecar_url(url_txt)
+	elif sim != null and sim.soft_contact != null:
+		res = sim.soft_contact.set_sidecar_url(url_txt)
+
+	if bool(res.get("ok", false)):
+		var saved_url := str(res.get("sidecar_url", url_txt))
+		if _sc_sidecar_url_input != null:
+			_sc_sidecar_url_input.text = saved_url
+		var ok_msg := "MuJoCo Sidecar loopback URL saved: %s" % saved_url
+		if _sc_sidecar_status_label != null:
+			_sc_sidecar_status_label.text = ok_msg
+			_sc_sidecar_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		show_toast(ok_msg, false)
+		state_mutated.emit()
+	else:
+		var err_msg := "Rejected (%s): loopback-only URL enforced (127.0.0.1, localhost, or [::1])." % str(res.get("reason", "loopback_only_enforced"))
+		if _sc_sidecar_status_label != null:
+			_sc_sidecar_status_label.text = err_msg
+			_sc_sidecar_status_label.add_theme_color_override("font_color", COL_RED)
+		show_toast(err_msg, true)
+
+
+func _on_sc_bench_selected(bench_id: String) -> void:
+	var res: Dictionary = {"ok": false}
+	if main_ref != null and main_ref.has_method("select_soft_contact_bench"):
+		res = main_ref.call("select_soft_contact_bench", bench_id)
+	elif mujoco_bridge != null:
+		res = mujoco_bridge.activate_bench(bench_id)
+	elif sim != null and sim.soft_contact != null:
+		res = {"ok": sim.soft_contact.select_bench(bench_id)}
+	if bool(res.get("ok", false)):
+		sync_soft_contact_controls_from_sim(true)
+		show_toast("Loaded soft-contact bench: %s." % bench_id, false)
+		state_mutated.emit()
+	else:
+		show_toast("Unable to select bench: %s." % bench_id, true)
+	refresh_hud()
+
+
+func _on_sc_step_pressed() -> void:
+	_commit_soft_contact_command_from_widgets(true)
+	if main_ref != null and main_ref.has_method("step_soft_contact"):
+		main_ref.call("step_soft_contact", 25)
+	elif mujoco_bridge != null:
+		mujoco_bridge.step_bench(25)
+	elif sim != null and sim.soft_contact != null:
+		sim.soft_contact.step_analytical(25, sim.hazards, sim.clock.sim_hours)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func _on_sc_play_pause_pressed() -> void:
+	if sim == null or sim.soft_contact == null:
+		return
+	var next_running := not sim.soft_contact.running
+	if next_running:
+		_commit_soft_contact_command_from_widgets(true)
+	if main_ref != null and main_ref.has_method("set_soft_contact_running"):
+		main_ref.call("set_soft_contact_running", next_running)
+	else:
+		sim.soft_contact.running = next_running
+	state_mutated.emit()
+	refresh_hud()
+
+
+func _on_sc_reset_pressed() -> void:
+	if main_ref != null and main_ref.has_method("reset_soft_contact_bench"):
+		main_ref.call("reset_soft_contact_bench")
+	elif mujoco_bridge != null:
+		mujoco_bridge.reset_bench()
+	elif sim != null and sim.soft_contact != null:
+		sim.soft_contact.reset_bench(sim.hazards)
+	show_toast("Soft-contact bench reset (telemetry & bench hazard cleared).", false)
+	state_mutated.emit()
+	refresh_hud()
 
 
 func _on_reset_breaker_pressed() -> void:

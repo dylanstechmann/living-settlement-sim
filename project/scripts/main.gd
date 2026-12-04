@@ -2,6 +2,8 @@ class_name SettlementMain
 extends Node3D
 
 const HUD_REFRESH_INTERVAL_S := 0.125
+const SOFT_CONTACT_PLAY_INTERVAL_S := 0.10
+const SOFT_CONTACT_PLAY_SUBSTEPS := 25
 
 const WEB_BRIDGE_BOOTSTRAP_JS := """
 (function() {
@@ -41,6 +43,38 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     bioLabsSummary: {},
     kitchenSummary: {},
     activitiesSummary: {},
+    visualAssetTier: "tier1",
+    tier1LoadedCount: 0,
+    softContactState: {
+      workerStarted: false,
+      backend: "analytical_soft_contact",
+      backendMode: "analytical_soft_contact",
+      benchId: "bioprint_gripper_bench",
+      activeBenchId: "bioprint_gripper_bench",
+      ncon: 0,
+      activeContacts: 0,
+      contactForceN: 0,
+      peakForceN: 0,
+      indentationMm: 0,
+      compressionMm: 0,
+      contactPressureKpa: 0,
+      slipDetected: false,
+      faultActive: false,
+      faultReason: "",
+      hazardTriggered: false,
+      hazardLabel: "Hydrogel Vascular Rupture",
+      hazardThresholdN: 12.0,
+      targetForceN: 6.0,
+      actuatorSpeed: 0.5,
+      padCompliance: 1.0,
+      simTimeS: 0,
+      stepCount: 0,
+      passedTrials: 0,
+      faultedTrials: 0,
+      running: false,
+      qpos: [0, 0, 0],
+      mujocoVersion: "4.1.0"
+    },
     _applyState: function(state) {
       if (!state || typeof state !== "object") return;
       for (var k in state) {
@@ -79,7 +113,10 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         weatherSequence: this.weatherSequence,
         bioLabsSummary: this.bioLabsSummary,
         kitchenSummary: this.kitchenSummary,
-        activitiesSummary: this.activitiesSummary
+        activitiesSummary: this.activitiesSummary,
+        visualAssetTier: this.visualAssetTier,
+        tier1LoadedCount: this.tier1LoadedCount,
+        softContactState: this.softContactState
       };
     },
     openPanel: function(name) { return this._call("openPanel", [name]); },
@@ -120,7 +157,18 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     cookMeals: function(count) { return this._call("cookMeals", [count]); },
     trainAnimal: function(animalId, drill) { return this._call("trainAnimal", [animalId, drill]); },
     kickBall: function(power) { return this._call("kickBall", [power]); },
-    performLift: function(loadKg, reps) { return this._call("performLift", [loadKg, reps]); }
+    performLift: function(loadKg, reps) { return this._call("performLift", [loadKg, reps]); },
+    setVisualAssetTier: function(tier) { return this._call("setVisualAssetTier", [tier]); },
+    selectSoftContactBench: function(benchId) { return this._call("selectSoftContactBench", [benchId]); },
+    setSoftContactCommand: function(targetForceN, speed, compliance, positionMm) {
+      return this._call("setSoftContactCommand", [targetForceN, speed, compliance, positionMm]);
+    },
+    stepSoftContact: function(steps) {
+      return arguments.length >= 1
+        ? this._call("stepSoftContact", [steps])
+        : this._call("stepSoftContact", []);
+    },
+    resetSoftContactBench: function() { return this._call("resetSoftContactBench", []); }
   };
 })();
 """
@@ -134,6 +182,7 @@ var dynamic_items_root: Node3D = null
 var robots_root: Node3D = null
 var activity_entities: ActivityEntities3D = null
 var voice_bridge: VoiceBridge = null
+var mujoco_bridge: MuJoCoBridge = null
 var consequence_vfx: ConsequenceVfx = null
 var build_mode: BuildModeController = null
 var hud: HudController = null
@@ -143,6 +192,7 @@ var is_ready: bool = false
 
 var _hud_refresh_accum: float = 0.0
 var _hud_dirty: bool = false
+var _soft_contact_play_accum: float = 0.0
 var _js_callbacks: Array = []
 var _js_bridge_registered: bool = false
 
@@ -158,6 +208,7 @@ func _ready() -> void:
 	robots_root = get_node_or_null("Robots") as Node3D
 	activity_entities = get_node_or_null("ActivityEntities3D") as ActivityEntities3D
 	voice_bridge = get_node_or_null("VoiceBridge") as VoiceBridge
+	mujoco_bridge = get_node_or_null("MuJoCoBridge") as MuJoCoBridge
 	consequence_vfx = get_node_or_null("ConsequenceVfx") as ConsequenceVfx
 	build_mode = get_node_or_null("BuildModeController") as BuildModeController
 	hud = get_node_or_null("HudLayer") as HudController
@@ -172,6 +223,11 @@ func _ready() -> void:
 		voice_bridge.name = "VoiceBridge"
 		add_child(voice_bridge)
 
+	if mujoco_bridge == null:
+		mujoco_bridge = MuJoCoBridge.new()
+		mujoco_bridge.name = "MuJoCoBridge"
+		add_child(mujoco_bridge)
+
 	if build_mode == null:
 		build_mode = BuildModeController.new()
 		build_mode.name = "BuildModeController"
@@ -179,6 +235,7 @@ func _ready() -> void:
 
 	# 1. Build 2-level world and attach dynamic buildables container
 	if world_builder != null:
+		world_builder.visual_asset_tier = sim.visual_asset_tier
 		if dynamic_items_root != null:
 			world_builder.set_dynamic_buildables_root(dynamic_items_root)
 		world_builder.build_initial_campus(sim.layout)
@@ -199,12 +256,14 @@ func _ready() -> void:
 	if player != null:
 		player.ensure_initialized()
 
-	# 5. Spawn 3D articulated RobotVisual3D fleet & M2 ActivityEntities3D / VoiceBridge
+	# 5. Spawn 3D articulated RobotVisual3D fleet & M2/M3 bridges (MuJoCoBridge stays strictly lazy at boot!)
 	_ensure_robot_visuals()
 	if activity_entities != null:
 		activity_entities.setup(sim, world_builder)
 	if voice_bridge != null:
 		voice_bridge.setup(sim)
+	if mujoco_bridge != null:
+		mujoco_bridge.setup(sim)
 
 	# 6. Wire BuildModeController & ConsequenceVfx
 	if build_mode != null:
@@ -216,7 +275,7 @@ func _ready() -> void:
 
 	# 7. Wire HudController
 	if hud != null:
-		hud.setup(sim, player, build_mode, quality_manager, self, voice_bridge, activity_entities)
+		hud.setup(sim, player, build_mode, quality_manager, self, voice_bridge, activity_entities, mujoco_bridge)
 
 	# 8. Connect inter-subsystem signals
 	_connect_signals()
@@ -265,6 +324,12 @@ func _connect_signals() -> void:
 		if not voice_bridge.tts_state_changed.is_connected(_on_voice_tts_state_changed):
 			voice_bridge.tts_state_changed.connect(_on_voice_tts_state_changed)
 
+	if mujoco_bridge != null:
+		if not mujoco_bridge.snapshot_updated.is_connected(_on_mujoco_snapshot_updated):
+			mujoco_bridge.snapshot_updated.connect(_on_mujoco_snapshot_updated)
+		if not mujoco_bridge.backend_changed.is_connected(_on_mujoco_backend_changed):
+			mujoco_bridge.backend_changed.connect(_on_mujoco_backend_changed)
+
 
 func _unhandled_input(event: InputEvent) -> void:
 	if build_mode != null and build_mode.active and player != null and not player.is_ui_input_captured():
@@ -299,6 +364,14 @@ func _process(delta: float) -> void:
 
 	var safe_dt := clampf(delta, 0.0, 0.25)
 	sim.step_real_dt(safe_dt)
+
+	if sim.soft_contact != null and sim.soft_contact.running:
+		_soft_contact_play_accum += safe_dt
+		if _soft_contact_play_accum >= SOFT_CONTACT_PLAY_INTERVAL_S:
+			_soft_contact_play_accum = fmod(_soft_contact_play_accum, SOFT_CONTACT_PLAY_INTERVAL_S)
+			step_soft_contact(SOFT_CONTACT_PLAY_SUBSTEPS)
+	else:
+		_soft_contact_play_accum = 0.0
 
 	if build_mode != null and build_mode.active:
 		build_mode.update_ghost_from_camera()
@@ -433,19 +506,189 @@ func set_quality_tier(tier: String) -> Dictionary:
 	return cfg
 
 
+func set_visual_asset_tier(tier: String) -> Dictionary:
+	var norm_tier := AssetLibrary.normalize_visual_tier(tier)
+	if sim != null:
+		norm_tier = sim.set_visual_asset_tier(norm_tier)
+	var loaded_count := 0
+	if world_builder != null:
+		var layout_ref := sim.layout if sim != null else null
+		loaded_count = world_builder.set_visual_asset_tier(norm_tier, layout_ref)
+		if norm_tier == "tier1" and quality_manager != null:
+			world_builder.apply_lod_quality_tier(quality_manager.current_tier)
+		loaded_count = world_builder.tier1_visual_instance_count
+	if consequence_vfx != null:
+		consequence_vfx.update_from_sim(0.016)
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return {
+		"ok": true,
+		"visual_asset_tier": norm_tier,
+		"tier1_loaded_count": loaded_count,
+	}
+
+
+func activate_soft_contact_bench(bench_id: String = "") -> Dictionary:
+	if mujoco_bridge != null:
+		var res := mujoco_bridge.activate_bench(bench_id)
+		if bool(res.get("ok", false)) and hud != null:
+			hud.sync_soft_contact_controls_from_sim(true)
+			hud.refresh_hud()
+		_push_js_bridge_state()
+		return res
+	if sim != null and sim.soft_contact != null:
+		var clean_id := bench_id.strip_edges()
+		if not clean_id.is_empty() and not sim.soft_contact.select_bench(clean_id):
+			return {"ok": false, "error": "unknown_bench_id", "bench_id": sim.soft_contact.active_bench_id}
+		var state := sim.soft_contact.get_state_summary()
+		state["ok"] = true
+		state["error"] = ""
+		if hud != null:
+			hud.sync_soft_contact_controls_from_sim(true)
+			hud.refresh_hud()
+		_push_js_bridge_state()
+		return state
+	return {"ok": false, "error": "soft_contact_unavailable"}
+
+
+func select_soft_contact_bench(bench_id: String) -> Dictionary:
+	var clean_id := bench_id.strip_edges()
+	if clean_id.is_empty():
+		return {"ok": false, "error": "unknown_bench_id"}
+	_soft_contact_play_accum = 0.0
+	if mujoco_bridge != null:
+		var res := mujoco_bridge.activate_bench(clean_id)
+		if bool(res.get("ok", false)):
+			if consequence_vfx != null:
+				consequence_vfx.update_from_sim(0.016)
+			if hud != null:
+				hud.sync_soft_contact_controls_from_sim(true)
+				hud.refresh_hud()
+		_push_js_bridge_state()
+		return res
+	if sim != null and sim.soft_contact != null:
+		if not sim.soft_contact.select_bench(clean_id):
+			return {"ok": false, "error": "unknown_bench_id", "bench_id": sim.soft_contact.active_bench_id}
+		if hud != null:
+			hud.sync_soft_contact_controls_from_sim(true)
+			hud.refresh_hud()
+		_push_js_bridge_state()
+		var out := sim.soft_contact.get_state_summary()
+		out["ok"] = true
+		out["error"] = ""
+		return out
+	return {"ok": false, "error": "soft_contact_unavailable"}
+
+
+func set_soft_contact_command(
+	target_force_n: float,
+	speed: float = -1.0,
+	compliance: float = -1.0,
+	position_mm: float = NAN
+) -> Dictionary:
+	var res: Dictionary = {"ok": false, "error": "soft_contact_unavailable"}
+	if mujoco_bridge != null:
+		res = mujoco_bridge.set_command(target_force_n, speed, compliance, position_mm)
+	elif sim != null and sim.soft_contact != null:
+		res = sim.soft_contact.set_command(target_force_n, speed, compliance, position_mm)
+	if bool(res.get("ok", false)) and hud != null:
+		hud.sync_soft_contact_controls_from_sim(false)
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func step_soft_contact(steps: int = SOFT_CONTACT_PLAY_SUBSTEPS) -> Dictionary:
+	var res: Dictionary = {"ok": false, "error": "soft_contact_unavailable"}
+	if mujoco_bridge != null:
+		res = mujoco_bridge.step_bench(steps)
+	elif sim != null and sim.soft_contact != null:
+		res = sim.soft_contact.step_analytical(steps, sim.hazards, sim.clock.sim_hours)
+	if consequence_vfx != null:
+		consequence_vfx.update_from_sim(0.016)
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func reset_soft_contact_bench() -> Dictionary:
+	_soft_contact_play_accum = 0.0
+	var res: Dictionary = {"ok": false, "error": "soft_contact_unavailable"}
+	if mujoco_bridge != null:
+		res = mujoco_bridge.reset_bench()
+	elif sim != null and sim.soft_contact != null:
+		sim.soft_contact.reset_bench(sim.hazards)
+		res = sim.soft_contact.get_state_summary()
+		res["ok"] = true
+		res["error"] = ""
+	if consequence_vfx != null:
+		consequence_vfx.update_from_sim(0.016)
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func set_soft_contact_running(running_flag: bool) -> Dictionary:
+	if sim == null or sim.soft_contact == null:
+		return {"ok": false, "error": "soft_contact_unavailable"}
+	sim.soft_contact.running = running_flag
+	if running_flag:
+		if OS.has_feature("web") and mujoco_bridge != null and not mujoco_bridge.worker_started:
+			mujoco_bridge.activate_bench("")
+	else:
+		_soft_contact_play_accum = 0.0
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	var out := get_soft_contact_state()
+	out["ok"] = true
+	out["error"] = ""
+	return out
+
+
+func set_soft_contact_sidecar_url(url: String) -> Dictionary:
+	var res: Dictionary = {"ok": false, "error": "soft_contact_unavailable", "reason": "soft_contact_unavailable"}
+	if mujoco_bridge != null:
+		res = mujoco_bridge.set_sidecar_url(url)
+		if bool(res.get("ok", false)):
+			mujoco_bridge.try_local_sidecar = true
+	elif sim != null and sim.soft_contact != null:
+		res = sim.soft_contact.set_sidecar_url(url)
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func get_soft_contact_state() -> Dictionary:
+	if mujoco_bridge != null:
+		return mujoco_bridge.get_state()
+	if sim != null and sim.soft_contact != null:
+		return sim.soft_contact.get_state_summary()
+	return {}
+
+
 func load_save_json(raw_json: String) -> Dictionary:
 	if sim == null:
 		return {"ok": false, "error": "Simulation not initialized"}
 	var res := sim.load_save_json(raw_json)
 	if bool(res.get("ok", false)):
 		if world_builder != null:
-			world_builder.sync_dynamic_buildables(sim.layout)
+			world_builder.set_visual_asset_tier(sim.visual_asset_tier, sim.layout)
+			if sim.visual_asset_tier == "tier1" and quality_manager != null:
+				world_builder.apply_lod_quality_tier(quality_manager.current_tier)
 		if nav_manager != null:
 			var sync_bake := not nav_manager.should_use_async_bake(false)
 			nav_manager.bake_all_chunks(sync_bake)
 		reconcile_all_robots()
 		if voice_bridge != null:
 			voice_bridge.sync_from_sim()
+		if mujoco_bridge != null:
+			mujoco_bridge.sync_from_sim()
+		_soft_contact_play_accum = 0.0
 		if activity_entities != null:
 			activity_entities.setup(sim, world_builder)
 		if consequence_vfx != null:
@@ -605,6 +848,62 @@ func _on_voice_tts_state_changed(_speaking: bool, _text: String) -> void:
 	_push_js_bridge_state()
 
 
+func _on_mujoco_snapshot_updated(_state: Dictionary) -> void:
+	if consequence_vfx != null:
+		consequence_vfx.update_from_sim(0.016)
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_mujoco_backend_changed(_backend_mode: String) -> void:
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _build_bridge_soft_contact_state() -> Dictionary:
+	var raw := get_soft_contact_state()
+	var out := raw.duplicate(true)
+	out["workerStarted"] = bool(raw.get("worker_started", false))
+	out["backend"] = str(raw.get("backend", "analytical_soft_contact"))
+	out["backendMode"] = str(raw.get("backend_mode", "analytical_soft_contact"))
+	out["benchId"] = str(raw.get("bench_id", "bioprint_gripper_bench"))
+	out["activeBenchId"] = str(raw.get("active_bench_id", "bioprint_gripper_bench"))
+	out["benchTitle"] = str(raw.get("bench_title", ""))
+	out["anchorZone"] = str(raw.get("anchor_zone", "bioprinting_lab"))
+	out["ncon"] = int(raw.get("ncon", 0))
+	out["activeContacts"] = int(raw.get("active_contacts", 0))
+	out["contactForceN"] = float(raw.get("contact_force_n", 0.0))
+	out["peakForceN"] = float(raw.get("peak_force_n", 0.0))
+	out["indentationMm"] = float(raw.get("indentation_mm", 0.0))
+	out["compressionMm"] = float(raw.get("compression_mm", 0.0))
+	out["contactPressureKpa"] = float(raw.get("contact_pressure_kpa", 0.0))
+	out["slipDetected"] = bool(raw.get("slip_detected", false))
+	out["faultActive"] = bool(raw.get("fault_active", false))
+	out["faultReason"] = str(raw.get("fault_reason", ""))
+	out["hazardTriggered"] = bool(raw.get("hazard_triggered", false))
+	out["hazardId"] = str(raw.get("hazard_id", ""))
+	out["hazardLabel"] = str(raw.get("hazard_label", ""))
+	out["hazardThresholdN"] = float(raw.get("hazard_threshold_n", 12.0))
+	out["targetForceN"] = float(raw.get("target_force_n", 6.0))
+	out["commandPositionMm"] = float(raw.get("command_position_mm", 0.0))
+	out["actuatorSpeed"] = float(raw.get("actuator_speed", 0.5))
+	out["padCompliance"] = float(raw.get("pad_compliance", 1.0))
+	out["simTimeS"] = float(raw.get("sim_time_s", 0.0))
+	out["stepCount"] = int(raw.get("step_count", 0))
+	out["passedTrials"] = int(raw.get("passed_trials", 0))
+	out["faultedTrials"] = int(raw.get("faulted_trials", 0))
+	out["running"] = bool(raw.get("running", false))
+	out["qpos"] = raw.get("qpos", [])
+	out["mujocoVersion"] = str(raw.get("mujoco_version", "4.1.0"))
+	out["sidecarUrl"] = str(raw.get("sidecar_url", SoftContactSolverAdapter.DEFAULT_SIDECAR_URL))
+	out["statusMessage"] = str(raw.get("status_message", ""))
+	return out
+
+
 # ==============================================================================
 # Pre-Flight Ruling T9 <-> T10: Deterministic Web JS Test Bridge
 # ==============================================================================
@@ -703,6 +1002,9 @@ func get_bridge_state() -> Dictionary:
 		"bioLabsSummary": bio_labs_summary_out,
 		"kitchenSummary": kitchen_summary_out,
 		"activitiesSummary": activities_summary_out,
+		"visualAssetTier": sim.visual_asset_tier if sim != null else "tier1",
+		"tier1LoadedCount": world_builder.tier1_visual_instance_count if world_builder != null else 0,
+		"softContactState": _build_bridge_soft_contact_state(),
 	}
 
 
@@ -1001,6 +1303,35 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 					consequence_vfx.update_from_sim(0.016)
 			else:
 				result = {"ok": false}
+
+		"setVisualAssetTier":
+			var vtier := _arg_str(args, 0, "tier1")
+			result = set_visual_asset_tier(vtier)
+
+		"selectSoftContactBench":
+			var bid := _arg_str(args, 0, "")
+			result = select_soft_contact_bench(bid)
+
+		"setSoftContactCommand":
+			if sim != null and sim.soft_contact != null:
+				var force_n := _arg_float(args, 0, sim.soft_contact.target_force_n)
+				if args.size() > 0 and (typeof(args[0]) == TYPE_FLOAT or typeof(args[0]) == TYPE_INT):
+					var raw_f := float(args[0])
+					if not is_finite(raw_f):
+						force_n = raw_f
+				var speed := _arg_float(args, 1, -1.0)
+				var comp := _arg_float(args, 2, -1.0)
+				var pos_mm := _arg_float(args, 3, NAN)
+				result = set_soft_contact_command(force_n, speed, comp, pos_mm)
+			else:
+				result = {"ok": false, "error": "soft_contact_unavailable"}
+
+		"stepSoftContact":
+			var sc_steps := _arg_int(args, 0, SOFT_CONTACT_PLAY_SUBSTEPS)
+			result = step_soft_contact(sc_steps)
+
+		"resetSoftContactBench":
+			result = reset_soft_contact_bench()
 
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}
