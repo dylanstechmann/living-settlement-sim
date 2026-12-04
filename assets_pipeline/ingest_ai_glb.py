@@ -31,13 +31,16 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import struct
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import bmesh
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
@@ -49,6 +52,7 @@ DEFAULT_REPORT = REPO_ROOT / "project" / "data" / "tier1-build-report.json"
 DEFAULT_PROMPTS = REPO_ROOT / "assets_pipeline" / "concepts" / "prompts.json"
 
 DEFAULT_MAX_BYTES = 460800  # 450 KiB
+DEFAULT_TOTAL_PACK_BUDGET = int(5.5 * 1024 * 1024)  # 5.5 MiB
 DEFAULT_MAX_TEX_SIZE = 512
 DEFAULT_LOD0_MAX = 4000
 DEFAULT_LOD1_MAX = 1600
@@ -58,8 +62,9 @@ MAX_FOOTPRINT_RATIO = 1.8
 
 FORBIDDEN_PATH_TOKENS = (
     "/" + "workspace/",
-    "/" + "home/" + "vscode/",
+    "/" + "home/",
     "/" + "Users/",
+    "C:\\",
 )
 
 MESH_CONVERTIBLE_TYPES = {"MESH", "CURVE", "SURFACE", "FONT", "META"}
@@ -410,10 +415,11 @@ def verify_exported_glb(
         )
 
     t0, t1, t2 = lod_tris["lod0"], lod_tris["lod1"], lod_tris["lod2"]
-    if not (0 < t2 <= lod2_max and t2 <= t1 <= lod1_max and t1 <= t0 <= lod0_max):
+    if not (0 < t2 <= lod2_max and t2 < t1 <= lod1_max and t1 < t0 <= lod0_max):
         raise ValueError(
-            f"{glb_path.name}: LOD tri counts out of bounds: "
-            f"lod0={t0} (<= {lod0_max}), lod1={t1} (<= {lod1_max}), lod2={t2} (<= {lod2_max})"
+            f"{glb_path.name}: LOD tri counts must strictly decrease within budget "
+            f"(0 < lod2 < lod1 < lod0): lod0={t0} (<= {lod0_max}), "
+            f"lod1={t1} (<= {lod1_max}), lod2={t2} (<= {lod2_max})"
         )
 
     lod0_n_idx, lod0_m_idx = lod_nodes["LOD0_High"]
@@ -488,6 +494,20 @@ def purge_non_mesh_datablocks() -> None:
             block_coll.remove(item, do_unlink=True)
 
 
+def _get_or_create_fallback_material() -> bpy.types.Material:
+    existing = bpy.data.materials.get("Ingest_PBR_Default")
+    if existing is not None:
+        return existing
+    mat = bpy.data.materials.new(name="Ingest_PBR_Default")
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = (0.62, 0.65, 0.68, 1.0)
+        bsdf.inputs["Metallic"].default_value = 0.05
+        bsdf.inputs["Roughness"].default_value = 0.55
+    return mat
+
+
 def import_and_bake_single_mesh(input_path: Path) -> bpy.types.Object:
     """Import raw .glb/.gltf, bake evaluated geometry + transforms, strip non-mesh objects, and join."""
     reset_scene()
@@ -515,7 +535,7 @@ def import_and_bake_single_mesh(input_path: Path) -> bpy.types.Object:
                 bpy.data.meshes.remove(me, do_unlink=True)
             continue
 
-        world_mat = src.matrix_world.copy()
+        world_mat = eval_obj.matrix_world.copy()
         me.transform(world_mat)
         if world_mat.determinant() < 0.0:
             me.flip_normals()
@@ -527,6 +547,15 @@ def import_and_bake_single_mesh(input_path: Path) -> bpy.types.Object:
                 if uv_layer != active_uv and uv_layer.name == "UVMap":
                     uv_layer.name = f"UVMap_alt_{uv_i}"
             active_uv.name = "UVMap"
+
+        # Assign fallback PBR material per untextured/empty-slot part BEFORE join
+        # so untextured parts never inherit another part's textured material.
+        if len(me.materials) == 0:
+            me.materials.append(_get_or_create_fallback_material())
+        else:
+            for m_idx, mat_slot in enumerate(me.materials):
+                if mat_slot is None:
+                    me.materials[m_idx] = _get_or_create_fallback_material()
 
         # Strip stale color attributes; fresh COLOR_0 AO will be baked onto all 3 LODs.
         while len(me.color_attributes) > 0:
@@ -563,16 +592,9 @@ def import_and_bake_single_mesh(input_path: Path) -> bpy.types.Object:
         if me.users == 0:
             bpy.data.meshes.remove(me, do_unlink=True)
 
-    # Guarantee at least one clean PBR material exists.
+    # Defensive check in case joined object still lacks a material.
     if len(joined.data.materials) == 0:
-        mat = bpy.data.materials.new(name="Ingest_PBR_Default")
-        mat.use_nodes = True
-        bsdf = mat.node_tree.nodes.get("Principled BSDF")
-        if bsdf is not None:
-            bsdf.inputs["Base Color"].default_value = (0.62, 0.65, 0.68, 1.0)
-            bsdf.inputs["Metallic"].default_value = 0.05
-            bsdf.inputs["Roughness"].default_value = 0.55
-        joined.data.materials.append(mat)
+        joined.data.materials.append(_get_or_create_fallback_material())
 
     clear_custom_split_normals(joined)
     return joined
@@ -677,7 +699,7 @@ def normalize_base_mesh(
     return raw_tris, expected_height, (round(final_dims.x, 4), round(final_dims.z, 4), round(final_dims.y, 4))
 
 
-def _apply_decimate_pass(obj: bpy.types.Object, ratio: float) -> bool:
+def _apply_decimate_pass(obj: bpy.types.Object, ratio: float, min_faces: int = 4) -> bool:
     """Apply a single COLLAPSE decimation pass, rolling back cleanly if it empties the mesh."""
     backup = obj.data.copy()
     mod = obj.modifiers.new(name="IngestDecimate", type="DECIMATE")
@@ -701,7 +723,7 @@ def _apply_decimate_pass(obj: bpy.types.Object, ratio: float) -> bool:
     bm.free()
     obj.data.validate(verbose=False, clean_customdata=False)
 
-    if face_count < 4:
+    if face_count < max(2, min_faces):
         bad_mesh = obj.data
         obj.data = backup
         bpy.data.meshes.remove(bad_mesh, do_unlink=True)
@@ -720,6 +742,9 @@ def _weld_vertices_for_decimation(obj: bpy.types.Object, rel_dist: float) -> Non
         span = max((max_v - min_v).x, (max_v - min_v).y, (max_v - min_v).z, 0.01)
         bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=span * rel_dist)
         bmesh.ops.dissolve_degenerate(bm, dist=1e-6, edges=list(bm.edges))
+        loose_verts = [v for v in bm.verts if len(v.link_faces) == 0]
+        if loose_verts:
+            bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
         bmesh.ops.triangulate(bm, faces=list(bm.faces))
     bm.to_mesh(obj.data)
     bm.free()
@@ -737,25 +762,23 @@ def build_decimated_lod(src_obj: bpy.types.Object, target_max: int, lod_name: st
     obj.scale = (1.0, 1.0, 1.0)
 
     cur_tris = len(obj.data.polygons)
-    if cur_tris <= target_max or cur_tris <= 4:
+    min_faces = 2 if target_max < 8 else 4
+    if cur_tris <= target_max or cur_tris <= min_faces:
         return obj
 
     for attempt in range(8):
         cur_tris = len(obj.data.polygons)
         if cur_tris <= target_max:
             break
-        # Aim slightly below target on refinement iterations to avoid stall near ceiling.
-        safety = 0.98 if attempt == 0 else 0.92
+        safety = 0.98 if attempt == 0 else 0.90
         ratio = max(0.015, min(0.96, (float(target_max) * safety) / float(cur_tris)))
         prev_tris = cur_tris
-        ok = _apply_decimate_pass(obj, ratio)
+        ok = _apply_decimate_pass(obj, ratio, min_faces=min_faces)
         if not ok:
-            # Back off gently if the mesh was close to collapsing.
             gentler = 0.5 * (ratio + 1.0)
-            _apply_decimate_pass(obj, gentler)
+            _apply_decimate_pass(obj, gentler, min_faces=min_faces)
         new_tris = len(obj.data.polygons)
         if new_tris >= prev_tris and new_tris > target_max:
-            # Disconnected tiny UV islands can stall COLLAPSE; weld gently and retry.
             _weld_vertices_for_decimation(obj, rel_dist=0.0015 * (attempt + 1))
 
     obj.data.name = lod_name
@@ -768,26 +791,36 @@ def generate_three_lods(
     lod1_max: int,
     lod2_max: int,
 ) -> list[bpy.types.Object]:
-    """Produce strict monotonic LOD0_High, LOD1_Medium, LOD2_Low meshes within tri budgets."""
+    """Produce strict monotonic LOD0_High > LOD1_Medium > LOD2_Low > 0 meshes within tri budgets."""
     lod0 = build_decimated_lod(base_obj, lod0_max, "LOD0_High")
     t0 = len(lod0.data.polygons)
+    if t0 < 6:
+        raise ValueError(
+            f"Input mesh has too few triangles after LOD0 normalization ({t0} tris; need >= 6) "
+            "to form 3 strictly decreasing LOD meshes (LOD0 > LOD1 > LOD2 > 0)."
+        )
 
-    if t0 >= 12:
-        lod1_cap = min(lod1_max, max(8, t0 - 1))
-        if t0 <= lod1_max:
-            lod1_cap = min(lod1_cap, max(8, int(t0 * 0.65)))
-    else:
-        lod1_cap = min(lod1_max, t0)
+    lod1_cap = min(lod1_max, t0 - 1)
+    if t0 <= lod1_max:
+        lod1_cap = min(lod1_cap, max(4, int(t0 * 0.65)))
     lod1 = build_decimated_lod(lod0, lod1_cap, "LOD1_Medium")
     t1 = len(lod1.data.polygons)
+    if not (0 < t1 < t0 and t1 <= lod1_max):
+        raise ValueError(
+            f"Could not decimate LOD1_Medium strictly below LOD0_High "
+            f"(lod0={t0}, lod1={t1}, lod1_max={lod1_max})."
+        )
 
-    if t1 >= 8:
-        lod2_cap = min(lod2_max, max(4, t1 - 1))
-        if t1 <= lod2_max:
-            lod2_cap = min(lod2_cap, max(4, int(t1 * 0.55)))
-    else:
-        lod2_cap = min(lod2_max, t1)
+    lod2_cap = min(lod2_max, t1 - 1)
+    if t1 <= lod2_max:
+        lod2_cap = min(lod2_cap, max(2, int(t1 * 0.55)))
     lod2 = build_decimated_lod(lod1, lod2_cap, "LOD2_Low")
+    t2 = len(lod2.data.polygons)
+    if not (0 < t2 < t1 and t2 <= lod2_max):
+        raise ValueError(
+            f"Could not decimate LOD2_Low strictly below LOD1_Medium "
+            f"(lod1={t1}, lod2={t2}, lod2_max={lod2_max})."
+        )
 
     lods = [lod0, lod1, lod2]
     # Remove any loose vertices, re-ground each LOD strictly on face-referenced verts,
@@ -899,8 +932,28 @@ def bake_vertex_ao(obj: bpy.types.Object) -> None:
         col_attr.data[i].color = (ao, ao, ao, 1.0)
 
 
+def _walk_node_tree_for_images(
+    node_tree: bpy.types.NodeTree,
+    visited_trees: set[int],
+    seen_names: set[str],
+    used_imgs: list[bpy.types.Image],
+) -> None:
+    tree_id = node_tree.as_pointer()
+    if tree_id in visited_trees:
+        return
+    visited_trees.add(tree_id)
+    for node in node_tree.nodes:
+        if node.type == "TEX_IMAGE" and node.image is not None:
+            img = node.image
+            if img.name not in seen_names:
+                seen_names.add(img.name)
+                used_imgs.append(img)
+        elif node.type == "GROUP" and getattr(node, "node_tree", None) is not None:
+            _walk_node_tree_for_images(node.node_tree, visited_trees, seen_names, used_imgs)
+
+
 def collect_used_images(lods: list[bpy.types.Object]) -> list[bpy.types.Image]:
-    """Return all bpy.types.Image datablocks referenced by materials on the 3 LODs."""
+    """Return all bpy.types.Image datablocks referenced by materials (including nested ShaderNodeGroups)."""
     used_mats: set[bpy.types.Material] = set()
     for obj in lods:
         for mat in obj.data.materials:
@@ -909,15 +962,11 @@ def collect_used_images(lods: list[bpy.types.Object]) -> list[bpy.types.Image]:
 
     used_imgs: list[bpy.types.Image] = []
     seen: set[str] = set()
+    visited_trees: set[int] = set()
     for mat in used_mats:
         if not mat.use_nodes or mat.node_tree is None:
             continue
-        for node in mat.node_tree.nodes:
-            if node.type == "TEX_IMAGE" and node.image is not None:
-                img = node.image
-                if img.name not in seen:
-                    seen.add(img.name)
-                    used_imgs.append(img)
+        _walk_node_tree_for_images(mat.node_tree, visited_trees, seen, used_imgs)
 
     # Purge unused images so they cannot bloat the GLB export.
     for img in list(bpy.data.images):
@@ -926,25 +975,36 @@ def collect_used_images(lods: list[bpy.types.Object]) -> list[bpy.types.Image]:
     return used_imgs
 
 
-def snapshot_images(images: list[bpy.types.Image]) -> dict[str, tuple[int, int, list[float]]]:
-    """Snapshot original dimensions and float pixel buffers so adaptive rescaling avoids double-blur."""
-    snaps: dict[str, tuple[int, int, list[float]]] = {}
+def snapshot_images(
+    images: list[bpy.types.Image],
+    max_tex_size: int,
+) -> dict[str, tuple[int, int, np.ndarray]]:
+    """Downscale any oversized (> max_tex_size) image upfront, then snapshot float32 pixels via NumPy."""
+    snaps: dict[str, tuple[int, int, np.ndarray]] = {}
     for img in images:
         w, h = int(img.size[0]), int(img.size[1])
         if w <= 0 or h <= 0:
             continue
-        pix = list(img.pixels)
-        if len(pix) == w * h * 4:
-            snaps[img.name] = (w, h, pix)
+        # Downscale 4K/2K inputs BEFORE reading pixels to avoid multi-GB RAM spikes.
+        if max(w, h) > max_tex_size:
+            ratio = float(max_tex_size) / float(max(w, h))
+            nw = max(2, int(round(w * ratio)))
+            nh = max(2, int(round(h * ratio)))
+            img.scale(nw, nh)
+            w, h = int(img.size[0]), int(img.size[1])
+        buf = np.empty(w * h * 4, dtype=np.float32)
+        img.pixels.foreach_get(buf)
+        snaps[img.name] = (w, h, buf)
     return snaps
 
 
 def resize_images_to_cap(
     images: list[bpy.types.Image],
-    snaps: dict[str, tuple[int, int, list[float]]],
+    snaps: dict[str, tuple[int, int, np.ndarray]],
     max_dim: int,
+    force_repack: bool = True,
 ) -> None:
-    """Scale any image whose max(w, h) > max_dim cleanly from its original snapshot and repack."""
+    """Scale images from their compact NumPy snapshot and force repack so JPEG quality retries take effect."""
     for img in images:
         if img.name not in snaps:
             w, h = int(img.size[0]), int(img.size[1])
@@ -954,9 +1014,11 @@ def resize_images_to_cap(
                 nh = max(2, int(round(h * ratio)))
                 img.scale(nw, nh)
                 img.pack()
+            elif force_repack:
+                img.pack()
             continue
 
-        orig_w, orig_h, orig_pix = snaps[img.name]
+        orig_w, orig_h, orig_buf = snaps[img.name]
         cur_w, cur_h = int(img.size[0]), int(img.size[1])
         if max(orig_w, orig_h) <= max_dim:
             target_w, target_h = orig_w, orig_h
@@ -965,12 +1027,14 @@ def resize_images_to_cap(
             target_w = max(2, int(round(orig_w * ratio)))
             target_h = max(2, int(round(orig_h * ratio)))
 
-        if (cur_w, cur_h) != (target_w, target_h):
+        if (cur_w, cur_h) != (target_w, target_h) or force_repack:
             if (cur_w, cur_h) != (orig_w, orig_h):
                 img.scale(orig_w, orig_h)
-            img.pixels.foreach_set(orig_pix)
+            img.pixels.foreach_set(orig_buf)
             if (target_w, target_h) != (orig_w, orig_h):
                 img.scale(target_w, target_h)
+            # Re-packing dirty float pixels clears raw pre-packed JPEG bytes so
+            # Blender 4.0.2's glTF exporter re-encodes cleanly at export_image_quality.
             img.pack()
 
 
@@ -1010,17 +1074,21 @@ def export_with_budget_retry(
 ) -> tuple[int, int, int]:
     """Export LODs to GLB with adaptive JPEG quality and fallback texture downscale if > max_bytes."""
     used_images = collect_used_images(lods)
-    snaps = snapshot_images(used_images)
+    snaps = snapshot_images(used_images, max_tex_size=max_tex_size)
 
-    raw_schedule = [
-        (min(max_tex_size, 512), 82),
-        (min(max_tex_size, 512), 68),
-        (min(max_tex_size, 512), 52),
-        (min(max_tex_size, 384), 68),
-        (min(max_tex_size, 384), 52),
-        (min(max_tex_size, 256), 60),
-        (min(max_tex_size, 256), 45),
+    # Start at the caller's exact max_tex_size (honoring > 512px when requested), then step down.
+    raw_schedule: list[tuple[int, int]] = [
+        (max_tex_size, 82),
+        (max_tex_size, 68),
+        (max_tex_size, 52),
     ]
+    for fallback_cap in (1024, 768, 512, 384, 256):
+        if fallback_cap < max_tex_size:
+            raw_schedule.append((fallback_cap, 68))
+            raw_schedule.append((fallback_cap, 52))
+    lowest_cap = min(max_tex_size, 256)
+    raw_schedule.append((lowest_cap, 45))
+
     schedule: list[tuple[int, int]] = []
     seen_pairs: set[tuple[int, int]] = set()
     for pair in raw_schedule:
@@ -1035,7 +1103,7 @@ def export_with_budget_retry(
 
     for tex_cap, quality in schedule:
         if used_images:
-            resize_images_to_cap(used_images, snaps, tex_cap)
+            resize_images_to_cap(used_images, snaps, tex_cap, force_repack=True)
 
         bpy.ops.object.select_all(action="DESELECT")
         for obj in lods:
@@ -1048,7 +1116,6 @@ def export_with_budget_retry(
         if last_bytes <= max_bytes:
             return last_bytes, chosen_tex, chosen_q
         if not used_images:
-            # No embedded images to re-compress further.
             break
 
     raise RuntimeError(
@@ -1058,8 +1125,34 @@ def export_with_budget_retry(
 
 
 # ---------------------------------------------------------------------------
-# Manifest & Build Report Updaters
+# Manifest & Build Report Updaters (Atomic Write + Pack Budget Validation)
 # ---------------------------------------------------------------------------
+
+
+def _atomic_write_text(dest: Path, content: str) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=dest.parent,
+            prefix=f".{dest.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, dest)
+    except Exception:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def update_report_and_manifest(
@@ -1067,11 +1160,14 @@ def update_report_and_manifest(
     manifest_path: Path,
     report_path: Path,
 ) -> None:
-    """Atomically update ONLY ingested asset entries in tier1-build-report.json and assets-manifest.json."""
+    """Validate total pack budget, serialize both JSONs, and atomically update ONLY ingested entries."""
     if not ingested_records:
         return
 
-    # 1. Update project/data/tier1-build-report.json
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Manifest file not found: {manifest_path.name}")
+
+    # 1. Prepare tier1-build-report.json in memory first
     if report_path.is_file():
         report = json.loads(report_path.read_text(encoding="utf-8"))
     else:
@@ -1080,7 +1176,7 @@ def update_report_and_manifest(
             "blender_version": bpy.app.version_string.split()[0],
             "asset_count": 0,
             "total_bytes": 0,
-            "budget_bytes": int(5.5 * 1024 * 1024),
+            "budget_bytes": DEFAULT_TOTAL_PACK_BUDGET,
             "lod_distances_m": list(LOD_DISTANCES_M),
             "assets": {},
         }
@@ -1101,25 +1197,27 @@ def update_report_and_manifest(
         }
 
     ordered_rep_assets = {k: rep_assets[k] for k in sorted(rep_assets.keys())}
+    new_total_bytes = sum(int(v["bytes"]) for v in ordered_rep_assets.values())
+    budget_bytes = int(report.get("budget_bytes", DEFAULT_TOTAL_PACK_BUDGET))
+    if new_total_bytes > budget_bytes:
+        over_kib = (new_total_bytes - budget_bytes) / 1024.0
+        raise RuntimeError(
+            f"Total Tier-1 pack size ({new_total_bytes} B = {new_total_bytes / (1024.0 * 1024.0):.2f} MiB) "
+            f"would exceed the {budget_bytes} B ({budget_bytes / (1024.0 * 1024.0):.2f} MiB) pack budget "
+            f"by {over_kib:.1f} KiB. Re-run with a tighter --max-bytes (e.g. --max-bytes 300000) "
+            "or lower --lod0-max so the full pack remains within budget."
+        )
+
     report["blender_version"] = bpy.app.version_string.split()[0]
     report["asset_count"] = len(ordered_rep_assets)
-    report["total_bytes"] = sum(int(v["bytes"]) for v in ordered_rep_assets.values())
+    report["total_bytes"] = new_total_bytes
     report["assets"] = ordered_rep_assets
 
-    report_text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
-    assert_no_host_path_leaks(report_text, report_path.name)
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(report_text, encoding="utf-8")
-
-    # 2. Update project/data/assets-manifest.json (touching ONLY ingested asset entries)
-    if not manifest_path.is_file():
-        raise FileNotFoundError(f"Manifest file not found: {manifest_path.name}")
-
+    # 2. Prepare assets-manifest.json in memory (touching ONLY ingested asset entries)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assets = manifest.get("assets", {})
     for aid, rec in ingested_records.items():
         if aid not in assets:
-            # Unknown asset allowed via --allow-unknown-asset: add minimal tier0 + tier1 entry.
             assets[aid] = {
                 "tier0_procedural": {
                     "size_m": list(rec["target_size_m"]),
@@ -1139,9 +1237,15 @@ def update_report_and_manifest(
         entry["source_provenance"] = "ai_ingested"
         entry["source_kind"] = "ai_ingested"
 
+    # 3. Serialize and validate BOTH files BEFORE touching disk
+    report_text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
     manifest_text = json.dumps(manifest, indent=2, ensure_ascii=True) + "\n"
+    assert_no_host_path_leaks(report_text, report_path.name)
     assert_no_host_path_leaks(manifest_text, manifest_path.name)
-    manifest_path.write_text(manifest_text, encoding="utf-8")
+
+    # 4. Atomic temp-file + os.replace() writes
+    _atomic_write_text(report_path, report_text)
+    _atomic_write_text(manifest_path, manifest_text)
 
 
 # ---------------------------------------------------------------------------
@@ -1191,6 +1295,21 @@ def main() -> int:
     manifest_path = resolve_path(args.manifest)
     report_path = resolve_path(args.report)
     prompts_path = resolve_path(args.prompts)
+
+    # Guard against mutating committed manifests/reports when writing GLBs to a custom --out-dir.
+    if (
+        not args.no_update_manifests
+        and not args.dry_run
+        and out_dir != DEFAULT_OUT_DIR.resolve()
+        and (manifest_path == DEFAULT_MANIFEST.resolve() or report_path == DEFAULT_REPORT.resolve())
+    ):
+        print(
+            "ERROR: Custom --out-dir specified while --manifest or --report still points to committed "
+            "project/data/*.json. Pass --no-update-manifests (recommended for scratch runs) OR pass "
+            "custom --manifest and --report paths to avoid desyncing committed manifests.",
+            file=sys.stderr,
+        )
+        return 1
 
     manifest_sizes = load_manifest_sizes(manifest_path)
     prompt_yaws = load_prompt_yaw_overrides(prompts_path)

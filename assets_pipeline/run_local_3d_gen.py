@@ -11,13 +11,14 @@ with zero paid API calls and zero API keys, then hands off to headless Blender
 baked COLOR_0 vertex AO, texture capping (<= 512 px), and <= 450 KiB GLB export.
 
 Pre-configured for an RTX 3080 Laptop 16 GB VRAM / 64 GB RAM / 8-core i9 host:
-  Default backend : hunyuan3d (Tencent Hunyuan3D-2.1, fp16 shape + texture paint)
-  Default VRAM    : 16gb (sequential per-asset generation + CUDA cache purge)
+  Default backend : hunyuan3d (Tencent Hunyuan3D-2.1 hy3dshape + hy3dpaint,
+                    with automatic fallback support for Hunyuan3D-2 hy3dgen)
+  Default VRAM    : 16gb (fp16 shape -> CUDA flush -> low-VRAM offloaded paint)
   Default inputs  : assets_pipeline/concepts/ (prompts.json + .jpg/.png/.webp)
   Default outputs : assets_pipeline/raw_ai_glb/<asset_id>.glb + .meta.json
 
 Supported backends:
-  - hunyuan3d : Tencent Hunyuan3D-2.1 (hy3dgen) -- textured shape + paint
+  - hunyuan3d : Tencent Hunyuan3D-2.1 (hy3dshape + hy3dpaint) or Hunyuan3D-2 (hy3dgen)
   - trellis   : Microsoft TRELLIS (TRELLIS-image-large) -- spconv + xformers/flash-attn
   - hi3dgen   : StableX Hi3DGen -- high-detail geometry-first + optional texture pass
 
@@ -25,8 +26,8 @@ Usage examples:
   python3 -B assets_pipeline/run_local_3d_gen.py --list-assets
   python3 -B assets_pipeline/run_local_3d_gen.py --print-setup --backend hunyuan3d
   python3 -B assets_pipeline/run_local_3d_gen.py --dry-run
-  python3 -B assets_pipeline/run_local_3d_gen.py --backend hunyuan3d --vram 16gb
-  python3 -B assets_pipeline/run_local_3d_gen.py --backend trellis --vram 16gb --only researcher_avatar,robot_atlas_01
+  python3 -B assets_pipeline/run_local_3d_gen.py --backend hunyuan3d --vram 16gb --repo-dir external_hunyuan3d_2_1
+  python3 -B assets_pipeline/run_local_3d_gen.py --backend trellis --vram 16gb --repo-dir external_trellis --only researcher_avatar,robot_atlas_01
 """
 
 from __future__ import annotations
@@ -35,14 +36,16 @@ import argparse
 import gc
 import hashlib
 import importlib
+import inspect
 import json
 import os
+import shutil
 import sys
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONCEPTS_DIR = REPO_ROOT / "assets_pipeline" / "concepts"
@@ -54,8 +57,9 @@ VRAM_TIERS = ("8gb", "12gb", "16gb", "24gb")
 
 FORBIDDEN_PATH_TOKENS = (
     "/" + "workspace/",
-    "/" + "home/" + "vscode/",
+    "/" + "home/",
     "/" + "Users/",
+    "C:\\",
 )
 
 HOST_PROFILE_LABEL = "RTX 3080 Laptop 16 GB VRAM / 64 GB RAM / 8-core i9"
@@ -75,6 +79,7 @@ class VramPreset:
     texture_size: int
     unload_between_stages: bool
     attention_backend: str
+    max_num_view: int
     extra_notes: str
 
 
@@ -93,6 +98,7 @@ VRAM_PROFILES: dict[str, dict[str, VramPreset]] = {
             texture_size=512,
             unload_between_stages=True,
             attention_backend="sdpa",
+            max_num_view=4,
             extra_notes="Geometry-only shape pass with aggressive CPU offload for 8 GB VRAM.",
         ),
         "12gb": VramPreset(
@@ -108,22 +114,27 @@ VRAM_PROFILES: dict[str, dict[str, VramPreset]] = {
             texture_size=512,
             unload_between_stages=True,
             attention_backend="sdpa",
-            extra_notes="Shape + 512px paint with low-VRAM CPU offloading and stage unload.",
+            max_num_view=6,
+            extra_notes="Shape + 512px PBR paint with low-VRAM mode, CPU offload, and stage VRAM flush.",
         ),
         "16gb": VramPreset(
             backend="hunyuan3d",
             vram_tier="16gb",
             model_repo="tencent/Hunyuan3D-2.1",
             precision="fp16",
-            cpu_offload=False,
-            low_vram_mode=False,
+            cpu_offload=True,
+            low_vram_mode=True,
             octree_resolution=384,
             inference_steps=50,
             enable_texture=True,
-            texture_size=1024,
+            texture_size=512,
             unload_between_stages=True,
             attention_backend="sdpa",
-            extra_notes="Default RTX 3080 16 GB profile: full fp16 shape (50 steps) -> VRAM flush -> 1024px PBR paint.",
+            max_num_view=6,
+            extra_notes=(
+                "Default RTX 3080 16 GB profile: fp16 shape (50 steps, octree 384) -> "
+                "VRAM flush -> low-VRAM offloaded PBR paint (keeps peak VRAM <= 16 GB)."
+            ),
         ),
         "24gb": VramPreset(
             backend="hunyuan3d",
@@ -138,6 +149,7 @@ VRAM_PROFILES: dict[str, dict[str, VramPreset]] = {
             texture_size=1024,
             unload_between_stages=False,
             attention_backend="sdpa",
+            max_num_view=8,
             extra_notes="High-resolution bf16 shape + 1024px PBR paint resident in 24 GB VRAM.",
         ),
     },
@@ -155,6 +167,7 @@ VRAM_PROFILES: dict[str, dict[str, VramPreset]] = {
             texture_size=512,
             unload_between_stages=True,
             attention_backend="xformers",
+            max_num_view=4,
             extra_notes="spconv + xformers fallback with CPU offload and 512px GLB texture bake.",
         ),
         "12gb": VramPreset(
@@ -170,6 +183,7 @@ VRAM_PROFILES: dict[str, dict[str, VramPreset]] = {
             texture_size=512,
             unload_between_stages=True,
             attention_backend="xformers",
+            max_num_view=6,
             extra_notes="spconv + xformers fallback with 512px GLB texture bake.",
         ),
         "16gb": VramPreset(
@@ -185,6 +199,7 @@ VRAM_PROFILES: dict[str, dict[str, VramPreset]] = {
             texture_size=1024,
             unload_between_stages=True,
             attention_backend="xformers",
+            max_num_view=6,
             extra_notes="TRELLIS-image-large fp16 with flash-attn -> xformers/sdpa fallback and 1024px GLB texture bake.",
         ),
         "24gb": VramPreset(
@@ -200,6 +215,7 @@ VRAM_PROFILES: dict[str, dict[str, VramPreset]] = {
             texture_size=1024,
             unload_between_stages=False,
             attention_backend="flash-attn",
+            max_num_view=8,
             extra_notes="TRELLIS-image-large bf16 with flash-attn and 1024px GLB texture bake.",
         ),
     },
@@ -217,6 +233,7 @@ VRAM_PROFILES: dict[str, dict[str, VramPreset]] = {
             texture_size=512,
             unload_between_stages=True,
             attention_backend="sdpa",
+            max_num_view=4,
             extra_notes="Hi3DGen geometry-first mesh generation with CPU offload (untextured).",
         ),
         "12gb": VramPreset(
@@ -232,7 +249,8 @@ VRAM_PROFILES: dict[str, dict[str, VramPreset]] = {
             texture_size=512,
             unload_between_stages=True,
             attention_backend="sdpa",
-            extra_notes="Hi3DGen geometry-first mesh generation (35 steps, untextured; pass hy3dgen paint optionally).",
+            max_num_view=6,
+            extra_notes="Hi3DGen geometry-first mesh generation (35 steps, untextured).",
         ),
         "16gb": VramPreset(
             backend="hi3dgen",
@@ -240,14 +258,18 @@ VRAM_PROFILES: dict[str, dict[str, VramPreset]] = {
             model_repo="Stable-X/trellis-normal-v0-1",
             precision="fp16",
             cpu_offload=False,
-            low_vram_mode=False,
+            low_vram_mode=True,
             octree_resolution=384,
             inference_steps=50,
             enable_texture=True,
-            texture_size=1024,
+            texture_size=512,
             unload_between_stages=True,
             attention_backend="sdpa",
-            extra_notes="Hi3DGen geometry-first 50-step mesh + optional texture paint pass (uses hy3dgen paint if installed).",
+            max_num_view=6,
+            extra_notes=(
+                "Hi3DGen geometry-first 50-step mesh + optional Hunyuan3D PBR paint pass "
+                "(when hy3dpaint/hy3dgen is available; otherwise exports clean geometry)."
+            ),
         ),
         "24gb": VramPreset(
             backend="hi3dgen",
@@ -262,83 +284,94 @@ VRAM_PROFILES: dict[str, dict[str, VramPreset]] = {
             texture_size=1024,
             unload_between_stages=False,
             attention_backend="sdpa",
-            extra_notes="Hi3DGen bf16 geometry-first 50-step mesh + 1024px optional texture paint pass.",
+            max_num_view=8,
+            extra_notes="Hi3DGen bf16 geometry-first 50-step mesh + optional 1024px Hunyuan3D paint pass.",
         ),
     },
 }
 
 BACKEND_SETUP_GUIDE: dict[str, dict[str, Any]] = {
     "hunyuan3d": {
-        "title": "Tencent Hunyuan3D-2.1 (hy3dgen) -- Recommended Default for RTX 3080 16 GB",
-        "module": "hy3dgen",
+        "title": "Tencent Hunyuan3D-2.1 (hy3dshape + hy3dpaint) -- Recommended Default for RTX 3080 16 GB",
+        "default_repo_hint": "external_hunyuan3d_2_1",
         "uv_commands": [
-            "uv venv .venv-ai3d --python 3.11",
+            "git clone https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1.git external_hunyuan3d_2_1",
+            "uv venv .venv-ai3d --python 3.10",
             "source .venv-ai3d/bin/activate   # PowerShell: .venv-ai3d\\Scripts\\Activate.ps1",
-            "uv pip install --index-url https://download.pytorch.org/whl/cu124 torch torchvision torchaudio",
-            "uv pip install pillow numpy trimesh pymeshlab diffusers transformers accelerate huggingface-hub rembg onnxruntime",
-            "uv pip install git+https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1.git",
+            "uv pip install --index-url https://download.pytorch.org/whl/cu124 torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1",
+            "uv pip install -r external_hunyuan3d_2_1/requirements.txt",
+            "(cd external_hunyuan3d_2_1/hy3dpaint/custom_rasterizer && pip install -e . --no-build-isolation)",
+            "(cd external_hunyuan3d_2_1/hy3dpaint/DifferentiableRenderer && bash compile_mesh_painter.sh)",
+            "mkdir -p external_hunyuan3d_2_1/hy3dpaint/ckpt && curl -L -o external_hunyuan3d_2_1/hy3dpaint/ckpt/RealESRGAN_x4plus.pth https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth",
+            "# Run with: python3 -B assets_pipeline/run_local_3d_gen.py --backend hunyuan3d --vram 16gb --repo-dir external_hunyuan3d_2_1",
         ],
         "pip_commands": [
+            "git clone https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1.git external_hunyuan3d_2_1",
             "python -m venv .venv-ai3d",
             "source .venv-ai3d/bin/activate   # PowerShell: .venv-ai3d\\Scripts\\Activate.ps1",
-            "pip install --index-url https://download.pytorch.org/whl/cu124 torch torchvision torchaudio",
-            "pip install pillow numpy trimesh pymeshlab diffusers transformers accelerate huggingface-hub rembg onnxruntime",
-            "pip install git+https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1.git",
+            "pip install --index-url https://download.pytorch.org/whl/cu124 torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1",
+            "pip install -r external_hunyuan3d_2_1/requirements.txt",
+            "(cd external_hunyuan3d_2_1/hy3dpaint/custom_rasterizer && pip install -e . --no-build-isolation)",
+            "(cd external_hunyuan3d_2_1/hy3dpaint/DifferentiableRenderer && bash compile_mesh_painter.sh)",
+            "mkdir -p external_hunyuan3d_2_1/hy3dpaint/ckpt && curl -L -o external_hunyuan3d_2_1/hy3dpaint/ckpt/RealESRGAN_x4plus.pth https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth",
+            "# Alternative lighter install: Tencent-Hunyuan/Hunyuan3D-2 (hy3dgen) is also auto-detected when installed.",
         ],
         "notes": (
-            "Weights auto-download from Hugging Face (`tencent/Hunyuan3D-2.1`, ~10-14 GB disk cache). "
-            "No paid API key is required. For RTX 3080 16 GB, this runner flushes CUDA VRAM between "
-            "shape generation and texture painting."
+            "Upstream Hunyuan3D-2.1 uses `hy3dshape` + `hy3dpaint` from the cloned repo (pass `--repo-dir external_hunyuan3d_2_1`). "
+            "Weights auto-download from Hugging Face (`tencent/Hunyuan3D-2.1`, ~10-14 GB disk cache) with zero paid API keys. "
+            "On 16 GB VRAM, this runner unloads shape weights, purges CUDA cache, and enables low-VRAM CPU offloading during PBR painting. "
+            "If you instead install `Tencent-Hunyuan/Hunyuan3D-2` (`hy3dgen`), this runner detects and invokes it automatically."
         ),
     },
     "trellis": {
         "title": "Microsoft TRELLIS (TRELLIS-image-large)",
-        "module": "trellis",
+        "default_repo_hint": "external_trellis",
         "uv_commands": [
-            "uv venv .venv-trellis --python 3.11",
+            "git clone --recurse-submodules https://github.com/microsoft/TRELLIS.git external_trellis",
+            "uv venv .venv-trellis --python 3.10",
             "source .venv-trellis/bin/activate   # PowerShell: .venv-trellis\\Scripts\\Activate.ps1",
             "uv pip install --index-url https://download.pytorch.org/whl/cu124 torch torchvision torchaudio",
-            "uv pip install pillow numpy trimesh xformers spconv-cu124 kaolin utils3d rembg onnxruntime",
-            "git clone --recurse-submodules https://github.com/microsoft/TRELLIS.git external_trellis",
-            "uv pip install -e external_trellis",
+            "(cd external_trellis && . ./setup.sh --basic --xformers --diffoctreerast --spconv --mipgaussian --nvdiffrast)",
+            "# Run with: python3 -B assets_pipeline/run_local_3d_gen.py --backend trellis --vram 16gb --repo-dir external_trellis",
         ],
         "pip_commands": [
+            "git clone --recurse-submodules https://github.com/microsoft/TRELLIS.git external_trellis",
             "python -m venv .venv-trellis",
             "source .venv-trellis/bin/activate   # PowerShell: .venv-trellis\\Scripts\\Activate.ps1",
             "pip install --index-url https://download.pytorch.org/whl/cu124 torch torchvision torchaudio",
-            "pip install pillow numpy trimesh xformers spconv-cu124 utils3d rembg onnxruntime",
-            "git clone --recurse-submodules https://github.com/microsoft/TRELLIS.git external_trellis",
-            "pip install -e external_trellis",
+            "(cd external_trellis && . ./setup.sh --basic --xformers --diffoctreerast --spconv --mipgaussian --nvdiffrast)",
+            "# Or set PYTHONPATH=external_trellis and run with --repo-dir external_trellis.",
         ],
         "notes": (
-            "Sets SPCONV_ALGO=native and ATTN_BACKEND=xformers (or flash-attn when installed). "
+            "Upstream TRELLIS is run from the cloned repository (`--repo-dir external_trellis` or `PYTHONPATH`). "
+            "Sets SPCONV_ALGO=native and ATTN_BACKEND=xformers (auto-detecting flash-attn or sdpa fallback). "
             "Weights download locally from Hugging Face (`microsoft/TRELLIS-image-large`)."
         ),
     },
     "hi3dgen": {
         "title": "StableX Hi3DGen (High-Detail Geometry-First Pipeline)",
-        "module": "hi3dgen",
+        "default_repo_hint": "external_hi3dgen",
         "uv_commands": [
-            "uv venv .venv-hi3dgen --python 3.11",
-            "source .venv-hi3dgen/bin/activate   # PowerShell: .venv-hi3dgen\\Scripts\\Activate.ps1",
-            "uv pip install --index-url https://download.pytorch.org/whl/cu124 torch torchvision torchaudio",
-            "uv pip install pillow numpy trimesh diffusers transformers accelerate huggingface-hub",
             "git clone https://github.com/Stable-X/Hi3DGen.git external_hi3dgen",
-            "uv pip install -e external_hi3dgen",
-            "# Optional texture paint pass (if desired): uv pip install git+https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1.git",
+            "uv venv .venv-hi3dgen --python 3.10",
+            "source .venv-hi3dgen/bin/activate   # PowerShell: .venv-hi3dgen\\Scripts\\Activate.ps1",
+            "uv pip install --index-url https://download.pytorch.org/whl/cu124 torch==2.4.0 torchvision==0.19.0",
+            "uv pip install -r external_hi3dgen/requirements.txt",
+            "# Run with: python3 -B assets_pipeline/run_local_3d_gen.py --backend hi3dgen --vram 16gb --repo-dir external_hi3dgen",
         ],
         "pip_commands": [
+            "git clone https://github.com/Stable-X/Hi3DGen.git external_hi3dgen",
             "python -m venv .venv-hi3dgen",
             "source .venv-hi3dgen/bin/activate   # PowerShell: .venv-hi3dgen\\Scripts\\Activate.ps1",
-            "pip install --index-url https://download.pytorch.org/whl/cu124 torch torchvision torchaudio",
-            "pip install pillow numpy trimesh diffusers transformers accelerate huggingface-hub",
-            "git clone https://github.com/Stable-X/Hi3DGen.git external_hi3dgen",
-            "pip install -e external_hi3dgen",
+            "pip install --index-url https://download.pytorch.org/whl/cu124 torch==2.4.0 torchvision==0.19.0",
+            "pip install -r external_hi3dgen/requirements.txt",
+            "# Run with: python3 -B assets_pipeline/run_local_3d_gen.py --backend hi3dgen --vram 16gb --repo-dir external_hi3dgen",
         ],
         "notes": (
-            "Produces crisp high-detail geometry first (`Stable-X/trellis-normal-v0-1`). "
-            "When `--vram 16gb`/`24gb` has texture pass enabled and `hy3dgen` paint is installed, "
-            "applies an optional texture bake; otherwise outputs clean untextured geometry for Blender materials."
+            "Upstream Hi3DGen is run from the cloned repository (`--repo-dir external_hi3dgen` or `PYTHONPATH`). "
+            "Generates crisp high-detail geometry first (`Stable-X/trellis-normal-v0-1`). "
+            "Optional texture pass invokes Hunyuan3D paint only if `hy3dpaint`/`hy3dgen` is also present; "
+            "otherwise exports clean geometry ready for Blender materials."
         ),
     },
 }
@@ -362,10 +395,8 @@ def safe_display_path(path: Path) -> str:
     """Return a clean repo-relative POSIX path (never emitting forbidden host path prefixes)."""
     resolved = path.resolve()
     try:
-        rel = resolved.relative_to(REPO_ROOT).as_posix()
-        return rel
+        return resolved.relative_to(REPO_ROOT).as_posix()
     except ValueError:
-        # Outside repo (e.g. temp dir): avoid leaking forbidden prefixes in metadata/logs.
         text = resolved.as_posix()
         for token in FORBIDDEN_PATH_TOKENS:
             if token in text:
@@ -393,6 +424,44 @@ def parse_only_filter(only_args: list[str] | None) -> list[str]:
                 seen.add(tok)
                 result.append(tok)
     return result
+
+
+def resolve_repo_dir(repo_dir: Path | None) -> Path | None:
+    if repo_dir is None:
+        return None
+    if repo_dir.is_absolute():
+        return repo_dir.resolve()
+    return (REPO_ROOT / repo_dir).resolve()
+
+
+def add_repo_dir_to_syspath(repo_dir: Path | None, backend: str) -> list[Path]:
+    """Prepend cloned upstream repo directories onto sys.path cleanly for live imports."""
+    if repo_dir is None:
+        return []
+    candidates = [repo_dir]
+    if backend == "hunyuan3d":
+        candidates.extend([repo_dir / "hy3dshape", repo_dir / "hy3dpaint"])
+    added: list[Path] = []
+    for cand in reversed(candidates):
+        if cand.is_dir():
+            cand_str = str(cand)
+            if cand_str not in sys.path:
+                sys.path.insert(0, cand_str)
+            added.append(cand)
+    return added
+
+
+def _filter_supported_kwargs(fn: Callable[..., Any], kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Filter keyword arguments against fn's signature to avoid TypeError across upstream revisions."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return dict(kwargs)
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return dict(kwargs)
+    accepted = set(sig.parameters.keys())
+    return {k: v for k, v in kwargs.items() if k in accepted}
 
 
 def resolve_concept_image(asset_id: str, concepts_dir: Path, hinted_path: str | None) -> Path | None:
@@ -451,7 +520,6 @@ def load_concept_catalog(concepts_dir: Path, prompts_file: Path, out_dir: Path) 
             )
         )
 
-    # Also discover any additional concept images dropped directly into concepts_dir
     if concepts_dir.is_dir():
         for child in sorted(concepts_dir.iterdir()):
             if child.is_file() and child.suffix.lower() in IMAGE_EXTENSIONS:
@@ -530,8 +598,9 @@ def print_setup_instructions(backend: str | None) -> None:
         print(f"Notes: {info['notes']}")
         print("")
     chosen = selected[0]
+    hint_repo = BACKEND_SETUP_GUIDE[chosen]["default_repo_hint"]
     print("Run generation (default 16 GB VRAM profile):")
-    print(f"  python3 -B assets_pipeline/run_local_3d_gen.py --backend {chosen} --vram 16gb")
+    print(f"  python3 -B assets_pipeline/run_local_3d_gen.py --backend {chosen} --vram 16gb --repo-dir {hint_repo}")
     print("Then normalize, decimate (3-tier LODs), bake COLOR_0 AO, and verify:")
     print("  bash tools/ingest_ai_glb.sh --reimport")
 
@@ -542,6 +611,7 @@ def print_execution_plan(
     tasks: list[ConceptTask],
     concepts_dir: Path,
     out_dir: Path,
+    repo_dir: Path | None,
     overwrite: bool,
     seed: int,
     dry_run: bool,
@@ -550,12 +620,18 @@ def print_execution_plan(
     print(f"=== {mode_tag} ===")
     print(f"Host profile      : {HOST_PROFILE_LABEL}")
     print(f"Backend           : {preset.backend} ({preset.model_repo})")
+    if repo_dir is not None:
+        print(f"Upstream repo dir : {safe_display_path(repo_dir)}")
     print(f"VRAM tier         : {preset.vram_tier}")
-    print(f"Memory flags      : precision={preset.precision}, cpu_offload={preset.cpu_offload}, "
-          f"low_vram_mode={preset.low_vram_mode}, unload_between_stages={preset.unload_between_stages}")
-    print(f"Generation flags  : steps={preset.inference_steps}, octree_res={preset.octree_resolution}, "
-          f"texture={effective_texture}, texture_size={preset.texture_size}px, "
-          f"attn={preset.attention_backend}, seed={seed}")
+    print(
+        f"Memory flags      : precision={preset.precision}, cpu_offload={preset.cpu_offload}, "
+        f"low_vram_mode={preset.low_vram_mode}, unload_between_stages={preset.unload_between_stages}"
+    )
+    print(
+        f"Generation flags  : steps={preset.inference_steps}, octree_res={preset.octree_resolution}, "
+        f"texture={effective_texture}, texture_size={preset.texture_size}px, "
+        f"max_num_view={preset.max_num_view}, attn={preset.attention_backend}, seed={seed}"
+    )
     print(f"Profile note      : {preset.extra_notes}")
     print(f"Concepts dir      : {safe_display_path(concepts_dir)}")
     print(f"Output dir        : {safe_display_path(out_dir)}")
@@ -563,8 +639,10 @@ def print_execution_plan(
     print("")
     print(f"Planned assets ({len(tasks)}):")
     for idx, t in enumerate(tasks, start=1):
-        action = "OVERWRITE" if (t.out_glb_path.is_file() and overwrite) else (
-            "SKIP (exists)" if t.out_glb_path.is_file() else "GENERATE"
+        action = (
+            "OVERWRITE"
+            if (t.out_glb_path.is_file() and overwrite)
+            else ("SKIP (exists)" if t.out_glb_path.is_file() else "GENERATE")
         )
         dim_str = probe_image_dimensions(t.concept_path)
         print(
@@ -594,9 +672,31 @@ def clear_cuda_memory() -> None:
         pass
 
 
-def check_live_environment(backend: str) -> tuple[bool, list[str]]:
-    """Verify CUDA PyTorch and the requested local 3D backend package are importable."""
+def _try_import(mod_name: str) -> Any | None:
+    try:
+        return importlib.import_module(mod_name)
+    except ImportError:
+        return None
+
+
+def _detect_hunyuan_variant() -> str | None:
+    """Return 'hunyuan3d_2_1' if hy3dshape is importable, 'hunyuan3d_2' if hy3dgen is importable, else None."""
+    if _try_import("hy3dshape") is not None:
+        return "hunyuan3d_2_1"
+    if _try_import("hy3dgen") is not None:
+        return "hunyuan3d_2"
+    return None
+
+
+def check_live_environment(backend: str, repo_dir: Path | None = None) -> tuple[bool, list[str]]:
+    """Verify CUDA PyTorch and the requested local 3D backend module are importable."""
     errors: list[str] = []
+    if repo_dir is not None:
+        if not repo_dir.is_dir():
+            errors.append(f"Provided --repo-dir does not exist: {safe_display_path(repo_dir)}")
+        else:
+            add_repo_dir_to_syspath(repo_dir, backend)
+
     try:
         import torch
     except ImportError:
@@ -609,11 +709,24 @@ def check_live_environment(backend: str) -> tuple[bool, list[str]]:
             "Run live generation on the host RTX 3080 laptop (or pass `--dry-run` on CPU)."
         )
 
-    mod_name = BACKEND_SETUP_GUIDE[backend]["module"]
-    try:
-        importlib.import_module(mod_name)
-    except ImportError:
-        errors.append(f"Backend package `{mod_name}` is not installed for `--backend {backend}`.")
+    if backend == "hunyuan3d":
+        if _detect_hunyuan_variant() is None:
+            errors.append(
+                "Neither `hy3dshape` (Tencent-Hunyuan/Hunyuan3D-2.1, pass `--repo-dir external_hunyuan3d_2_1`) "
+                "nor `hy3dgen` (Tencent-Hunyuan/Hunyuan3D-2) is importable."
+            )
+    elif backend == "trellis":
+        if _try_import("trellis") is None:
+            errors.append(
+                "Backend package `trellis` is not importable "
+                "(clone Microsoft TRELLIS and pass `--repo-dir external_trellis` or set `PYTHONPATH`)."
+            )
+    elif backend == "hi3dgen":
+        if _try_import("hi3dgen") is None:
+            errors.append(
+                "Backend package `hi3dgen` is not importable "
+                "(clone StableX Hi3DGen and pass `--repo-dir external_hi3dgen` or set `PYTHONPATH`)."
+            )
 
     return len(errors) == 0, errors
 
@@ -626,12 +739,110 @@ def _resolve_torch_dtype(precision: str) -> Any:
     return torch.float16
 
 
+def _mesh_result_to_trimesh(mesh_obj: Any) -> Any:
+    """Convert a trimesh / MeshExtractResult / vertex-face object into a trimesh exportable object."""
+    if hasattr(mesh_obj, "export"):
+        return mesh_obj
+    if hasattr(mesh_obj, "to_trimesh"):
+        fn = mesh_obj.to_trimesh
+        return fn(**_filter_supported_kwargs(fn, {"transform_pose": True}))
+    if hasattr(mesh_obj, "vertices") and hasattr(mesh_obj, "faces"):
+        import trimesh
+
+        verts = mesh_obj.vertices
+        faces = mesh_obj.faces
+        if hasattr(verts, "detach"):
+            verts = verts.detach().cpu().numpy()
+        if hasattr(faces, "detach"):
+            faces = faces.detach().cpu().numpy()
+        return trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+    raise RuntimeError(f"Unsupported mesh object type for GLB export: {type(mesh_obj).__name__}")
+
+
 def _export_mesh_to_glb(mesh_obj: Any, out_glb: Path) -> None:
     out_glb.parent.mkdir(parents=True, exist_ok=True)
-    if hasattr(mesh_obj, "export"):
-        mesh_obj.export(str(out_glb))
-        return
-    raise RuntimeError(f"Unsupported mesh export object type: {type(mesh_obj).__name__}")
+    exportable = _mesh_result_to_trimesh(mesh_obj)
+    exportable.export(str(out_glb))
+
+
+def _maybe_remove_background(image: Any, asset_id: str) -> Any:
+    """Attempt upstream foreground cutout if rembg wrapper is installed; warn clearly on failure."""
+    rembg_cls = None
+    for mod_path in ("hy3dshape.rembg", "hy3dgen.rembg"):
+        mod = _try_import(mod_path)
+        if mod is not None and hasattr(mod, "BackgroundRemover"):
+            rembg_cls = mod.BackgroundRemover
+            break
+    if rembg_cls is None:
+        return image
+    try:
+        rembg = rembg_cls()
+        return rembg(image)
+    except Exception as exc:
+        print(
+            f"  [WARN] {asset_id}: BackgroundRemover failed ({exc}); "
+            "continuing with original concept image.",
+            file=sys.stderr,
+        )
+        return image
+
+
+def _run_hy3dpaint_file_pipeline(
+    shape_mesh_path: Path,
+    concept_path: Path,
+    out_glb_path: Path,
+    preset: VramPreset,
+) -> bool:
+    """Invoke upstream Hunyuan3D-2.1 hy3dpaint (`textureGenPipeline`) if available; return True if painted."""
+    paint_mod = _try_import("textureGenPipeline") or _try_import("hy3dpaint.textureGenPipeline")
+    if paint_mod is None or not hasattr(paint_mod, "Hunyuan3DPaintPipeline"):
+        return False
+
+    paint_cls = paint_mod.Hunyuan3DPaintPipeline
+    cfg_cls = getattr(paint_mod, "Hunyuan3DPaintConfig", None)
+    if cfg_cls is not None:
+        cfg_kwargs = _filter_supported_kwargs(
+            cfg_cls,
+            {
+                "max_num_view": preset.max_num_view,
+                "resolution": preset.texture_size,
+                "low_vram_mode": preset.low_vram_mode,
+            },
+        )
+        paint_cfg = cfg_cls(**cfg_kwargs)
+        if hasattr(paint_cfg, "low_vram_mode"):
+            paint_cfg.low_vram_mode = preset.low_vram_mode
+        paint_pipe = paint_cls(paint_cfg)
+    else:
+        paint_pipe = paint_cls()
+
+    if (preset.low_vram_mode or preset.cpu_offload) and hasattr(paint_pipe, "enable_model_cpu_offload"):
+        paint_pipe.enable_model_cpu_offload()
+
+    call_kwargs = _filter_supported_kwargs(
+        paint_pipe.__call__,
+        {
+            "mesh_path": str(shape_mesh_path),
+            "image_path": str(concept_path),
+            "output_mesh_path": str(out_glb_path),
+        },
+    )
+    res = paint_pipe(**call_kwargs)
+    del paint_pipe
+    clear_cuda_memory()
+
+    # Upstream hy3dpaint may write directly to output_mesh_path or return a path (e.g. .obj/.glb).
+    if not out_glb_path.is_file() and isinstance(res, (str, Path)):
+        res_path = Path(res)
+        if res_path.is_file():
+            if res_path.suffix.lower() == ".glb":
+                shutil.copy2(res_path, out_glb_path)
+            else:
+                import trimesh
+
+                loaded = trimesh.load(str(res_path), force="scene")
+                loaded.export(str(out_glb_path))
+    return out_glb_path.is_file()
 
 
 def _run_hunyuan3d_single(
@@ -642,35 +853,101 @@ def _run_hunyuan3d_single(
 ) -> dict[str, Any]:
     import torch
     from PIL import Image
-    from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
+
+    variant = _detect_hunyuan_variant()
+    if variant is None:
+        raise ImportError("Neither hy3dshape (Hunyuan3D-2.1) nor hy3dgen (Hunyuan3D-2) is importable.")
 
     dtype = _resolve_torch_dtype(preset.precision)
     image = Image.open(task.concept_path).convert("RGBA")
-
-    # Optional clean foreground cutout when rembg is installed and image is opaque RGB
-    try:
-        from hy3dgen.rembg import BackgroundRemover
-
-        rembg = BackgroundRemover()
-        image = rembg(image)
-    except Exception:
-        pass
-
+    image = _maybe_remove_background(image, task.asset_id)
     generator = torch.Generator(device="cuda").manual_seed(seed)
-    shape_kwargs: dict[str, Any] = {"torch_dtype": dtype}
-    shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(preset.model_repo, **shape_kwargs)
+
+    if variant == "hunyuan3d_2_1":
+        pipe_mod = _try_import("hy3dshape.pipelines") or _try_import("hy3dshape")
+        pipe_cls = pipe_mod.Hunyuan3DDiTFlowMatchingPipeline
+        model_repo = preset.model_repo
+        init_kwargs = _filter_supported_kwargs(
+            pipe_cls.from_pretrained,
+            {
+                "subfolder": "hunyuan3d-dit-v2-1",
+                "torch_dtype": dtype,
+                "dtype": dtype,
+                "use_safetensors": True,
+            },
+        )
+        shape_pipe = pipe_cls.from_pretrained(model_repo, **init_kwargs)
+        if preset.cpu_offload and hasattr(shape_pipe, "enable_model_cpu_offload"):
+            shape_pipe.enable_model_cpu_offload()
+        elif hasattr(shape_pipe, "to"):
+            shape_pipe.to("cuda")
+
+        run_kwargs = _filter_supported_kwargs(
+            shape_pipe.__call__,
+            {
+                "image": image,
+                "num_inference_steps": preset.inference_steps,
+                "octree_resolution": preset.octree_resolution,
+                "generator": generator,
+            },
+        )
+        raw_out = shape_pipe(**run_kwargs)
+        mesh = raw_out[0] if isinstance(raw_out, (list, tuple)) else raw_out
+
+        if preset.unload_between_stages:
+            del shape_pipe
+            clear_cuda_memory()
+
+        tmp_shape_glb = task.out_glb_path.with_suffix(".shape_tmp.glb")
+        _export_mesh_to_glb(mesh, tmp_shape_glb)
+
+        painted = False
+        if enable_texture:
+            painted = _run_hy3dpaint_file_pipeline(tmp_shape_glb, task.concept_path, task.out_glb_path, preset)
+            if not painted:
+                print(
+                    f"  [WARN] {task.asset_id}: hy3dpaint (`textureGenPipeline`) not found; "
+                    "keeping untextured shape mesh.",
+                    file=sys.stderr,
+                )
+        if painted:
+            if tmp_shape_glb.is_file():
+                tmp_shape_glb.unlink()
+        else:
+            tmp_shape_glb.replace(task.out_glb_path)
+
+        return {"api_variant": "hunyuan3d_2_1", "textured": painted, "pipeline": model_repo}
+
+    # Hunyuan3D-2 (`hy3dgen`) compatibility path
+    from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
+
+    model_repo = "tencent/Hunyuan3D-2"
+    init_kwargs = _filter_supported_kwargs(
+        Hunyuan3DDiTFlowMatchingPipeline.from_pretrained,
+        {
+            "subfolder": "hunyuan3d-dit-v2-0",
+            "torch_dtype": dtype,
+            "dtype": dtype,
+            "use_safetensors": True,
+        },
+    )
+    shape_pipe = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(model_repo, **init_kwargs)
     if preset.cpu_offload and hasattr(shape_pipe, "enable_model_cpu_offload"):
         shape_pipe.enable_model_cpu_offload()
     elif hasattr(shape_pipe, "to"):
         shape_pipe.to("cuda")
 
-    call_kwargs: dict[str, Any] = {
-        "image": image,
-        "num_inference_steps": preset.inference_steps,
-        "octree_resolution": preset.octree_resolution,
-        "generator": generator,
-    }
-    mesh = shape_pipe(**call_kwargs)[0]
+    run_kwargs = _filter_supported_kwargs(
+        shape_pipe.__call__,
+        {
+            "image": image,
+            "num_inference_steps": preset.inference_steps,
+            "octree_resolution": preset.octree_resolution,
+            "generator": generator,
+        },
+    )
+    raw_out = shape_pipe(**run_kwargs)
+    mesh = raw_out[0] if isinstance(raw_out, (list, tuple)) else raw_out
 
     if preset.unload_between_stages:
         del shape_pipe
@@ -678,18 +955,28 @@ def _run_hunyuan3d_single(
 
     painted = False
     if enable_texture:
-        from hy3dgen.texgen import Hunyuan3DPaintPipeline
-
-        paint_pipe = Hunyuan3DPaintPipeline.from_pretrained(preset.model_repo)
-        if preset.low_vram_mode and hasattr(paint_pipe, "enable_model_cpu_offload"):
-            paint_pipe.enable_model_cpu_offload()
-        mesh = paint_pipe(mesh, image=image)
-        painted = True
-        del paint_pipe
-        clear_cuda_memory()
+        tex_mod = _try_import("hy3dgen.texgen")
+        if tex_mod is not None and hasattr(tex_mod, "Hunyuan3DPaintPipeline"):
+            paint_cls = tex_mod.Hunyuan3DPaintPipeline
+            paint_init = _filter_supported_kwargs(
+                paint_cls.from_pretrained,
+                {"torch_dtype": dtype, "dtype": dtype},
+            )
+            paint_pipe = paint_cls.from_pretrained(model_repo, **paint_init)
+            if (preset.low_vram_mode or preset.cpu_offload) and hasattr(paint_pipe, "enable_model_cpu_offload"):
+                paint_pipe.enable_model_cpu_offload()
+            mesh = paint_pipe(mesh, image=image)
+            painted = True
+            del paint_pipe
+            clear_cuda_memory()
+        else:
+            print(
+                f"  [WARN] {task.asset_id}: hy3dgen.texgen not installed; exporting untextured shape mesh.",
+                file=sys.stderr,
+            )
 
     _export_mesh_to_glb(mesh, task.out_glb_path)
-    return {"textured": painted, "pipeline": preset.model_repo}
+    return {"api_variant": "hunyuan3d_2_hy3dgen", "textured": painted, "pipeline": model_repo}
 
 
 def _run_trellis_single(
@@ -701,18 +988,11 @@ def _run_trellis_single(
     from PIL import Image
 
     os.environ.setdefault("SPCONV_ALGO", "native")
-    # Prefer flash-attn only when requested and importable; fall back cleanly to xformers or sdpa.
     attn = preset.attention_backend
-    if attn == "flash-attn":
-        try:
-            importlib.import_module("flash_attn")
-        except ImportError:
-            attn = "xformers"
-    if attn == "xformers":
-        try:
-            importlib.import_module("xformers")
-        except ImportError:
-            attn = "sdpa"
+    if attn == "flash-attn" and _try_import("flash_attn") is None:
+        attn = "xformers"
+    if attn == "xformers" and _try_import("xformers") is None:
+        attn = "sdpa"
     os.environ["ATTN_BACKEND"] = attn
 
     from trellis.pipelines import TrellisImageTo3DPipeline
@@ -727,14 +1007,21 @@ def _run_trellis_single(
         sparse_structure_sampler_params={"steps": preset.inference_steps, "cfg_strength": 7.5},
         slat_sampler_params={"steps": preset.inference_steps, "cfg_strength": 3.0},
     )
-    glb = postprocessing_utils.to_glb(
-        outputs["gaussian"][0],
-        outputs["mesh"][0],
-        simplify=0.95,
-        texture_size=preset.texture_size if enable_texture else 512,
-    )
-    _export_mesh_to_glb(glb, task.out_glb_path)
-    del pipe, outputs, glb
+
+    if enable_texture:
+        glb = postprocessing_utils.to_glb(
+            outputs["gaussian"][0],
+            outputs["mesh"][0],
+            simplify=0.95,
+            texture_size=preset.texture_size,
+        )
+        _export_mesh_to_glb(glb, task.out_glb_path)
+        del glb
+    else:
+        # Geometry-only export (--no-texture): bypass Gaussian texture baking cleanly.
+        _export_mesh_to_glb(outputs["mesh"][0], task.out_glb_path)
+
+    del pipe, outputs
     clear_cuda_memory()
     return {"textured": enable_texture, "attention_backend": attn, "pipeline": preset.model_repo}
 
@@ -748,39 +1035,54 @@ def _run_hi3dgen_single(
     from PIL import Image
     from hi3dgen.pipelines import Hi3DGenPipeline
 
-    image = Image.open(task.concept_path).convert("RGB")
+    image = Image.open(task.concept_path).convert("RGBA")
     pipe = Hi3DGenPipeline.from_pretrained(preset.model_repo)
     if preset.cpu_offload and hasattr(pipe, "enable_model_cpu_offload"):
         pipe.enable_model_cpu_offload()
     elif hasattr(pipe, "cuda"):
         pipe.cuda()
 
-    mesh = pipe.run(
-        image,
-        seed=seed,
-        sparse_structure_sampler_params={"steps": preset.inference_steps},
+    run_kwargs = _filter_supported_kwargs(
+        pipe.run,
+        {
+            "image": image,
+            "seed": seed,
+            "formats": ["mesh"],
+            "preprocess_image": True,
+            "sparse_structure_sampler_params": {"steps": preset.inference_steps},
+        },
     )
+    outputs = pipe.run(**run_kwargs)
     if preset.unload_between_stages:
         del pipe
         clear_cuda_memory()
 
+    if isinstance(outputs, dict) and "mesh" in outputs:
+        mesh_item = outputs["mesh"][0]
+    elif isinstance(outputs, (list, tuple)):
+        mesh_item = outputs[0]
+    else:
+        mesh_item = outputs
+
+    tmp_shape_glb = task.out_glb_path.with_suffix(".shape_tmp.glb")
+    _export_mesh_to_glb(mesh_item, tmp_shape_glb)
+
     painted = False
     if enable_texture:
-        try:
-            from hy3dgen.texgen import Hunyuan3DPaintPipeline
-
-            paint_pipe = Hunyuan3DPaintPipeline.from_pretrained("tencent/Hunyuan3D-2.1")
-            mesh = paint_pipe(mesh, image=image.convert("RGBA"))
-            painted = True
-            del paint_pipe
-            clear_cuda_memory()
-        except ImportError:
+        painted = _run_hy3dpaint_file_pipeline(tmp_shape_glb, task.concept_path, task.out_glb_path, preset)
+        if not painted:
             print(
-                f"  [WARN] {task.asset_id}: optional hy3dgen paint pass not installed; "
-                "exporting geometry-first Hi3DGen mesh without baked albedo texture."
+                f"  [WARN] {task.asset_id}: optional Hunyuan3D-2.1 hy3dpaint (`textureGenPipeline`) not installed; "
+                "exporting geometry-first Hi3DGen mesh without baked albedo texture.",
+                file=sys.stderr,
             )
 
-    _export_mesh_to_glb(mesh, task.out_glb_path)
+    if painted:
+        if tmp_shape_glb.is_file():
+            tmp_shape_glb.unlink()
+    else:
+        tmp_shape_glb.replace(task.out_glb_path)
+
     return {"textured": painted, "pipeline": preset.model_repo}
 
 
@@ -800,6 +1102,7 @@ def write_meta_json(
         "vram_tier": preset.vram_tier,
         "preset": asdict(preset),
         "enable_texture": enable_texture,
+        "textured_actual": bool(extra.get("textured", False)),
         "seed": seed,
         "concept_image": safe_display_path(task.concept_path),
         "output_glb": safe_display_path(task.out_glb_path),
@@ -835,6 +1138,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         choices=VRAM_TIERS,
         default="16gb",
         help="Host GPU VRAM tier controlling precision, offloading, octree resolution, and texture size (default: 16gb).",
+    )
+    parser.add_argument(
+        "--repo-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Optional path to locally cloned upstream backend repository "
+            "(e.g. external_hunyuan3d_2_1, external_trellis, external_hi3dgen); "
+            "added to sys.path before live imports."
+        ),
     )
     parser.add_argument(
         "--concepts-dir",
@@ -883,7 +1196,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--no-texture",
         action="store_true",
-        help="Disable texture painting pass (geometry-only output).",
+        help="Disable texture painting/baking pass (geometry-only output).",
     )
     return parser.parse_args(argv)
 
@@ -901,6 +1214,7 @@ def main(argv: list[str]) -> int:
     out_dir = args.out_dir
     if not out_dir.is_absolute():
         out_dir = (REPO_ROOT / out_dir).resolve()
+    repo_dir = resolve_repo_dir(args.repo_dir)
     prompts_file = concepts_dir / "prompts.json"
 
     all_tasks = load_concept_catalog(concepts_dir, prompts_file, out_dir)
@@ -931,7 +1245,6 @@ def main(argv: list[str]) -> int:
         )
         return 1
 
-    # Validate every requested concept image exists and is non-empty
     missing_images = [t for t in selected_tasks if not t.concept_path.is_file() or t.concept_path.stat().st_size == 0]
     if missing_images:
         for t in missing_images:
@@ -950,6 +1263,7 @@ def main(argv: list[str]) -> int:
         tasks=selected_tasks,
         concepts_dir=concepts_dir,
         out_dir=out_dir,
+        repo_dir=repo_dir,
         overwrite=bool(args.overwrite),
         seed=int(args.seed),
         dry_run=bool(args.dry_run),
@@ -960,7 +1274,7 @@ def main(argv: list[str]) -> int:
         print(f"DRY-RUN OK: validated {len(selected_tasks)} concept image(s); zero GPU packages required.")
         return 0
 
-    ok_env, env_errors = check_live_environment(args.backend)
+    ok_env, env_errors = check_live_environment(args.backend, repo_dir=repo_dir)
     if not ok_env:
         print("", file=sys.stderr)
         print("ERROR: Local GPU environment is not ready for live generation:", file=sys.stderr)

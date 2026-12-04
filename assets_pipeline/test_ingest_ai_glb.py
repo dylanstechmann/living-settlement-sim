@@ -59,6 +59,25 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def resolve_executable(env_var: str, default_name: str, fallback: str | None = None) -> str | None:
+    """Resolve an executable from an env var (bare command name or path) or PATH."""
+    raw = os.environ.get(env_var, "").strip()
+    if raw:
+        p = Path(raw)
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+        found = shutil.which(raw)
+        if found:
+            return found
+        return None
+    found = shutil.which(default_name)
+    if found:
+        return found
+    if fallback and Path(fallback).is_file() and os.access(fallback, os.X_OK):
+        return fallback
+    return None
+
+
 def run_cmd(cmd: list[str], cwd: Path = REPO_ROOT, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         cmd,
@@ -268,13 +287,14 @@ def count_mesh_tris(gltf: dict[str, Any], mesh_idx: int) -> int:
 # ---------------------------------------------------------------------------
 
 
-def test_local_3d_gen_dry_run_and_cli() -> None:
-    print("[1/6] Testing run_local_3d_gen.py CLI & --dry-run presets...")
+def test_local_3d_gen_dry_run_and_cli(tmp_dir: Path) -> None:
+    print("[1/7] Testing run_local_3d_gen.py CLI, --dry-run presets, and live exit-2 guard...")
     py = sys.executable
 
     p1 = run_cmd([py, "-B", str(RUNNER_SCRIPT), "--backend", "hunyuan3d", "--vram", "16gb", "--dry-run"])
     assert "tencent/Hunyuan3D-2.1" in p1.stdout, "Expected Hunyuan3D-2.1 repo in dry-run output"
     assert "VRAM tier         : 16gb" in p1.stdout, "Expected 16gb VRAM tier in dry-run output"
+    assert "low_vram_mode=True" in p1.stdout, "Expected low_vram_mode=True on 16gb Hunyuan3D-2.1 preset"
     assert "bash tools/ingest_ai_glb.sh" in p1.stdout, "Expected follow-up ingest_ai_glb.sh command"
     for aid in (
         "researcher_avatar",
@@ -300,17 +320,44 @@ def test_local_3d_gen_dry_run_and_cli() -> None:
 
     p5 = run_cmd([py, "-B", str(RUNNER_SCRIPT), "--list-assets"])
     assert "Track B Concept Assets (6 discovered):" in p5.stdout
+    assert "3.30m" in p5.stdout, "Expected offworld_fission_pod height synced to 3.30m"
 
     p6 = run_cmd([py, "-B", str(RUNNER_SCRIPT), "--print-setup", "--backend", "hunyuan3d"])
-    assert "uv pip install" in p6.stdout and "pip install" in p6.stdout
+    assert "uv pip install" in p6.stdout and "pip install" in p6.stdout and "--repo-dir" in p6.stdout
 
-    print("      PASS: all run_local_3d_gen.py dry-run, --only, --list-assets, and --print-setup checks succeeded.")
+    # Live mode without CUDA / upstream repo must exit cleanly with code 2 and zero Python traceback.
+    missing_repo = tmp_dir / "nonexistent_upstream_repo"
+    live_proc = subprocess.run(
+        [
+            py,
+            "-B",
+            str(RUNNER_SCRIPT),
+            "--backend",
+            "hunyuan3d",
+            "--vram",
+            "16gb",
+            "--only",
+            "researcher_avatar",
+            "--repo-dir",
+            str(missing_repo),
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert live_proc.returncode == 2, f"Expected live missing-env exit code 2, got {live_proc.returncode}"
+    assert "Traceback" not in live_proc.stderr, f"Unexpected traceback on missing CUDA/backend:\n{live_proc.stderr}"
+    assert "Copy-paste setup commands" in live_proc.stderr, "Expected setup instructions on exit 2"
+
+    print("      PASS: all run_local_3d_gen.py dry-run, --only, --list-assets, --print-setup, and live exit-2 checks succeeded.")
 
 
 def generate_synthetic_highpoly_raw_glb(raw_glb: Path, tmp_dir: Path) -> None:
     """Use headless Blender 4.0.2 to create a dense multi-part raw AI .glb with camera, light, and 1024px texture."""
-    print("[2/6] Synthesizing dense raw AI .glb (>= 12,000 tris, 1024px texture, Camera+Light, 5.0m floating)...")
-    blender_bin = os.environ.get("BLENDER_BIN") or shutil.which("blender") or "/usr/bin/blender"
+    print("[2/7] Synthesizing dense raw AI .glb (>= 12,000 tris, 1024px texture, Camera+Light, 5.0m floating)...")
+    blender_bin = resolve_executable("BLENDER_BIN", "blender", "/usr/bin/blender")
+    assert blender_bin is not None, "Blender executable not found"
     synth_script = tmp_dir / "make_synthetic_raw.py"
     synth_script.write_text(
         """
@@ -463,7 +510,38 @@ print("SYNTH_OK")
     )
 
 
-def assert_ingested_glb_contract(ingested_glb: Path, expected_height_m: float = 1.75) -> dict[str, Any]:
+def mesh_world_z_centroid(
+    gltf: dict[str, Any],
+    bin_chunk: bytes,
+    mesh_idx: int,
+    wmat: list[list[float]],
+) -> float:
+    accessors = gltf.get("accessors", [])
+    bviews = gltf.get("bufferViews", [])
+    z_sum = 0.0
+    n_verts = 0
+    for prim in gltf["meshes"][mesh_idx].get("primitives", []):
+        pos_idx = prim.get("attributes", {}).get("POSITION")
+        if pos_idx is None:
+            continue
+        acc = accessors[pos_idx]
+        bv = bviews[acc["bufferView"]]
+        base = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        stride = int(bv.get("byteStride") or 12)
+        for i in range(int(acc["count"])):
+            x, y, z = struct.unpack_from("<fff", bin_chunk, base + i * stride)
+            _wx, _wy, wz = _mat4_vec(wmat, (x, y, z))
+            z_sum += wz
+            n_verts += 1
+    assert n_verts > 0
+    return z_sum / float(n_verts)
+
+
+def assert_ingested_glb_contract(
+    ingested_glb: Path,
+    expected_height_m: float = 1.75,
+    require_image: bool = True,
+) -> dict[str, Any]:
     gltf, bin_chunk, size_bytes = parse_glb(ingested_glb)
 
     assert size_bytes <= MAX_BYTES, f"Ingested GLB {size_bytes} B exceeds {MAX_BYTES} B (450 KiB)"
@@ -504,7 +582,8 @@ def assert_ingested_glb_contract(ingested_glb: Path, expected_height_m: float = 
     assert t1 < t0 <= LOD0_MAX, f"LOD0 tris out of range or non-monotonic: {t0} vs {t1}"
 
     images = gltf.get("images", [])
-    assert len(images) >= 1, "Expected embedded texture to be preserved cleanly"
+    if require_image:
+        assert len(images) >= 1, "Expected embedded texture to be preserved cleanly"
     bviews = gltf.get("bufferViews", [])
     img_dims: list[tuple[int, int]] = []
     for im in images:
@@ -518,6 +597,7 @@ def assert_ingested_glb_contract(ingested_glb: Path, expected_height_m: float = 
     wmats = compute_gltf_world_matrices(gltf)
     lod0_n_idx, lod0_m_idx = lod_nodes["LOD0_High"]
     lo, hi = mesh_world_aabb(gltf, bin_chunk, lod0_m_idx, wmats[lod0_n_idx])
+    z_centroid = mesh_world_z_centroid(gltf, bin_chunk, lod0_m_idx, wmats[lod0_n_idx])
     min_y = lo[1]
     height = hi[1] - lo[1]
     center_x = 0.5 * (lo[0] + hi[0])
@@ -533,16 +613,18 @@ def assert_ingested_glb_contract(ingested_glb: Path, expected_height_m: float = 
         "sha256": sha256_file(ingested_glb),
         "lod_tris": lod_tris,
         "primitives": total_prims,
+        "materials": [str(m.get("name", "")) for m in gltf.get("materials", [])],
         "img_dims": img_dims,
         "height": height,
         "min_y": min_y,
         "center_x": center_x,
         "center_z": center_z,
+        "z_centroid": z_centroid,
     }
 
 
 def test_single_file_ingest(raw_glb: Path, tmp_dir: Path) -> Path:
-    print("[3/6] Running tools/ingest_ai_glb.sh --dry-run and single-file ingest (--no-update-manifests)...")
+    print("[3/7] Running tools/ingest_ai_glb.sh --dry-run and single-file ingest (--no-update-manifests)...")
     out_dir = tmp_dir / "out_single"
     dry_proc = run_cmd(
         [
@@ -577,7 +659,7 @@ def test_single_file_ingest(raw_glb: Path, tmp_dir: Path) -> Path:
     ingested_glb = out_dir / "researcher_avatar.glb"
     assert ingested_glb.is_file(), "Ingested researcher_avatar.glb was not created"
 
-    print("[4/6] Asserting binary GLB, 3-tier LODs, COLOR_0 AO, image downscale, and grounding...")
+    print("[4/7] Asserting binary GLB, 3-tier LODs, COLOR_0 AO, image downscale, and grounding...")
     stats = assert_ingested_glb_contract(ingested_glb, expected_height_m=1.75)
     lt = stats["lod_tris"]
     print(
@@ -590,7 +672,7 @@ def test_single_file_ingest(raw_glb: Path, tmp_dir: Path) -> Path:
 
 
 def test_manifest_and_report_isolation(raw_dir: Path, tmp_dir: Path) -> None:
-    print("[5/6] Testing batch manifest & build-report isolation on temp copies...")
+    print("[5/7] Testing batch manifest & build-report isolation on temp copies...")
     temp_manifest = tmp_dir / "assets-manifest.json"
     temp_report = tmp_dir / "tier1-build-report.json"
     out_batch = tmp_dir / "out_batch"
@@ -668,13 +750,157 @@ def test_manifest_and_report_isolation(raw_dir: Path, tmp_dir: Path) -> None:
     )
 
 
+def test_edge_cases(tmp_dir: Path) -> None:
+    """Test low-poly strict LODs, untextured fallback PBR + COLOR_0, --yaw-deg 180, --out-dir guard, and --help."""
+    print("[6/7] Testing edge cases (low-poly ~400 tris, untextured fallback PBR, --yaw-deg 180, guards)...")
+    blender_bin = resolve_executable("BLENDER_BIN", "blender", "/usr/bin/blender")
+    assert blender_bin is not None, "Blender executable not found"
+
+    low_raw = tmp_dir / "edge_raw" / "lowpoly_untextured.glb"
+    maker = tmp_dir / "make_edge_raw.py"
+    maker.write_text(
+        """
+import sys
+import bpy
+from pathlib import Path
+
+out_path = Path(sys.argv[sys.argv.index("--") + 1])
+bpy.ops.wm.read_factory_settings(use_empty=True)
+
+# Material-less, asymmetric ~400-tri mesh (dense tall pillar at y=0 plus slim protruding visor fin at y=+0.30).
+# Because the dense pillar sits off-center from the midpoint of the overall Y bounds, vertex Z centroid is nonzero!
+bpy.ops.mesh.primitive_uv_sphere_add(segments=14, ring_count=10, radius=1.0, location=(0.0, 0.0, 1.0))
+body = bpy.context.active_object
+body.scale = (0.28, 0.16, 1.0)
+body.data.materials.clear()
+
+bpy.ops.mesh.primitive_uv_sphere_add(segments=8, ring_count=6, radius=1.0, location=(0.0, 0.28, 1.4))
+nose = bpy.context.active_object
+nose.scale = (0.08, 0.12, 0.12)
+nose.data.materials.clear()
+
+out_path.parent.mkdir(parents=True, exist_ok=True)
+bpy.ops.export_scene.gltf(
+    filepath=str(out_path),
+    export_format="GLB",
+    export_yup=True,
+    export_apply=True,
+    export_materials="EXPORT",
+    export_animations=False,
+)
+""",
+        encoding="utf-8",
+    )
+
+    env = dict(os.environ)
+    env["PATH"] = f"/usr/bin:/bin:{env.get('PATH', '')}"
+    run_cmd(
+        [
+            blender_bin,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(maker),
+            "--",
+            str(low_raw),
+        ],
+        env=env,
+    )
+
+    # Confirm raw mesh really is low-poly (~350-500 tris) and has zero materials
+    raw_g, _raw_b, _raw_sz = parse_glb(low_raw)
+    low_raw_tris = sum(count_mesh_tris(raw_g, i) for i in range(len(raw_g.get("meshes", []))))
+    assert 200 <= low_raw_tris <= 650, f"Expected low-poly input (~400 tris), got {low_raw_tris}"
+
+    out_yaw0 = tmp_dir / "edge_yaw0"
+    out_yaw180 = tmp_dir / "edge_yaw180"
+
+    run_cmd(
+        [
+            "bash",
+            str(INGEST_WRAPPER),
+            "--input",
+            str(low_raw),
+            "--asset-id",
+            "researcher_avatar",
+            "--out-dir",
+            str(out_yaw0),
+            "--yaw-deg",
+            "0",
+            "--no-update-manifests",
+        ]
+    )
+    run_cmd(
+        [
+            "bash",
+            str(INGEST_WRAPPER),
+            "--input",
+            str(low_raw),
+            "--asset-id",
+            "researcher_avatar",
+            "--out-dir",
+            str(out_yaw180),
+            "--yaw-deg",
+            "180",
+            "--no-update-manifests",
+        ]
+    )
+
+    s0 = assert_ingested_glb_contract(out_yaw0 / "researcher_avatar.glb", expected_height_m=1.75, require_image=False)
+    s180 = assert_ingested_glb_contract(out_yaw180 / "researcher_avatar.glb", expected_height_m=1.75, require_image=False)
+
+    # Verify strict LOD monotonicity on already-low-poly input
+    lt = s0["lod_tris"]
+    assert 0 < lt["lod2"] < lt["lod1"] < lt["lod0"] <= low_raw_tris, f"Non-strict low-poly LODs: {lt}"
+    # Verify fallback PBR material attached to untextured mesh
+    assert len(s0["materials"]) >= 1 and any("Ingest_PBR_Default" in m for m in s0["materials"]), (
+        f"Expected Ingest_PBR_Default fallback material, got {s0['materials']}"
+    )
+    # Verify --yaw-deg 180 actually flipped the asymmetric mesh around +Y
+    z0, z180 = s0["z_centroid"], s180["z_centroid"]
+    assert abs(z0) > 0.01, f"Asymmetric test mesh should have nonzero Z centroid, got {z0:.5f}"
+    assert z0 * z180 < 0.0 and abs(z0 + z180) < 0.015, (
+        f"--yaw-deg 180 did not invert Z centroid around +Y: z0={z0:.5f}, z180={z180:.5f}"
+    )
+
+    # Verify custom --out-dir without --no-update-manifests refuses to desync committed manifests
+    guard_proc = subprocess.run(
+        [
+            "bash",
+            str(INGEST_WRAPPER),
+            "--input",
+            str(low_raw),
+            "--asset-id",
+            "researcher_avatar",
+            "--out-dir",
+            str(tmp_dir / "unguarded_out"),
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert guard_proc.returncode != 0, "Expected custom --out-dir without --no-update-manifests to fail safely"
+
+    # Verify --help short-circuits Godot import reminder cleanly
+    help_proc = run_cmd(["bash", str(INGEST_WRAPPER), "--help"])
+    assert "Reminder: run Godot import" not in help_proc.stdout, "--help should not print Godot import reminder"
+
+    print(
+        f"      PASS: low-poly strict LODs ({low_raw_tris} -> {lt['lod0']}/{lt['lod1']}/{lt['lod2']}), "
+        f"fallback PBR={s0['materials']}, yaw180 flip ({z0:+.4f} -> {z180:+.4f}), --out-dir & --help guards OK."
+    )
+
+
 def test_godot_runtime_gltf_load(ingested_glb: Path, tmp_dir: Path) -> None:
-    godot_bin = os.environ.get("GODOT_BIN") or shutil.which("godot")
-    if not godot_bin or not Path(godot_bin).is_file():
-        print("[6/6] SKIP: Godot binary not found (set GODOT_BIN or put `godot` on PATH to run runtime glTF check).")
+    godot_bin = resolve_executable("GODOT_BIN", "godot")
+    if not godot_bin:
+        print("[7/7] SKIP: Godot binary not found (set GODOT_BIN or put `godot` on PATH to run runtime glTF check).")
         return
 
-    print(f"[6/6] Verifying Godot runtime GLTFDocument load via {Path(godot_bin).name}...")
+    print(f"[7/7] Verifying Godot runtime GLTFDocument load via {Path(godot_bin).name}...")
     godot_dir = tmp_dir / "godot_probe"
     godot_dir.mkdir(parents=True, exist_ok=True)
     (godot_dir / "project.godot").write_text(
@@ -824,16 +1050,16 @@ def main() -> int:
     pre_manifest_sha = sha256_file(COMMITTED_MANIFEST)
     pre_report_sha = sha256_file(COMMITTED_REPORT)
 
-    test_local_3d_gen_dry_run_and_cli()
-
     with tempfile.TemporaryDirectory(prefix="lss_ingest_test_") as tmp_str:
         tmp_dir = Path(tmp_str)
         raw_dir = tmp_dir / "raw"
         raw_glb = raw_dir / "researcher_avatar.glb"
 
+        test_local_3d_gen_dry_run_and_cli(tmp_dir)
         generate_synthetic_highpoly_raw_glb(raw_glb, tmp_dir)
         ingested_glb = test_single_file_ingest(raw_glb, tmp_dir)
         test_manifest_and_report_isolation(raw_dir, tmp_dir)
+        test_edge_cases(tmp_dir)
         test_godot_runtime_gltf_load(ingested_glb, tmp_dir)
 
     assert sha256_file(COMMITTED_MANIFEST) == pre_manifest_sha, "Committed assets-manifest.json was mutated!"

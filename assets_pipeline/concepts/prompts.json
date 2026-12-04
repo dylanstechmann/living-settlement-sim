@@ -50,7 +50,7 @@
     {
       "asset_id": "offworld_fission_pod",
       "concept_image": "assets_pipeline/concepts/offworld_fission_pod.jpg",
-      "target_height_m": 3.9,
+      "target_height_m": 3.3,
       "target_lod0_tris": 3500,
       "recommended_backend": "hunyuan3d",
       "prompt": "3D aerospace game prop of a compact 43 kWe surface nuclear fission reactor power pod in isometric three-quarter studio view, featuring a brushed titanium cylindrical pressure vessel with structural rib panels, dense radial machined aluminum cooling fins crowning the top deck around a glowing cyan status telemetry dome, a crinkled gold Kapton MLI thermal blanket collar around the lower base, and eight sturdy leveling footpads. Clean PBR metallic materials, isolated on pure white background.",

@@ -83,25 +83,30 @@ Pre-configured for an **RTX 3080 Laptop 16 GB VRAM / 64 GB RAM / 8-core i9** hos
 # Inspect all 6 concept assets and status
 python3 -B assets_pipeline/run_local_3d_gen.py --list-assets
 
-# Print copy-paste uv / pip CUDA setup commands for your chosen backend
+# Print copy-paste uv / pip CUDA + upstream clone setup commands for your chosen backend
 python3 -B assets_pipeline/run_local_3d_gen.py --print-setup --backend hunyuan3d
 
 # Validate concept images & print exact execution plan on CPU (zero GPU/torch required)
 python3 -B assets_pipeline/run_local_3d_gen.py --dry-run
 
-# Live local-GPU run (default: Hunyuan3D-2.1, 16 GB VRAM fp16 shape + texture paint)
-python3 -B assets_pipeline/run_local_3d_gen.py --backend hunyuan3d --vram 16gb
+# Live local-GPU run (default: Hunyuan3D-2.1 hy3dshape + low-VRAM offloaded hy3dpaint)
+python3 -B assets_pipeline/run_local_3d_gen.py \
+  --backend hunyuan3d --vram 16gb --repo-dir external_hunyuan3d_2_1
 
 # Alternative open-weight backends & VRAM tiers (8gb | 12gb | 16gb | 24gb)
-python3 -B assets_pipeline/run_local_3d_gen.py --backend trellis --vram 16gb --only researcher_avatar,robot_atlas_01
-python3 -B assets_pipeline/run_local_3d_gen.py --backend hi3dgen --vram 12gb --only offworld_fission_pod
+python3 -B assets_pipeline/run_local_3d_gen.py \
+  --backend trellis --vram 16gb --repo-dir external_trellis --only researcher_avatar,robot_atlas_01
+python3 -B assets_pipeline/run_local_3d_gen.py \
+  --backend hi3dgen --vram 12gb --repo-dir external_hi3dgen --only offworld_fission_pod
 ```
 
-| Backend | Upstream Model | Default `16gb` Settings | Notes |
+| Backend | Upstream Repo / Model | Default `16gb` Settings | Notes |
 | --- | --- | --- | --- |
-| `hunyuan3d` (default) | `tencent/Hunyuan3D-2.1` (`hy3dgen`) | `fp16`, 50 steps, octree `384`, `1024px` paint with stage VRAM flush | Best all-around character/robot/prop PBR quality on 16 GB VRAM |
-| `trellis` | `microsoft/TRELLIS-image-large` | `fp16`, `spconv` + `xformers`/`flash-attn` fallback, `1024px` GLB bake | Crisp multi-view consistency for hard-surface props |
-| `hi3dgen` | `Stable-X/trellis-normal-v0-1` | `fp16`, 50 steps, geometry-first + optional `hy3dgen` texture pass | High-detail surface geometry for sculpted silhouettes |
+| `hunyuan3d` (default) | `Tencent-Hunyuan/Hunyuan3D-2.1` (`hy3dshape` + `hy3dpaint`) or `Hunyuan3D-2` (`hy3dgen`) | `fp16`, 50 steps, octree `384`, stage VRAM flush + `low_vram_mode=True` offloaded `512px` PBR paint | Clone repo, install `requirements.txt`, build `custom_rasterizer` & `DifferentiableRenderer`, pass `--repo-dir external_hunyuan3d_2_1` |
+| `trellis` | `microsoft/TRELLIS` (`microsoft/TRELLIS-image-large`) | `fp16`, `spconv` + `xformers`/`flash-attn` fallback, `1024px` GLB bake | Clone `--recurse-submodules`, run `./setup.sh --basic --xformers --diffoctreerast --spconv --mipgaussian --nvdiffrast`, pass `--repo-dir external_trellis` |
+| `hi3dgen` | `Stable-X/Hi3DGen` (`Stable-X/trellis-normal-v0-1`) | `fp16`, 50 steps, geometry-first + optional `hy3dpaint` pass | Clone repo, install `requirements.txt`, pass `--repo-dir external_hi3dgen` |
+
+Run `--print-setup --backend <name>` for complete copy-paste `git clone`, `uv`/`pip`, CUDA PyTorch, and native extension build commands.
 
 #### Free-Tier Web Drop-In Alternative (Meshy / Tripo)
 
@@ -143,15 +148,15 @@ bash tools/ingest_ai_glb.sh \
   --no-update-manifests
 ```
 
-### Optional Rigging Notes (UniRig / Mixamo)
+### Optional Rigging & Emissive Material Notes (UniRig / Mixamo)
 
-- **Static / Rigid Hero Props (`offworld_fission_pod`):** No skeletal rig required; drop directly into `assets_pipeline/raw_ai_glb/`.
+- **Static / Rigid Hero Props (`offworld_fission_pod`):** No skeletal rig required; drop directly into `assets_pipeline/raw_ai_glb/`. Note that in Track A tests and live telemetry, `offworld_fission_pod` uses the named emissive material slot `PBR_fission_beacon_emissive` for live nominal/SCRAM glow updates (and `robot_atlas_01` / `robot_pocketpal_02` use `PBR_robot_visor_emissive` for thermal/status glow). Preserve or assign those material names if you want live runtime glow bindings on AI-replaced models.
 - **Characters & Humanoid Robots (`researcher_avatar`, `robot_atlas_01`, `robot_pocketpal_02`):** Concept images are generated in clean A-pose so you can optionally auto-rig with open-weight **UniRig** or free **Mixamo** before or alongside Blender segmentation (note that `ingest_ai_glb.py` bakes static Tier-1 LOD meshes for `AssetLibrary`, while articulated rigs can be wired into `PlayerController` / `RobotVisual3D` separately).
 - **Companion Animals (`animal_rover_01`, `animal_clover_02`):** Ready for UniRig quadruped rigging or static Tier-1 visual drop-in under `ActivityEntities3D`.
 
 ### Step 3: Automated End-to-End Round-Trip Verification (`test_ingest_ai_glb.py`)
 
-Validates `run_local_3d_gen.py` dry-runs, synthesizes a realistic dense raw `.glb` (`>= 12,000` tris, `1024x1024` embedded texture, unwanted camera + light, `5.0 m` floating off-center), runs `tools/ingest_ai_glb.sh` inside a temporary directory (mutating zero committed files), verifies binary GLB / image headers / manifest isolation, and runs a headless Godot `GLTFDocument` runtime load check when `GODOT_BIN` or `godot` is available:
+Validates `run_local_3d_gen.py` dry-runs and live exit-2 setup guards, synthesizes both a dense raw `.glb` (`>= 12,000` tris, `1024x1024` embedded texture, unwanted camera + light, `5.0 m` floating off-center) and edge-case inputs (already low-poly `~400`-tri untextured asymmetric mesh, `--yaw-deg 180` rotation, custom `--out-dir` guard, `--help` short-circuit), runs `tools/ingest_ai_glb.sh` inside a temporary directory (mutating zero committed files), verifies binary GLB / image headers / manifest isolation, and runs a headless Godot `GLTFDocument` runtime load check when `GODOT_BIN` or `godot` is available:
 
 ```bash
 python3 -B assets_pipeline/test_ingest_ai_glb.py
@@ -162,7 +167,7 @@ python3 -B assets_pipeline/test_ingest_ai_glb.py
 ## Credits & Upstream Open-Source Projects
 
 - **Blender** (`4.0.2`, `bpy` / `bmesh` / `io_scene_gltf2`) -- headless mesh authoring, decimation, AO baking, and glTF 2.0 export.
-- **Tencent Hunyuan3D-2.1** (`hy3dgen`) -- open-weight single-image-to-3D shape and PBR texture generation.
+- **Tencent Hunyuan3D-2.1 / Hunyuan3D-2** (`hy3dshape` + `hy3dpaint` / `hy3dgen`) -- open-weight single-image-to-3D shape and PBR texture generation.
 - **Microsoft TRELLIS** (`TRELLIS-image-large`) -- structured 3D latent image-to-3D generation.
 - **StableX Hi3DGen** (`trellis-normal-v0-1`) -- high-detail geometry-first image-to-3D generation.
 - **Pillow** & **NumPy** -- deterministic 1024 px seamless PBR albedo, tangent-space normal, and roughness WebP map generation.

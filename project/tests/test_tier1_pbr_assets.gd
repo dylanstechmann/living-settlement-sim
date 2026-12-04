@@ -210,12 +210,36 @@ func run(t: TestHarness) -> void:
 						var sz_arr: Array = tier0.get("size_m", [])
 						if sz_arr.size() == 3:
 							var target := Vector3(float(sz_arr[0]), float(sz_arr[1]), float(sz_arr[2]))
-							var tol_x := maxf(0.03, target.x * 0.16)
-							var tol_y := maxf(0.03, target.y * 0.16)
-							var tol_z := maxf(0.03, target.z * 0.16)
-							t.assert_near(aabb.size.x, target.x, tol_x, "LOD0_High AABB size.x matches size_m on " + asset_id)
-							t.assert_near(aabb.size.y, target.y, tol_y, "LOD0_High AABB size.y matches size_m on " + asset_id)
-							t.assert_near(aabb.size.z, target.z, tol_z, "LOD0_High AABB size.z matches size_m on " + asset_id)
+							if src_prov == "ai_ingested":
+								# AI-ingested assets scale uniformly to target height with a 1.8x footprint safety clamp.
+								var max_fp_x := target.x * 1.85 + 0.03
+								var max_fp_z := target.z * 1.85 + 0.03
+								t.assert_gt(aabb.size.x, 0.02, "AI-ingested LOD0_High AABB size.x > 0.02 on " + asset_id)
+								t.assert_gt(aabb.size.z, 0.02, "AI-ingested LOD0_High AABB size.z > 0.02 on " + asset_id)
+								t.assert_true(
+									aabb.size.x <= max_fp_x,
+									"AI-ingested LOD0_High AABB size.x (%.3f) <= 1.85x target (%.3f) on %s" % [aabb.size.x, max_fp_x, asset_id]
+								)
+								t.assert_true(
+									aabb.size.z <= max_fp_z,
+									"AI-ingested LOD0_High AABB size.z (%.3f) <= 1.85x target (%.3f) on %s" % [aabb.size.z, max_fp_z, asset_id]
+								)
+								var footprint_clamped := (aabb.size.x >= target.x * 1.75) or (aabb.size.z >= target.z * 1.75)
+								if footprint_clamped:
+									t.assert_true(
+										aabb.size.y <= target.y + 0.05 and aabb.size.y >= target.y * 0.35,
+										"AI-ingested footprint-clamped LOD0_High height (%.3f) within [0.35x, 1.0x+0.05] of target %.3f on %s" % [aabb.size.y, target.y, asset_id]
+									)
+								else:
+									var tol_y_ai := maxf(0.05, target.y * 0.16)
+									t.assert_near(aabb.size.y, target.y, tol_y_ai, "AI-ingested LOD0_High AABB size.y matches size_m on " + asset_id)
+							else:
+								var tol_x := maxf(0.03, target.x * 0.16)
+								var tol_y := maxf(0.03, target.y * 0.16)
+								var tol_z := maxf(0.03, target.z * 0.16)
+								t.assert_near(aabb.size.x, target.x, tol_x, "LOD0_High AABB size.x matches size_m on " + asset_id)
+								t.assert_near(aabb.size.y, target.y, tol_y, "LOD0_High AABB size.y matches size_m on " + asset_id)
+								t.assert_near(aabb.size.z, target.z, tol_z, "LOD0_High AABB size.z matches size_m on " + asset_id)
 				if inst != null:
 					inst.free()
 
