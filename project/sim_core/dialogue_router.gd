@@ -32,6 +32,10 @@ var provider_fn: Callable = Callable()
 
 
 func _resolve_ctx(context: Dictionary) -> Dictionary:
+	return _resolve_ctx_static(context)
+
+
+static func _resolve_ctx_static(context: Dictionary) -> Dictionary:
 	var sim: Variant = context.get("sim", null)
 	var fleet: RobotFleetSim = null
 	var clock: SimClock = null
@@ -44,6 +48,10 @@ func _resolve_ctx(context: Dictionary) -> Dictionary:
 	var kitchen: KitchenSim = null
 	var recreation: RecreationAndAnimalsSim = null
 	var weather: WeatherEngine = null
+	var offworld_eclss: OffWorldEclssSim = null
+	var soft_contact: SoftContactSolverAdapter = null
+	var biome_id: String = BiomeConfig.DEFAULT_BIOME_ID
+	var catalog: Dictionary = {}
 
 	if context.get("robots", null) is RobotFleetSim:
 		fleet = context["robots"]
@@ -108,6 +116,32 @@ func _resolve_ctx(context: Dictionary) -> Dictionary:
 	elif sim != null and sim is Object and sim.get("weather") is WeatherEngine:
 		weather = sim.get("weather")
 
+	if context.get("offworld_eclss", null) is OffWorldEclssSim:
+		offworld_eclss = context["offworld_eclss"]
+	elif context.get("eclss", null) is OffWorldEclssSim:
+		offworld_eclss = context["eclss"]
+	elif sim != null and sim is Object and sim.get("offworld_eclss") is OffWorldEclssSim:
+		offworld_eclss = sim.get("offworld_eclss")
+
+	if context.get("soft_contact", null) is SoftContactSolverAdapter:
+		soft_contact = context["soft_contact"]
+	elif sim != null and sim is Object and sim.get("soft_contact") is SoftContactSolverAdapter:
+		soft_contact = sim.get("soft_contact")
+
+	if typeof(context.get("biome_id", null)) == TYPE_STRING and not str(context["biome_id"]).strip_edges().is_empty():
+		biome_id = BiomeConfig.normalize_biome_id(str(context["biome_id"]))
+	elif sim != null and sim is Object and typeof(sim.get("biome_id")) == TYPE_STRING:
+		biome_id = BiomeConfig.normalize_biome_id(str(sim.get("biome_id")))
+	elif offworld_eclss != null:
+		biome_id = BiomeConfig.normalize_biome_id(offworld_eclss.biome_id)
+
+	if context.get("catalog", null) is Dictionary:
+		catalog = context["catalog"]
+	elif sim != null and sim is Object and sim.has_method("get_catalog"):
+		var c_var: Variant = sim.call("get_catalog")
+		if c_var is Dictionary:
+			catalog = c_var
+
 	return {
 		"fleet": fleet,
 		"clock": clock,
@@ -120,6 +154,10 @@ func _resolve_ctx(context: Dictionary) -> Dictionary:
 		"kitchen": kitchen,
 		"recreation": recreation,
 		"weather": weather,
+		"offworld_eclss": offworld_eclss,
+		"soft_contact": soft_contact,
+		"biome_id": biome_id,
+		"catalog": catalog,
 	}
 
 
@@ -132,11 +170,15 @@ func handle_message(robot_id: String, text: String, context: Dictionary) -> Dict
 			var d: Dictionary = fn_out
 			if d.has("reply") and d.has("tool_called") and d.has("tool_result"):
 				return d
-			intent = d
+			var v_fn := validate_provider_intent(d)
+			if bool(v_fn.get("ok", false)):
+				intent = v_fn
 	elif provider != null:
 		var prov_out := provider.route_intent(robot_id, text, context)
 		if not prov_out.is_empty():
-			intent = prov_out
+			var v_prov := validate_provider_intent(prov_out)
+			if bool(v_prov.get("ok", false)):
+				intent = v_prov
 
 	if intent.is_empty() or not intent.has("tool_called"):
 		intent = parse_and_route(robot_id, text, context)
@@ -189,6 +231,9 @@ func parse_and_route(_robot_id: String, text: String, context: Dictionary = {}) 
 	)
 
 	# 1. Live lab metrics / telemetry queries (must take precedence over task assignment)
+	# Explicit MuJoCo / soft-contact bench queries take precedence over bioprint/diaper keywords
+	if is_query and (q.contains("mujoco") or q.contains("soft contact") or q.contains("soft-contact") or q.contains("gripper") or q.contains("fixture")):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "soft_contact"}}
 	# M2 labs & activities checked before drone_fab ("print") so "bioprint" never routes to drone_fab
 	if is_query and (q.contains("bioprint") or q.contains("construct") or q.contains("viability") or q.contains("steril")):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "bioprinting"}}
@@ -218,8 +263,34 @@ func parse_and_route(_robot_id: String, text: String, context: Dictionary = {}) 
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "gym"}}
 	if is_query and q.contains("recreation"):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "recreation"}}
-	if q.contains("weather") or q.contains("forecast") or (is_query and (q.contains("storm") or q.contains("heatwave") or q.contains("squall") or q.contains("rainfall") or q.contains("raining") or q.contains(" rain"))):
+	if q.contains("weather") or q.contains("forecast") or (is_query and (q.contains("storm") or q.contains("heatwave") or q.contains("squall") or q.contains("rainfall") or q.contains("raining") or q.contains(" rain") or q.contains("dust storm") or q.contains("eclipse"))):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "weather"}}
+
+	# M3 soft-contact bench (bare "bench" after care bench/diaper/womb) & M4 off-world biome / ECLSS queries
+	if is_query and q.contains("bench"):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "soft_contact"}}
+	if is_query and (
+		q.contains("o2")
+		or q.contains("oxygen")
+		or q.contains("sabatier")
+		or q.contains("pyrolysis")
+		or q.contains("ppa")
+		or q.contains("bosch")
+		or q.contains("fission")
+		or q.contains("reactor")
+		or q.contains("scram")
+		or q.contains("radiator")
+		or q.contains("airlock")
+		or q.contains("cabin pressure")
+		or q.contains("eclss")
+		or q.contains("biome")
+		or q.contains("lunar")
+		or q.contains("moon")
+		or q.contains("mars")
+		or q.contains("martian")
+		or q.contains("orbital")
+	):
+		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "eclss"}}
 
 	if is_query and not q.contains("bioprint") and (q.contains("drone") or q.contains("print") or q.contains("fab") or q.contains("spc")):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "drone_fab"}}
@@ -478,8 +549,100 @@ func _exec_report_lab_metrics(
 	var kitchen: KitchenSim = resolved["kitchen"]
 	var recreation: RecreationAndAnimalsSim = resolved["recreation"]
 	var weather: WeatherEngine = resolved["weather"]
+	var offworld_eclss: OffWorldEclssSim = resolved["offworld_eclss"]
+	var soft_contact: SoftContactSolverAdapter = resolved["soft_contact"]
 
 	match lab:
+		"eclss", "biome":
+			if offworld_eclss == null:
+				return {
+					"reply": "%s: Off-World Biome & ECLSS telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_eclss"},
+				}
+			var bid := str(resolved.get("biome_id", offworld_eclss.biome_id))
+			var catalog: Dictionary = resolved.get("catalog", {})
+			var biome := BiomeConfig.get_biome(bid, catalog)
+			var biome_title := str(biome.get("title", bid))
+			var grav_ms2 := float(biome.get("gravity_m_s2", 9.81))
+			var grav_g := float(biome.get("gravity_scale", 1.0))
+			var scram_tag := " [SCRAM]" if offworld_eclss.scram_test_active else ""
+			var eclss_reply := "%s reporting Biome & ECLSS (%s, %.2f m/s2 / %.2fg): Arch %s | O2 recovery %.1f%% | O2 reserve %.1f d (%.1f kg) | Cabin %.1f kPa, CO2 %.0f ppm | Fission %.1f kWe%s | Radiator margin %.1f%%." % [
+				robot_name,
+				biome_title,
+				grav_ms2,
+				grav_g,
+				offworld_eclss.architecture_id,
+				offworld_eclss.effective_o2_recovery_pct,
+				offworld_eclss.o2_endurance_days,
+				offworld_eclss.o2_tank_kg,
+				offworld_eclss.cabin_pressure_kpa,
+				offworld_eclss.cabin_co2_ppm,
+				offworld_eclss.fission_output_kwe,
+				scram_tag,
+				offworld_eclss.radiator_margin_pct,
+			]
+			return {
+				"reply": eclss_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": lab,
+					"biome_id": bid,
+					"biome_title": biome_title,
+					"gravity_m_s2": grav_ms2,
+					"gravity_scale": grav_g,
+					"pressurized_habitat": offworld_eclss.pressurized_habitat,
+					"architecture_id": offworld_eclss.architecture_id,
+					"effective_o2_recovery_pct": offworld_eclss.effective_o2_recovery_pct,
+					"o2_endurance_days": offworld_eclss.o2_endurance_days,
+					"o2_tank_kg": offworld_eclss.o2_tank_kg,
+					"cabin_pressure_kpa": offworld_eclss.cabin_pressure_kpa,
+					"cabin_co2_ppm": offworld_eclss.cabin_co2_ppm,
+					"fission_output_kwe": offworld_eclss.fission_output_kwe,
+					"scram_test_active": offworld_eclss.scram_test_active,
+					"radiator_area_m2": offworld_eclss.radiator_area_m2,
+					"radiator_required_m2": offworld_eclss.radiator_required_m2,
+					"radiator_margin_pct": offworld_eclss.radiator_margin_pct,
+				},
+			}
+
+		"soft_contact":
+			if soft_contact == null:
+				return {
+					"reply": "%s: MuJoCo Soft-Contact Bench telemetry is not connected." % robot_name,
+					"tool_result": {"ok": false, "reason": "no_soft_contact"},
+				}
+			var sc := soft_contact.get_state_summary()
+			var bench_id := str(sc.get("active_bench_id", soft_contact.active_bench_id))
+			var backend := str(sc.get("backend_mode", soft_contact.backend_mode))
+			var limit_n := float(sc.get("hazard_threshold_n", 12.0))
+			var fault_txt := ("FAULT (%s)" % _sanitize_ascii_text(soft_contact.fault_reason, 120)) if soft_contact.fault_active else "NOMINAL"
+			var sc_reply := "%s reporting MuJoCo Soft-Contact Bench (%s, backend %s): Force %.2f N (peak %.2f N / limit %.1f N) | Contacts ncon=%d | Status: %s." % [
+				robot_name,
+				bench_id,
+				backend,
+				soft_contact.contact_force_n,
+				soft_contact.peak_force_n,
+				limit_n,
+				soft_contact.ncon,
+				fault_txt,
+			]
+			return {
+				"reply": sc_reply,
+				"tool_result": {
+					"ok": true,
+					"lab": "soft_contact",
+					"active_bench_id": bench_id,
+					"backend_mode": backend,
+					"contact_force_n": soft_contact.contact_force_n,
+					"peak_force_n": soft_contact.peak_force_n,
+					"hazard_threshold_n": limit_n,
+					"ncon": soft_contact.ncon,
+					"indentation_mm": soft_contact.indentation_mm,
+					"fault_active": soft_contact.fault_active,
+					"fault_reason": soft_contact.fault_reason,
+				},
+			}
+
 		"bioprinting":
 			if bio_labs == null:
 				return {
@@ -1029,3 +1192,246 @@ func _append_warnings(base_reply: String, warnings: Array) -> String:
 	for w in warnings:
 		parts.append(str(w))
 	return "%s WARNING: %s" % [base_reply, " ".join(parts)]
+
+
+static func _sanitize_ascii_text(raw: String, max_len: int) -> String:
+	var out := ""
+	var prev_space := false
+	for i in range(raw.length()):
+		var code := raw.unicode_at(i)
+		if code == 9 or code == 10 or code == 13:
+			if not prev_space and not out.is_empty():
+				out += " "
+				prev_space = true
+		elif code >= 32 and code <= 126:
+			if code == 32:
+				if not prev_space and not out.is_empty():
+					out += " "
+					prev_space = true
+			else:
+				out += char(code)
+				prev_space = false
+		if out.length() >= max_len:
+			break
+	return out.strip_edges()
+
+
+## Builds a compact, deterministic, JSON-serializable prompt payload for external WebGPU/loopback LLMs.
+## Quotes ONLY real live telemetry from the simulation context with zero host paths and bounded size.
+static func build_llm_tool_prompt(robot_id: String, text: String, context: Dictionary) -> Dictionary:
+	var clean_robot_id := _sanitize_ascii_text(robot_id, 64)
+	if clean_robot_id.is_empty():
+		clean_robot_id = "atlas-01"
+	var clean_user_msg := _sanitize_ascii_text(text, 480)
+	var resolved := _resolve_ctx_static(context)
+
+	var clock: SimClock = resolved["clock"]
+	var power_water: PowerWaterThermalSim = resolved["power_water"]
+	var weather: WeatherEngine = resolved["weather"]
+	var hydro: HydroponicCropSim = resolved["hydro"]
+	var drone_fab: DroneFabSim = resolved["drone_fab"]
+	var economy: ResearchEconomySim = resolved["economy"]
+	var bio_labs: BioLabsSim = resolved["bio_labs"]
+	var kitchen: KitchenSim = resolved["kitchen"]
+	var hazards: HazardEngine = resolved["hazards"]
+	var fleet: RobotFleetSim = resolved["fleet"]
+	var offworld_eclss: OffWorldEclssSim = resolved["offworld_eclss"]
+	var soft_contact: SoftContactSolverAdapter = resolved["soft_contact"]
+	var bid := str(resolved.get("biome_id", BiomeConfig.DEFAULT_BIOME_ID))
+	var catalog: Dictionary = resolved.get("catalog", {})
+	var biome := BiomeConfig.get_biome(bid, catalog)
+
+	var snap: Dictionary = {
+		"sim_hours": snappedf(clock.sim_hours, 0.01) if clock != null else 0.0,
+		"biome": {
+			"id": bid,
+			"title": _sanitize_ascii_text(str(biome.get("title", bid)), 80),
+			"gravity_m_s2": snappedf(float(biome.get("gravity_m_s2", 9.81)), 0.01),
+			"pressurized": bool(biome.get("pressurized_habitat", false)),
+		},
+	}
+
+	if offworld_eclss != null:
+		snap["eclss"] = {
+			"arch": offworld_eclss.architecture_id,
+			"o2_pct": snappedf(offworld_eclss.effective_o2_recovery_pct, 0.1),
+			"o2_days": snappedf(offworld_eclss.o2_endurance_days, 0.1),
+			"kpa": snappedf(offworld_eclss.cabin_pressure_kpa, 0.1),
+			"co2_ppm": snappedf(offworld_eclss.cabin_co2_ppm, 1.0),
+			"fission_kwe": snappedf(offworld_eclss.fission_output_kwe, 0.1),
+			"scram": offworld_eclss.scram_test_active,
+			"rad_margin_pct": snappedf(offworld_eclss.radiator_margin_pct, 0.1),
+		}
+
+	if power_water != null:
+		snap["power_water"] = {
+			"batt_kwh": snappedf(power_water.battery_soc_kwh, 0.1),
+			"batt_cap_kwh": snappedf(power_water.battery_capacity_kwh, 0.1),
+			"fission_kw": snappedf(power_water.last_fission_kw, 0.1),
+			"cistern_l": snappedf(power_water.water_cistern_l, 0.1),
+			"temp_c": snappedf(power_water.subsurface_temp_c, 0.1),
+			"breaker": power_water.breaker_tripped,
+		}
+
+	if weather != null:
+		snap["weather"] = {
+			"regime": weather.regime,
+			"seq": weather.active_sequence_id,
+			"delay": weather.is_delivery_delayed(),
+			"dust": weather.is_dust_alert(),
+		}
+
+	if hydro != null:
+		snap["hydro"] = {
+			"health_pct": snappedf(hydro.crop_health_pct, 0.1),
+			"grime_pct": snappedf(hydro.grime_pct, 0.1),
+			"vpd_kpa": snappedf(hydro.vpd_kpa, 0.01),
+		}
+
+	if drone_fab != null:
+		snap["drone_fab"] = {
+			"part": _sanitize_ascii_text(str(drone_fab.active_job.get("part_id", "")), 48),
+			"done": drone_fab.completed_parts.size(),
+			"maint": drone_fab.maintenance_needed,
+		}
+
+	if economy != null:
+		snap["economy"] = {
+			"cash_usd": snappedf(economy.cash_usd, 0.01),
+			"rp": snappedf(economy.research_points, 0.1),
+			"sat": economy.satellite_internet_online,
+		}
+
+	if bio_labs != null:
+		snap["bio_labs"] = {
+			"bp_batch": _sanitize_ascii_text(str(bio_labs.bioprinting.get("active_batch", "")), 48),
+			"bp_viab": snappedf(float(bio_labs.bioprinting.get("cell_viability_pct", 0.0)), 0.1),
+			"regen": _sanitize_ascii_text(str(bio_labs.regen.get("selected_adapter", "")), 32),
+			"womb_svc": snappedf(float(bio_labs.womb.get("service_fraction", 1.0)), 0.01),
+			"diaper_jam": bool(bio_labs.diaper.get("jammed", false)),
+		}
+
+	if kitchen != null:
+		snap["kitchen"] = {
+			"meals": snappedf(kitchen.prepared_meals, 0.1),
+			"fridge_c": snappedf(kitchen.fridge_temp_c, 0.1),
+			"fridge_on": kitchen.fridge_enabled,
+		}
+
+	if soft_contact != null:
+		var sc_sum := soft_contact.get_state_summary()
+		snap["soft_contact"] = {
+			"bench": soft_contact.active_bench_id,
+			"backend": soft_contact.backend_mode,
+			"force_n": snappedf(soft_contact.contact_force_n, 0.01),
+			"peak_n": snappedf(soft_contact.peak_force_n, 0.01),
+			"limit_n": snappedf(float(sc_sum.get("hazard_threshold_n", 12.0)), 0.1),
+			"ncon": soft_contact.ncon,
+			"fault": soft_contact.fault_active,
+		}
+
+	if fleet != null and fleet.robots.has(clean_robot_id):
+		var r: Dictionary = fleet.robots[clean_robot_id]
+		snap["robot"] = {
+			"id": clean_robot_id,
+			"name": _sanitize_ascii_text(str(r.get("name", clean_robot_id)), 48),
+			"zone": _sanitize_ascii_text(str(r.get("zone", "")), 48),
+			"task": _sanitize_ascii_text(str(r.get("current_task", "")), 48),
+			"batt_wh": snappedf(float(r.get("battery_wh", 0.0)), 1.0),
+			"temp_c": snappedf(float(r.get("motor_temp_c", 0.0)), 0.1),
+			"blocked": bool(r.get("path_blocked", false)),
+		}
+
+	if hazards != null:
+		var h_ids: Array[String] = []
+		for hk in hazards.active_hazards.keys():
+			h_ids.append(_sanitize_ascii_text(str(hk), 48))
+		h_ids.sort()
+		if h_ids.size() > 8:
+			h_ids.resize(8)
+		snap["hazards"] = h_ids
+
+	var tools_copy: Array[String] = []
+	for t_name in VALID_TOOLS:
+		tools_copy.append(t_name)
+
+	var snap_json := JSON.stringify(snap, "", true)
+	var sys_prompt := (
+		"You are settlement robot %s. Return JSON only: "
+		+ "{\"tool_called\":\"<tool>\",\"tool_args\":{},\"reply_override\":\"\"}. "
+		+ "Allowed tools: %s. Quote ONLY values from telemetry JSON; never invent metrics or file paths. "
+		+ "Telemetry: %s"
+	) % [clean_robot_id, ",".join(tools_copy), snap_json]
+	if sys_prompt.length() > 2048:
+		sys_prompt = sys_prompt.substr(0, 2048)
+
+	return {
+		"system_prompt": sys_prompt,
+		"user_message": clean_user_msg,
+		"robot_id": clean_robot_id,
+		"valid_tools": tools_copy,
+		"telemetry_snapshot": snap,
+	}
+
+
+## Strictly validates {tool_called, tool_args, reply_override} from an external WebGPU or loopback LLM.
+static func validate_provider_intent(raw_intent: Variant) -> Dictionary:
+	if not (raw_intent is Dictionary):
+		return {"ok": false, "error": "intent_not_dict"}
+	var d: Dictionary = raw_intent
+
+	if not d.has("tool_called") or typeof(d["tool_called"]) != TYPE_STRING:
+		return {"ok": false, "error": "invalid_tool"}
+	var tool_name := str(d["tool_called"]).strip_edges()
+	if not VALID_TOOLS.has(tool_name):
+		return {"ok": false, "error": "invalid_tool"}
+
+	var clean_args: Dictionary = {}
+	if d.has("tool_args"):
+		if typeof(d["tool_args"]) != TYPE_DICTIONARY:
+			return {"ok": false, "error": "invalid_tool_args"}
+		var raw_args: Dictionary = d["tool_args"]
+		if raw_args.size() > 8:
+			return {"ok": false, "error": "too_many_tool_args"}
+		for raw_k in raw_args.keys():
+			if typeof(raw_k) != TYPE_STRING:
+				return {"ok": false, "error": "invalid_tool_arg_key"}
+			var k_str := str(raw_k).strip_edges()
+			if k_str.is_empty() or k_str.length() > 64:
+				return {"ok": false, "error": "invalid_tool_arg_key"}
+			var k_clean := _sanitize_ascii_text(k_str, 64)
+			if k_clean != k_str:
+				return {"ok": false, "error": "invalid_tool_arg_key"}
+
+			var v: Variant = raw_args[raw_k]
+			var vt := typeof(v)
+			match vt:
+				TYPE_BOOL:
+					clean_args[k_str] = bool(v)
+				TYPE_INT:
+					clean_args[k_str] = int(v)
+				TYPE_FLOAT:
+					var fv := float(v)
+					if not is_finite(fv):
+						return {"ok": false, "error": "non_finite_tool_arg"}
+					clean_args[k_str] = fv
+				TYPE_STRING:
+					var sv := str(v)
+					if sv.length() > 128:
+						return {"ok": false, "error": "tool_arg_string_too_long"}
+					clean_args[k_str] = _sanitize_ascii_text(sv, 128)
+				_:
+					return {"ok": false, "error": "nested_or_invalid_tool_arg"}
+
+	var clean_reply := ""
+	if d.has("reply_override"):
+		if typeof(d["reply_override"]) != TYPE_STRING:
+			return {"ok": false, "error": "invalid_reply_override"}
+		clean_reply = _sanitize_ascii_text(str(d["reply_override"]), 480)
+
+	return {
+		"ok": true,
+		"tool_called": tool_name,
+		"tool_args": clean_args,
+		"reply_override": clean_reply,
+	}

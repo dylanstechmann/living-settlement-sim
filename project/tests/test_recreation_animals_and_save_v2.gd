@@ -171,7 +171,7 @@ func _test_sports_court_and_gym_zero_lockout(t: TestHarness) -> void:
 
 func _test_settlement_m2_wiring_and_storm_propagation(t: TestHarness) -> void:
 	var sim := SettlementSim.new()
-	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/3", "SettlementSim.SAVE_SCHEMA == living-settlement-sim/save/3")
+	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/4", "SettlementSim.SAVE_SCHEMA == living-settlement-sim/save/4")
 	t.assert_true(sim.bio_labs is BioLabsSim, "SettlementSim owns BioLabsSim")
 	t.assert_true(sim.kitchen is KitchenSim, "SettlementSim owns KitchenSim")
 	t.assert_true(sim.recreation is RecreationAndAnimalsSim, "SettlementSim owns RecreationAndAnimalsSim")
@@ -358,7 +358,7 @@ func _test_save_v1_migration_and_save_v2_atomic_rollback(t: TestHarness) -> void
 
 	var raw_v2 := sim_v2.serialize_save_json()
 	var parsed_v2: Dictionary = JSON.parse_string(raw_v2)
-	t.assert_eq(str(parsed_v2.get("schema", "")), "living-settlement-sim/save/3", "serialized schema is living-settlement-sim/save/3")
+	t.assert_eq(str(parsed_v2.get("schema", "")), "living-settlement-sim/save/4", "serialized schema is living-settlement-sim/save/4")
 	t.assert_true(parsed_v2.has("telemetry_cache"), "save/2 includes telemetry_cache")
 	t.assert_true(parsed_v2.has("weather_sequence"), "save/2 includes weather_sequence")
 	t.assert_true(parsed_v2.has("bio_labs"), "save/2 includes bio_labs")

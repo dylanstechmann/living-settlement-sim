@@ -405,7 +405,7 @@ func _test_visual_asset_tier_toggle_sidecar_and_save_v3_roundtrip(t: TestHarness
 	sm.call("step_soft_contact", 25)
 	t.assert_true(sm.sim.soft_contact.fault_active, "pre-save drone bench overload active")
 	var saved_v3 := sm.sim.serialize_save_json()
-	t.assert_contains(saved_v3, "living-settlement-sim/save/3", "exported save uses save/3 schema")
+	t.assert_contains(saved_v3, "living-settlement-sim/save/4", "exported save uses save/4 schema")
 
 	# Mutate back to defaults
 	sm.call("set_visual_asset_tier", "tier1")

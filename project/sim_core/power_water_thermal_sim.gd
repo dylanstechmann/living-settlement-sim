@@ -21,6 +21,8 @@ var water_makeup_outage: bool = false
 
 var subsurface_temp_c: float = 21.5
 var breaker_tripped: bool = false
+var blackout_active: bool = false
+var last_fission_kw: float = 0.0
 
 var solar_peak_kw: float = 20.0
 var bus_max_kw: float = 45.0
@@ -65,9 +67,26 @@ func _load_catalog_anchors() -> void:
 
 func reset_breaker(hazards: HazardEngine = null) -> void:
 	breaker_tripped = false
+	blackout_active = false
 	if hazards != null:
 		hazards.clear_hazard("breaker_overload")
 		hazards.clear_hazard("battery_deep_discharge")
+
+
+func get_state_summary() -> Dictionary:
+	return {
+		"battery_capacity_kwh": battery_capacity_kwh,
+		"battery_soc_kwh": battery_soc_kwh,
+		"battery_floor_kwh": battery_floor_kwh,
+		"fission_kw": last_fission_kw,
+		"solar_peak_kw": solar_peak_kw,
+		"water_cistern_l": water_cistern_l,
+		"water_tank_capacity_l": water_tank_capacity_l,
+		"generator_fuel_l": generator_fuel_l,
+		"subsurface_temp_c": subsurface_temp_c,
+		"breaker_tripped": breaker_tripped,
+		"blackout_active": blackout_active,
+	}
 
 
 func _sanitize_nonneg(v: Variant, fallback: float = 0.0) -> float:
@@ -83,7 +102,7 @@ func _extract_electrical_kw(loads: Dictionary) -> float:
 	if loads.has("total_kw"):
 		return _sanitize_nonneg(loads["total_kw"])
 	var total := 0.0
-	for k in ["base_kw", "hydro_kw", "drone_kw", "robot_kw", "hvac_kw", "lab_kw"]:
+	for k in ["base_kw", "hydro_kw", "drone_kw", "robot_kw", "hvac_kw", "lab_kw", "eclss_kw"]:
 		if loads.has(k):
 			total += _sanitize_nonneg(loads[k])
 	return total
@@ -112,7 +131,9 @@ func step_hours(
 	loads: Dictionary,
 	weather: WeatherEngine,
 	hazards: HazardEngine,
-	now_h: float
+	now_h: float,
+	external_fission_kw: float = 0.0,
+	biome_solar_mult: float = 1.0
 ) -> Dictionary:
 	battery_capacity_kwh = _sanitize_nonneg(battery_capacity_kwh, 140.0)
 	battery_soc_kwh = clampf(_sanitize_nonneg(battery_soc_kwh), 0.0, battery_capacity_kwh)
@@ -123,12 +144,21 @@ func step_hours(
 	if is_nan(subsurface_temp_c) or is_inf(subsurface_temp_c):
 		subsurface_temp_c = 21.5
 
+	var safe_fission_kw := _sanitize_nonneg(external_fission_kw, 0.0)
+	var safe_biome_solar_mult := 1.0
+	if not (is_nan(biome_solar_mult) or is_inf(biome_solar_mult)):
+		safe_biome_solar_mult = clampf(biome_solar_mult, 0.0, 2.0)
+	last_fission_kw = safe_fission_kw
+
 	var safe_now_h := 0.0 if (is_nan(now_h) or is_inf(now_h)) else maxf(0.0, now_h)
 	var hour_of_day := fposmod(safe_now_h, 24.0)
 
 	if is_nan(dt_h) or is_inf(dt_h) or dt_h <= 0.0:
+		blackout_active = breaker_tripped
 		return {
 			"solar_kwh": 0.0,
+			"fission_kw": safe_fission_kw,
+			"fission_kwh": 0.0,
 			"gen_kwh": 0.0,
 			"fuel_used_l": 0.0,
 			"shed_kwh": 0.0,
@@ -143,11 +173,14 @@ func step_hours(
 			"water_available_frac": 1.0,
 			"subsurface_temp_c": subsurface_temp_c,
 			"breaker_tripped": breaker_tripped,
+			"blackout_active": blackout_active,
 		}
 
 	var solar_mult := weather.solar_multiplier(hour_of_day) if weather != null else 1.0
-	var solar_kw := maxf(0.0, solar_peak_kw) * maxf(0.0, solar_mult)
+	var solar_kw := maxf(0.0, solar_peak_kw) * maxf(0.0, solar_mult) * safe_biome_solar_mult
 	var solar_kwh := solar_kw * dt_h
+	var fission_kwh := safe_fission_kw * dt_h
+	var supply_kwh := solar_kwh + fission_kwh
 
 	var demand_kw := _extract_electrical_kw(loads)
 	var demand_kwh := demand_kw * dt_h
@@ -175,22 +208,22 @@ func step_hours(
 	if breaker_tripped:
 		shed_kwh = demand_kwh
 		var headroom_tripped := maxf(0.0, battery_capacity_kwh - battery_soc_kwh)
-		batt_charge_kwh = minf(solar_kwh, headroom_tripped)
+		batt_charge_kwh = minf(supply_kwh, headroom_tripped)
 		battery_soc_kwh = clampf(battery_soc_kwh + batt_charge_kwh, 0.0, battery_capacity_kwh)
-		curtailed_kwh = maxf(0.0, solar_kwh - batt_charge_kwh)
+		curtailed_kwh = maxf(0.0, supply_kwh - batt_charge_kwh)
 	else:
 		_clear(hazards, "breaker_overload")
 		_clear(hazards, "battery_deep_discharge")
 
-		if solar_kwh >= demand_kwh:
+		if supply_kwh >= demand_kwh:
 			served_kwh = demand_kwh
-			var excess_kwh := solar_kwh - demand_kwh
+			var excess_kwh := supply_kwh - demand_kwh
 			var headroom := maxf(0.0, battery_capacity_kwh - battery_soc_kwh)
 			batt_charge_kwh = minf(excess_kwh, headroom)
 			battery_soc_kwh = clampf(battery_soc_kwh + batt_charge_kwh, 0.0, battery_capacity_kwh)
 			curtailed_kwh = maxf(0.0, excess_kwh - batt_charge_kwh)
 		else:
-			var deficit_kwh := demand_kwh - solar_kwh
+			var deficit_kwh := demand_kwh - supply_kwh
 			var soc_floor := battery_floor_kwh if enforce_floor_protection else 0.0
 			var usable_soc_kwh := maxf(0.0, battery_soc_kwh - soc_floor)
 			var eff := clampf(battery_discharge_efficiency, 0.1, 1.0)
@@ -288,6 +321,7 @@ func step_hours(
 		power_available_frac = clampf(served_kwh / demand_kwh, 0.0, 1.0)
 	elif breaker_tripped:
 		power_available_frac = 0.0
+	blackout_active = breaker_tripped or power_available_frac <= 0.05
 
 	# Water cistern balance
 	var rain := weather.rain_intensity() if weather != null else 0.0
@@ -370,6 +404,8 @@ func step_hours(
 
 	return {
 		"solar_kwh": solar_kwh,
+		"fission_kw": safe_fission_kw,
+		"fission_kwh": fission_kwh,
 		"gen_kwh": gen_kwh,
 		"fuel_used_l": fuel_used_l,
 		"shed_kwh": shed_kwh,
@@ -384,4 +420,5 @@ func step_hours(
 		"water_available_frac": water_available_frac,
 		"subsurface_temp_c": subsurface_temp_c,
 		"breaker_tripped": breaker_tripped,
+		"blackout_active": blackout_active,
 	}

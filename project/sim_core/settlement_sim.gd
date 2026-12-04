@@ -1,14 +1,17 @@
 class_name SettlementSim
 extends RefCounted
 
-const SAVE_SCHEMA := "living-settlement-sim/save/3"
+const SAVE_SCHEMA := "living-settlement-sim/save/4"
 const SAVE_SCHEMA_V1 := "living-settlement-sim/save/1"
 const SAVE_SCHEMA_V2 := "living-settlement-sim/save/2"
+const SAVE_SCHEMA_V3 := "living-settlement-sim/save/3"
 const SUPPORTED_SAVE_SCHEMAS: Array[String] = [
 	"living-settlement-sim/save/1",
 	"living-settlement-sim/save/2",
 	"living-settlement-sim/save/3",
+	"living-settlement-sim/save/4",
 ]
+const CATALOG_PATH := "res://data/catalog.json"
 const BASE_FACILITY_LOAD_KW := 0.8
 const DOMESTIC_WATER_L_PER_H := 0.5
 const MAX_SUBSTEP_H := 0.25
@@ -38,10 +41,15 @@ const REQUIRED_SAVE_V3_SECTIONS: Array[String] = [
 	"soft_contact",
 ]
 
+const REQUIRED_SAVE_V4_SECTIONS: Array[String] = [
+	"offworld_eclss",
+]
+
 const VALID_HYDRO_TINTS: Array[String] = ["healthy", "stressed", "wilted", "burned"]
 const VALID_VISUAL_ASSET_TIERS: Array[String] = ["tier1", "tier0"]
 const VALID_VOICE_PROVIDER_MODES: Array[String] = [
 	"offline_deterministic",
+	"browser_webgpu_llm",
 	"local_loopback_llm",
 ]
 
@@ -59,6 +67,8 @@ var bio_labs: BioLabsSim
 var kitchen: KitchenSim
 var recreation: RecreationAndAnimalsSim
 var soft_contact: SoftContactSolverAdapter
+var biome_id: String = BiomeConfig.DEFAULT_BIOME_ID
+var offworld_eclss: OffWorldEclssSim
 var visual_asset_tier: String = "tier1"
 var voice_settings: Dictionary = {}
 
@@ -67,6 +77,7 @@ var last_water_self_frac: float = 1.0
 var last_food_self_frac: float = 1.0
 var last_step_summary: Dictionary = {}
 
+var _catalog: Dictionary = {}
 var _applied_bonuses: Dictionary = {}
 var _layout_blocked_robots: Dictionary = {}
 var _suppress_layout_bonus_sync: bool = false
@@ -79,11 +90,25 @@ func _default_voice_settings() -> Dictionary:
 		"tts_enabled": false,
 		"tts_rate": 1.0,
 		"provider_mode": "offline_deterministic",
+		"llm_model": "local-instruct",
 		"local_endpoint_url": "http://127.0.0.1:11434",
 	}
 
 
+func _load_catalog() -> Dictionary:
+	if not FileAccess.file_exists(CATALOG_PATH):
+		return {}
+	var txt := FileAccess.get_file_as_string(CATALOG_PATH)
+	if txt.is_empty():
+		return {}
+	var parsed: Variant = JSON.parse_string(txt)
+	if parsed is Dictionary:
+		return parsed
+	return {}
+
+
 func _init() -> void:
+	_catalog = _load_catalog()
 	clock = SimClock.new()
 	weather = WeatherEngine.new()
 	hazards = HazardEngine.new()
@@ -98,11 +123,77 @@ func _init() -> void:
 	kitchen = KitchenSim.new()
 	recreation = RecreationAndAnimalsSim.new()
 	soft_contact = SoftContactSolverAdapter.new()
+	biome_id = BiomeConfig.DEFAULT_BIOME_ID
+	offworld_eclss = OffWorldEclssSim.new()
+	offworld_eclss.configure_for_biome(biome_id, _catalog)
 	visual_asset_tier = "tier1"
 	voice_settings = _default_voice_settings()
 
 	_applied_bonuses = layout.compute_capacity_bonuses()
 	layout.layout_changed.connect(_on_layout_changed)
+
+
+func get_catalog() -> Dictionary:
+	return _catalog
+
+
+func get_biome_config() -> Dictionary:
+	return BiomeConfig.get_biome(biome_id, _catalog)
+
+
+func set_biome_scenario(next_biome_id: String) -> Dictionary:
+	var clean_id := next_biome_id.strip_edges()
+	if not BiomeConfig.is_valid_biome(clean_id):
+		return {"ok": false, "error": "unknown_biome", "biome_id": biome_id}
+
+	var prev_biome := BiomeConfig.get_biome(biome_id, _catalog)
+	var prev_pressurized := bool(prev_biome.get("pressurized_habitat", false))
+
+	biome_id = clean_id
+	var biome := BiomeConfig.get_biome(biome_id, _catalog)
+	var next_pressurized := bool(biome.get("pressurized_habitat", false))
+
+	offworld_eclss.configure_for_biome(biome_id, _catalog)
+	power_water.last_fission_kw = offworld_eclss.fission_output_kwe
+
+	sync_layout_bonuses()
+	var extra_batt := float(_applied_bonuses.get("extra_battery_kwh", 0.0))
+	var prev_cap := maxf(1.0, power_water.battery_capacity_kwh)
+	var soc_ratio := clampf(power_water.battery_soc_kwh / prev_cap, 0.0, 1.0)
+	var floor_ratio := clampf(power_water.battery_floor_kwh / prev_cap, 0.0, 0.5)
+	var base_batt := maxf(1.0, float(biome.get("battery_buffer_kwh", 140.0)))
+	power_water.battery_capacity_kwh = base_batt + extra_batt
+	power_water.battery_soc_kwh = clampf(soc_ratio * power_water.battery_capacity_kwh, 0.0, power_water.battery_capacity_kwh)
+	power_water.battery_floor_kwh = clampf(floor_ratio * power_water.battery_capacity_kwh, 0.0, power_water.battery_capacity_kwh)
+
+	var active_seq := weather.active_sequence_id
+	var earth_only_seq := (active_seq == "storm_3d_fl" or active_seq == "heatwave_3d")
+	var offworld_only_seq := (active_seq == "mars_dust_72h" or active_seq == "lunar_eclipse_24h")
+	var stale_weather := (
+		(next_pressurized and earth_only_seq)
+		or (not next_pressurized and offworld_only_seq)
+		or (active_seq == "mars_dust_72h" and biome_id != "martian_lava_tube")
+		or (active_seq == "lunar_eclipse_24h" and biome_id != "lunar_south_pole")
+		or (prev_pressurized != next_pressurized and weather.regime != "clear")
+	)
+	if stale_weather:
+		weather.clear_sequence()
+		if _weather_sequence_drove_makeup:
+			power_water.water_makeup_outage = false
+			_weather_sequence_drove_makeup = false
+		hazards.clear_hazard("mars_dust_storm")
+
+	for hid in OffWorldEclssSim.ECLSS_HAZARD_IDS:
+		hazards.clear_hazard(hid)
+	if not next_pressurized or biome_id != "martian_lava_tube":
+		hazards.clear_hazard("mars_dust_storm")
+
+	return {
+		"ok": true,
+		"biome_id": biome_id,
+		"biome": biome,
+		"eclss": offworld_eclss.get_state_summary(),
+	}
 
 
 func set_visual_asset_tier(tier: String) -> String:
@@ -355,6 +446,23 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 		power_water.water_makeup_outage = false
 		_weather_sequence_drove_makeup = false
 
+	if weather.is_dust_alert():
+		hazards.raise_hazard(
+			"mars_dust_storm",
+			"amber",
+			"surface_yard",
+			"Martian regional dust storm active (wind %.0f kph, solar %.0f%%); surface deliveries delayed." % [
+				weather.wind_kph(),
+				weather.regime_solar_factor() * 100.0,
+			],
+			now_h
+		)
+	else:
+		hazards.clear_hazard("mars_dust_storm")
+
+	var biome := BiomeConfig.get_biome(biome_id, _catalog)
+	var is_offworld := bool(biome.get("pressurized_habitat", false))
+
 	var hour_of_day := fposmod(now_h, 24.0)
 	var hydro_kw := hydro.compute_electrical_load_kw(hour_of_day, dt_h)
 	var drone_kw := drone_fab.compute_electrical_load_kw()
@@ -363,6 +471,14 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 	var bio_kw := bio_labs.compute_electrical_load_kw()
 	var kitchen_kw := kitchen.compute_electrical_load_kw()
 	var aux_kw := float(bonuses.get("aux_power_kw", 0.0))
+	var eclss_kw := 0.0
+	var external_fission_kw := 0.0
+	var biome_solar_mult := 1.0
+	if is_offworld:
+		offworld_eclss.step_hours(0.0, 0.0, not power_water.breaker_tripped, null, now_h)
+		external_fission_kw = offworld_eclss.fission_output_kwe
+		eclss_kw = offworld_eclss.eclss_power_kw
+		biome_solar_mult = float(biome.get("solar_multiplier", 1.0))
 
 	var hydro_water_l := hydro.compute_water_demand_l(dt_h)
 	var bio_water_l := bio_labs.compute_water_demand_l(dt_h)
@@ -374,12 +490,29 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 		"drone_kw": drone_kw,
 		"robot_kw": robot_charge_kw,
 		"lab_kw": econ_kw + bio_kw,
+		"eclss_kw": eclss_kw,
 		"water_l": hydro_water_l + bio_water_l + kitchen_water_l + rec_water_l + DOMESTIC_WATER_L_PER_H * dt_h,
 	}
 
-	var pw_res := power_water.step_hours(dt_h, loads, weather, hazards, now_h)
+	var pw_res := power_water.step_hours(
+		dt_h,
+		loads,
+		weather,
+		hazards,
+		now_h,
+		external_fission_kw,
+		biome_solar_mult
+	)
 	var power_frac := float(pw_res.get("power_available_frac", 1.0))
 	var water_frac := float(pw_res.get("water_available_frac", 1.0))
+
+	var eclss_res: Dictionary = {}
+	if is_offworld:
+		var served_kw_tick := float(pw_res.get("served_kwh", 0.0)) / maxf(1e-6, dt_h)
+		var external_heat_kw := maxf(0.0, served_kw_tick - eclss_kw)
+		eclss_res = offworld_eclss.step_hours(dt_h, external_heat_kw, not power_water.blackout_active, hazards, now_h)
+	else:
+		eclss_res = offworld_eclss.step_hours(dt_h, 0.0, true, hazards, now_h)
 
 	var hydro_res := hydro.step_hours(dt_h, hour_of_day, power_frac, water_frac, hazards, now_h)
 	var robot_res := robots.step_hours(dt_h, power_frac, hydro, drone_fab, hazards, now_h)
@@ -439,8 +572,10 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 	last_food_self_frac = clampf((float(hydro.rack_count) / 4.0) * (hydro.crop_health_pct / 100.0), 0.0, 1.0)
 
 	return {
+		"biome_id": biome_id,
 		"weather_sequence": weather_seq_res,
 		"power_water": pw_res,
+		"offworld_eclss": eclss_res,
 		"hydro": hydro_res,
 		"robots": robot_res,
 		"drone_fab": drone_res,
@@ -625,6 +760,8 @@ func to_save_dict() -> Dictionary:
 		"kitchen": kitchen.to_save_dict(),
 		"recreation": recreation.to_save_dict(),
 		"soft_contact": soft_contact.to_save_dict(),
+		"biome_id": str(biome_id),
+		"offworld_eclss": offworld_eclss.to_save_dict(),
 		"visual_asset_tier": str(visual_asset_tier),
 		"voice_settings": _serialize_voice_settings(),
 		"telemetry_cache": {
@@ -644,6 +781,7 @@ func _serialize_voice_settings() -> Dictionary:
 		"tts_enabled": bool(voice_settings.get("tts_enabled", defaults["tts_enabled"])),
 		"tts_rate": float(voice_settings.get("tts_rate", defaults["tts_rate"])),
 		"provider_mode": str(voice_settings.get("provider_mode", defaults["provider_mode"])),
+		"llm_model": str(voice_settings.get("llm_model", defaults["llm_model"])),
 		"local_endpoint_url": str(voice_settings.get("local_endpoint_url", defaults["local_endpoint_url"])),
 	}
 
@@ -838,7 +976,7 @@ func from_save_dict(d: Dictionary) -> bool:
 	return bool(load_save_dict(d).get("ok", false))
 
 
-## Strictly validates a decoded save Dictionary (save/1, save/2, or save/3) BEFORE mutating live state.
+## Strictly validates a decoded save Dictionary (save/1, save/2, save/3, or save/4) BEFORE mutating live state.
 ## Returns {ok: bool, error: String}.
 func load_save_dict(root: Dictionary) -> Dictionary:
 	if not (root is Dictionary):
@@ -849,15 +987,17 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 	if not SUPPORTED_SAVE_SCHEMAS.has(schema_str):
 		return {
 			"ok": false,
-			"error": "Unsupported save schema '%s' (expected '%s', '%s', or '%s')" % [
+			"error": "Unsupported save schema '%s' (expected '%s', '%s', '%s', or '%s')" % [
 				schema_str,
 				SAVE_SCHEMA_V1,
 				SAVE_SCHEMA_V2,
+				SAVE_SCHEMA_V3,
 				SAVE_SCHEMA,
 			],
 		}
-	var is_v2_or_newer := (schema_str == SAVE_SCHEMA_V2 or schema_str == SAVE_SCHEMA)
-	var is_v3 := (schema_str == SAVE_SCHEMA)
+	var is_v2_or_newer := (schema_str == SAVE_SCHEMA_V2 or schema_str == SAVE_SCHEMA_V3 or schema_str == SAVE_SCHEMA)
+	var is_v3_or_newer := (schema_str == SAVE_SCHEMA_V3 or schema_str == SAVE_SCHEMA)
+	var is_v4 := (schema_str == SAVE_SCHEMA)
 
 	for sec in REQUIRED_SAVE_SECTIONS:
 		if not root.has(sec) or not (root[sec] is Dictionary):
@@ -868,7 +1008,7 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 			if not root.has(sec_v2) or not (root[sec_v2] is Dictionary):
 				return {"ok": false, "error": "Missing or invalid required save/2 section '%s'" % sec_v2}
 
-	if is_v3:
+	if is_v3_or_newer:
 		for sec_v3 in REQUIRED_SAVE_V3_SECTIONS:
 			if not root.has(sec_v3) or not (root[sec_v3] is Dictionary):
 				return {"ok": false, "error": "Missing or invalid required save/3 section '%s'" % sec_v3}
@@ -876,6 +1016,15 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 			return {"ok": false, "error": "Missing or invalid save/3 field 'visual_asset_tier'"}
 		if not VALID_VISUAL_ASSET_TIERS.has(str(root["visual_asset_tier"])):
 			return {"ok": false, "error": "visual_asset_tier must be one of %s" % str(VALID_VISUAL_ASSET_TIERS)}
+
+	if is_v4:
+		for sec_v4 in REQUIRED_SAVE_V4_SECTIONS:
+			if not root.has(sec_v4) or not (root[sec_v4] is Dictionary):
+				return {"ok": false, "error": "Missing or invalid required save/4 section '%s'" % sec_v4}
+		if not root.has("biome_id") or typeof(root["biome_id"]) != TYPE_STRING:
+			return {"ok": false, "error": "Missing or invalid save/4 field 'biome_id'"}
+		if not BiomeConfig.is_valid_biome(str(root["biome_id"]).strip_edges()):
+			return {"ok": false, "error": "biome_id must be a valid BiomeConfig ID"}
 
 	# --- 1. Validate clock ---
 	var d_clock: Dictionary = root["clock"]
@@ -1242,12 +1391,28 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 			return {"ok": false, "error": "Invalid fields in voice_settings"}
 		if not VALID_VOICE_PROVIDER_MODES.has(str(vs_mode["value"])):
 			return {"ok": false, "error": "voice_settings.provider_mode must be one of %s" % str(VALID_VOICE_PROVIDER_MODES)}
+		var clean_vs_url := str(vs_url["value"]).strip_edges()
+		if not SoftContactSolverAdapter.is_loopback_url(clean_vs_url):
+			return {"ok": false, "error": "voice_settings.local_endpoint_url must be a strict loopback URL"}
+		var clean_llm_model := "local-instruct"
+		if is_v4 or d_vs.has("llm_model"):
+			var vs_model := _req_str(d_vs, "llm_model", "voice_settings")
+			if not vs_model["ok"]:
+				return {"ok": false, "error": str(vs_model["error"])}
+			clean_llm_model = str(vs_model["value"]).strip_edges()
+			if clean_llm_model.is_empty() or clean_llm_model.length() > 128:
+				return {"ok": false, "error": "voice_settings.llm_model must be a non-empty String (<= 128 chars)"}
+			for mi in range(clean_llm_model.length()):
+				var mc := clean_llm_model.unicode_at(mi)
+				if mc < 32 or mc > 126:
+					return {"ok": false, "error": "voice_settings.llm_model must be printable ASCII"}
 		staged_voice = {
 			"stt_enabled": bool(vs_stt["value"]),
 			"tts_enabled": bool(vs_tts["value"]),
 			"tts_rate": float(vs_rate["value"]),
 			"provider_mode": str(vs_mode["value"]),
-			"local_endpoint_url": str(vs_url["value"]),
+			"llm_model": clean_llm_model,
+			"local_endpoint_url": clean_vs_url,
 		}
 
 		# 15. Validate telemetry_cache
@@ -1273,10 +1438,10 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 		staged_kitchen_dict = KitchenSim.new().to_save_dict()
 		staged_rec_dict = RecreationAndAnimalsSim.new().to_save_dict()
 
-	# --- 16-17. Validate M3 sections (save/3) or prepare safe defaults (save/1 & save/2 migration) ---
+	# --- 16-17. Validate M3 sections (save/3 & save/4) or prepare safe defaults (save/1 & save/2 migration) ---
 	var staged_soft_contact_dict: Dictionary = {}
 	var staged_visual_asset_tier := "tier1"
-	if is_v3:
+	if is_v3_or_newer:
 		var staged_soft := SoftContactSolverAdapter.new()
 		if not staged_soft.from_save_dict(root["soft_contact"]):
 			return {"ok": false, "error": "soft_contact section failed SoftContactSolverAdapter validation"}
@@ -1285,6 +1450,23 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 	else:
 		staged_soft_contact_dict = SoftContactSolverAdapter.new().to_save_dict()
 		staged_visual_asset_tier = "tier1"
+
+	# --- 18-19. Validate M4 sections (save/4) or prepare safe Earth defaults (save/1, save/2, save/3 migration) ---
+	var staged_biome_id := BiomeConfig.DEFAULT_BIOME_ID
+	var staged_eclss_dict: Dictionary = {}
+	if is_v4:
+		staged_biome_id = str(root["biome_id"]).strip_edges()
+		var staged_eclss := OffWorldEclssSim.new()
+		staged_eclss.configure_for_biome(staged_biome_id, _catalog)
+		if not staged_eclss.from_save_dict(root["offworld_eclss"]):
+			return {"ok": false, "error": "offworld_eclss section failed OffWorldEclssSim validation"}
+		if staged_eclss.biome_id != staged_biome_id:
+			return {"ok": false, "error": "offworld_eclss.biome_id mismatches top-level biome_id"}
+		staged_eclss_dict = staged_eclss.to_save_dict()
+	else:
+		var def_eclss := OffWorldEclssSim.new()
+		def_eclss.configure_for_biome(BiomeConfig.DEFAULT_BIOME_ID, _catalog)
+		staged_eclss_dict = def_eclss.to_save_dict()
 
 	# ==========================================================================
 	# ALL SECTIONS VALIDATED — ATOMIC COMMIT BEGINS HERE
@@ -1379,11 +1561,15 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 
 	robots.from_save_dict(robots_val["raw_dict"])
 
-	# Commit M2 & M3 subsystems in place to preserve external object references
+	# Commit M2, M3 & M4 subsystems in place to preserve external object references
 	bio_labs.from_save_dict(staged_bio_dict)
 	kitchen.from_save_dict(staged_kitchen_dict)
 	recreation.from_save_dict(staged_rec_dict)
 	soft_contact.from_save_dict(staged_soft_contact_dict)
+	biome_id = staged_biome_id
+	offworld_eclss.from_save_dict(staged_eclss_dict)
+	power_water.last_fission_kw = offworld_eclss.fission_output_kwe
+	power_water.blackout_active = power_water.breaker_tripped
 	visual_asset_tier = staged_visual_asset_tier
 	voice_settings.clear()
 	for vk in staged_voice.keys():

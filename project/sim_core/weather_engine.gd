@@ -2,6 +2,13 @@ class_name WeatherEngine
 extends RefCounted
 
 const VALID_REGIMES := ["clear", "cloudy", "convective_storm", "hurricane_squall"]
+const AVAILABLE_SEQUENCES: Array[String] = [
+	"clear",
+	"storm_3d_fl",
+	"heatwave_3d",
+	"mars_dust_72h",
+	"lunar_eclipse_24h",
+]
 const CATALOG_PATH := "res://data/catalog.json"
 
 var regime: String = "clear"
@@ -86,6 +93,62 @@ func _default_sequences() -> Dictionary:
 				},
 			],
 		},
+		"mars_dust_72h": {
+			"id": "mars_dust_72h",
+			"duration_h": 72.0,
+			"days": [
+				{
+					"day_index": 1,
+					"label": "mars-dust-day-1",
+					"base_regime": "cloudy",
+					"solar_factor": 0.28,
+					"wind_kph": 58.0,
+					"ambient_base_c": -50.0,
+					"grid_solar_outage": true,
+					"delivery_delayed": true,
+					"dust_alert": true,
+				},
+				{
+					"day_index": 2,
+					"label": "mars-dust-day-2",
+					"base_regime": "cloudy",
+					"solar_factor": 0.15,
+					"wind_kph": 85.0,
+					"ambient_base_c": -60.0,
+					"grid_solar_outage": true,
+					"delivery_delayed": true,
+					"dust_alert": true,
+				},
+				{
+					"day_index": 3,
+					"label": "mars-dust-day-3",
+					"base_regime": "cloudy",
+					"solar_factor": 0.24,
+					"wind_kph": 65.0,
+					"ambient_base_c": -52.0,
+					"grid_solar_outage": true,
+					"delivery_delayed": true,
+					"dust_alert": true,
+				},
+			],
+		},
+		"lunar_eclipse_24h": {
+			"id": "lunar_eclipse_24h",
+			"duration_h": 24.0,
+			"days": [
+				{
+					"day_index": 1,
+					"label": "lunar-eclipse-day-1",
+					"base_regime": "clear",
+					"solar_factor": 0.0,
+					"wind_kph": 0.0,
+					"ambient_fixed_c": -170.0,
+					"grid_solar_outage": true,
+					"delivery_delayed": false,
+					"dust_alert": false,
+				},
+			],
+		},
 	}
 
 
@@ -111,12 +174,37 @@ func _load_anchors() -> void:
 						_sequences[sid] = entry.duplicate(true)
 
 
+func get_available_sequences() -> Array[String]:
+	var out: Array[String] = []
+	for sid in AVAILABLE_SEQUENCES:
+		out.append(sid)
+	for k in _sequences.keys():
+		var ks := str(k)
+		if not ks.is_empty() and not out.has(ks):
+			out.append(ks)
+	return out
+
+
+func set_sequence(seq_id: String, now_h: float = 0.0) -> bool:
+	var clean := seq_id.strip_edges()
+	if clean.is_empty() or clean == "clear":
+		if is_nan(now_h) or is_inf(now_h) or now_h < 0.0:
+			return false
+		clear_sequence()
+		return true
+	return start_sequence(clean, now_h)
+
+
 func set_regime(r: String) -> void:
 	if VALID_REGIMES.has(r):
 		regime = r
 
 
 func regime_solar_factor() -> float:
+	if active_sequence_id == "mars_dust_72h" or active_sequence_id == "lunar_eclipse_24h":
+		var day_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
+		if day_def.has("solar_factor"):
+			return clampf(float(day_def["solar_factor"]), 0.0, 1.0)
 	match regime:
 		"clear":
 			return 1.0
@@ -132,6 +220,8 @@ func regime_solar_factor() -> float:
 
 func solar_multiplier(hour_of_day: float) -> float:
 	if is_nan(hour_of_day) or is_inf(hour_of_day):
+		return 0.0
+	if active_sequence_id == "lunar_eclipse_24h":
 		return 0.0
 	var h := fposmod(hour_of_day, 24.0)
 	if h <= 6.0 or h >= 18.0:
@@ -170,6 +260,13 @@ func ambient_temp_c(hour_of_day: float) -> float:
 	var h := 12.0
 	if not is_nan(hour_of_day) and not is_inf(hour_of_day):
 		h = fposmod(hour_of_day, 24.0)
+	if active_sequence_id == "lunar_eclipse_24h":
+		var ecl_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
+		return float(ecl_def.get("ambient_fixed_c", -170.0))
+	if active_sequence_id == "mars_dust_72h":
+		var mars_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
+		var mars_base := float(mars_def.get("ambient_base_c", -54.0))
+		return clampf(mars_base + 2.0 * sin(PI * (h - 9.0) / 12.0), -62.0, -48.0)
 	var base := 27.0 + 5.0 * sin(PI * (h - 9.0) / 12.0)
 	var offset := 0.0
 	match regime:
@@ -189,6 +286,8 @@ func ambient_temp_c(hour_of_day: float) -> float:
 
 
 func rain_intensity() -> float:
+	if active_sequence_id == "mars_dust_72h" or active_sequence_id == "lunar_eclipse_24h":
+		return 0.0
 	match regime:
 		"convective_storm":
 			return 0.65
@@ -198,14 +297,48 @@ func rain_intensity() -> float:
 			return 0.0
 
 
+func rainfall_mm_h() -> float:
+	return rain_intensity() * 25.0
+
+
+func wind_kph() -> float:
+	if active_sequence_id == "mars_dust_72h" or active_sequence_id == "lunar_eclipse_24h":
+		var day_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
+		if day_def.has("wind_kph"):
+			return maxf(0.0, float(day_def["wind_kph"]))
+	match regime:
+		"clear":
+			return 8.0
+		"cloudy":
+			return 14.0
+		"convective_storm":
+			return 42.0
+		"hurricane_squall":
+			return 95.0
+		_:
+			return 8.0
+
+
+func is_dust_alert() -> bool:
+	if active_sequence_id != "mars_dust_72h":
+		return false
+	var day_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
+	return bool(day_def.get("dust_alert", true))
+
+
 func is_delivery_delayed() -> bool:
+	if active_sequence_id == "mars_dust_72h":
+		return true
 	return regime == "convective_storm" or regime == "hurricane_squall"
 
 
 func start_sequence(seq_id: String, now_h: float) -> bool:
-	if not _sequences.has(seq_id):
-		return false
 	if is_nan(now_h) or is_inf(now_h) or now_h < 0.0:
+		return false
+	if seq_id == "clear":
+		clear_sequence()
+		return true
+	if not _sequences.has(seq_id):
 		return false
 	var seq: Dictionary = _sequences[seq_id]
 	var dur := float(seq.get("duration_h", 72.0))
@@ -242,7 +375,7 @@ func _evaluate_sequence_at(seq_id: String, start_h: float, duration_h: float, no
 	var hour_slot := int(floor(hour_of_day))
 	var minute_of_day := hour_of_day * 60.0
 
-	var grid_outage := false
+	var grid_outage := bool(day_def.get("grid_solar_outage", false))
 	var eval_regime := str(day_def.get("base_regime", "clear"))
 	var outage_intervals: Variant = day_def.get("outage_intervals", [])
 	if outage_intervals is Array:
@@ -318,6 +451,11 @@ func get_sequence_status() -> Dictionary:
 		"water_makeup_outage": _current_water_makeup_outage if is_active else false,
 		"heatwave_temp_bonus_c": _current_heatwave_bonus_c if is_active else 0.0,
 		"remaining_h": remaining,
+		"solar_factor": regime_solar_factor(),
+		"wind_kph": wind_kph(),
+		"rainfall_mm_h": rainfall_mm_h(),
+		"dust_alert": is_dust_alert(),
+		"delivery_delayed": is_delivery_delayed(),
 	}
 
 
@@ -338,7 +476,9 @@ func from_save_dict(d: Dictionary) -> bool:
 	if not VALID_REGIMES.has(reg):
 		return false
 
-	var seq_id := str(d.get("active_sequence_id", ""))
+	var seq_id := str(d.get("active_sequence_id", "")).strip_edges()
+	if seq_id == "clear":
+		seq_id = ""
 	if not seq_id.is_empty() and not _sequences.has(seq_id):
 		return false
 
