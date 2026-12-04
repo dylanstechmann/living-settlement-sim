@@ -463,6 +463,10 @@ async function runPassA_iOSSafariST(browser, plainPort, opts) {
 
     const boot = await page.evaluate(() => ({ ...window.__LIVING_SETTLEMENT_BOOT__ }));
     const state = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    const mujocoLazyPassA = await page.evaluate(() => {
+      const m = window.__LIVING_SETTLEMENT_MUJOCO__;
+      return m && typeof m === 'object' ? { available: Boolean(m.available), workerStarted: Boolean(m.workerStarted) } : null;
+    });
     assert(boot.mode === 'st', `Pass A: expected boot.mode === "st", got ${JSON.stringify(boot)}`);
     assert(boot.isIOS === true, `Pass A: expected boot.isIOS === true, got ${JSON.stringify(boot)}`);
     assert(
@@ -474,6 +478,10 @@ async function runPassA_iOSSafariST(browser, plainPort, opts) {
     assert(
       state.mobileHudVisible === true,
       `Pass A: expected mobileHudVisible === true on iPhone 15 Pro Max UA, got ${state.mobileHudVisible}`
+    );
+    assert(
+      mujocoLazyPassA && mujocoLazyPassA.workerStarted === false,
+      `Pass A: MuJoCo WASM worker must remain lazy/idle on iOS boot, got ${JSON.stringify(mujocoLazyPassA)}`
     );
 
     const shot = await captureAndVerify(page, opts.shotsDir, 'passA-ios-safari-st.png');
@@ -716,6 +724,44 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: expected Keyboard-Only boot default (stt=false, tts=false, ttsSpokenCount=0), got ${JSON.stringify({
         voiceSettings: initialState.voiceSettings,
         ttsSpokenCount: initialState.ttsSpokenCount,
+      })}`
+    );
+
+    // 0b. Milestone 3 Lazy MuJoCo WASM Worker & Default Tier-1 PBR Verification on Initial Boot
+    const mujocoBootBridge = await page.evaluate(() => {
+      const m = window.__LIVING_SETTLEMENT_MUJOCO__;
+      if (!m || typeof m !== 'object') return null;
+      return {
+        available: typeof m.available === 'boolean' ? m.available : null,
+        workerStarted: typeof m.workerStarted === 'boolean' ? m.workerStarted : null,
+        backendMode: m.backendMode || null,
+        hasLoadBench: typeof m.loadBench === 'function',
+        hasSetCommand: typeof m.setCommand === 'function',
+        hasStepBench: typeof m.stepBench === 'function',
+        hasResetBench: typeof m.resetBench === 'function',
+        hasDispose: typeof m.dispose === 'function',
+      };
+    });
+    assert(
+      mujocoBootBridge &&
+        mujocoBootBridge.available === true &&
+        mujocoBootBridge.workerStarted === false &&
+        mujocoBootBridge.hasLoadBench &&
+        mujocoBootBridge.hasSetCommand &&
+        mujocoBootBridge.hasStepBench &&
+        mujocoBootBridge.hasResetBench &&
+        mujocoBootBridge.hasDispose,
+      `Pass C: window.__LIVING_SETTLEMENT_MUJOCO__ missing or eagerly started on boot: ${JSON.stringify(mujocoBootBridge)}`
+    );
+    assert(
+      initialState.softContactState && initialState.softContactState.workerStarted === false,
+      `Pass C: expected initial softContactState.workerStarted === false (lazy worker), got ${JSON.stringify(initialState.softContactState)}`
+    );
+    assert(
+      initialState.visualAssetTier === 'tier1' && Number(initialState.tier1LoadedCount) >= 12,
+      `Pass C: expected default Tier-1 PBR active (visualAssetTier="tier1", tier1LoadedCount>=12), got ${JSON.stringify({
+        visualAssetTier: initialState.visualAssetTier,
+        tier1LoadedCount: initialState.tier1LoadedCount,
       })}`
     );
 
@@ -1010,7 +1056,179 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
-    // 8. Backward-Compatible save/1 + Atomic save/2 Rollback (Review Focus #4)
+    // 8. Milestone 3 Tier-1 PBR Live Toggle & Lazy @mujoco/mujoco 4.1.0 WASM Web Worker Soft-Contact Bench
+    const preBenchWorkerStarted = await page.evaluate(() =>
+      Boolean(window.__LIVING_SETTLEMENT_MUJOCO__ && window.__LIVING_SETTLEMENT_MUJOCO__.workerStarted)
+    );
+    assert(
+      preBenchWorkerStarted === false,
+      `Pass C: MuJoCo WASM worker started prematurely before opening Soft-Contact bench`
+    );
+
+    const tier0Res = await page.evaluate(() => window.__LIVING_SETTLEMENT__.setVisualAssetTier('tier0'));
+    const stateTier0 = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      tier0Res &&
+        tier0Res.ok === true &&
+        stateTier0.visualAssetTier === 'tier0' &&
+        Number(stateTier0.tier1LoadedCount) === 0,
+      `Pass C: setVisualAssetTier("tier0") failed: ${JSON.stringify({
+        tier0Res,
+        visualAssetTier: stateTier0.visualAssetTier,
+        tier1LoadedCount: stateTier0.tier1LoadedCount,
+      })}`
+    );
+    await waitFrames(page, 250);
+
+    const tier1Res = await page.evaluate(() => window.__LIVING_SETTLEMENT__.setVisualAssetTier('tier1'));
+    const stateTier1 = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      tier1Res &&
+        tier1Res.ok === true &&
+        stateTier1.visualAssetTier === 'tier1' &&
+        Number(stateTier1.tier1LoadedCount) >= 12,
+      `Pass C: setVisualAssetTier("tier1") failed: ${JSON.stringify({
+        tier1Res,
+        visualAssetTier: stateTier1.visualAssetTier,
+        tier1LoadedCount: stateTier1.tier1LoadedCount,
+      })}`
+    );
+    await waitFrames(page, 350);
+    const tier1PbrShot = await captureAndVerify(page, opts.shotsDir, 'passC-10-tier1-pbr-campus.png');
+
+    // Open Soft-Contact panel -> lazily starts real @mujoco/mujoco@4.1.0 WASM Web Worker
+    const openedSoftContact = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.openPanel('soft_contact')
+    );
+    assert(
+      openedSoftContact === true,
+      `Pass C: openPanel("soft_contact") failed (${openedSoftContact})`
+    );
+    const nomCmdRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setSoftContactCommand(6.0)
+    );
+    assert(
+      nomCmdRes && nomCmdRes.ok === true,
+      `Pass C: setSoftContactCommand(6.0) failed: ${JSON.stringify(nomCmdRes)}`
+    );
+    const nomStepRes = await page.evaluate(() => window.__LIVING_SETTLEMENT__.stepSoftContact(30));
+    assert(
+      nomStepRes && nomStepRes.ok === true,
+      `Pass C: stepSoftContact(30) failed: ${JSON.stringify(nomStepRes)}`
+    );
+
+    const waitForSoftContactState = async (predicate, label, waitTimeoutMs = 25000) => {
+      const deadline = Date.now() + waitTimeoutMs;
+      let latest = null;
+      while (Date.now() < deadline) {
+        latest = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+        if (latest && latest.softContactState && predicate(latest)) {
+          return latest;
+        }
+        await page.waitForTimeout(100);
+      }
+      throw new Error(
+        `Pass C: timed out waiting for ${label}; last softContactState=${JSON.stringify(
+          latest && latest.softContactState
+        )} activeHazards=${JSON.stringify(latest && latest.activeHazards)}`
+      );
+    };
+
+    const stateNominalMuJoCo = await waitForSoftContactState(
+      (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
+        st.softContactState.workerStarted === true &&
+        Number(st.softContactState.stepCount) >= 30 &&
+        Number(st.softContactState.ncon) >= 1 &&
+        Number(st.softContactState.peakForceN) > 0.25,
+      'nominal MuJoCo 4.1.0 WASM Worker snapshot'
+    );
+    const nomSc = stateNominalMuJoCo.softContactState;
+    const workerStartedAfterStep = await page.evaluate(() =>
+      Boolean(window.__LIVING_SETTLEMENT_MUJOCO__ && window.__LIVING_SETTLEMENT_MUJOCO__.workerStarted)
+    );
+    assert(
+      workerStartedAfterStep === true &&
+        nomSc.backend === 'mujoco_wasm_worker' &&
+        nomSc.workerStarted === true &&
+        nomSc.mujocoVersion === '4.1.0' &&
+        Number(nomSc.ncon) >= 1 &&
+        Number(nomSc.peakForceN) > 0.25 &&
+        Number(nomSc.peakForceN) < 12.0 &&
+        nomSc.faultActive === false,
+      `Pass C: nominal MuJoCo WASM snapshot invalid: ${JSON.stringify(nomSc)}`
+    );
+
+    // Command unsafe 90 N overload on bioprint_gripper_bench -> real MuJoCo WASM force spike > 12 N + red hazard
+    const stepCountBeforeOverload = Number(nomSc.stepCount);
+    const ovrCmdRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setSoftContactCommand(90.0)
+    );
+    assert(
+      ovrCmdRes && ovrCmdRes.ok === true,
+      `Pass C: setSoftContactCommand(90.0) failed: ${JSON.stringify(ovrCmdRes)}`
+    );
+    const ovrStepRes = await page.evaluate(() => window.__LIVING_SETTLEMENT__.stepSoftContact(60));
+    assert(
+      ovrStepRes && ovrStepRes.ok === true,
+      `Pass C: stepSoftContact(60) failed: ${JSON.stringify(ovrStepRes)}`
+    );
+
+    const stateOverloadMuJoCo = await waitForSoftContactState(
+      (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
+        Number(st.softContactState.stepCount) >= stepCountBeforeOverload + 60 &&
+        Number(st.softContactState.peakForceN) > 12.0 &&
+        st.softContactState.faultActive === true &&
+        Array.isArray(st.activeHazards) &&
+        st.activeHazards.some((h) => h && h.id === 'mujoco_bioprint_crush' && h.severity === 'red'),
+      'overload MuJoCo 4.1.0 WASM Worker hazard snapshot'
+    );
+    const ovrSc = stateOverloadMuJoCo.softContactState;
+    assert(
+      ovrSc.backend === 'mujoco_wasm_worker' &&
+        Number(ovrSc.peakForceN) > 12.0 &&
+        ovrSc.faultActive === true &&
+        ovrSc.hazardTriggered === true &&
+        stateOverloadMuJoCo.activeHazards.some(
+          (h) => h && h.id === 'mujoco_bioprint_crush' && h.severity === 'red'
+        ),
+      `Pass C: overload MuJoCo WASM snapshot invalid: ${JSON.stringify({
+        ovrSc,
+        activeHazards: stateOverloadMuJoCo.activeHazards,
+      })}`
+    );
+    await waitFrames(page, 350);
+    const mujocoSoftContactShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-09-mujoco-soft-contact.png'
+    );
+
+    // Reset soft-contact bench -> clears fault & red mujoco_bioprint_crush hazard
+    const resetScRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.resetSoftContactBench()
+    );
+    assert(
+      resetScRes && resetScRes.ok === true,
+      `Pass C: resetSoftContactBench() failed: ${JSON.stringify(resetScRes)}`
+    );
+    const stateAfterResetSc = await waitForSoftContactState(
+      (st) =>
+        st.softContactState.faultActive === false &&
+        Number(st.softContactState.peakForceN) < 0.05 &&
+        (!Array.isArray(st.activeHazards) ||
+          !st.activeHazards.some((h) => h && h.id === 'mujoco_bioprint_crush')),
+      'soft-contact reset clear'
+    );
+    assert(
+      stateAfterResetSc.softContactState.faultActive === false &&
+        !stateAfterResetSc.activeHazards.some((h) => h && h.id === 'mujoco_bioprint_crush'),
+      `Pass C: resetSoftContactBench() did not clear fault/hazard`
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
+
+    // 9. Backward-Compatible save/1 & save/2 -> save/3 Migration + Atomic save/3 Rollback
     const savedJson = await page.evaluate(() => window.__LIVING_SETTLEMENT__.exportSaveJson());
     let parsedSave;
     try {
@@ -1019,27 +1237,38 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       throw new Error(`Pass C: exportSaveJson() did not return valid JSON: ${err.message}`);
     }
     assert(
-      parsedSave && parsedSave.schema === 'living-settlement-sim/save/2',
-      `Pass C: exportSaveJson() expected schema "living-settlement-sim/save/2", got ${parsedSave && parsedSave.schema}`
+      parsedSave && parsedSave.schema === 'living-settlement-sim/save/3',
+      `Pass C: exportSaveJson() expected schema "living-settlement-sim/save/3", got ${parsedSave && parsedSave.schema}`
     );
     const cashAtSave = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
 
     const v1Payload = JSON.parse(savedJson);
     v1Payload.schema = 'living-settlement-sim/save/1';
-    for (const m2Section of [
+    for (const m2m3Section of [
       'weather_sequence',
       'bio_labs',
       'kitchen',
       'recreation',
       'voice_settings',
       'telemetry_cache',
+      'soft_contact',
+      'visual_asset_tier',
     ]) {
-      delete v1Payload[m2Section];
+      delete v1Payload[m2m3Section];
     }
     const v1Json = JSON.stringify(v1Payload);
 
-    // Enable STT/TTS briefly before loading save/1 to prove legacy migration restores Keyboard-Only defaults
-    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setVoiceSettings(true, true, 1.2));
+    const v2Payload = JSON.parse(savedJson);
+    v2Payload.schema = 'living-settlement-sim/save/2';
+    delete v2Payload.soft_contact;
+    delete v2Payload.visual_asset_tier;
+    const v2Json = JSON.stringify(v2Payload);
+
+    // Enable STT/TTS + switch to tier0 before loading save/1 to prove legacy migration restores defaults
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.setVoiceSettings(true, true, 1.2);
+      window.__LIVING_SETTLEMENT__.setVisualAssetTier('tier0');
+    });
     const v1Load = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), v1Json);
     const stateAfterV1 = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
     assert(
@@ -1047,10 +1276,31 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         v1Load.ok === true &&
         stateAfterV1.voiceSettings &&
         stateAfterV1.voiceSettings.stt_enabled === false &&
-        stateAfterV1.voiceSettings.tts_enabled === false,
-      `Pass C: legacy save/1 load failed or did not restore Keyboard-Only defaults: ${JSON.stringify({
+        stateAfterV1.voiceSettings.tts_enabled === false &&
+        stateAfterV1.visualAssetTier === 'tier1',
+      `Pass C: legacy save/1 load failed or did not restore Keyboard-Only + tier1 defaults: ${JSON.stringify({
         v1Load,
         voiceSettings: stateAfterV1.voiceSettings,
+        visualAssetTier: stateAfterV1.visualAssetTier,
+      })}`
+    );
+
+    // Switch to tier0 before loading save/2 to prove save/2 -> save/3 migration preserves M2 state & defaults tier1
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setVisualAssetTier('tier0'));
+    const v2Load = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), v2Json);
+    const stateAfterV2 = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      v2Load &&
+        v2Load.ok === true &&
+        stateAfterV2.visualAssetTier === 'tier1' &&
+        stateAfterV2.weatherSequence === 'storm_3d_fl' &&
+        stateAfterV2.softContactState &&
+        stateAfterV2.softContactState.benchId === 'bioprint_gripper_bench',
+      `Pass C: legacy save/2 load failed or did not migrate cleanly into save/3: ${JSON.stringify({
+        v2Load,
+        visualAssetTier: stateAfterV2.visualAssetTier,
+        weatherSequence: stateAfterV2.weatherSequence,
+        softContactState: stateAfterV2.softContactState,
       })}`
     );
 
@@ -1067,6 +1317,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       badV2Load && badV2Load.ok === false,
       `Pass C: corrupt save/2 load must return ok === false, got ${JSON.stringify(badV2Load)}`
     );
+    const badV3Load = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.loadSaveJson('{"schema":"living-settlement-sim/save/3","soft_contact":"bad"}')
+    );
+    assert(
+      badV3Load && badV3Load.ok === false,
+      `Pass C: corrupt save/3 load must return ok === false, got ${JSON.stringify(badV3Load)}`
+    );
     const cashAfterBadLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
     assert(
       Math.abs(cashAfterBadLoad - cashBeforeBadLoad) < 0.01,
@@ -1075,13 +1332,14 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const goodLoad = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), savedJson);
     assert(
       goodLoad && goodLoad.ok === true,
-      `Pass C: valid save/2 reload must return ok === true, got ${JSON.stringify(goodLoad)}`
+      `Pass C: valid save/3 reload must return ok === true, got ${JSON.stringify(goodLoad)}`
     );
     const stateAfterGoodLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
     assert(
       Math.abs(stateAfterGoodLoad.cashUsd - cashAtSave) < 0.01 &&
-        stateAfterGoodLoad.weatherSequence === 'storm_3d_fl',
-      `Pass C: valid save/2 restore drifted state (cash ${cashAtSave} -> ${stateAfterGoodLoad.cashUsd}, weatherSequence=${stateAfterGoodLoad.weatherSequence})`
+        stateAfterGoodLoad.weatherSequence === 'storm_3d_fl' &&
+        stateAfterGoodLoad.visualAssetTier === 'tier1',
+      `Pass C: valid save/3 restore drifted state (cash ${cashAtSave} -> ${stateAfterGoodLoad.cashUsd}, weatherSequence=${stateAfterGoodLoad.weatherSequence}, visualAssetTier=${stateAfterGoodLoad.visualAssetTier})`
     );
 
     guards.assertClean('Pass C (Desktop COOP/COEP MT)');
@@ -1091,12 +1349,15 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       navigationCount: navCount,
       boot,
       voiceBridge: voiceBridgeInfo,
+      mujocoBootBridge,
       canvasBox,
       thirdPersonStats: thirdPersonShot.stats,
       firstPersonStats: firstPersonShot.stats,
       chatVoiceStats: chatVoiceShot.stats,
       bioLabsStats: bioLabsShot.stats,
       activitiesStats: activitiesShot.stats,
+      tier1PbrStats: tier1PbrShot.stats,
+      mujocoSoftContactStats: mujocoSoftContactShot.stats,
       growHeatStress: {
         cropHealthPct: growState.cropHealthPct,
         activeHazardIds: growState.activeHazards.map((h) => h.id),
@@ -1123,11 +1384,46 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         strainWarningActive: afterLift.activitiesSummary.gym.strain_warning_active,
         weatherSequence: afterStorm.weatherSequence,
       },
+      tier1Pbr: {
+        initialTier: initialState.visualAssetTier,
+        initialLoadedCount: initialState.tier1LoadedCount,
+        tier0LoadedCount: stateTier0.tier1LoadedCount,
+        restoredTier1LoadedCount: stateTier1.tier1LoadedCount,
+      },
+      mujocoSoftContact: {
+        lazyBeforePanel: preBenchWorkerStarted === false,
+        workerStartedAfterStep,
+        nominal: {
+          backend: nomSc.backend,
+          mujocoVersion: nomSc.mujocoVersion,
+          ncon: nomSc.ncon,
+          contactForceN: nomSc.contactForceN,
+          peakForceN: nomSc.peakForceN,
+          indentationMm: nomSc.indentationMm,
+          contactPressureKpa: nomSc.contactPressureKpa,
+          faultActive: nomSc.faultActive,
+          stepCount: nomSc.stepCount,
+        },
+        overload: {
+          backend: ovrSc.backend,
+          ncon: ovrSc.ncon,
+          contactForceN: ovrSc.contactForceN,
+          peakForceN: ovrSc.peakForceN,
+          indentationMm: ovrSc.indentationMm,
+          contactPressureKpa: ovrSc.contactPressureKpa,
+          faultActive: ovrSc.faultActive,
+          hazardTriggered: ovrSc.hazardTriggered,
+          stepCount: ovrSc.stepCount,
+        },
+        resetClearedFault: stateAfterResetSc.softContactState.faultActive === false,
+      },
       atomicSaveLoad: {
         exportedSchema: parsedSave.schema,
         v1LegacyMigrated: v1Load.ok === true,
+        v2LegacyMigrated: v2Load.ok === true,
         corruptJsonRejected: badLoad.ok === false,
         corruptV2Rejected: badV2Load.ok === false,
+        corruptV3Rejected: badV3Load.ok === false,
         validRestored: goodLoad.ok === true,
         cashPreservedUsd: stateAfterGoodLoad.cashUsd,
       },
@@ -1144,6 +1440,9 @@ async function main() {
   assert(fs.existsSync(entryHtml), `Missing web bundle entrypoint: ${entryHtml}`);
   for (const required of [
     'coi-serviceworker.js',
+    'mujoco-worker.js',
+    'vendor/mujoco/mujoco.js',
+    'vendor/mujoco/mujoco.wasm',
     'st/index.wasm',
     'st/index.pck',
     'mt/index.wasm',

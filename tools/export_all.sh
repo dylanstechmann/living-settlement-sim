@@ -20,7 +20,9 @@ and export presets in project/export_presets.cfg.
 
 Targets:
   web       Export dual WebAssembly bundles: Web_ST (dist/web/st/) + Web_MT (dist/web/mt/),
-            copy web/index.html + web/coi-serviceworker.js, write .nojekyll & build-manifest.json.
+            install & bundle pinned @mujoco/mujoco 4.1.0 WASM (dist/web/vendor/mujoco/) +
+            web/mujoco-worker.js, copy web/index.html + web/coi-serviceworker.js,
+            and write .nojekyll & build-manifest.json.
   linux     Export Linux x86_64 native build to dist/linux/.
   windows   Export Windows x86_64 native build to dist/windows/.
   macos     Export macOS universal build archive to dist/macos/.
@@ -101,9 +103,13 @@ export_web() {
   local web_dir="${DIST_ROOT}/web"
   local st_dir="${web_dir}/st"
   local mt_dir="${web_dir}/mt"
+  local mj_vendor_dir="${web_dir}/vendor/mujoco"
+
+  echo "[export_all] Verifying self-hosted @mujoco/mujoco 4.1.0 WASM runtime..."
+  bash "${SCRIPT_DIR}/install_mujoco_wasm.sh" >/dev/null
 
   rm -rf "${web_dir}"
-  mkdir -p "${st_dir}" "${mt_dir}"
+  mkdir -p "${st_dir}" "${mt_dir}" "${mj_vendor_dir}"
 
   echo "[export_all] Exporting Web_ST (single-threaded WASM-SIMD) -> ${st_dir}/index.html..."
   "${GODOT_BIN}" --headless --path "${PROJECT_DIR}" --export-release "Web_ST" "${st_dir}/index.html"
@@ -113,11 +119,20 @@ export_web() {
 
   cp "${WEB_SRC_DIR}/index.html" "${web_dir}/index.html"
   cp "${WEB_SRC_DIR}/coi-serviceworker.js" "${web_dir}/coi-serviceworker.js"
+  cp "${WEB_SRC_DIR}/mujoco-worker.js" "${web_dir}/mujoco-worker.js"
+  cp "${WEB_SRC_DIR}/vendor/mujoco/mujoco.js" "${mj_vendor_dir}/mujoco.js"
+  cp "${WEB_SRC_DIR}/vendor/mujoco/mujoco.wasm" "${mj_vendor_dir}/mujoco.wasm"
+  if [[ -f "${WEB_SRC_DIR}/vendor/mujoco/LICENSE" ]]; then
+    cp "${WEB_SRC_DIR}/vendor/mujoco/LICENSE" "${mj_vendor_dir}/LICENSE"
+  fi
   : > "${web_dir}/.nojekyll"
 
   for required in \
     "index.html" \
     "coi-serviceworker.js" \
+    "mujoco-worker.js" \
+    "vendor/mujoco/mujoco.js" \
+    "vendor/mujoco/mujoco.wasm" \
     "st/index.html" \
     "st/index.js" \
     "st/index.wasm" \
@@ -155,7 +170,7 @@ with open(os.path.join(web_dir, "build-manifest.json"), "w", encoding="utf-8") a
 PY
 
   echo "[export_all] OK: Dual WebAssembly bundle ready at ${web_dir}"
-  ls -lh "${web_dir}" "${st_dir}" "${mt_dir}"
+  ls -lh "${web_dir}" "${st_dir}" "${mt_dir}" "${mj_vendor_dir}"
 }
 
 export_linux() {

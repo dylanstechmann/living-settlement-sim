@@ -23,6 +23,13 @@
         "templates/macos.zip",
         "templates/version.txt"
       ]
+    },
+    "mujoco_wasm": {
+      "package": "@mujoco/mujoco",
+      "version": "4.1.0",
+      "license": "Apache-2.0",
+      "url": "https://registry.npmjs.org/@mujoco/mujoco/-/mujoco-4.1.0.tgz",
+      "sha256": "d312a6de29c529eb8a928f487e670346abee6e1dcd632bd3e9765b559eabc900"
     }
   }
 }

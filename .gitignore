@@ -6,6 +6,7 @@ project/.godot/
 # Local build outputs (web & native desktop)
 builds/
 dist/
+web/vendor/
 
 # Superpowers orchestration scratch files
 .superpowers/

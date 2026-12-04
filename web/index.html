@@ -509,9 +509,229 @@
         },
       };
       window.__LIVING_SETTLEMENT_VOICE__ = voiceBridge;
+
+      // Strictly lazy-loaded client-side @mujoco/mujoco 4.1.0 WASM Web Worker bridge.
+      // NEVER spawns a Worker during page boot (workerStarted stays false until loadBench/stepBench).
+      let mujocoWorker = null;
+      let mujocoWorkerFailed = false;
+      let pendingMujocoCommand = null;
+
+      function safeMujocoCallback(cb) {
+        if (typeof cb !== 'function') {
+          return;
+        }
+        try {
+          const args = Array.prototype.slice.call(arguments, 1);
+          cb.apply(null, args);
+        } catch (_) {
+          // Guard JS -> Godot callbacks so no uncaught page error can escape.
+        }
+      }
+
+      const mujocoBridge = {
+        available: Boolean(typeof Worker !== 'undefined' && typeof WebAssembly === 'object'),
+        workerStarted: false,
+        backendMode: 'analytical_soft_contact',
+        mujocoVersion: '4.1.0',
+        _onSnapshot: null,
+        _onBackendState: null,
+        _onError: null,
+
+        setCallbacks(onSnapshot, onBackendState, onError) {
+          this._onSnapshot = typeof onSnapshot === 'function' ? onSnapshot : null;
+          this._onBackendState = typeof onBackendState === 'function' ? onBackendState : null;
+          this._onError = typeof onError === 'function' ? onError : null;
+        },
+
+        _handleWorkerFailure(reason) {
+          mujocoWorkerFailed = true;
+          this.workerStarted = false;
+          this.backendMode = 'analytical_soft_contact';
+          if (mujocoWorker) {
+            try {
+              mujocoWorker.terminate();
+            } catch (_) {
+              // Ignore worker termination errors.
+            }
+            mujocoWorker = null;
+          }
+          safeMujocoCallback(
+            this._onError,
+            String(reason || 'mujoco_wasm_worker_error')
+          );
+        },
+
+        _ensureWorker() {
+          if (!this.available || mujocoWorkerFailed) {
+            return false;
+          }
+          if (mujocoWorker) {
+            return true;
+          }
+          try {
+            const worker = new Worker('./mujoco-worker.js', { type: 'module' });
+            worker.onmessage = (event) => {
+              if (mujocoWorker !== worker) return;
+              const msg = event ? event.data : null;
+              if (!msg || typeof msg !== 'object') return;
+              if (msg.type === 'snapshot' && msg.snapshot && typeof msg.snapshot === 'object') {
+                this.backendMode = String(msg.snapshot.backend_mode || 'mujoco_wasm_worker');
+                if (msg.snapshot.mujoco_version) {
+                  this.mujocoVersion = String(msg.snapshot.mujoco_version);
+                }
+                safeMujocoCallback(this._onSnapshot, JSON.stringify(msg.snapshot));
+              } else if (msg.type === 'backendState') {
+                this.backendMode = String(msg.backendMode || 'mujoco_wasm_worker');
+                if (msg.mujocoVersion) {
+                  this.mujocoVersion = String(msg.mujocoVersion);
+                }
+                safeMujocoCallback(
+                  this._onBackendState,
+                  this.backendMode,
+                  String(msg.statusText || '')
+                );
+              } else if (msg.type === 'error') {
+                this._handleWorkerFailure(msg.message || 'mujoco_worker_error');
+              }
+            };
+            worker.onerror = (event) => {
+              if (mujocoWorker !== worker) return;
+              if (event && typeof event.preventDefault === 'function') {
+                event.preventDefault();
+              }
+              const errMsg =
+                event && event.message ? String(event.message) : 'mujoco_worker_script_error';
+              this._handleWorkerFailure(errMsg);
+            };
+            worker.onmessageerror = () => {
+              if (mujocoWorker !== worker) return;
+              this._handleWorkerFailure('mujoco_worker_message_error');
+            };
+            mujocoWorker = worker;
+            this.workerStarted = true;
+            return true;
+          } catch (err) {
+            const errMsg = err && err.message ? String(err.message) : String(err);
+            this._handleWorkerFailure(errMsg);
+            return false;
+          }
+        },
+
+        loadBench(benchId, xmlText, specJson) {
+          const cleanId = String(benchId == null ? '' : benchId).trim();
+          const cleanXml = String(xmlText == null ? '' : xmlText);
+          if (!cleanId || !cleanXml) {
+            return false;
+          }
+          if (!this._ensureWorker()) {
+            return false;
+          }
+          try {
+            mujocoWorker.postMessage({
+              type: 'loadBench',
+              benchId: cleanId,
+              xmlText: cleanXml,
+              specJson: specJson == null ? '{}' : String(specJson),
+            });
+            if (pendingMujocoCommand && pendingMujocoCommand.benchId === cleanId) {
+              mujocoWorker.postMessage(pendingMujocoCommand);
+              pendingMujocoCommand = null;
+            }
+            return true;
+          } catch (err) {
+            this._handleWorkerFailure(err && err.message ? err.message : String(err));
+            return false;
+          }
+        },
+
+        setCommand(benchId, targetForceN, positionMm, speed, compliance) {
+          if (!this.available || mujocoWorkerFailed) {
+            return false;
+          }
+          const cmdMsg = {
+            type: 'setCommand',
+            benchId: String(benchId == null ? '' : benchId).trim(),
+            targetForceN: Number(targetForceN),
+            positionMm: Number(positionMm),
+            speed: Number(speed),
+            compliance: Number(compliance),
+          };
+          if (mujocoWorker) {
+            try {
+              mujocoWorker.postMessage(cmdMsg);
+              return true;
+            } catch (err) {
+              this._handleWorkerFailure(err && err.message ? err.message : String(err));
+              return false;
+            }
+          }
+          // Cache without eagerly starting the worker.
+          pendingMujocoCommand = cmdMsg;
+          return true;
+        },
+
+        stepBench(benchId, targetForceN, positionMm, speed, compliance, substeps) {
+          if (!this._ensureWorker()) {
+            return false;
+          }
+          try {
+            mujocoWorker.postMessage({
+              type: 'stepBench',
+              benchId: String(benchId == null ? '' : benchId).trim(),
+              targetForceN: Number(targetForceN),
+              positionMm: Number(positionMm),
+              speed: Number(speed),
+              compliance: Number(compliance),
+              substeps: Number(substeps),
+            });
+            return true;
+          } catch (err) {
+            this._handleWorkerFailure(err && err.message ? err.message : String(err));
+            return false;
+          }
+        },
+
+        resetBench(benchId) {
+          if (!mujocoWorker || mujocoWorkerFailed) {
+            return Boolean(this.available && !mujocoWorkerFailed);
+          }
+          try {
+            mujocoWorker.postMessage({
+              type: 'resetBench',
+              benchId: String(benchId == null ? '' : benchId).trim(),
+            });
+            return true;
+          } catch (err) {
+            this._handleWorkerFailure(err && err.message ? err.message : String(err));
+            return false;
+          }
+        },
+
+        dispose() {
+          pendingMujocoCommand = null;
+          if (mujocoWorker) {
+            try {
+              mujocoWorker.postMessage({ type: 'dispose' });
+            } catch (_) {
+              // Ignore dispose post errors.
+            }
+            try {
+              mujocoWorker.terminate();
+            } catch (_) {
+              // Ignore worker termination errors.
+            }
+            mujocoWorker = null;
+          }
+          this.workerStarted = false;
+          this.backendMode = 'analytical_soft_contact';
+        },
+      };
+      window.__LIVING_SETTLEMENT_MUJOCO__ = mujocoBridge;
+
       window.addEventListener('pagehide', () => {
         voiceBridge.stopListening();
         voiceBridge.stopSpeaking();
+        mujocoBridge.dispose();
       });
 
       function safeGetSession(key) {
