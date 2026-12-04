@@ -467,6 +467,17 @@ async function runPassA_iOSSafariST(browser, plainPort, opts) {
       const m = window.__LIVING_SETTLEMENT_MUJOCO__;
       return m && typeof m === 'object' ? { available: Boolean(m.available), workerStarted: Boolean(m.workerStarted) } : null;
     });
+    const llmLazyPassA = await page.evaluate(() => {
+      const l = window.__LIVING_SETTLEMENT_LLM__;
+      return l && typeof l === 'object'
+        ? {
+            available: Boolean(l.available),
+            workerStarted: Boolean(l.workerStarted),
+            webgpuSupported: typeof l.webgpuSupported === 'boolean' ? l.webgpuSupported : null,
+            browserAiSupported: typeof l.browserAiSupported === 'boolean' ? l.browserAiSupported : null,
+          }
+        : null;
+    });
     assert(boot.mode === 'st', `Pass A: expected boot.mode === "st", got ${JSON.stringify(boot)}`);
     assert(boot.isIOS === true, `Pass A: expected boot.isIOS === true, got ${JSON.stringify(boot)}`);
     assert(
@@ -482,6 +493,24 @@ async function runPassA_iOSSafariST(browser, plainPort, opts) {
     assert(
       mujocoLazyPassA && mujocoLazyPassA.workerStarted === false,
       `Pass A: MuJoCo WASM worker must remain lazy/idle on iOS boot, got ${JSON.stringify(mujocoLazyPassA)}`
+    );
+    assert(
+      llmLazyPassA &&
+        llmLazyPassA.available === true &&
+        llmLazyPassA.workerStarted === false &&
+        typeof llmLazyPassA.webgpuSupported === 'boolean' &&
+        typeof llmLazyPassA.browserAiSupported === 'boolean',
+      `Pass A: LLM Web Worker must remain lazy/idle on iOS boot, got ${JSON.stringify(llmLazyPassA)}`
+    );
+    assert(
+      state.biomeId === 'earth_underground_fl' &&
+        state.dialogueProviderState &&
+        state.dialogueProviderState.providerMode === 'offline_deterministic' &&
+        state.dialogueProviderState.workerStarted === false,
+      `Pass A: expected Earth default biome and idle offline_deterministic dialogue provider, got ${JSON.stringify({
+        biomeId: state.biomeId,
+        dialogueProviderState: state.dialogueProviderState,
+      })}`
     );
 
     const shot = await captureAndVerify(page, opts.shotsDir, 'passA-ios-safari-st.png');
@@ -762,6 +791,50 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: expected default Tier-1 PBR active (visualAssetTier="tier1", tier1LoadedCount>=12), got ${JSON.stringify({
         visualAssetTier: initialState.visualAssetTier,
         tier1LoadedCount: initialState.tier1LoadedCount,
+      })}`
+    );
+
+    // 0c. Milestone 4 Lazy Browser WebGPU / Tool-Calling LLM Worker & Default Earth Biome Verification
+    const llmBootBridge = await page.evaluate(() => {
+      const l = window.__LIVING_SETTLEMENT_LLM__;
+      if (!l || typeof l !== 'object') return null;
+      return {
+        available: typeof l.available === 'boolean' ? l.available : null,
+        workerStarted: typeof l.workerStarted === 'boolean' ? l.workerStarted : null,
+        webgpuSupported: typeof l.webgpuSupported === 'boolean' ? l.webgpuSupported : null,
+        browserAiSupported: typeof l.browserAiSupported === 'boolean' ? l.browserAiSupported : null,
+        backendLabel: l.backendLabel || null,
+        hasSetCallbacks: typeof l.setCallbacks === 'function',
+        hasRouteIntent: typeof l.routeIntent === 'function',
+        hasDispose: typeof l.dispose === 'function',
+      };
+    });
+    assert(
+      llmBootBridge &&
+        llmBootBridge.available === true &&
+        llmBootBridge.workerStarted === false &&
+        typeof llmBootBridge.webgpuSupported === 'boolean' &&
+        typeof llmBootBridge.browserAiSupported === 'boolean' &&
+        llmBootBridge.hasSetCallbacks &&
+        llmBootBridge.hasRouteIntent &&
+        llmBootBridge.hasDispose,
+      `Pass C: window.__LIVING_SETTLEMENT_LLM__ missing or eagerly started on boot: ${JSON.stringify(llmBootBridge)}`
+    );
+    assert(
+      initialState.biomeId === 'earth_underground_fl' &&
+        initialState.biomeState &&
+        initialState.biomeState.pressurizedHabitat === false &&
+        Math.abs(Number(initialState.biomeState.gravityScale) - 1.0) < 0.01 &&
+        initialState.biomeState.offworldRigVisible === false &&
+        initialState.dialogueProviderState &&
+        initialState.dialogueProviderState.providerMode === 'offline_deterministic' &&
+        initialState.dialogueProviderState.workerStarted === false &&
+        initialState.dialogueProviderState.sttEnabled === false &&
+        initialState.dialogueProviderState.ttsEnabled === false,
+      `Pass C: expected Earth default biome and idle offline_deterministic Keyboard-Only boot state, got ${JSON.stringify({
+        biomeId: initialState.biomeId,
+        biomeState: initialState.biomeState,
+        dialogueProviderState: initialState.dialogueProviderState,
       })}`
     );
 
@@ -1228,23 +1301,333 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     );
     await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
 
-    // 9. Backward-Compatible save/1 & save/2 -> save/3 Migration + Atomic save/3 Rollback
-    const savedJson = await page.evaluate(() => window.__LIVING_SETTLEMENT__.exportSaveJson());
+    // 9. Milestone 4 Lazy Browser WebGPU / Tool-Calling LLM Worker Round-Trip (Review Focus #1)
+    const preLlmWorkerStarted = await page.evaluate(() =>
+      Boolean(window.__LIVING_SETTLEMENT_LLM__ && window.__LIVING_SETTLEMENT_LLM__.workerStarted)
+    );
+    assert(
+      preLlmWorkerStarted === false,
+      'Pass C: LLM Web Worker started prematurely before switching to browser_webgpu_llm'
+    );
+
+    const badEndpointRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setDialogueProvider('local_loopback_llm', 'https://evil.example.com/v1')
+    );
+    assert(
+      badEndpointRes && badEndpointRes.ok === false,
+      `Pass C: non-loopback endpoint URL must be rejected, got ${JSON.stringify(badEndpointRes)}`
+    );
+
+    const setWebLlmRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setDialogueProvider('browser_webgpu_llm')
+    );
+    const afterSetWebLlm = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    const workerStillIdleAfterSelect = await page.evaluate(() =>
+      Boolean(window.__LIVING_SETTLEMENT_LLM__ && window.__LIVING_SETTLEMENT_LLM__.workerStarted)
+    );
+    assert(
+      setWebLlmRes &&
+        setWebLlmRes.ok === true &&
+        afterSetWebLlm.dialogueProviderState &&
+        afterSetWebLlm.dialogueProviderState.providerMode === 'browser_webgpu_llm' &&
+        workerStillIdleAfterSelect === false,
+      `Pass C: setDialogueProvider("browser_webgpu_llm") failed or spawned worker before routeIntent: ${JSON.stringify({
+        setWebLlmRes,
+        dialogueProviderState: afterSetWebLlm.dialogueProviderState,
+        workerStillIdleAfterSelect,
+      })}`
+    );
+
+    const asyncDispatch = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.sendRobotDialogueAsync(
+        'atlas-01',
+        'Atlas, report O2 closure and fission reactor metrics'
+      )
+    );
+    assert(
+      asyncDispatch &&
+        asyncDispatch.ok === true &&
+        asyncDispatch.async_pending === true &&
+        Number(asyncDispatch.request_id) > 0,
+      `Pass C: sendRobotDialogueAsync expected async_pending dispatch, got ${JSON.stringify(asyncDispatch)}`
+    );
+
+    const waitForDialogueCompletion = async (reqId, waitTimeoutMs = 15000) => {
+      const deadline = Date.now() + waitTimeoutMs;
+      let latest = null;
+      while (Date.now() < deadline) {
+        latest = await page.evaluate(() => ({
+          state: window.__LIVING_SETTLEMENT__.getState(),
+          llmBridge: window.__LIVING_SETTLEMENT_LLM__
+            ? {
+                workerStarted: Boolean(window.__LIVING_SETTLEMENT_LLM__.workerStarted),
+                webgpuSupported: Boolean(window.__LIVING_SETTLEMENT_LLM__.webgpuSupported),
+                webgpuActive: Boolean(window.__LIVING_SETTLEMENT_LLM__.webgpuActive),
+                backendLabel: window.__LIVING_SETTLEMENT_LLM__.backendLabel || '',
+                lastResult: window.__LIVING_SETTLEMENT_LLM__.lastResult || null,
+              }
+            : null,
+        }));
+        const dp = latest && latest.state ? latest.state.dialogueProviderState : null;
+        if (
+          dp &&
+          dp.requestInFlight === false &&
+          dp.lastDialogueResult &&
+          Number(dp.lastDialogueResult.request_id) === Number(reqId)
+        ) {
+          return latest;
+        }
+        await page.waitForTimeout(80);
+      }
+      throw new Error(
+        `Pass C: timed out waiting for browser_webgpu_llm request_id=${reqId}; last=${JSON.stringify(latest)}`
+      );
+    };
+
+    const webLlmResolved = await waitForDialogueCompletion(asyncDispatch.request_id);
+    const dpResolved = webLlmResolved.state.dialogueProviderState;
+    const dlgRes = dpResolved.lastDialogueResult;
+    assert(
+      webLlmResolved.llmBridge &&
+        webLlmResolved.llmBridge.workerStarted === true &&
+        dpResolved.workerStarted === true &&
+        dpResolved.lastProviderUsed === 'browser_webgpu_llm' &&
+        dlgRes &&
+        dlgRes.ok === true &&
+        dlgRes.provider_used === 'browser_webgpu_llm' &&
+        dlgRes.fallback_used === false &&
+        dlgRes.tool_called === 'report_lab_metrics' &&
+        dlgRes.tool_args &&
+        dlgRes.tool_args.lab === 'eclss' &&
+        typeof dlgRes.reply === 'string' &&
+        dlgRes.reply.toLowerCase().includes('o2') &&
+        dlgRes.reply.toLowerCase().includes('fission'),
+      `Pass C: browser_webgpu_llm worker round-trip invalid: ${JSON.stringify({
+        llmBridge: webLlmResolved.llmBridge,
+        dialogueProviderState: dpResolved,
+      })}`
+    );
+
+    // Return dialogue provider cleanly to offline_deterministic
+    const backOfflineRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setDialogueProvider('offline_deterministic')
+    );
+    assert(
+      backOfflineRes && backOfflineRes.ok === true,
+      `Pass C: failed to restore offline_deterministic provider: ${JSON.stringify(backOfflineRes)}`
+    );
+
+    // 10. Milestone 4 Off-World Biomes & ECLSS Verification (Lunar, Mars, Orbital, Return to Earth)
+    const openedBiomePanel = await page.evaluate(() => window.__LIVING_SETTLEMENT__.openPanel('biome'));
+    assert(openedBiomePanel === true, `Pass C: openPanel("biome") failed (${openedBiomePanel})`);
+
+    const lunarRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setBiomeScenario('lunar_south_pole')
+    );
+    const ppaRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setEclssArchitecture('sabatier_plus_ppa')
+    );
+    const overheatCtrlRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setEclssControls({
+        target_o2_recovery_pct: 78.0,
+        radiator_area_m2: 15.0,
+      })
+    );
+    const lunarState = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      lunarRes &&
+        lunarRes.ok === true &&
+        ppaRes &&
+        ppaRes.ok === true &&
+        overheatCtrlRes &&
+        overheatCtrlRes.ok === true &&
+        lunarState.biomeId === 'lunar_south_pole' &&
+        lunarState.biomeState &&
+        lunarState.biomeState.pressurizedHabitat === true &&
+        lunarState.biomeState.offworldRigVisible === true &&
+        Math.abs(Number(lunarState.biomeState.gravityScale) - 0.165) < 0.01 &&
+        lunarState.eclssState &&
+        lunarState.eclssState.architectureId === 'sabatier_plus_ppa' &&
+        Math.abs(Number(lunarState.eclssState.effectiveO2RecoveryPct) - 78.0) < 0.25 &&
+        Number(lunarState.eclssState.fissionOutputKwe) >= 42.5 &&
+        Number(lunarState.eclssState.radiatorMarginPct) < 0 &&
+        Array.isArray(lunarState.activeHazards) &&
+        lunarState.activeHazards.some(
+          (h) => h && h.id === 'eclss_radiator_overheat' && h.severity === 'red'
+        ),
+      `Pass C: Lunar South Pole ECLSS overheat verification failed: ${JSON.stringify({
+        lunarRes,
+        ppaRes,
+        overheatCtrlRes,
+        biomeState: lunarState.biomeState,
+        eclssState: lunarState.eclssState,
+        activeHazards: lunarState.activeHazards,
+      })}`
+    );
+    await waitFrames(page, 350);
+    const lunarBiomeEclssShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-11-lunar-biome-eclss.png'
+    );
+
+    // Restore radiator & test zero-lockout cabin depressurization + recovery
+    await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setEclssControls({
+        radiator_area_m2: 140.0,
+        vent_valve_open: true,
+      })
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.fastForward(1.5, false));
+    const depState = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      depState.eclssState &&
+        Number(depState.eclssState.cabinPressureKpa) < 88.0 &&
+        Array.isArray(depState.activeHazards) &&
+        depState.activeHazards.some((h) => h && h.id === 'eclss_cabin_depressurization'),
+      `Pass C: expected eclss_cabin_depressurization hazard with vent open, got ${JSON.stringify({
+        eclssState: depState.eclssState,
+        activeHazards: depState.activeHazards,
+      })}`
+    );
+    await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setEclssControls({ vent_valve_open: false })
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.fastForward(4.0, false));
+    const repressState = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      repressState.eclssState &&
+        Number(repressState.eclssState.cabinPressureKpa) >= 98.0 &&
+        !repressState.activeHazards.some((h) => h && h.id === 'eclss_cabin_depressurization'),
+      `Pass C: cabin failed to repressurize after closing vent valve: ${JSON.stringify({
+        eclssState: repressState.eclssState,
+        activeHazards: repressState.activeHazards,
+      })}`
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
+
+    // Switch to Martian Lava Tube, move outdoors to surface yard to capture Martian terrain + sky + 43 kWe Fission Pod + Radiator Wings
+    const marsRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setBiomeScenario('martian_lava_tube')
+    );
+    const marsPoseRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setPlayerPose(-1.5, 0.05, -5.5, 6.0)
+    );
+    await waitFrames(page, 450);
+    const marsState = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      marsRes &&
+        marsRes.ok === true &&
+        marsPoseRes &&
+        marsPoseRes.ok === true &&
+        marsState.biomeId === 'martian_lava_tube' &&
+        marsState.biomeState &&
+        marsState.biomeState.offworldRigVisible === true &&
+        Math.abs(Number(marsState.biomeState.gravityScale) - 0.379) < 0.01 &&
+        marsState.eclssState &&
+        Math.abs(Number(marsState.eclssState.sinkTempK) - 240.0) < 1.0 &&
+        Array.isArray(marsState.playerPosition) &&
+        Number(marsState.playerPosition[1]) >= -0.5,
+      `Pass C: Martian Lava Tube biome or surface placement invalid: ${JSON.stringify({
+        marsRes,
+        marsPoseRes,
+        biomeState: marsState.biomeState,
+        eclssState: marsState.eclssState,
+        playerPosition: marsState.playerPosition,
+      })}`
+    );
+    const marsBiome3dShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-12-mars-biome-3d.png'
+    );
+    assert(
+      !thirdPersonShot.buf.equals(marsBiome3dShot.buf),
+      'Pass C: Martian 3D surface screenshot must visually differ from underground Earth screenshot'
+    );
+
+    // Switch to Orbital Spin-Ring
+    const orbitalRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setBiomeScenario('orbital_spin_ring')
+    );
+    const orbitalState = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      orbitalRes &&
+        orbitalRes.ok === true &&
+        orbitalState.biomeId === 'orbital_spin_ring' &&
+        orbitalState.biomeState &&
+        orbitalState.biomeState.offworldRigVisible === true &&
+        Math.abs(Number(orbitalState.biomeState.gravityScale) - 0.65) < 0.01 &&
+        orbitalState.eclssState &&
+        Math.abs(Number(orbitalState.eclssState.sinkTempK) - 50.0) < 1.0,
+      `Pass C: Orbital Spin-Ring biome switch invalid: ${JSON.stringify({
+        orbitalRes,
+        biomeState: orbitalState.biomeState,
+        eclssState: orbitalState.eclssState,
+      })}`
+    );
+
+    // Return cleanly to Earth Underground (FL) & restore underground spawn position
+    const earthReturnRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setBiomeScenario('earth_underground_fl')
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, -7.9, 2.0, 0.0));
+    const earthReturnState = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      earthReturnRes &&
+        earthReturnRes.ok === true &&
+        earthReturnState.biomeId === 'earth_underground_fl' &&
+        earthReturnState.biomeState &&
+        earthReturnState.biomeState.pressurizedHabitat === false &&
+        earthReturnState.biomeState.offworldRigVisible === false &&
+        Math.abs(Number(earthReturnState.biomeState.gravityScale) - 1.0) < 0.01,
+      `Pass C: return to earth_underground_fl failed: ${JSON.stringify({
+        earthReturnRes,
+        biomeState: earthReturnState.biomeState,
+      })}`
+    );
+
+    // 11. Backward-Compatible save/1, save/2 & save/3 -> save/4 Migration + Atomic save/4 Rollback
+    // Re-activate storm_3d_fl on Earth before exporting baseline Earth save/4 for v1/v2/v3 derivation
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.startWeatherSequence('storm_3d_fl'));
+    const savedEarthJson = await page.evaluate(() => window.__LIVING_SETTLEMENT__.exportSaveJson());
     let parsedSave;
     try {
-      parsedSave = JSON.parse(savedJson);
+      parsedSave = JSON.parse(savedEarthJson);
     } catch (err) {
       throw new Error(`Pass C: exportSaveJson() did not return valid JSON: ${err.message}`);
     }
     assert(
-      parsedSave && parsedSave.schema === 'living-settlement-sim/save/3',
-      `Pass C: exportSaveJson() expected schema "living-settlement-sim/save/3", got ${parsedSave && parsedSave.schema}`
+      parsedSave &&
+        parsedSave.schema === 'living-settlement-sim/save/4' &&
+        parsedSave.biome_id === 'earth_underground_fl' &&
+        parsedSave.offworld_eclss &&
+        typeof parsedSave.offworld_eclss === 'object',
+      `Pass C: exportSaveJson() expected schema "living-settlement-sim/save/4" with biome_id & offworld_eclss, got ${parsedSave && parsedSave.schema}`
     );
     const cashAtSave = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
 
-    const v1Payload = JSON.parse(savedJson);
+    // Also export an off-world Martian save/4 payload to verify full M4 off-world persistence
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.setBiomeScenario('martian_lava_tube');
+      window.__LIVING_SETTLEMENT__.setEclssArchitecture('sabatier_plus_ppa');
+      window.__LIVING_SETTLEMENT__.setEclssControls({
+        target_o2_recovery_pct: 77.5,
+        radiator_area_m2: 135.0,
+      });
+    });
+    const savedMarsJson = await page.evaluate(() => window.__LIVING_SETTLEMENT__.exportSaveJson());
+    const parsedMarsSave = JSON.parse(savedMarsJson);
+    assert(
+      parsedMarsSave &&
+        parsedMarsSave.schema === 'living-settlement-sim/save/4' &&
+        parsedMarsSave.biome_id === 'martian_lava_tube',
+      `Pass C: Martian save/4 export invalid: ${parsedMarsSave && parsedMarsSave.biome_id}`
+    );
+
+    const v1Payload = JSON.parse(savedEarthJson);
     v1Payload.schema = 'living-settlement-sim/save/1';
-    for (const m2m3Section of [
+    for (const m234Section of [
       'weather_sequence',
       'bio_labs',
       'kitchen',
@@ -1253,18 +1636,34 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       'telemetry_cache',
       'soft_contact',
       'visual_asset_tier',
+      'biome_id',
+      'offworld_eclss',
     ]) {
-      delete v1Payload[m2m3Section];
+      delete v1Payload[m234Section];
     }
     const v1Json = JSON.stringify(v1Payload);
 
-    const v2Payload = JSON.parse(savedJson);
+    const v2Payload = JSON.parse(savedEarthJson);
     v2Payload.schema = 'living-settlement-sim/save/2';
     delete v2Payload.soft_contact;
     delete v2Payload.visual_asset_tier;
+    delete v2Payload.biome_id;
+    delete v2Payload.offworld_eclss;
+    if (v2Payload.voice_settings) {
+      delete v2Payload.voice_settings.llm_model;
+    }
     const v2Json = JSON.stringify(v2Payload);
 
-    // Enable STT/TTS + switch to tier0 before loading save/1 to prove legacy migration restores defaults
+    const v3Payload = JSON.parse(savedEarthJson);
+    v3Payload.schema = 'living-settlement-sim/save/3';
+    delete v3Payload.biome_id;
+    delete v3Payload.offworld_eclss;
+    if (v3Payload.voice_settings) {
+      delete v3Payload.voice_settings.llm_model;
+    }
+    const v3Json = JSON.stringify(v3Payload);
+
+    // Enable STT/TTS + switch to tier0 (while on Mars) before loading save/1 to prove legacy migration restores Earth + Keyboard-Only + tier1 defaults
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.setVoiceSettings(true, true, 1.2);
       window.__LIVING_SETTLEMENT__.setVisualAssetTier('tier0');
@@ -1274,37 +1673,71 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     assert(
       v1Load &&
         v1Load.ok === true &&
+        stateAfterV1.biomeId === 'earth_underground_fl' &&
         stateAfterV1.voiceSettings &&
         stateAfterV1.voiceSettings.stt_enabled === false &&
         stateAfterV1.voiceSettings.tts_enabled === false &&
         stateAfterV1.visualAssetTier === 'tier1',
-      `Pass C: legacy save/1 load failed or did not restore Keyboard-Only + tier1 defaults: ${JSON.stringify({
+      `Pass C: legacy save/1 -> save/4 load failed or did not restore Earth + Keyboard-Only + tier1 defaults: ${JSON.stringify({
         v1Load,
+        biomeId: stateAfterV1.biomeId,
         voiceSettings: stateAfterV1.voiceSettings,
         visualAssetTier: stateAfterV1.visualAssetTier,
       })}`
     );
 
-    // Switch to tier0 before loading save/2 to prove save/2 -> save/3 migration preserves M2 state & defaults tier1
-    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setVisualAssetTier('tier0'));
+    // Switch to Mars + tier0 before loading save/2 to prove save/2 -> save/4 migration preserves M2 state & defaults Earth + tier1
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.setBiomeScenario('martian_lava_tube');
+      window.__LIVING_SETTLEMENT__.setVisualAssetTier('tier0');
+    });
     const v2Load = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), v2Json);
     const stateAfterV2 = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
     assert(
       v2Load &&
         v2Load.ok === true &&
+        stateAfterV2.biomeId === 'earth_underground_fl' &&
         stateAfterV2.visualAssetTier === 'tier1' &&
         stateAfterV2.weatherSequence === 'storm_3d_fl' &&
         stateAfterV2.softContactState &&
         stateAfterV2.softContactState.benchId === 'bioprint_gripper_bench',
-      `Pass C: legacy save/2 load failed or did not migrate cleanly into save/3: ${JSON.stringify({
+      `Pass C: legacy save/2 -> save/4 load failed or did not migrate cleanly: ${JSON.stringify({
         v2Load,
+        biomeId: stateAfterV2.biomeId,
         visualAssetTier: stateAfterV2.visualAssetTier,
         weatherSequence: stateAfterV2.weatherSequence,
         softContactState: stateAfterV2.softContactState,
       })}`
     );
 
+    // Switch to Mars + tier0 before loading save/3 to prove save/3 -> save/4 migration preserves M3 state & defaults Earth biome
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.setBiomeScenario('martian_lava_tube');
+      window.__LIVING_SETTLEMENT__.setVisualAssetTier('tier0');
+    });
+    const v3Load = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), v3Json);
+    const stateAfterV3 = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      v3Load &&
+        v3Load.ok === true &&
+        stateAfterV3.biomeId === 'earth_underground_fl' &&
+        stateAfterV3.biomeState &&
+        stateAfterV3.biomeState.offworldRigVisible === false &&
+        stateAfterV3.visualAssetTier === 'tier1' &&
+        stateAfterV3.weatherSequence === 'storm_3d_fl' &&
+        stateAfterV3.softContactState &&
+        stateAfterV3.softContactState.benchId === 'bioprint_gripper_bench',
+      `Pass C: legacy save/3 -> save/4 load failed or did not migrate cleanly: ${JSON.stringify({
+        v3Load,
+        biomeId: stateAfterV3.biomeId,
+        visualAssetTier: stateAfterV3.visualAssetTier,
+        weatherSequence: stateAfterV3.weatherSequence,
+        softContactState: stateAfterV3.softContactState,
+      })}`
+    );
+
     const cashBeforeBadLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
+    const biomeBeforeBadLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.biomeId);
     const badLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.loadSaveJson('{corrupt'));
     assert(
       badLoad && badLoad.ok === false,
@@ -1324,22 +1757,69 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       badV3Load && badV3Load.ok === false,
       `Pass C: corrupt save/3 load must return ok === false, got ${JSON.stringify(badV3Load)}`
     );
-    const cashAfterBadLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
-    assert(
-      Math.abs(cashAfterBadLoad - cashBeforeBadLoad) < 0.01,
-      `Pass C: corrupt save altered cashUsd (${cashBeforeBadLoad} -> ${cashAfterBadLoad})`
+    const badV4Load = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.loadSaveJson(
+        '{"schema":"living-settlement-sim/save/4","biome_id":"jupiter_cloud_city","offworld_eclss":"bad"}'
+      )
     );
-    const goodLoad = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), savedJson);
+    assert(
+      badV4Load && badV4Load.ok === false,
+      `Pass C: corrupt save/4 load must return ok === false, got ${JSON.stringify(badV4Load)}`
+    );
+
+    // Smuggled remote non-loopback endpoint URL inside save/4 must be rejected atomically
+    const smuggledRemotePayload = JSON.parse(savedMarsJson);
+    smuggledRemotePayload.voice_settings.local_endpoint_url = 'https://evil.example.com/v1';
+    const smuggledRemoteLoad = await page.evaluate(
+      (raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw),
+      JSON.stringify(smuggledRemotePayload)
+    );
+    assert(
+      smuggledRemoteLoad && smuggledRemoteLoad.ok === false,
+      `Pass C: save/4 with smuggled remote local_endpoint_url must be rejected, got ${JSON.stringify(smuggledRemoteLoad)}`
+    );
+
+    const cashAfterBadLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
+    const biomeAfterBadLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.biomeId);
+    assert(
+      Math.abs(cashAfterBadLoad - cashBeforeBadLoad) < 0.01 && biomeAfterBadLoad === biomeBeforeBadLoad,
+      `Pass C: corrupt save altered state (cash ${cashBeforeBadLoad} -> ${cashAfterBadLoad}, biome ${biomeBeforeBadLoad} -> ${biomeAfterBadLoad})`
+    );
+
+    // Reload valid off-world Martian save/4 and verify exact M4 restoration
+    const goodMarsLoad = await page.evaluate(
+      (raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw),
+      savedMarsJson
+    );
+    const stateAfterMarsLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      goodMarsLoad &&
+        goodMarsLoad.ok === true &&
+        stateAfterMarsLoad.biomeId === 'martian_lava_tube' &&
+        stateAfterMarsLoad.eclssState &&
+        stateAfterMarsLoad.eclssState.architectureId === 'sabatier_plus_ppa' &&
+        Math.abs(Number(stateAfterMarsLoad.eclssState.effectiveO2RecoveryPct) - 77.5) < 0.25 &&
+        stateAfterMarsLoad.biomeState &&
+        stateAfterMarsLoad.biomeState.offworldRigVisible === true,
+      `Pass C: valid Martian save/4 restore drifted state: ${JSON.stringify({
+        goodMarsLoad,
+        biomeId: stateAfterMarsLoad.biomeId,
+        eclssState: stateAfterMarsLoad.eclssState,
+      })}`
+    );
+
+    const goodLoad = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), savedEarthJson);
     assert(
       goodLoad && goodLoad.ok === true,
-      `Pass C: valid save/3 reload must return ok === true, got ${JSON.stringify(goodLoad)}`
+      `Pass C: valid Earth save/4 reload must return ok === true, got ${JSON.stringify(goodLoad)}`
     );
     const stateAfterGoodLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
     assert(
       Math.abs(stateAfterGoodLoad.cashUsd - cashAtSave) < 0.01 &&
+        stateAfterGoodLoad.biomeId === 'earth_underground_fl' &&
         stateAfterGoodLoad.weatherSequence === 'storm_3d_fl' &&
         stateAfterGoodLoad.visualAssetTier === 'tier1',
-      `Pass C: valid save/3 restore drifted state (cash ${cashAtSave} -> ${stateAfterGoodLoad.cashUsd}, weatherSequence=${stateAfterGoodLoad.weatherSequence}, visualAssetTier=${stateAfterGoodLoad.visualAssetTier})`
+      `Pass C: valid Earth save/4 restore drifted state (cash ${cashAtSave} -> ${stateAfterGoodLoad.cashUsd}, biome=${stateAfterGoodLoad.biomeId}, weatherSequence=${stateAfterGoodLoad.weatherSequence}, visualAssetTier=${stateAfterGoodLoad.visualAssetTier})`
     );
 
     guards.assertClean('Pass C (Desktop COOP/COEP MT)');
@@ -1350,6 +1830,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       boot,
       voiceBridge: voiceBridgeInfo,
       mujocoBootBridge,
+      llmBootBridge,
       canvasBox,
       thirdPersonStats: thirdPersonShot.stats,
       firstPersonStats: firstPersonShot.stats,
@@ -1358,6 +1839,8 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       activitiesStats: activitiesShot.stats,
       tier1PbrStats: tier1PbrShot.stats,
       mujocoSoftContactStats: mujocoSoftContactShot.stats,
+      lunarBiomeEclssStats: lunarBiomeEclssShot.stats,
+      marsBiome3dStats: marsBiome3dShot.stats,
       growHeatStress: {
         cropHealthPct: growState.cropHealthPct,
         activeHazardIds: growState.activeHazards.map((h) => h.id),
@@ -1417,13 +1900,37 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         },
         resetClearedFault: stateAfterResetSc.softContactState.faultActive === false,
       },
+      webgpuLlmWorker: {
+        lazyBeforeUse: preLlmWorkerStarted === false && workerStillIdleAfterSelect === false,
+        workerStartedAfterRoundTrip: webLlmResolved.llmBridge.workerStarted,
+        webgpuSupported: webLlmResolved.llmBridge.webgpuSupported,
+        webgpuActive: webLlmResolved.llmBridge.webgpuActive,
+        backendLabel: dpResolved.activeBackendLabel,
+        providerUsed: dlgRes.provider_used,
+        fallbackUsed: dlgRes.fallback_used,
+        toolCalled: dlgRes.tool_called,
+        toolArgs: dlgRes.tool_args,
+        reply: dlgRes.reply,
+      },
+      offworldBiomes: {
+        initialBiome: initialState.biomeId,
+        lunarOverheatVerified: true,
+        depressurizationVerified: true,
+        marsGravityScale: marsState.biomeState.gravityScale,
+        orbitalGravityScale: orbitalState.biomeState.gravityScale,
+        returnedToEarth: earthReturnState.biomeId === 'earth_underground_fl',
+      },
       atomicSaveLoad: {
         exportedSchema: parsedSave.schema,
         v1LegacyMigrated: v1Load.ok === true,
         v2LegacyMigrated: v2Load.ok === true,
+        v3LegacyMigrated: v3Load.ok === true,
         corruptJsonRejected: badLoad.ok === false,
         corruptV2Rejected: badV2Load.ok === false,
         corruptV3Rejected: badV3Load.ok === false,
+        corruptV4Rejected: badV4Load.ok === false,
+        smuggledRemoteUrlRejected: smuggledRemoteLoad.ok === false,
+        marsV4Restored: goodMarsLoad.ok === true,
         validRestored: goodLoad.ok === true,
         cashPreservedUsd: stateAfterGoodLoad.cashUsd,
       },
@@ -1441,6 +1948,7 @@ async function main() {
   for (const required of [
     'coi-serviceworker.js',
     'mujoco-worker.js',
+    'llm-worker.js',
     'vendor/mujoco/mujoco.js',
     'vendor/mujoco/mujoco.wasm',
     'st/index.wasm',

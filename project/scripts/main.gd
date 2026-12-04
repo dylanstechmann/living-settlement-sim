@@ -98,6 +98,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
       requestInFlight: false,
       totalRequests: 0,
       fallbackCount: 0,
+      lastDialogueResult: null,
       sttEnabled: false,
       ttsEnabled: false
     },
@@ -239,7 +240,12 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     },
     setLlmModel: function(modelName) { return this._call("setLlmModel", [modelName]); },
     sendRobotDialogueAsync: function(robotId, text) { return this._call("sendRobotDialogueAsync", [robotId, text]); },
-    sendRobotChat: function(robotId, text) { return this._call("sendRobotChat", [robotId, text]); }
+    sendRobotChat: function(robotId, text) { return this._call("sendRobotChat", [robotId, text]); },
+    setPlayerPose: function(x, y, z, yawDeg) {
+      return arguments.length >= 4
+        ? this._call("setPlayerPose", [x, y, z, yawDeg])
+        : this._call("setPlayerPose", [x, y, z]);
+    }
   };
 })();
 """
@@ -265,6 +271,7 @@ var is_ready: bool = false
 var _hud_refresh_accum: float = 0.0
 var _hud_dirty: bool = false
 var _soft_contact_play_accum: float = 0.0
+var _last_dialogue_result: Dictionary = {}
 var _js_callbacks: Array = []
 var _js_bridge_registered: bool = false
 
@@ -1151,7 +1158,8 @@ func _on_voice_tts_state_changed(_speaking: bool, _text: String) -> void:
 	_push_js_bridge_state()
 
 
-func _on_dialogue_response_ready(_robot_id: String, _result: Dictionary) -> void:
+func _on_dialogue_response_ready(_robot_id: String, result: Dictionary) -> void:
+	_last_dialogue_result = result.duplicate(true)
 	if consequence_vfx != null:
 		consequence_vfx.update_from_sim(0.016)
 	_hud_dirty = true
@@ -1305,6 +1313,7 @@ func _build_bridge_dialogue_provider_state() -> Dictionary:
 	out["fallbackCount"] = int(raw.get("fallback_count", 0))
 	out["activeRobotId"] = str(raw.get("active_robot_id", DialogueBridge.DEFAULT_ROBOT_ID))
 	out["autoSubmitStt"] = bool(raw.get("auto_submit_stt", true))
+	out["lastDialogueResult"] = _last_dialogue_result.duplicate(true) if not _last_dialogue_result.is_empty() else null
 	out["sttEnabled"] = bool(raw.get("stt_enabled", voice_bridge.stt_enabled if voice_bridge != null else false))
 	out["ttsEnabled"] = bool(raw.get("tts_enabled", voice_bridge.tts_enabled if voice_bridge != null else false))
 	return out
@@ -1816,6 +1825,26 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 		"setLlmModel":
 			var m_name := _arg_str(args, 0, "")
 			result = set_llm_model(m_name)
+
+		"setPlayerPose":
+			if player != null:
+				var px := clampf(_arg_float(args, 0, 0.0), -36.0, 36.0)
+				var py := clampf(_arg_float(args, 1, -7.9), -8.2, 12.0)
+				var pz := clampf(_arg_float(args, 2, 2.0), -36.0, 36.0)
+				var yaw_deg := _arg_float(args, 3, rad_to_deg(player.rotation.y))
+				player.is_climbing = false
+				player.is_mantling = false
+				player.velocity = Vector3.ZERO
+				if player.is_inside_tree():
+					player.global_position = Vector3(px, py, pz)
+				else:
+					player.position = Vector3(px, py, pz)
+				player.rotation.y = deg_to_rad(yaw_deg)
+				if hud != null:
+					hud.refresh_hud()
+				result = {"ok": true, "position": [px, py, pz], "yaw_deg": yaw_deg}
+			else:
+				result = {"ok": false, "error": "player_unavailable"}
 
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}

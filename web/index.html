@@ -730,10 +730,207 @@
       };
       window.__LIVING_SETTLEMENT_MUJOCO__ = mujocoBridge;
 
+      // Strictly lazy-loaded client-side WebGPU / Tool-Calling LLM Web Worker bridge.
+      // NEVER spawns a Worker during page boot (workerStarted stays false until routeIntent).
+      let llmWorker = null;
+      let llmWorkerFailed = false;
+
+      function safeLlmCallback(cb) {
+        if (typeof cb !== 'function') {
+          return;
+        }
+        try {
+          const args = Array.prototype.slice.call(arguments, 1);
+          cb.apply(null, args);
+        } catch (_) {
+          // Guard JS -> Godot callbacks so no uncaught page error can escape.
+        }
+      }
+
+      const llmBridge = {
+        available: Boolean(typeof Worker !== 'undefined'),
+        workerStarted: false,
+        webgpuSupported: Boolean(typeof navigator !== 'undefined' && 'gpu' in navigator),
+        webgpuActive: false,
+        browserAiSupported: Boolean(
+          typeof globalThis !== 'undefined' &&
+            (typeof globalThis.LanguageModel !== 'undefined' ||
+              Boolean(globalThis.ai && globalThis.ai.languageModel))
+        ),
+        backendLabel: 'Offline Deterministic',
+        lastResult: null,
+        _onResult: null,
+        _onState: null,
+        _onError: null,
+
+        setCallbacks(onResult, onState, onError) {
+          this._onResult = typeof onResult === 'function' ? onResult : null;
+          this._onState = typeof onState === 'function' ? onState : null;
+          this._onError = typeof onError === 'function' ? onError : null;
+        },
+
+        _emitState() {
+          safeLlmCallback(
+            this._onState,
+            JSON.stringify({
+              worker_started: this.workerStarted,
+              webgpu_supported: this.webgpuSupported,
+              webgpu_active: this.webgpuActive,
+              browser_ai_supported: this.browserAiSupported,
+              backend_label: this.backendLabel,
+            })
+          );
+        },
+
+        _handleWorkerFailure(reason, reqId) {
+          llmWorkerFailed = true;
+          this.workerStarted = false;
+          this.webgpuActive = false;
+          this.backendLabel = 'Offline Fallback (Web AI Unavailable)';
+          if (llmWorker) {
+            try {
+              llmWorker.terminate();
+            } catch (_) {
+              // Ignore worker termination errors.
+            }
+            llmWorker = null;
+          }
+          safeLlmCallback(
+            this._onError,
+            String(reason || 'web_llm_worker_error'),
+            Number(reqId || 0)
+          );
+        },
+
+        _ensureWorker() {
+          if (!this.available || llmWorkerFailed) {
+            return false;
+          }
+          if (llmWorker) {
+            return true;
+          }
+          try {
+            const worker = new Worker('./llm-worker.js', { type: 'module' });
+            worker.onmessage = (event) => {
+              if (llmWorker !== worker) return;
+              const msg = event ? event.data : null;
+              if (!msg || typeof msg !== 'object') return;
+              if (msg.type === 'state' && msg.payload && typeof msg.payload === 'object') {
+                const st = msg.payload;
+                if (typeof st.worker_started === 'boolean') {
+                  this.workerStarted = st.worker_started;
+                }
+                if (typeof st.webgpu_supported === 'boolean') {
+                  this.webgpuSupported = st.webgpu_supported;
+                }
+                if (typeof st.webgpu_active === 'boolean') {
+                  this.webgpuActive = st.webgpu_active;
+                }
+                if (typeof st.browser_ai_supported === 'boolean') {
+                  this.browserAiSupported = st.browser_ai_supported;
+                }
+                if (typeof st.backend_label === 'string' && st.backend_label.trim()) {
+                  this.backendLabel = st.backend_label.trim();
+                }
+                safeLlmCallback(this._onState, JSON.stringify(st));
+              } else if (msg.type === 'result' && msg.payload && typeof msg.payload === 'object') {
+                const res = msg.payload;
+                this.lastResult = res;
+                if (typeof res.webgpu_active === 'boolean') {
+                  this.webgpuActive = res.webgpu_active;
+                }
+                if (typeof res.backend_label === 'string' && res.backend_label.trim()) {
+                  this.backendLabel = res.backend_label.trim();
+                }
+                const reqId = Number(msg.request_id || res.request_id || 0);
+                safeLlmCallback(this._onResult, JSON.stringify(res), reqId);
+              } else if (msg.type === 'error') {
+                this._handleWorkerFailure(
+                  msg.message || 'web_llm_worker_error',
+                  Number(msg.request_id || 0)
+                );
+              }
+            };
+            worker.onerror = (event) => {
+              if (llmWorker !== worker) return;
+              if (event && typeof event.preventDefault === 'function') {
+                event.preventDefault();
+              }
+              const errMsg =
+                event && event.message ? String(event.message) : 'web_llm_worker_script_error';
+              this._handleWorkerFailure(errMsg, 0);
+            };
+            worker.onmessageerror = () => {
+              if (llmWorker !== worker) return;
+              this._handleWorkerFailure('web_llm_worker_message_error', 0);
+            };
+            llmWorker = worker;
+            this.workerStarted = true;
+            this.backendLabel = this.webgpuSupported
+              ? 'Browser WebGPU Worker'
+              : 'Browser Local Tool Worker';
+            this._emitState();
+            return true;
+          } catch (err) {
+            const errMsg = err && err.message ? String(err.message) : String(err);
+            this._handleWorkerFailure(errMsg, 0);
+            return false;
+          }
+        },
+
+        routeIntent(requestId, robotId, text, contextJson) {
+          const reqNum = Number(requestId);
+          if (!Number.isFinite(reqNum) || reqNum < 1) {
+            return false;
+          }
+          if (!this._ensureWorker()) {
+            return false;
+          }
+          try {
+            llmWorker.postMessage({
+              type: 'routeIntent',
+              request_id: Math.round(reqNum),
+              robot_id: String(robotId == null ? 'atlas-01' : robotId),
+              text: String(text == null ? '' : text),
+              context_json: contextJson == null ? '{}' : String(contextJson),
+            });
+            return true;
+          } catch (err) {
+            this._handleWorkerFailure(
+              err && err.message ? err.message : String(err),
+              Math.round(reqNum)
+            );
+            return false;
+          }
+        },
+
+        dispose() {
+          if (llmWorker) {
+            try {
+              llmWorker.postMessage({ type: 'dispose' });
+            } catch (_) {
+              // Ignore dispose post errors.
+            }
+            try {
+              llmWorker.terminate();
+            } catch (_) {
+              // Ignore worker termination errors.
+            }
+            llmWorker = null;
+          }
+          llmWorkerFailed = false;
+          this.workerStarted = false;
+          this.webgpuActive = false;
+          this.backendLabel = 'Offline Deterministic';
+        },
+      };
+      window.__LIVING_SETTLEMENT_LLM__ = llmBridge;
+
       window.addEventListener('pagehide', () => {
         voiceBridge.stopListening();
         voiceBridge.stopSpeaking();
         mujocoBridge.dispose();
+        llmBridge.dispose();
       });
 
       function safeGetSession(key) {

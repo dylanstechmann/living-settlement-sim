@@ -21,8 +21,8 @@ and export presets in project/export_presets.cfg.
 Targets:
   web       Export dual WebAssembly bundles: Web_ST (dist/web/st/) + Web_MT (dist/web/mt/),
             install & bundle pinned @mujoco/mujoco 4.1.0 WASM (dist/web/vendor/mujoco/) +
-            web/mujoco-worker.js, copy web/index.html + web/coi-serviceworker.js,
-            and write .nojekyll & build-manifest.json.
+            web/mujoco-worker.js + web/llm-worker.js, copy web/index.html +
+            web/coi-serviceworker.js, and write .nojekyll & build-manifest.json.
   linux     Export Linux x86_64 native build to dist/linux/.
   windows   Export Windows x86_64 native build to dist/windows/.
   macos     Export macOS universal build archive to dist/macos/.
@@ -120,6 +120,7 @@ export_web() {
   cp "${WEB_SRC_DIR}/index.html" "${web_dir}/index.html"
   cp "${WEB_SRC_DIR}/coi-serviceworker.js" "${web_dir}/coi-serviceworker.js"
   cp "${WEB_SRC_DIR}/mujoco-worker.js" "${web_dir}/mujoco-worker.js"
+  cp "${WEB_SRC_DIR}/llm-worker.js" "${web_dir}/llm-worker.js"
   cp "${WEB_SRC_DIR}/vendor/mujoco/mujoco.js" "${mj_vendor_dir}/mujoco.js"
   cp "${WEB_SRC_DIR}/vendor/mujoco/mujoco.wasm" "${mj_vendor_dir}/mujoco.wasm"
   if [[ -f "${WEB_SRC_DIR}/vendor/mujoco/LICENSE" ]]; then
@@ -131,6 +132,7 @@ export_web() {
     "index.html" \
     "coi-serviceworker.js" \
     "mujoco-worker.js" \
+    "llm-worker.js" \
     "vendor/mujoco/mujoco.js" \
     "vendor/mujoco/mujoco.wasm" \
     "st/index.html" \
