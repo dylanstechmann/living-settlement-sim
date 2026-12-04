@@ -1412,6 +1412,18 @@ def load_tier1_build_report() -> dict[str, dict[str, Any]]:
             "source_provenance": src_prov,
         }
 
+    rep_asset_count = report.get("asset_count")
+    if isinstance(rep_asset_count, bool) or rep_asset_count != len(verified):
+        raise ValueError(
+            f"tier1-build-report.json asset_count drift: report={rep_asset_count!r} vs verified={len(verified)}"
+        )
+
+    rep_total_bytes = report.get("total_bytes")
+    if isinstance(rep_total_bytes, bool) or rep_total_bytes != total_bytes:
+        raise ValueError(
+            f"tier1-build-report.json total_bytes drift: report={rep_total_bytes!r} vs verified={total_bytes}"
+        )
+
     if total_bytes > MAX_TIER1_PACK_BYTES:
         raise ValueError(f"Total Tier-1 GLB bytes ({total_bytes}) exceeds 3.5 MiB budget ({MAX_TIER1_PACK_BYTES})")
 

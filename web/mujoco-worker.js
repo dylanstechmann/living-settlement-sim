@@ -79,31 +79,31 @@ function isArrayAllFinite(arr) {
 }
 
 async function ensureMujoco() {
-  if (mujoco) {
-    return mujoco;
-  }
-  if (!mujocoInitPromise) {
-    mujocoInitPromise = loadMujoco({
-      locateFile: (file) => new URL('./vendor/mujoco/' + file, import.meta.url).href,
-    }).then((mod) => {
-      mujoco = mod;
-      try {
-        if (typeof mujoco.mj_versionString === 'function') {
-          const ver = String(mujoco.mj_versionString() || '').trim();
-          if (ver) {
-            mujocoVersion = ver;
+  if (!mujoco) {
+    if (!mujocoInitPromise) {
+      mujocoInitPromise = loadMujoco({
+        locateFile: (file) => new URL('./vendor/mujoco/' + file, import.meta.url).href,
+      }).then((mod) => {
+        mujoco = mod;
+        try {
+          if (typeof mujoco.mj_versionString === 'function') {
+            const ver = String(mujoco.mj_versionString() || '').trim();
+            if (ver) {
+              mujocoVersion = ver;
+            }
           }
+        } catch (_) {
+          mujocoVersion = '4.1.0';
         }
-      } catch (_) {
-        mujocoVersion = '4.1.0';
-      }
-      if (!contactForceBuf && typeof mujoco.DoubleBuffer === 'function') {
-        contactForceBuf = new mujoco.DoubleBuffer(6);
-      }
-      return mujoco;
-    });
+        return mujoco;
+      });
+    }
+    await mujocoInitPromise;
   }
-  return mujocoInitPromise;
+  if (!contactForceBuf && typeof mujoco.DoubleBuffer === 'function') {
+    contactForceBuf = new mujoco.DoubleBuffer(6);
+  }
+  return mujoco;
 }
 
 function disposeBench() {
@@ -433,8 +433,27 @@ async function handleLoadBench(msg) {
 
   const spec = parseSpec(msg.specJson, benchId);
   const compiledModel = compileXmlModel(mod, benchId, xmlText);
-  const compiledData = new mod.MjData(compiledModel);
-  mod.mj_forward(compiledModel, compiledData);
+  let compiledData = null;
+  try {
+    compiledData = new mod.MjData(compiledModel);
+    mod.mj_forward(compiledModel, compiledData);
+  } catch (err) {
+    if (compiledData) {
+      try {
+        compiledData.delete();
+      } catch (_) {
+        // Ignore cleanup errors on partially initialized handles.
+      }
+    }
+    if (compiledModel) {
+      try {
+        compiledModel.delete();
+      } catch (_) {
+        // Ignore cleanup errors on partially initialized handles.
+      }
+    }
+    throw err;
+  }
 
   model = compiledModel;
   data = compiledData;

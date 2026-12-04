@@ -137,19 +137,25 @@ func run(t: TestHarness) -> void:
 						var sc := mi.mesh.get_surface_count()
 						t.assert_true(sc >= 1, "%s has >= 1 surface in %s" % [lod_label, asset_id])
 						var tri_count := 0
-						var has_vertex_color := false
+						var all_surfaces_have_vertex_color := sc >= 1
 						for s_idx in range(sc):
 							var arrays := mi.mesh.surface_get_arrays(s_idx)
+							var surface_has_color := false
 							if arrays.size() > Mesh.ARRAY_COLOR and arrays[Mesh.ARRAY_COLOR] != null:
 								var cols: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
 								if cols.size() > 0:
-									has_vertex_color = true
+									surface_has_color = true
+							if not surface_has_color:
+								all_surfaces_have_vertex_color = false
 							var idx_arr: Variant = arrays[Mesh.ARRAY_INDEX] if arrays.size() > Mesh.ARRAY_INDEX else null
 							if idx_arr is PackedInt32Array and (idx_arr as PackedInt32Array).size() > 0:
 								tri_count += (idx_arr as PackedInt32Array).size() / 3
 							elif arrays.size() > Mesh.ARRAY_VERTEX and arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array:
 								tri_count += (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() / 3
-						t.assert_true(has_vertex_color, "%s has baked COLOR_0 vertex AO in %s" % [lod_label, asset_id])
+						t.assert_true(
+							all_surfaces_have_vertex_color,
+							"%s has baked COLOR_0 vertex AO on all %d surface(s) in %s" % [lod_label, sc, asset_id]
+						)
 						t.assert_true(tri_count > 0, "%s has > 0 triangles in %s" % [lod_label, asset_id])
 						mesh_tris.append(tri_count)
 
@@ -160,6 +166,23 @@ func run(t: TestHarness) -> void:
 								mesh_tris[0], mesh_tris[1], mesh_tris[2], asset_id
 							]
 						)
+						if lod_tris is Dictionary:
+							var lt_check: Dictionary = lod_tris
+							t.assert_eq(
+								mesh_tris[0],
+								int(lt_check.get("lod0", -1)),
+								"LOD0_High imported tris match manifest lod_tris.lod0 on " + asset_id
+							)
+							t.assert_eq(
+								mesh_tris[1],
+								int(lt_check.get("lod1", -1)),
+								"LOD1_Medium imported tris match manifest lod_tris.lod1 on " + asset_id
+							)
+							t.assert_eq(
+								mesh_tris[2],
+								int(lt_check.get("lod2", -1)),
+								"LOD2_Low imported tris match manifest lod_tris.lod2 on " + asset_id
+							)
 
 					if lod0 != null and lod0.mesh != null:
 						var aabb := _transformed_aabb(root_3d, lod0)

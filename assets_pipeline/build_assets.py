@@ -652,13 +652,19 @@ def enforce_lod_monotonicity(lods: list[bpy.types.Object]) -> list[bpy.types.Obj
     t2 = len(lods[2].data.polygons)
     if t1 > t0:
         old = lods[1]
-        lods[1] = decimate_copy(lods[0], max(12, int(t0 * 0.55)), "LOD1_Medium")
+        old_mesh = old.data
         bpy.data.objects.remove(old, do_unlink=True)
+        if old_mesh is not None and old_mesh.users == 0:
+            bpy.data.meshes.remove(old_mesh)
+        lods[1] = decimate_copy(lods[0], max(12, int(t0 * 0.55)), "LOD1_Medium")
         t1 = len(lods[1].data.polygons)
     if t2 > t1:
         old = lods[2]
-        lods[2] = decimate_copy(lods[1], max(12, int(t1 * 0.45)), "LOD2_Low")
+        old_mesh = old.data
         bpy.data.objects.remove(old, do_unlink=True)
+        if old_mesh is not None and old_mesh.users == 0:
+            bpy.data.meshes.remove(old_mesh)
+        lods[2] = decimate_copy(lods[1], max(12, int(t1 * 0.45)), "LOD2_Low")
     return lods
 
 

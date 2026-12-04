@@ -620,6 +620,8 @@
         loadBench(benchId, xmlText, specJson) {
           const cleanId = String(benchId == null ? '' : benchId).trim();
           const cleanXml = String(xmlText == null ? '' : xmlText);
+          const queuedCommand = pendingMujocoCommand;
+          pendingMujocoCommand = null;
           if (!cleanId || !cleanXml) {
             return false;
           }
@@ -633,9 +635,8 @@
               xmlText: cleanXml,
               specJson: specJson == null ? '{}' : String(specJson),
             });
-            if (pendingMujocoCommand && pendingMujocoCommand.benchId === cleanId) {
-              mujocoWorker.postMessage(pendingMujocoCommand);
-              pendingMujocoCommand = null;
+            if (queuedCommand && queuedCommand.benchId === cleanId) {
+              mujocoWorker.postMessage(queuedCommand);
             }
             return true;
           } catch (err) {
@@ -692,6 +693,7 @@
         },
 
         resetBench(benchId) {
+          pendingMujocoCommand = null;
           if (!mujocoWorker || mujocoWorkerFailed) {
             return Boolean(this.available && !mujocoWorkerFailed);
           }

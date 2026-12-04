@@ -136,6 +136,14 @@ fi
 
 mkdir -p "${CACHE_DIR}" "${OUT_DIR}"
 
+TMP_TARBALL=""
+cleanup() {
+  if [[ -n "${TMP_TARBALL:-}" ]]; then
+    rm -f "${TMP_TARBALL}"
+  fi
+}
+trap cleanup EXIT
+
 if [[ -f "${TARBALL_PATH}" ]]; then
   verify_sha256 "${TARBALL_PATH}" "${PKG_SHA}"
 else
@@ -146,6 +154,7 @@ else
     exit 1
   fi
   mv "${TMP_TARBALL}" "${TARBALL_PATH}"
+  TMP_TARBALL=""
 fi
 
 if check_extracted; then
