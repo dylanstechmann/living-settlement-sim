@@ -37,6 +37,14 @@ var camera_mode: String = "third_person"
 var is_climbing: bool = false
 var is_mantling: bool = false
 
+var _gravity_scale: float = 1.0
+var gravity_scale: float:
+	get:
+		return _gravity_scale
+	set(value):
+		set_gravity_scale(value)
+var effective_gravity: float = GRAVITY
+
 var _ui_captures_input: bool = false
 var ui_captures_input: bool:
 	get:
@@ -392,6 +400,14 @@ func toggle_camera_mode() -> String:
 	return camera_mode
 
 
+func set_gravity_scale(scale: float) -> float:
+	if is_nan(scale) or is_inf(scale):
+		return _gravity_scale
+	_gravity_scale = clampf(scale, 0.15, 2.0)
+	effective_gravity = GRAVITY * _gravity_scale
+	return _gravity_scale
+
+
 func set_camera_mode(mode: String, instant: bool = true) -> String:
 	_ensure_rig()
 	var target := "first_person" if mode == "first_person" else "third_person"
@@ -716,7 +732,7 @@ func step_controller(dt: float, manual_input: Dictionary = {}) -> void:
 	velocity.z = lerpf(velocity.z, target_vel.z, blend)
 
 	if not grounded:
-		velocity.y -= GRAVITY * dt
+		velocity.y -= effective_gravity * dt
 	elif velocity.y < 0.0:
 		velocity.y = 0.0
 

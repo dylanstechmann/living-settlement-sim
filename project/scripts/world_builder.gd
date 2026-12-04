@@ -33,6 +33,12 @@ var hazard_beacon_materials: Dictionary = {}
 var bio_bench_materials: Dictionary = {}
 var kitchen_fridge_material: StandardMaterial3D = null
 
+var active_biome_id: String = BiomeConfig.DEFAULT_BIOME_ID
+var fission_status_material: StandardMaterial3D = null
+var radiator_panel_material: StandardMaterial3D = null
+var offworld_surface_rig: Node3D = null
+var radiator_wings_node: Node3D = null
+
 var asset_library: AssetLibrary = AssetLibrary.new()
 var visual_asset_tier: String = "tier1"
 var tier1_visual_instance_count: int = 0
@@ -49,6 +55,11 @@ var _surface_root: Node3D = null
 var _grow_room_root: Node3D = null
 var _dynamic_buildables_root: Node3D = null
 var _external_dynamic_root: Node3D = null
+
+var _surface_ground_material: StandardMaterial3D = null
+var _surface_title_label: Label3D = null
+var _earth_foliage_nodes: Array[Node3D] = []
+var _offworld_beacon_material: StandardMaterial3D = null
 
 var _zone_anchors: Dictionary = {}
 var _interactables: Array[Dictionary] = []
@@ -93,6 +104,18 @@ func get_world_environment() -> WorldEnvironment:
 
 func get_sun_light() -> DirectionalLight3D:
 	return sun_light
+
+
+func get_surface_ground_material() -> StandardMaterial3D:
+	return _surface_ground_material
+
+
+func get_surface_title_label() -> Label3D:
+	return _surface_title_label
+
+
+func get_earth_foliage_nodes() -> Array[Node3D]:
+	return _earth_foliage_nodes.duplicate()
 
 
 func get_spawn_position() -> Vector3:
@@ -207,6 +230,7 @@ func build_initial_campus(layout: CampusLayoutModel = null) -> void:
 	_build_vertical_access_shaft()
 	_build_hazard_beacons()
 	_recount_tier1_visuals()
+	apply_biome_visuals(active_biome_id)
 
 	_is_built = true
 
@@ -224,6 +248,11 @@ func apply_lod_quality_tier(quality_tier: String) -> int:
 		and not is_ancestor_of(_dynamic_buildables_root)
 	):
 		updated += AssetLibrary.apply_lod_tier_to_subtree(_dynamic_buildables_root, active_quality_tier)
+	var biome_cfg := BiomeConfig.get_biome(active_biome_id)
+	if bool(biome_cfg.get("pressurized_habitat", false)):
+		for foliage in _earth_foliage_nodes:
+			if _is_live_node3d(foliage):
+				foliage.visible = false
 	return updated
 
 
@@ -439,6 +468,14 @@ func _clear_built_world() -> void:
 	hazard_beacon_materials.clear()
 	bio_bench_materials.clear()
 	kitchen_fridge_material = null
+	fission_status_material = null
+	radiator_panel_material = null
+	_offworld_beacon_material = null
+	offworld_surface_rig = null
+	radiator_wings_node = null
+	_surface_ground_material = null
+	_surface_title_label = null
+	_earth_foliage_nodes.clear()
 	_dynamic_nodes.clear()
 	_material_cache.clear()
 	_mesh_cache.clear()
@@ -510,6 +547,24 @@ func _init_shared_vfx_materials() -> void:
 	kitchen_fridge_material.emission_enabled = true
 	kitchen_fridge_material.emission = Color(0.18, 0.78, 0.92)
 	kitchen_fridge_material.emission_energy_multiplier = 0.85
+
+	# Off-world surface rig PrimitiveMesh materials (WebGL 2 safe: vertex_color_use_as_albedo = false)
+	fission_status_material = StandardMaterial3D.new()
+	fission_status_material.vertex_color_use_as_albedo = false
+	fission_status_material.albedo_color = Color.html("#223a48")
+	fission_status_material.roughness = 0.22
+	fission_status_material.emission_enabled = true
+	fission_status_material.emission = Color(0.12, 0.34, 0.45)
+	fission_status_material.emission_energy_multiplier = 0.25
+
+	radiator_panel_material = StandardMaterial3D.new()
+	radiator_panel_material.vertex_color_use_as_albedo = false
+	radiator_panel_material.albedo_color = Color.html("#cfd9e3")
+	radiator_panel_material.roughness = 0.32
+	radiator_panel_material.metallic = 0.45
+	radiator_panel_material.emission_enabled = true
+	radiator_panel_material.emission = Color(0.55, 0.78, 0.95)
+	radiator_panel_material.emission_energy_multiplier = 0.18
 
 
 func _setup_lighting_and_environment() -> void:
@@ -1354,20 +1409,31 @@ func _build_vertical_access_shaft() -> void:
 
 func _build_surface_parcel() -> void:
 	var yard: Node3D = _zone_anchors["surface_yard"]  # world (0, 0, 8)
-	var parcel_spec := _manifest_spec("room_surface_parcel", "#4f6d43", 0.88, 0.30)
-	var grass_col := Color.html(str(parcel_spec["albedo_hex"]))
+	var earth_cfg := BiomeConfig.get_biome(BiomeConfig.DEFAULT_BIOME_ID)
+	var grass_col := Color.html(str(earth_cfg.get("ground_hex", "#3f5938")))
 	var gravel_col := Color.html("#8c887d")
+
+	# Dedicated biome-swappable surface ground material (keeps vertex_color_use_as_albedo = true for AO ArrayMesh)
+	_surface_ground_material = StandardMaterial3D.new()
+	_surface_ground_material.vertex_color_use_as_albedo = true
+	_surface_ground_material.albedo_color = grass_col
+	_surface_ground_material.roughness = 0.85
+	_surface_ground_material.metallic = 0.08
 
 	# 80 m x 80 m surface ground slab built as 4 static boxes around the 2.4m x 2.4m hatch cutout at world (0, 0, 8)
 	# Cutout occupies world x in [-1.2, 1.2], z in [6.8, 9.2].
 	# North panel: world x in [-40, 40], z in [-40, 6.8] (width 80, depth 46.8, center z = -16.6)
-	_add_static_box(_surface_root, "Ground_North", Vector3(0.0, -0.2, -16.6), Vector3(80.0, 0.4, 46.8), grass_col, 0.88, 0.25, true)
+	var g_north := _add_static_box(_surface_root, "Ground_North", Vector3(0.0, -0.2, -16.6), Vector3(80.0, 0.4, 46.8), grass_col, 0.85, 0.25, true)
 	# South panel: world x in [-40, 40], z in [9.2, 40] (width 80, depth 30.8, center z = 24.6)
-	_add_static_box(_surface_root, "Ground_South", Vector3(0.0, -0.2, 24.6), Vector3(80.0, 0.4, 30.8), grass_col, 0.88, 0.25, true)
+	var g_south := _add_static_box(_surface_root, "Ground_South", Vector3(0.0, -0.2, 24.6), Vector3(80.0, 0.4, 30.8), grass_col, 0.85, 0.25, true)
 	# West strip beside hatch: world x in [-40, -1.2], z in [6.8, 9.2] (width 38.8, depth 2.4, center x = -20.6)
-	_add_static_box(_surface_root, "Ground_HatchWest", Vector3(-20.6, -0.2, 8.0), Vector3(38.8, 0.4, 2.4), grass_col, 0.88, 0.25, true)
+	var g_west := _add_static_box(_surface_root, "Ground_HatchWest", Vector3(-20.6, -0.2, 8.0), Vector3(38.8, 0.4, 2.4), grass_col, 0.85, 0.25, true)
 	# East strip beside hatch: world x in [1.2, 40], z in [6.8, 9.2] (width 38.8, depth 2.4, center x = 20.6)
-	_add_static_box(_surface_root, "Ground_HatchEast", Vector3(20.6, -0.2, 8.0), Vector3(38.8, 0.4, 2.4), grass_col, 0.88, 0.25, true)
+	var g_east := _add_static_box(_surface_root, "Ground_HatchEast", Vector3(20.6, -0.2, 8.0), Vector3(38.8, 0.4, 2.4), grass_col, 0.85, 0.25, true)
+	for g_slab in [g_north, g_south, g_west, g_east]:
+		var g_mi := _mesh_of(g_slab)
+		if g_mi != null:
+			g_mi.material_override = _surface_ground_material
 
 	# Gravel access drive leading south from hatch house to Gig Gate at (0, 0, 32)
 	_add_static_box(yard, "GravelDriveway", Vector3(0.0, 0.02, 13.0), Vector3(4.2, 0.04, 22.0), gravel_col, 0.90, 0.20, false)
@@ -1380,6 +1446,7 @@ func _build_surface_parcel() -> void:
 	_add_static_box(yard, "HatchHouse_South", Vector3(0.0, 1.5, 2.1), Vector3(4.4, 3.0, 0.28), shed_col, 0.78, 0.42, true)
 	_add_static_box(yard, "HatchHouse_Roof", Vector3(0.0, 3.12, 0.0), Vector3(4.8, 0.24, 4.8), roof_col, 0.74, 0.36, true)
 	_add_sign(yard, "Sign_HatchHouse", Vector3(0.0, 2.65, -2.25), "CONCEALED HATCH HOUSE (TO LAB)", 0.20, Color(0.92, 0.96, 0.88), Vector3(0.0, 180.0, 0.0))
+	_surface_title_label = _add_sign(yard, "SurfaceTitle", Vector3(0.0, 3.75, -2.25), str(earth_cfg.get("surface_title", "CONCEALED FLORIDA SURFACE PARCEL")), 0.24, Color(0.92, 0.98, 0.94), Vector3(0.0, 180.0, 0.0))
 
 	# Climbable Surface Utility Shed at world (-7.5, 0.0, -3.0) -> yard local (-7.5, 0.0, -11.0)
 	var shed_pos := Vector3(-7.5, 0.0, -11.0)
@@ -1474,6 +1541,7 @@ func _build_surface_parcel() -> void:
 	_build_surface_drone_pad()
 	_build_surface_gig_gate()
 	_build_surface_perimeter_trees_and_fence()
+	_build_offworld_surface_rig()
 
 
 func _build_surface_animal_pen() -> void:
@@ -1656,6 +1724,221 @@ func _build_surface_perimeter_trees_and_fence() -> void:
 	var mm_trees := _add_multimesh_boxes(_surface_root, "MM_WoodedBermTrees", Vector3(2.8, 5.4, 2.8), Color.html("#2f5233"), 0.84, 0.45, tree_transforms, true)
 	mm_trees.add_to_group("quality_detail_prop")
 	_detail_prop_nodes.append(mm_trees)
+	_earth_foliage_nodes.append(mm_trees)
+
+
+func _build_offworld_surface_rig() -> void:
+	offworld_surface_rig = Node3D.new()
+	offworld_surface_rig.name = "OffWorldSurfaceRig"
+	offworld_surface_rig.visible = false
+	_surface_root.add_child(offworld_surface_rig)
+
+	var hull_mat := _make_primitive_mat(Color.html("#8a96a3"), 0.42, 0.48)
+	var dark_alloy_mat := _make_primitive_mat(Color.html("#3d4752"), 0.48, 0.55)
+	var shield_mat := _make_primitive_mat(Color.html("#c99d3b"), 0.36, 0.52)
+	var airlock_trim_mat := _make_primitive_mat(Color.html("#3da8d4"), 0.25, 0.20, Color(0.24, 0.78, 1.0), 0.75)
+
+	_offworld_beacon_material = _make_primitive_mat(Color.html("#2c5a70"), 0.22, 0.20, Color(0.22, 0.82, 1.0), 1.35)
+
+	# 1) Pressurized Surface Airlock Collar framing HatchHouse at world (0, 0, 8) without blocking north doorway or ladder
+	var airlock := Node3D.new()
+	airlock.name = "AirlockCollar"
+	airlock.position = Vector3(0.0, 0.0, 8.0)
+	offworld_surface_rig.add_child(airlock)
+
+	_add_primitive_box(airlock, "AirlockPortal_West", Vector3(-2.38, 1.65, -2.42), Vector3(0.42, 3.30, 0.42), hull_mat)
+	_add_primitive_box(airlock, "AirlockPortal_East", Vector3(2.38, 1.65, -2.42), Vector3(0.42, 3.30, 0.42), hull_mat)
+	_add_primitive_box(airlock, "AirlockPortal_Header", Vector3(0.0, 3.42, -2.42), Vector3(5.18, 0.40, 0.48), hull_mat)
+	_add_primitive_box(airlock, "AirlockSeal_Trim", Vector3(0.0, 3.16, -2.68), Vector3(4.30, 0.12, 0.08), airlock_trim_mat)
+	_add_primitive_cylinder(airlock, "AirlockDome_Collar", Vector3(0.0, 3.52, 0.0), 1.65, 1.85, 0.56, dark_alloy_mat)
+	_add_sign(airlock, "Label_AirlockCollar", Vector3(0.0, 4.18, -2.55), "PRESSURIZED AIRLOCK COLLAR (101.3 kPa)", 0.18, Color(0.72, 0.94, 1.0), Vector3(0.0, 180.0, 0.0))
+
+	# 2) 43 kWe Surface Fission Reactor Pod in open north-west bay of the surface yard at world (-3.5, 0.0, -17.8)
+	#    Clear of ClimbableUtilityShed, Surface_BatteryShelter, WaterCistern, SolarPanel rows, AnimalPen, SportsCourt, and GymRack
+	var pod := Node3D.new()
+	pod.name = "FissionReactorPod"
+	pod.position = Vector3(-3.5, 0.0, -17.8)
+	offworld_surface_rig.add_child(pod)
+
+	_add_primitive_box(pod, "Fission_BasePlinth", Vector3(0.0, 0.15, 0.0), Vector3(3.0, 0.30, 3.0), dark_alloy_mat)
+	_add_primitive_cylinder(pod, "Fission_CoreVessel", Vector3(0.0, 1.60, 0.0), 0.85, 0.95, 2.60, hull_mat)
+	_add_primitive_cylinder(pod, "Fission_ShieldCollar", Vector3(0.0, 0.65, 0.0), 1.15, 1.15, 0.45, shield_mat)
+	_add_primitive_cylinder(pod, "Fission_ConverterCap", Vector3(0.0, 3.22, 0.0), 0.68, 0.82, 0.65, dark_alloy_mat)
+	_add_primitive_cylinder(pod, "Fission_StatusRing", Vector3(0.0, 2.68, 0.0), 0.98, 0.98, 0.18, fission_status_material)
+	_add_primitive_sphere(pod, "Fission_StatusBeacon", Vector3(0.0, 3.82, 0.0), 0.34, fission_status_material)
+	_add_sign(pod, "Label_FissionPod", Vector3(0.0, 4.48, 0.0), "43 kWe SURFACE FISSION REACTOR", 0.20, Color(0.78, 0.95, 1.0))
+	_add_sign(pod, "Label_RadiatorArray", Vector3(0.0, 3.08, 1.18), "290 K PASSIVE RADIATOR ARRAY", 0.16, Color(0.86, 0.94, 1.0))
+
+	# 3) 290 K Passive Radiator Wing Array (scaled along X via update_offworld_radiator_visual)
+	radiator_wings_node = Node3D.new()
+	radiator_wings_node.name = "RadiatorWings"
+	radiator_wings_node.position = Vector3(0.0, 1.85, 0.0)
+	pod.add_child(radiator_wings_node)
+
+	_add_primitive_box(radiator_wings_node, "Radiator_Boom", Vector3(0.0, 0.0, 0.0), Vector3(7.0, 0.16, 0.18), dark_alloy_mat)
+	_add_primitive_box(radiator_wings_node, "Radiator_Wing_W", Vector3(-2.35, 0.0, 0.0), Vector3(2.35, 1.75, 0.08), radiator_panel_material)
+	_add_primitive_box(radiator_wings_node, "Radiator_Wing_E", Vector3(2.35, 0.0, 0.0), Vector3(2.35, 1.75, 0.08), radiator_panel_material)
+
+	# 4) Pressurized Habitat Perimeter Beacon Ring (4 corner pylons around surface parcel perimeter)
+	var beacon_ring := Node3D.new()
+	beacon_ring.name = "PerimeterBeaconRing"
+	offworld_surface_rig.add_child(beacon_ring)
+
+	var corner_specs := [
+		{"tag": "NW", "pos": Vector3(-32.0, 0.0, -32.0)},
+		{"tag": "NE", "pos": Vector3(32.0, 0.0, -32.0)},
+		{"tag": "SW", "pos": Vector3(-32.0, 0.0, 32.0)},
+		{"tag": "SE", "pos": Vector3(32.0, 0.0, 32.0)},
+	]
+	for spec in corner_specs:
+		var tag := str(spec["tag"])
+		var pylon := Node3D.new()
+		pylon.name = "PerimeterBeacon_%s" % tag
+		pylon.position = spec["pos"]
+		beacon_ring.add_child(pylon)
+		_add_primitive_cylinder(pylon, "Mast", Vector3(0.0, 1.30, 0.0), 0.14, 0.18, 2.60, dark_alloy_mat)
+		_add_primitive_sphere(pylon, "BeaconCap", Vector3(0.0, 2.75, 0.0), 0.24, _offworld_beacon_material)
+
+
+func apply_biome_visuals(p_biome_id: String, catalog: Dictionary = {}) -> Dictionary:
+	var norm_id := BiomeConfig.normalize_biome_id(p_biome_id)
+	var cfg := BiomeConfig.get_biome(norm_id, catalog)
+	active_biome_id = norm_id
+	var is_pressurized := bool(cfg.get("pressurized_habitat", false))
+
+	var sky_top := Color.html(str(cfg.get("sky_top_hex", "#3d73b8")))
+	var sky_horizon := Color.html(str(cfg.get("sky_horizon_hex", "#adc4db")))
+	var ground_col := Color.html(str(cfg.get("ground_hex", "#3f5938")))
+	var fog_enabled := bool(cfg.get("fog_enabled", true))
+	var fog_col := Color.html(str(cfg.get("fog_color_hex", "#a6b8c7")))
+	var fog_density := float(cfg.get("fog_density", 0.0035))
+	var sun_col := Color.html(str(cfg.get("sun_color_hex", "#fff5e0")))
+	var sun_energy := float(cfg.get("sun_energy", 1.35))
+	var surface_title := str(cfg.get("surface_title", "CONCEALED FLORIDA SURFACE PARCEL"))
+
+	if world_environment != null and is_instance_valid(world_environment) and world_environment.environment != null:
+		var env := world_environment.environment
+		if env.sky != null and env.sky.sky_material is ProceduralSkyMaterial:
+			var psm := env.sky.sky_material as ProceduralSkyMaterial
+			psm.sky_top_color = sky_top
+			psm.sky_horizon_color = sky_horizon
+			psm.ground_bottom_color = ground_col.darkened(0.35)
+			psm.ground_horizon_color = ground_col
+		env.fog_enabled = fog_enabled
+		env.fog_light_color = fog_col
+		env.fog_density = fog_density
+
+	if sun_light != null and is_instance_valid(sun_light):
+		sun_light.light_color = sun_col
+		sun_light.light_energy = sun_energy
+
+	if _surface_ground_material != null:
+		_surface_ground_material.albedo_color = ground_col
+		if norm_id == "orbital_spin_ring":
+			_surface_ground_material.roughness = 0.45
+			_surface_ground_material.metallic = 0.42
+		elif norm_id == "lunar_south_pole" or norm_id == "martian_lava_tube":
+			_surface_ground_material.roughness = 0.92
+			_surface_ground_material.metallic = 0.04
+		else:
+			_surface_ground_material.roughness = 0.85
+			_surface_ground_material.metallic = 0.08
+
+	if _surface_title_label != null and is_instance_valid(_surface_title_label):
+		_surface_title_label.text = surface_title
+
+	if offworld_surface_rig != null and is_instance_valid(offworld_surface_rig):
+		offworld_surface_rig.visible = is_pressurized
+
+	var show_foliage := (not is_pressurized) and (active_quality_tier != "low")
+	for foliage in _earth_foliage_nodes:
+		if _is_live_node3d(foliage):
+			foliage.visible = show_foliage
+
+	return {
+		"ok": true,
+		"biome_id": norm_id,
+		"pressurized_habitat": is_pressurized,
+		"gravity_scale": float(cfg.get("gravity_scale", 1.0)),
+	}
+
+
+func update_offworld_radiator_visual(radiator_area_m2: float) -> void:
+	if radiator_wings_node == null or not is_instance_valid(radiator_wings_node):
+		return
+	var safe_area := 95.0 if (is_nan(radiator_area_m2) or is_inf(radiator_area_m2)) else radiator_area_m2
+	var target_scale_x := clampf(safe_area / 95.0, 0.25, 2.2)
+	radiator_wings_node.scale = Vector3(target_scale_x, 1.0, 1.0)
+
+
+func _make_primitive_mat(
+	col: Color,
+	rough: float,
+	metallic_val: float = 0.15,
+	emit_col: Color = Color.BLACK,
+	emit_energy: float = 0.0
+) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	# PrimitiveMesh lacks ARRAY_COLOR; keep vertex_color_use_as_albedo = false for WebGL 2 safety.
+	mat.vertex_color_use_as_albedo = false
+	mat.albedo_color = col
+	mat.roughness = clampf(rough, 0.05, 1.0)
+	mat.metallic = clampf(metallic_val, 0.0, 1.0)
+	if emit_energy > 0.0:
+		mat.emission_enabled = true
+		mat.emission = emit_col
+		mat.emission_energy_multiplier = emit_energy
+	return mat
+
+
+func _add_primitive_box(parent: Node3D, node_name: String, local_pos: Vector3, size: Vector3, mat: StandardMaterial3D) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	mi.position = local_pos
+	var bm := BoxMesh.new()
+	bm.size = size
+	mi.mesh = bm
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
+
+
+func _add_primitive_cylinder(
+	parent: Node3D,
+	node_name: String,
+	local_pos: Vector3,
+	top_r: float,
+	bot_r: float,
+	height_m: float,
+	mat: StandardMaterial3D
+) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	mi.position = local_pos
+	var cm := CylinderMesh.new()
+	cm.top_radius = top_r
+	cm.bottom_radius = bot_r
+	cm.height = height_m
+	cm.radial_segments = 16
+	mi.mesh = cm
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
+
+
+func _add_primitive_sphere(parent: Node3D, node_name: String, local_pos: Vector3, radius: float, mat: StandardMaterial3D) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	mi.position = local_pos
+	var sm := SphereMesh.new()
+	sm.radius = radius
+	sm.height = radius * 2.0
+	sm.radial_segments = 16
+	sm.rings = 8
+	mi.mesh = sm
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
 
 
 func _build_hazard_beacons() -> void:

@@ -27,6 +27,7 @@ const HAZARD_ZONE_BEACON_MAP := {
 	"bioprinting_lab": "bioprinting_lab",
 	"regen_lab": "regen_lab",
 	"utility_core": "utility_core",
+	"eclss_core": "utility_core",
 	"surface_yard": "surface_yard",
 	"surface": "surface_yard",
 	"animal_pen": "animal_pen",
@@ -213,11 +214,19 @@ func update_from_sim(dt: float = 0.016) -> Dictionary:
 			"heatwave_active": false,
 			"bio_hazard_active": false,
 			"kitchen_spoilage_active": false,
+			"offworld_fission_state": "standby",
+			"offworld_radiator_state": "standby",
+			"radiator_scale_x": 1.0,
+			"dust_storm_active": false,
+			"lunar_eclipse_active": false,
 		}
 
 	_ensure_vfx_nodes()
 	var safe_dt := maxf(0.0, dt) if (not is_nan(dt) and not is_inf(dt)) else 0.0
 	_pulse_time += safe_dt
+
+	var biome_cfg := _resolve_active_biome_config()
+	var is_offworld := bool(biome_cfg.get("pressurized_habitat", false))
 
 	# 1) Power availability & blackout state
 	var power_frac := _resolve_power_frac()
@@ -229,21 +238,24 @@ func update_from_sim(dt: float = 0.016) -> Dictionary:
 	# 3) Plant canopy material albedo tint (healthy -> stressed -> wilted -> burned)
 	var canopy_color := _update_plant_canopy()
 
-	# 4) Surface storm rain, heatwave golden-amber tint & SunLight / sky modulation
-	var rain_intensity := clampf(sim.weather.rain_intensity(), 0.0, 1.0)
+	# 4) Surface storm rain / off-world weather & SunLight / sky modulation
+	var rain_intensity := 0.0 if is_offworld else clampf(sim.weather.rain_intensity(), 0.0, 1.0)
 	var storm_rain_active := rain_intensity > 0.0
 	var hod := fposmod(sim.clock.hour_of_day, 24.0)
 	var ambient_c := sim.weather.ambient_temp_c(hod)
-	var heatwave_active := (sim.weather.active_sequence_id == "heatwave_3d") or (ambient_c >= 38.0)
-	_update_storm_rain_and_sun(safe_dt, rain_intensity, heatwave_active)
+	var heatwave_active := (not is_offworld) and ((sim.weather.active_sequence_id == "heatwave_3d") or (ambient_c >= 38.0))
+	var dust_storm_active := is_offworld and (sim.weather.is_dust_alert() or sim.weather.active_sequence_id == "mars_dust_72h")
+	var lunar_eclipse_active := is_offworld and (sim.weather.active_sequence_id == "lunar_eclipse_24h")
+	_update_storm_rain_and_sun(safe_dt, rain_intensity, heatwave_active, biome_cfg, dust_storm_active, lunar_eclipse_active)
 
-	# 5) Grow-room humidity haze & environment fog density
-	var humidity_fog_density := _update_humidity_and_fog(rain_intensity, heatwave_active)
+	# 5) Grow-room humidity haze & environment fog density (biome-aware)
+	var humidity_fog_density := _update_humidity_and_fog(rain_intensity, heatwave_active, biome_cfg, dust_storm_active)
 
-	# 6) Per-zone hazard warning beacons + M2 bio-lab & kitchen cold-chain LEDs
+	# 6) Per-zone hazard warning beacons, M2 bio-lab & kitchen LEDs, and M4 off-world fission/radiator visuals
 	var active_beacon_zones := _update_hazard_beacons()
 	var bio_hazard_active := _update_bio_bench_lights()
 	var kitchen_spoilage_active := _update_kitchen_fridge_light()
+	var offworld_res := _update_offworld_fission_and_radiator()
 
 	return {
 		"led_energy": led_energy,
@@ -256,7 +268,31 @@ func update_from_sim(dt: float = 0.016) -> Dictionary:
 		"heatwave_active": heatwave_active,
 		"bio_hazard_active": bio_hazard_active,
 		"kitchen_spoilage_active": kitchen_spoilage_active,
+		"offworld_fission_state": str(offworld_res.get("fission_state", "standby")),
+		"offworld_radiator_state": str(offworld_res.get("radiator_state", "standby")),
+		"radiator_scale_x": float(offworld_res.get("radiator_scale_x", 1.0)),
+		"dust_storm_active": dust_storm_active,
+		"lunar_eclipse_active": lunar_eclipse_active,
 	}
+
+
+func _resolve_active_biome_config() -> Dictionary:
+	var bid := BiomeConfig.DEFAULT_BIOME_ID
+	if sim != null:
+		bid = BiomeConfig.normalize_biome_id(sim.biome_id)
+	if bid == BiomeConfig.DEFAULT_BIOME_ID and world_builder != null:
+		var wb_bid := BiomeConfig.normalize_biome_id(world_builder.active_biome_id)
+		if wb_bid != BiomeConfig.DEFAULT_BIOME_ID:
+			bid = wb_bid
+	var catalog := sim.get_catalog() if sim != null else {}
+	return BiomeConfig.get_biome(bid, catalog)
+
+
+func _has_red_hazard(hazard_id: String) -> bool:
+	if sim == null or sim.hazards == null or not sim.hazards.has_hazard(hazard_id):
+		return false
+	var entry: Dictionary = sim.hazards.active_hazards[hazard_id]
+	return str(entry.get("severity", "")) == "red"
 
 
 func _resolve_power_frac() -> float:
@@ -269,7 +305,8 @@ func _resolve_power_frac() -> float:
 	var has_solar := sim.weather.solar_multiplier(sim.clock.hour_of_day) > 1e-4 and sim.power_water.solar_peak_kw > 0.0
 	var has_batt := sim.power_water.battery_soc_kwh > 1e-4
 	var has_gen := sim.power_water.generator_enabled and sim.power_water.generator_fuel_l > 1e-4
-	if not has_solar and not has_batt and not has_gen:
+	var has_fission := sim.offworld_eclss != null and sim.offworld_eclss.fission_output_kwe > 1e-4
+	if not has_solar and not has_batt and not has_gen and not has_fission:
 		return 0.0
 	return 1.0
 
@@ -309,19 +346,46 @@ func _update_plant_canopy() -> Color:
 	return col
 
 
-func _update_humidity_and_fog(rain_intensity: float, heatwave_active: bool = false) -> float:
+func _update_humidity_and_fog(
+	rain_intensity: float,
+	heatwave_active: bool = false,
+	biome_cfg: Dictionary = {},
+	dust_storm_active: bool = false
+) -> float:
 	var rh := clampf(sim.hydro.actual_rh_pct, 0.0, 100.0)
 	var humidity_excess := clampf((rh - 78.0) / 20.0, 0.0, 1.0)
-	var fog_density := BASE_FOG_DENSITY + humidity_excess * 0.022 + rain_intensity * 0.012
 
 	if _humidity_haze_mesh != null and is_instance_valid(_humidity_haze_mesh):
 		_humidity_haze_mesh.visible = (humidity_excess > 0.001)
 		if _humidity_haze_mat != null:
 			_humidity_haze_mat.albedo_color = Color(0.76, 0.90, 0.86, humidity_excess * 0.28)
 
+	var is_offworld := bool(biome_cfg.get("pressurized_habitat", false))
 	var w_env := world_builder.get_world_environment()
+
+	if is_offworld:
+		var base_fog_enabled := bool(biome_cfg.get("fog_enabled", false))
+		var base_fog_density := float(biome_cfg.get("fog_density", 0.0))
+		var base_fog_col := Color.html(str(biome_cfg.get("fog_color_hex", "#10141c")))
+		var off_density := base_fog_density
+		var off_enabled := base_fog_enabled
+		var off_col := base_fog_col
+		if dust_storm_active:
+			var regime_fac := clampf(sim.weather.regime_solar_factor(), 0.15, 1.0)
+			off_enabled = true
+			off_density = base_fog_density + 0.022 * (1.0 - regime_fac)
+			off_col = base_fog_col.lerp(Color.html("#9c5a34"), 0.50)
+		if w_env != null and w_env.environment != null:
+			var env := w_env.environment
+			env.fog_enabled = off_enabled
+			env.fog_density = off_density
+			env.fog_light_color = off_col
+		return off_density
+
+	var fog_density := BASE_FOG_DENSITY + humidity_excess * 0.022 + rain_intensity * 0.012
 	if w_env != null and w_env.environment != null:
 		var env := w_env.environment
+		env.fog_enabled = true
 		env.fog_density = fog_density
 		var base_fog_col := Color(0.65, 0.72, 0.78)
 		if rain_intensity > 0.0:
@@ -335,9 +399,18 @@ func _update_humidity_and_fog(rain_intensity: float, heatwave_active: bool = fal
 	return fog_density
 
 
-func _update_storm_rain_and_sun(dt: float, rain_intensity: float, heatwave_active: bool = false) -> void:
+func _update_storm_rain_and_sun(
+	dt: float,
+	rain_intensity: float,
+	heatwave_active: bool = false,
+	biome_cfg: Dictionary = {},
+	dust_storm_active: bool = false,
+	lunar_eclipse_active: bool = false
+) -> void:
+	var is_offworld := bool(biome_cfg.get("pressurized_habitat", false))
+
 	if _rain_multimesh != null and is_instance_valid(_rain_multimesh):
-		var active := rain_intensity > 0.0
+		var active := (not is_offworld) and (rain_intensity > 0.0)
 		_rain_multimesh.visible = active
 		if active and _rain_multimesh.multimesh != null:
 			if _rain_mat != null:
@@ -359,6 +432,40 @@ func _update_storm_rain_and_sun(dt: float, rain_intensity: float, heatwave_activ
 			rain_anim_step_count += 1
 
 	var sun := world_builder.get_sun_light()
+	var w_env := world_builder.get_world_environment()
+
+	if is_offworld:
+		var base_sun_col := Color.html(str(biome_cfg.get("sun_color_hex", "#f5f8ff")))
+		var base_sun_energy := float(biome_cfg.get("sun_energy", 1.35))
+		if sun != null and is_instance_valid(sun):
+			if lunar_eclipse_active:
+				sun.light_energy = base_sun_energy * 0.08
+				sun.light_color = base_sun_col.lerp(Color(0.65, 0.25, 0.20), 0.35)
+			elif dust_storm_active:
+				var dust_fac := clampf(sim.weather.regime_solar_factor(), 0.15, 1.0)
+				sun.light_energy = base_sun_energy * dust_fac
+				sun.light_color = base_sun_col.lerp(Color.html("#d48a5c"), 0.45)
+			else:
+				sun.light_energy = base_sun_energy
+				sun.light_color = base_sun_col
+
+		if w_env != null and w_env.environment != null and w_env.environment.sky != null:
+			var sky_mat := w_env.environment.sky.sky_material
+			if sky_mat is ProceduralSkyMaterial:
+				var psm := sky_mat as ProceduralSkyMaterial
+				var base_top := Color.html(str(biome_cfg.get("sky_top_hex", "#04060b")))
+				var base_hor := Color.html(str(biome_cfg.get("sky_horizon_hex", "#0b101a")))
+				var base_gnd := Color.html(str(biome_cfg.get("ground_hex", "#696d73")))
+				if dust_storm_active:
+					psm.sky_top_color = base_top.lerp(Color.html("#5c301c"), 0.45)
+					psm.sky_horizon_color = base_hor.lerp(Color.html("#a6633c"), 0.55)
+				else:
+					psm.sky_top_color = base_top
+					psm.sky_horizon_color = base_hor
+				psm.ground_bottom_color = base_gnd.darkened(0.35)
+				psm.ground_horizon_color = base_gnd
+		return
+
 	if sun != null and is_instance_valid(sun):
 		var hod := fposmod(sim.clock.hour_of_day, 24.0)
 		var diurnal := sin(PI * (hod - 6.0) / 12.0) if (hod > 6.0 and hod < 18.0) else 0.0
@@ -374,7 +481,6 @@ func _update_storm_rain_and_sun(dt: float, rain_intensity: float, heatwave_activ
 			sun.light_energy = base_energy
 			sun.light_color = clear_col.lerp(storm_col, 1.0 - regime_fac)
 
-	var w_env := world_builder.get_world_environment()
 	if w_env != null and w_env.environment != null and w_env.environment.sky != null:
 		var sky_mat := w_env.environment.sky.sky_material
 		if sky_mat is ProceduralSkyMaterial:
@@ -527,3 +633,93 @@ func _update_kitchen_fridge_light() -> bool:
 		0.85
 	)
 	return spoilage_active
+
+
+func _update_offworld_fission_and_radiator() -> Dictionary:
+	if sim == null or sim.offworld_eclss == null or world_builder == null:
+		return {
+			"fission_state": "standby",
+			"radiator_state": "standby",
+			"radiator_scale_x": 1.0,
+		}
+
+	var eclss := sim.offworld_eclss
+	world_builder.update_offworld_radiator_visual(eclss.radiator_area_m2)
+	var rad_scale := (
+		world_builder.radiator_wings_node.scale.x
+		if (world_builder.radiator_wings_node != null and is_instance_valid(world_builder.radiator_wings_node))
+		else 1.0
+	)
+
+	var fission_mat := world_builder.fission_status_material
+	var rad_mat := world_builder.radiator_panel_material
+
+	if not eclss.pressurized_habitat:
+		if fission_mat != null:
+			fission_mat.emission_enabled = true
+			fission_mat.emission = Color(0.12, 0.34, 0.45)
+			fission_mat.emission_energy_multiplier = 0.25
+		if rad_mat != null:
+			rad_mat.emission_enabled = true
+			rad_mat.emission = Color(0.25, 0.35, 0.45)
+			rad_mat.emission_energy_multiplier = 0.10
+		return {
+			"fission_state": "standby",
+			"radiator_state": "standby",
+			"radiator_scale_x": rad_scale,
+		}
+
+	var amber_pulse := 0.5 + 0.5 * sin(_pulse_time * 4.5)
+	var red_pulse := 0.5 + 0.5 * sin(_pulse_time * 10.5)
+
+	var dep_red := _has_red_hazard("eclss_cabin_depressurization") or eclss.cabin_pressure_kpa < 72.0
+	var rad_hazard := sim.hazards.has_hazard("eclss_radiator_overheat")
+	var rad_red := _has_red_hazard("eclss_radiator_overheat") or (eclss.radiator_required_m2 > 0.0 and eclss.radiator_area_m2 < eclss.radiator_required_m2 * 0.90)
+	var scram_or_offline := (
+		eclss.scram_test_active
+		or sim.hazards.has_hazard("eclss_fission_scram")
+		or (not eclss.fission_enabled)
+		or (eclss.fission_output_kwe <= 0.1)
+	)
+
+	var fission_state := "nominal"
+	if dep_red or rad_red:
+		fission_state = "critical"
+	elif scram_or_offline:
+		fission_state = "scram"
+
+	if fission_mat != null:
+		fission_mat.emission_enabled = true
+		if fission_state == "critical":
+			fission_mat.emission = Color(1.0, 0.14, 0.10)
+			fission_mat.emission_energy_multiplier = lerpf(2.4, 5.2, red_pulse)
+		elif fission_state == "scram":
+			fission_mat.emission = Color(1.0, 0.66, 0.12)
+			fission_mat.emission_energy_multiplier = lerpf(1.4, 3.0, amber_pulse)
+		else:
+			fission_mat.emission = Color(0.14, 0.78, 1.0)
+			fission_mat.emission_energy_multiplier = 1.65
+
+	var radiator_state := "nominal"
+	if rad_hazard or eclss.radiator_margin_pct < 0.0:
+		radiator_state = "overheat"
+	elif eclss.radiator_margin_pct < 15.0:
+		radiator_state = "warm"
+
+	if rad_mat != null:
+		rad_mat.emission_enabled = true
+		if radiator_state == "overheat":
+			rad_mat.emission = Color(1.0, 0.24, 0.08)
+			rad_mat.emission_energy_multiplier = lerpf(2.0, 4.4, red_pulse)
+		elif radiator_state == "warm":
+			rad_mat.emission = Color(1.0, 0.62, 0.14)
+			rad_mat.emission_energy_multiplier = lerpf(1.0, 2.2, amber_pulse)
+		else:
+			rad_mat.emission = Color(0.55, 0.80, 0.98)
+			rad_mat.emission_energy_multiplier = 0.45
+
+	return {
+		"fission_state": fission_state,
+		"radiator_state": radiator_state,
+		"radiator_scale_x": rad_scale,
+	}
