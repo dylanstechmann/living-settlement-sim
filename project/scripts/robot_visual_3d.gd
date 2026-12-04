@@ -572,11 +572,11 @@ func _sync_tier1_modular_accents() -> void:
 	if status_led_mesh != null:
 		if active:
 			if is_pp:
-				# Sculpted PocketPal-02 pearl chest spans y=0.885..1.115 (front surface z=-0.137 at y=1.025)
-				status_led_mesh.position = Vector3(0.0, 1.025, -0.140)
+				# Tripo H3.1 PocketPal-02 pearl chest spans y=0.88..1.05 (front surface z=-0.160 at y=0.99)
+				status_led_mesh.position = Vector3(0.0, 0.99, -0.162)
 			else:
-				# Sculpted Atlas-01 titanium chest cuirass spans y=1.085..1.398 (front surface z=-0.138 at y=1.32)
-				status_led_mesh.position = Vector3(0.0, 1.32, -0.146)
+				# Tripo H3.1 Atlas-01 brushed aluminum chest cuirass spans y=1.12..1.26 (front surface z=-0.135 at y=1.20)
+				status_led_mesh.position = Vector3(0.0, 1.20, -0.138)
 		else:
 			status_led_mesh.position = Vector3(0.0, 1.32 * _rig_scale, -0.155 * _rig_scale)
 

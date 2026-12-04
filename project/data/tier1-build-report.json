@@ -32,11 +32,11 @@
     },
     "animal_clover_02": {
       "aabb_m": [
-        0.3626,
-        0.8567,
-        0.8816
+        0.3393,
+        0.8503,
+        0.8709
       ],
-      "bytes": 143236,
+      "bytes": 323112,
       "glb_res_path": "res://assets/tier1/animal_clover_02.glb",
       "lod_distances_m": [
         0.0,
@@ -44,15 +44,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2764,
-        "lod1": 1408,
-        "lod2": 1030
+        "lod0": 3920,
+        "lod1": 1568,
+        "lod2": 636
       },
-      "sha256": "a8bc65cde97e5bbf13207c6b78f7e9a04c8b61b355a3eb7455b3f947fa8ad740",
+      "sha256": "82792b4a6c7ba2c0a6ba0551f8155820158a3d7cfc3ad8473eddc4603c53d0a4",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "assets_pipeline/raw_ai_glb/animal_clover_02.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         0.38,
         0.85,
@@ -90,11 +91,11 @@
     },
     "animal_rover_01": {
       "aabb_m": [
-        0.3564,
-        0.7862,
-        0.9474
+        0.36,
+        0.7793,
+        1.2411
       ],
-      "bytes": 145020,
+      "bytes": 344964,
       "glb_res_path": "res://assets/tier1/animal_rover_01.glb",
       "lod_distances_m": [
         0.0,
@@ -102,15 +103,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2852,
-        "lod1": 1550,
-        "lod2": 1202
+        "lod0": 3920,
+        "lod1": 1568,
+        "lod2": 636
       },
-      "sha256": "0efb7ba6e4ae4ea347da548e7b0857ebd685ac948180513f0def23f1cb74ba99",
+      "sha256": "54655c42cdad9700bc1bc50f9c8bc3e116c68a901f5a45ed051e317ce3b44c75",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "assets_pipeline/raw_ai_glb/animal_rover_01.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         0.36,
         0.78,
@@ -295,11 +297,11 @@
     },
     "florida_pine_tree": {
       "aabb_m": [
-        3.2194,
-        6.2121,
-        3.1194
+        2.9406,
+        6.1889,
+        3.1598
       ],
-      "bytes": 80656,
+      "bytes": 354424,
       "glb_res_path": "res://assets/tier1/florida_pine_tree.glb",
       "lod_distances_m": [
         0.0,
@@ -307,15 +309,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2260,
-        "lod1": 566,
-        "lod2": 404
+        "lod0": 2430,
+        "lod1": 855,
+        "lod2": 291
       },
-      "sha256": "3263e22c7a2af3f0c31a6a95affd3642fbe0f14d29c265fa57d9fb27b3bdc1aa",
+      "sha256": "b5098956ceabf843d4a85e842e0959776d765c2350e5a26631f5a60595f205df",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "assets_pipeline/raw_ai_glb/florida_pine_tree.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         3.2,
         6.2,
@@ -469,11 +472,11 @@
     },
     "offworld_fission_pod": {
       "aabb_m": [
-        2.39,
-        3.3,
-        2.39
+        2.6943,
+        3.3019,
+        2.667
       ],
-      "bytes": 337796,
+      "bytes": 325104,
       "glb_res_path": "res://assets/tier1/offworld_fission_pod.glb",
       "lod_distances_m": [
         0.0,
@@ -481,15 +484,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2748,
-        "lod1": 1656,
-        "lod2": 652
+        "lod0": 3056,
+        "lod1": 1222,
+        "lod2": 496
       },
-      "sha256": "72534c26345b17b66d1e783dbd7d2afe8b7a8507005d229ea3da39a6c99d6093",
+      "sha256": "900d34cf83835592b1b20a6b575158ac8e7fe8aff1e55f7f37cbbbdc2afae8b2",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "assets_pipeline/raw_ai_glb/offworld_fission_pod.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         2.4,
         3.3,
@@ -556,11 +560,11 @@
     },
     "researcher_avatar": {
       "aabb_m": [
-        0.5799,
-        1.7478,
-        0.357
+        1.0059,
+        1.749,
+        0.4603
       ],
-      "bytes": 261784,
+      "bytes": 338080,
       "glb_res_path": "res://assets/tier1/researcher_avatar.glb",
       "lod_distances_m": [
         0.0,
@@ -568,15 +572,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 4340,
-        "lod1": 2048,
-        "lod2": 1048
+        "lod0": 3920,
+        "lod1": 1568,
+        "lod2": 636
       },
-      "sha256": "d10187018b2f0c2571b0e8f254e657f499f4aae79929b434db4c5dd09327e416",
+      "sha256": "965c28eab9dbe7cf4b2639854fbebc347449470d01d8d3405fd89ebd5b22e54c",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "assets_pipeline/raw_ai_glb/researcher_avatar.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         0.58,
         1.75,
@@ -585,11 +590,11 @@
     },
     "robot_atlas_01": {
       "aabb_m": [
-        0.6949,
-        1.65,
-        0.353
+        1.367,
+        1.6502,
+        0.3564
       ],
-      "bytes": 317576,
+      "bytes": 323104,
       "glb_res_path": "res://assets/tier1/robot_atlas_01.glb",
       "lod_distances_m": [
         0.0,
@@ -597,15 +602,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 4300,
-        "lod1": 2010,
-        "lod2": 1310
+        "lod0": 3056,
+        "lod1": 1222,
+        "lod2": 496
       },
-      "sha256": "6147eff7d63d0d8d73a63fd5be03f0fa36d36844c6633d0e17b2d7abbfc2802f",
+      "sha256": "8b0c8ab192ecad189a3ebe216d611fed5f8df96d323ef3e74bb92d7814e63b30",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "assets_pipeline/raw_ai_glb/robot_atlas_01.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         0.68,
         1.65,
@@ -643,11 +649,11 @@
     },
     "robot_pocketpal_02": {
       "aabb_m": [
-        0.5896,
+        1.0522,
         1.44,
-        0.3587
+        0.3781
       ],
-      "bytes": 219884,
+      "bytes": 332592,
       "glb_res_path": "res://assets/tier1/robot_pocketpal_02.glb",
       "lod_distances_m": [
         0.0,
@@ -655,15 +661,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 3924,
-        "lod1": 1852,
-        "lod2": 1318
+        "lod0": 3056,
+        "lod1": 1222,
+        "lod2": 496
       },
-      "sha256": "67087666dda51c335faa23f5f8441f805231d51bdb95d3186898985bd304368f",
+      "sha256": "bf2f941ddebc8392c6fb6e6a835080c2cb09fffc5311fe627a0d63405dda5b26",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "assets_pipeline/raw_ai_glb/robot_pocketpal_02.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         0.58,
         1.44,
@@ -853,5 +860,5 @@
     28.0
   ],
   "schema": "living-settlement-sim/tier1-build-report/1",
-  "total_bytes": 4676620
+  "total_bytes": 5512048
 }

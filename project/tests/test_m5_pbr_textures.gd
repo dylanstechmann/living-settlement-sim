@@ -28,6 +28,7 @@ const REQUIRED_CONCEPT_IDS := [
 	"animal_rover_01",
 	"animal_clover_02",
 	"offworld_fission_pod",
+	"florida_pine_tree",
 ]
 
 
@@ -165,7 +166,7 @@ func run(t: TestHarness) -> void:
 				for item in concepts_var:
 					if item is Dictionary:
 						concepts_by_id[str((item as Dictionary).get("asset_id", ""))] = item
-				t.assert_eq(concepts_by_id.size(), REQUIRED_CONCEPT_IDS.size(), "prompts.json lists all 6 studio concepts")
+				t.assert_eq(concepts_by_id.size(), REQUIRED_CONCEPT_IDS.size(), "prompts.json lists all 7 studio concepts")
 
 				var total_concept_bytes := 0
 				for cid in REQUIRED_CONCEPT_IDS:
@@ -198,7 +199,7 @@ func run(t: TestHarness) -> void:
 
 				t.assert_true(
 					total_concept_bytes > 0 and total_concept_bytes < MAX_ALL_CONCEPTS_BYTES,
-					"all 6 concepts total (%d bytes) < 1.0 MiB (%d)" % [total_concept_bytes, MAX_ALL_CONCEPTS_BYTES]
+					"all 7 concepts total (%d bytes) < 1.0 MiB (%d)" % [total_concept_bytes, MAX_ALL_CONCEPTS_BYTES]
 				)
 
 	# 3) Pipeline script & .gitignore hygiene

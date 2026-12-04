@@ -8,7 +8,11 @@ Godot 4.7.2 + WebGL 2 ready Tier-1 assets:
   - Evaluates deformed/curve/meta geometry via depsgraph & bakes transforms
   - Normalizes orientation (+Y up, -Z forward in glTF; optional --yaw-deg override)
   - Uniformly scales to target height from project/data/assets-manifest.json
-    (with 1.8x footprint safety clamp) and grounds bottom-center (min_y=0, center_xz=0)
+    (with 2.15x footprint safety clamp for A-pose arms) and grounds bottom-center
+    (min_y=0, center_xz=0)
+  - Extracts dedicated emissive visor/beacon material slots (PBR_robot_visor_emissive /
+    PBR_fission_beacon_emissive) via UV Base Color sampling on hero robot/fission assets
+    and preserves them across all 3 LODs
   - Generates 3 strict monotonic LOD meshes (LOD0_High, LOD1_Medium, LOD2_Low)
   - Applies smooth shading and bakes 16-ray Fibonacci BVHTree + floor-contact
     vertex AO into glTF COLOR_0 on 100% of vertices across all 3 LODs
@@ -58,7 +62,35 @@ DEFAULT_LOD0_MAX = 4000
 DEFAULT_LOD1_MAX = 1600
 DEFAULT_LOD2_MAX = 650
 LOD_DISTANCES_M = [0.0, 14.0, 28.0]
-MAX_FOOTPRINT_RATIO = 1.8
+MAX_FOOTPRINT_RATIO = 2.15
+
+EMISSIVE_SLOT_SPECS: dict[str, dict[str, Any]] = {
+    "robot_atlas_01": {
+        "material_name": "PBR_robot_visor_emissive",
+        "kind": "visor",
+        "z_min_frac": 0.90,
+        "z_max_frac": 0.945,
+        "emission_strength": 1.6,
+    },
+    "robot_pocketpal_02": {
+        "material_name": "PBR_robot_visor_emissive",
+        "kind": "visor",
+        "z_min_frac": 0.84,
+        "z_max_frac": 0.915,
+        "min_gb": 0.65,
+        "emission_strength": 1.6,
+    },
+    "offworld_fission_pod": {
+        "material_name": "PBR_fission_beacon_emissive",
+        "kind": "beacon",
+        "z_min_frac": 0.85,
+        "z_max_frac": 1.01,
+        "max_radial_frac": 0.38,
+        "fallback_z_min_frac": 0.90,
+        "fallback_radial_frac": 0.22,
+        "emission_strength": 1.8,
+    },
+}
 
 FORBIDDEN_PATH_TOKENS = (
     "/" + "workspace/",
@@ -356,6 +388,7 @@ def verify_exported_glb(
     lod0_max: int,
     lod1_max: int,
     lod2_max: int,
+    expected_emissive_material: str | None = None,
 ) -> dict[str, Any]:
     """Self-verify an exported .glb binary for strict Godot 4.7.2 + WebGL 2 compliance."""
     gltf, bin_chunk, file_bytes = parse_glb_chunks(glb_path)
@@ -399,12 +432,15 @@ def verify_exported_glb(
     lod_tris: dict[str, int] = {}
     total_prims = 0
     color0_prims = 0
+    gltf_materials = gltf.get("materials", [])
+    emissive_lod_counts: dict[str, int] = {}
     for lod_key, lod_name in (("lod0", "LOD0_High"), ("lod1", "LOD1_Medium"), ("lod2", "LOD2_Low")):
         _n_idx, m_idx = lod_nodes[lod_name]
         prims = meshes[m_idx].get("primitives", [])
         if not prims:
             raise ValueError(f"{glb_path.name}: {lod_name} has zero primitives")
         tri_sum = 0
+        em_prims_here = 0
         for prim in prims:
             total_prims += 1
             attrs = prim.get("attributes", {})
@@ -414,7 +450,18 @@ def verify_exported_glb(
                 tri_sum += int(accessors[int(prim["indices"])]["count"]) // 3
             elif "POSITION" in attrs:
                 tri_sum += int(accessors[int(attrs["POSITION"])]["count"]) // 3
+            if expected_emissive_material and "material" in prim:
+                mat_idx = int(prim["material"])
+                if 0 <= mat_idx < len(gltf_materials):
+                    m_name = str(gltf_materials[mat_idx].get("name", "")).strip()
+                    if m_name == expected_emissive_material:
+                        em_prims_here += 1
         lod_tris[lod_key] = tri_sum
+        emissive_lod_counts[lod_key] = em_prims_here
+        if expected_emissive_material and em_prims_here < 1:
+            raise ValueError(
+                f"{glb_path.name}: {lod_name} missing required emissive material slot '{expected_emissive_material}'"
+            )
 
     if color0_prims != total_prims:
         raise ValueError(
@@ -472,6 +519,7 @@ def verify_exported_glb(
         "lod_tris": lod_tris,
         "primitives": total_prims,
         "color0_primitives": color0_prims,
+        "emissive_lod_counts": emissive_lod_counts,
         "aabb_m": [round(float(dims.x), 4), round(float(dims.y), 4), round(float(dims.z), 4)],
         "min_y": round(float(min_y), 5),
         "center_xz": [round(float(center_x), 5), round(float(center_z), 5)],
@@ -628,6 +676,7 @@ def normalize_base_mesh(
     target_size_m: list[float] | None,
     target_height_override: float | None,
     yaw_deg: float,
+    max_footprint_ratio: float = MAX_FOOTPRINT_RATIO,
 ) -> tuple[int, float, tuple[float, float, float]]:
     """Weld triangle soups (preserving loop UVs), apply yaw, scale uniformly, and ground at bottom-center."""
     bm = bmesh.new()
@@ -678,8 +727,9 @@ def normalize_base_mesh(
     if target_size_m is not None:
         target_w = float(target_size_m[0])
         target_d = float(target_size_m[2])
-        max_w = target_w * MAX_FOOTPRINT_RATIO
-        max_d = target_d * MAX_FOOTPRINT_RATIO
+        fp_ratio = max(1.0, float(max_footprint_ratio))
+        max_w = target_w * fp_ratio
+        max_d = target_d * fp_ratio
         if raw_w * scale > max_w or raw_d * scale > max_d:
             scale = min(scale, max_w / raw_w, max_d / raw_d)
 
@@ -707,13 +757,346 @@ def normalize_base_mesh(
     return raw_tris, expected_height, (round(final_dims.x, 4), round(final_dims.z, 4), round(final_dims.y, 4))
 
 
-def _apply_decimate_pass(obj: bpy.types.Object, ratio: float, min_faces: int = 4) -> bool:
+def _find_base_color_image(mesh: bpy.types.Mesh) -> bpy.types.Image | None:
+    """Locate the Base Color texture image on a mesh (Principled BSDF Base Color link or 'Color' name match)."""
+    visited: set[int] = set()
+
+    def _trace_image(socket: Any, depth: int = 0) -> bpy.types.Image | None:
+        if depth > 4 or not getattr(socket, "is_linked", False):
+            return None
+        for link in socket.links:
+            src_node = link.from_node
+            if src_node is None:
+                continue
+            ptr = src_node.as_pointer()
+            if ptr in visited:
+                continue
+            visited.add(ptr)
+            if src_node.type == "TEX_IMAGE" and getattr(src_node, "image", None) is not None:
+                return src_node.image
+            for inp in getattr(src_node, "inputs", []):
+                found = _trace_image(inp, depth + 1)
+                if found is not None:
+                    return found
+        return None
+
+    for mat in mesh.materials:
+        if mat is None or not mat.use_nodes or mat.node_tree is None:
+            continue
+        for node in mat.node_tree.nodes:
+            if node.type == "BSDF_PRINCIPLED":
+                bc_inp = node.inputs.get("Base Color")
+                if bc_inp is not None:
+                    found = _trace_image(bc_inp)
+                    if found is not None:
+                        return found
+
+    # Fallback: match any TEX_IMAGE whose image name contains "Color" or "Albedo"
+    fallback_srgb: bpy.types.Image | None = None
+    for mat in mesh.materials:
+        if mat is None or not mat.use_nodes or mat.node_tree is None:
+            continue
+        for node in mat.node_tree.nodes:
+            if node.type == "TEX_IMAGE" and getattr(node, "image", None) is not None:
+                img = node.image
+                low = img.name.lower()
+                if "color" in low or "albedo" in low or "basecolor" in low:
+                    return img
+                if fallback_srgb is None and getattr(img.colorspace_settings, "name", "") == "sRGB":
+                    fallback_srgb = img
+    return fallback_srgb
+
+
+def _create_emissive_material(mat_name: str, emission_strength: float) -> bpy.types.Material:
+    """Create or retrieve a clean cyan Principled BSDF emissive material for Godot live-material binding."""
+    mat = bpy.data.materials.get(mat_name)
+    if mat is None:
+        mat = bpy.data.materials.new(name=mat_name)
+    mat.use_nodes = True
+    bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = (0.17, 0.91, 1.0, 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.16
+        bsdf.inputs["Metallic"].default_value = 0.05
+        if "Emission Color" in bsdf.inputs:
+            bsdf.inputs["Emission Color"].default_value = (0.24, 0.95, 1.0, 1.0)
+        elif "Emission" in bsdf.inputs:
+            bsdf.inputs["Emission"].default_value = (0.24, 0.95, 1.0, 1.0)
+        if "Emission Strength" in bsdf.inputs:
+            bsdf.inputs["Emission Strength"].default_value = float(emission_strength)
+    return mat
+
+
+def _is_cyan_dominant(r: float, g: float, b: float, min_gb: float = 0.35) -> bool:
+    return b > min_gb and g > min_gb and ((b + g) - 2.0 * r) > 0.25
+
+
+def extract_emissive_slot(obj: bpy.types.Object, asset_id: str) -> tuple[str | None, int]:
+    """Extract cyan visor/beacon polygons into a dedicated emissive material slot BEFORE decimation.
+
+    Assumes obj has already been normalized in Blender space (+Y front = Godot -Z, Z in [0, H]).
+    Returns (emissive_material_name, tagged_poly_count).
+    """
+    spec = EMISSIVE_SLOT_SPECS.get(asset_id)
+    if spec is None:
+        return None, 0
+
+    mesh = obj.data
+    mesh.update()
+    mat_name = str(spec["material_name"])
+
+    # Preserve existing emissive material slot if the source asset already provides one.
+    for existing_idx, existing_mat in enumerate(mesh.materials):
+        if existing_mat is not None and existing_mat.name.strip() == mat_name:
+            cnt = sum(1 for p in mesh.polygons if p.material_index == existing_idx)
+            return mat_name, cnt
+
+    if len(mesh.vertices) == 0 or len(mesh.polygons) == 0:
+        return None, 0
+
+    zs = [v.co.z for v in mesh.vertices]
+    min_z = min(zs)
+    max_z = max(zs)
+    height = max(max_z - min_z, 1e-6)
+
+    kind = str(spec["kind"])
+    z_min_frac = float(spec["z_min_frac"])
+    z_max_frac = float(spec["z_max_frac"])
+    max_radial_frac = float(spec.get("max_radial_frac", 0.38))
+    min_gb = float(spec.get("min_gb", 0.35))
+
+    base_img = _find_base_color_image(mesh)
+    uv_layer = mesh.uv_layers.active or (mesh.uv_layers[0] if len(mesh.uv_layers) > 0 else None)
+
+    selected_indices: list[int] = []
+    if base_img is not None and uv_layer is not None and int(base_img.size[0]) > 0 and int(base_img.size[1]) > 0:
+        w, h = int(base_img.size[0]), int(base_img.size[1])
+        pix = np.empty(w * h * 4, dtype=np.float32)
+        base_img.pixels.foreach_get(pix)
+        pix_2d = pix.reshape((h, w, 4))
+        uv_data = uv_layer.data
+
+        for poly in mesh.polygons:
+            c = poly.center
+            zn = (c.z - min_z) / height
+            if not (z_min_frac <= zn <= z_max_frac):
+                continue
+            if kind == "visor":
+                if c.y <= 0.0:
+                    continue
+            else:
+                if math.hypot(c.x, c.y) > max_radial_frac * height:
+                    continue
+
+            loops = poly.loop_indices
+            if not loops:
+                continue
+            u_sum = 0.0
+            v_sum = 0.0
+            for li in loops:
+                uv = uv_data[li].uv
+                u_sum += float(uv.x)
+                v_sum += float(uv.y)
+            u = (u_sum / float(len(loops))) % 1.0
+            v = (v_sum / float(len(loops))) % 1.0
+            px = int(max(0, min(w - 1, round(u * (w - 1)))))
+            py = int(max(0, min(h - 1, round(v * (h - 1)))))
+            r, g, b, _a = pix_2d[py, px]
+            if _is_cyan_dominant(float(r), float(g), float(b), min_gb=min_gb):
+                selected_indices.append(poly.index)
+
+    # Pure geometric fallback if textureless (or no cyan pixels matched)
+    if not selected_indices:
+        if kind == "beacon":
+            fb_z = float(spec.get("fallback_z_min_frac", 0.90))
+            fb_r = float(spec.get("fallback_radial_frac", 0.22))
+            for poly in mesh.polygons:
+                c = poly.center
+                zn = (c.z - min_z) / height
+                if zn >= fb_z and math.hypot(c.x, c.y) <= fb_r * height:
+                    selected_indices.append(poly.index)
+            if not selected_indices:
+                ranked = sorted(
+                    mesh.polygons,
+                    key=lambda p: (-(p.center.z - min_z) / height, math.hypot(p.center.x, p.center.y)),
+                )
+                selected_indices = [p.index for p in ranked[: max(4, min(16, len(ranked) // 20))]]
+        else:
+            band = [
+                p for p in mesh.polygons
+                if p.center.y > 0.0 and z_min_frac <= (p.center.z - min_z) / height <= z_max_frac
+            ]
+            if band:
+                max_y = max(p.center.y for p in band)
+                mid_z = min_z + 0.5 * (z_min_frac + z_max_frac) * height
+                ranked = sorted(
+                    band,
+                    key=lambda p: (
+                        (p.center.x * 0.7) ** 2
+                        + (p.center.y - max_y) ** 2
+                        + ((p.center.z - mid_z) * 1.4) ** 2
+                    ),
+                )
+                selected_indices = [p.index for p in ranked[: max(4, min(24, len(ranked) // 6))]]
+
+    # Guard against tagging the entire mesh on tiny synthetic inputs
+    max_tag = max(1, len(mesh.polygons) - 2)
+    if len(selected_indices) > max_tag:
+        selected_indices = selected_indices[:max_tag]
+
+    if not selected_indices:
+        return None, 0
+
+    em_mat = _create_emissive_material(mat_name, float(spec["emission_strength"]))
+    mesh.materials.append(em_mat)
+    slot_idx = len(mesh.materials) - 1
+    for p_idx in selected_indices:
+        mesh.polygons[p_idx].material_index = slot_idx
+    mesh.update()
+    return mat_name, len(selected_indices)
+
+
+def ensure_emissive_slot_present(
+    obj: bpy.types.Object,
+    asset_id: str,
+    expected_mat_name: str | None,
+) -> int:
+    """Safeguard: guarantee >= 1 polygon uses expected_mat_name on every LOD (including LOD2_Low)."""
+    if not expected_mat_name:
+        return 0
+    mesh = obj.data
+    em_idx: int | None = None
+    for idx, mat in enumerate(mesh.materials):
+        if mat is not None and mat.name.strip() == expected_mat_name:
+            em_idx = idx
+            break
+    if em_idx is None:
+        return 0
+
+    cur_count = sum(1 for p in mesh.polygons if p.material_index == em_idx)
+    if cur_count > 0 or len(mesh.polygons) < 2:
+        return cur_count
+
+    spec = EMISSIVE_SLOT_SPECS.get(asset_id, {})
+    kind = str(spec.get("kind", "beacon" if "beacon" in expected_mat_name else "visor"))
+    z_min_frac = float(spec.get("z_min_frac", 0.85))
+    z_max_frac = float(spec.get("z_max_frac", 0.98))
+    max_radial_frac = float(spec.get("max_radial_frac", 0.38))
+
+    zs = [v.co.z for v in mesh.vertices]
+    min_z = min(zs)
+    max_z = max(zs)
+    height = max(max_z - min_z, 1e-6)
+
+    if kind == "beacon":
+        cands = [
+            p for p in mesh.polygons
+            if (p.center.z - min_z) / height >= z_min_frac and math.hypot(p.center.x, p.center.y) <= max_radial_frac * height
+        ]
+        if not cands:
+            cands = list(mesh.polygons)
+        ranked = sorted(
+            cands,
+            key=lambda p: (-(p.center.z - min_z) / height, math.hypot(p.center.x, p.center.y)),
+        )
+        pick_n = min(max(4, min(10, len(ranked))), max(1, len(mesh.polygons) - 2))
+    else:
+        cands = [
+            p for p in mesh.polygons
+            if p.center.y > 0.0 and z_min_frac <= (p.center.z - min_z) / height <= z_max_frac
+        ]
+        if not cands:
+            cands = [p for p in mesh.polygons if p.center.y > 0.0] or list(mesh.polygons)
+        max_y = max(p.center.y for p in cands)
+        mid_z = min_z + 0.5 * (z_min_frac + z_max_frac) * height
+        ranked = sorted(
+            cands,
+            key=lambda p: (
+                (p.center.x * 0.7) ** 2
+                + (p.center.y - max_y) ** 2
+                + ((p.center.z - mid_z) * 1.4) ** 2
+            ),
+        )
+        pick_n = min(max(2, min(6, len(ranked))), max(1, len(mesh.polygons) - 2))
+
+    for p in ranked[:pick_n]:
+        p.material_index = em_idx
+    mesh.update()
+    return pick_n
+
+
+def _refresh_protect_vertex_group(
+    obj: bpy.types.Object,
+    asset_id: str,
+    expected_emissive_material: str | None,
+    target_max: int,
+) -> str | None:
+    """Populate a temporary 'IngestProtect' vertex group for crisp visor bars & pine trunks across LODs."""
+    group_name = "IngestProtect"
+    existing = obj.vertex_groups.get(group_name)
+    if existing is not None:
+        obj.vertex_groups.remove(existing)
+
+    mesh = obj.data
+    if len(mesh.vertices) == 0 or len(mesh.polygons) == 0:
+        return None
+
+    protected_verts: set[int] = set()
+
+    # 1) Protect compact robot emissive visor vertices on LOD0/LOD1 so the visor strip stays razor-sharp
+    # without starving body triangles on far-distance LOD2_Low (which still uses delimit={'MATERIAL'}).
+    if expected_emissive_material == "PBR_robot_visor_emissive" and target_max >= 800:
+        em_idx: int | None = None
+        for idx, mat in enumerate(mesh.materials):
+            if mat is not None and mat.name.strip() == expected_emissive_material:
+                em_idx = idx
+                break
+        if em_idx is not None:
+            visor_verts: set[int] = set()
+            for poly in mesh.polygons:
+                if poly.material_index == em_idx:
+                    for vi in poly.vertices:
+                        visor_verts.add(int(vi))
+            if visor_verts and len(visor_verts) <= max(16, target_max // 4):
+                protected_verts.update(visor_verts)
+
+    # 2) Protect slim pine trunk on LOD1/LOD2 (after LOD0 has already simplified the trunk to ~60 tris).
+    if asset_id == "florida_pine_tree" and len(mesh.polygons) <= 5000:
+        zs = [v.co.z for v in mesh.vertices]
+        min_z = min(zs)
+        height = max(max(zs) - min_z, 1e-6)
+        trunk_z_limit = min_z + 0.44 * height
+        trunk_verts = {v.index for v in mesh.vertices if v.co.z <= trunk_z_limit}
+        if trunk_verts and len(trunk_verts) <= max(24, target_max // 3):
+            protected_verts.update(trunk_verts)
+
+    if not protected_verts:
+        return None
+
+    vg = obj.vertex_groups.new(name=group_name)
+    vg.add(sorted(protected_verts), 1.0, "REPLACE")
+    return group_name
+
+
+def _apply_decimate_pass(
+    obj: bpy.types.Object,
+    ratio: float,
+    min_faces: int = 4,
+    preserve_material_seam: bool = True,
+    protect_group: str | None = None,
+) -> bool:
     """Apply a single COLLAPSE decimation pass, rolling back cleanly if it empties the mesh."""
     backup = obj.data.copy()
     mod = obj.modifiers.new(name="IngestDecimate", type="DECIMATE")
     mod.decimate_type = "COLLAPSE"
     mod.ratio = max(0.01, min(0.99, float(ratio)))
     mod.use_collapse_triangulate = True
+    if preserve_material_seam and len(obj.data.materials) > 1:
+        mod.delimit = {"MATERIAL"}
+    if protect_group and obj.vertex_groups.get(protect_group) is not None:
+        mod.vertex_group = protect_group
+        mod.invert_vertex_group = True
+        mod.vertex_group_factor = 1.0
 
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
@@ -741,14 +1124,30 @@ def _apply_decimate_pass(obj: bpy.types.Object, ratio: float, min_faces: int = 4
     return True
 
 
-def _weld_vertices_for_decimation(obj: bpy.types.Object, rel_dist: float) -> None:
+def _weld_vertices_for_decimation(
+    obj: bpy.types.Object,
+    rel_dist: float,
+    protect_group: str | None = None,
+) -> None:
+    protected_indices: set[int] = set()
+    if protect_group and obj.vertex_groups.get(protect_group) is not None:
+        vg_idx = obj.vertex_groups[protect_group].index
+        for v in obj.data.vertices:
+            for g in v.groups:
+                if g.group == vg_idx and g.weight > 0.5:
+                    protected_indices.add(v.index)
+                    break
+
     bm = bmesh.new()
     bm.from_mesh(obj.data)
+    bm.verts.index_update()
     if len(bm.verts) > 0:
         min_v = Vector((min(v.co.x for v in bm.verts), min(v.co.y for v in bm.verts), min(v.co.z for v in bm.verts)))
         max_v = Vector((max(v.co.x for v in bm.verts), max(v.co.y for v in bm.verts), max(v.co.z for v in bm.verts)))
         span = max((max_v - min_v).x, (max_v - min_v).y, (max_v - min_v).z, 0.01)
-        bmesh.ops.remove_doubles(bm, verts=list(bm.verts), dist=span * rel_dist)
+        weld_verts = [v for v in bm.verts if v.index not in protected_indices] if protected_indices else list(bm.verts)
+        if weld_verts:
+            bmesh.ops.remove_doubles(bm, verts=weld_verts, dist=span * rel_dist)
         bmesh.ops.dissolve_degenerate(bm, dist=1e-6, edges=list(bm.edges))
         loose_verts = [v for v in bm.verts if len(v.link_faces) == 0]
         if loose_verts:
@@ -759,7 +1158,102 @@ def _weld_vertices_for_decimation(obj: bpy.types.Object, rel_dist: float) -> Non
     obj.data.validate(verbose=False, clean_customdata=False)
 
 
-def build_decimated_lod(src_obj: bpy.types.Object, target_max: int, lod_name: str) -> bpy.types.Object:
+def _prune_tiny_components_if_needed(
+    obj: bpy.types.Object,
+    target_max: int,
+    protected_mat_indices: set[int] | None = None,
+) -> bool:
+    """When many disconnected micro-islands hit COLLAPSE's topological floor, prune smallest-area islands."""
+    mesh = obj.data
+    if len(mesh.polygons) <= target_max:
+        return False
+
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.faces.ensure_lookup_table()
+    bm.faces.index_update()
+    if len(bm.faces) <= target_max:
+        bm.free()
+        return False
+
+    protected = protected_mat_indices or set()
+    visited: set[int] = set()
+    components: list[tuple[float, bool, list[bmesh.types.BMFace]]] = []
+    min_z_all = min(v.co.z for v in bm.verts)
+    max_z_all = max(v.co.z for v in bm.verts)
+
+    for face in bm.faces:
+        if face.index in visited:
+            continue
+        stack = [face]
+        visited.add(face.index)
+        comp_faces: list[bmesh.types.BMFace] = []
+        area = 0.0
+        has_protected = False
+        c_min_z = float("inf")
+        c_max_z = float("-inf")
+        while stack:
+            cur = stack.pop()
+            comp_faces.append(cur)
+            area += cur.calc_area()
+            if cur.material_index in protected:
+                has_protected = True
+            for v in cur.verts:
+                if v.co.z < c_min_z:
+                    c_min_z = v.co.z
+                if v.co.z > c_max_z:
+                    c_max_z = v.co.z
+            for e in cur.edges:
+                for lf in e.link_faces:
+                    if lf.index not in visited:
+                        visited.add(lf.index)
+                        stack.append(lf)
+        # Preserve extreme vertical anchor components so bounding height never collapses.
+        if c_min_z <= min_z_all + 1e-4 or c_max_z >= max_z_all - 1e-4:
+            has_protected = True
+        components.append((area, has_protected, comp_faces))
+
+    if len(components) <= 1:
+        bm.free()
+        return False
+
+    # Sort smallest-area unprotected islands first.
+    components.sort(key=lambda item: (item[1], item[0]))
+    cur_count = len(bm.faces)
+    to_delete: list[bmesh.types.BMFace] = []
+    for _area, is_prot, comp_faces in components:
+        if cur_count <= target_max:
+            break
+        if is_prot:
+            continue
+        if cur_count - len(comp_faces) < max(4, target_max // 4):
+            continue
+        to_delete.extend(comp_faces)
+        cur_count -= len(comp_faces)
+
+    if not to_delete:
+        bm.free()
+        return False
+
+    bmesh.ops.delete(bm, geom=to_delete, context="FACES")
+    loose_verts = [v for v in bm.verts if len(v.link_faces) == 0]
+    if loose_verts:
+        bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
+    bmesh.ops.triangulate(bm, faces=list(bm.faces))
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.validate(verbose=False, clean_customdata=False)
+    return True
+
+
+def build_decimated_lod(
+    src_obj: bpy.types.Object,
+    target_max: int,
+    lod_name: str,
+    protected_mat_indices: set[int] | None = None,
+    asset_id: str = "",
+    expected_emissive_material: str | None = None,
+) -> bpy.types.Object:
     """Duplicate src_obj and iteratively decimate until 0 < tris <= target_max without ever collapsing to 0."""
     mesh_copy = src_obj.data.copy()
     mesh_copy.name = lod_name
@@ -774,21 +1268,48 @@ def build_decimated_lod(src_obj: bpy.types.Object, target_max: int, lod_name: st
     if cur_tris <= target_max or cur_tris <= min_faces:
         return obj
 
-    for attempt in range(8):
+    stall_count = 0
+    for attempt in range(10):
         cur_tris = len(obj.data.polygons)
         if cur_tris <= target_max:
             break
-        safety = 0.98 if attempt == 0 else 0.90
+        protect_group = _refresh_protect_vertex_group(obj, asset_id, expected_emissive_material, target_max)
+        safety = 0.98 if attempt == 0 else 0.92
         ratio = max(0.015, min(0.96, (float(target_max) * safety) / float(cur_tris)))
         prev_tris = cur_tris
-        ok = _apply_decimate_pass(obj, ratio, min_faces=min_faces)
+        preserve_seam = attempt < 5
+        ok = _apply_decimate_pass(
+            obj,
+            ratio,
+            min_faces=min_faces,
+            preserve_material_seam=preserve_seam,
+            protect_group=protect_group,
+        )
         if not ok:
             gentler = 0.5 * (ratio + 1.0)
-            _apply_decimate_pass(obj, gentler, min_faces=min_faces)
+            _apply_decimate_pass(
+                obj,
+                gentler,
+                min_faces=min_faces,
+                preserve_material_seam=preserve_seam,
+                protect_group=protect_group,
+            )
         new_tris = len(obj.data.polygons)
         if new_tris >= prev_tris and new_tris > target_max:
-            _weld_vertices_for_decimation(obj, rel_dist=0.0015 * (attempt + 1))
+            stall_count += 1
+            # Progressive weld merges high-genus foliage loops cleanly while sparing protected trunk/visor verts.
+            rel_dist = min(0.06, 0.004 * (1.45 ** (stall_count - 1)))
+            protect_group = _refresh_protect_vertex_group(obj, asset_id, expected_emissive_material, target_max)
+            _weld_vertices_for_decimation(obj, rel_dist=rel_dist, protect_group=protect_group)
 
+    # Fallback for high-island-count meshes (e.g., dense foliage clusters) where COLLAPSE hits component floor.
+    if len(obj.data.polygons) > target_max:
+        if _prune_tiny_components_if_needed(obj, target_max, protected_mat_indices=protected_mat_indices):
+            if len(obj.data.polygons) > target_max:
+                ratio = max(0.05, min(0.96, (float(target_max) * 0.96) / float(len(obj.data.polygons))))
+                _apply_decimate_pass(obj, ratio, min_faces=min_faces, preserve_material_seam=False)
+
+    obj.vertex_groups.clear()
     obj.data.name = lod_name
     return obj
 
@@ -798,9 +1319,25 @@ def generate_three_lods(
     lod0_max: int,
     lod1_max: int,
     lod2_max: int,
+    asset_id: str = "",
+    expected_emissive_material: str | None = None,
+    keep_base: bool = False,
 ) -> list[bpy.types.Object]:
     """Produce strict monotonic LOD0_High > LOD1_Medium > LOD2_Low > 0 meshes within tri budgets."""
-    lod0 = build_decimated_lod(base_obj, lod0_max, "LOD0_High")
+    protected_mats: set[int] = set()
+    if expected_emissive_material:
+        for idx, mat in enumerate(base_obj.data.materials):
+            if mat is not None and mat.name.strip() == expected_emissive_material:
+                protected_mats.add(idx)
+
+    lod0 = build_decimated_lod(
+        base_obj,
+        lod0_max,
+        "LOD0_High",
+        protected_mat_indices=protected_mats,
+        asset_id=asset_id,
+        expected_emissive_material=expected_emissive_material,
+    )
     t0 = len(lod0.data.polygons)
     if t0 < 6:
         raise ValueError(
@@ -811,7 +1348,14 @@ def generate_three_lods(
     lod1_cap = min(lod1_max, t0 - 1)
     if t0 <= lod1_max:
         lod1_cap = min(lod1_cap, max(4, int(t0 * 0.65)))
-    lod1 = build_decimated_lod(lod0, lod1_cap, "LOD1_Medium")
+    lod1 = build_decimated_lod(
+        lod0,
+        lod1_cap,
+        "LOD1_Medium",
+        protected_mat_indices=protected_mats,
+        asset_id=asset_id,
+        expected_emissive_material=expected_emissive_material,
+    )
     t1 = len(lod1.data.polygons)
     if not (0 < t1 < t0 and t1 <= lod1_max):
         raise ValueError(
@@ -822,7 +1366,14 @@ def generate_three_lods(
     lod2_cap = min(lod2_max, t1 - 1)
     if t1 <= lod2_max:
         lod2_cap = min(lod2_cap, max(2, int(t1 * 0.55)))
-    lod2 = build_decimated_lod(lod1, lod2_cap, "LOD2_Low")
+    lod2 = build_decimated_lod(
+        lod1,
+        lod2_cap,
+        "LOD2_Low",
+        protected_mat_indices=protected_mats,
+        asset_id=asset_id,
+        expected_emissive_material=expected_emissive_material,
+    )
     t2 = len(lod2.data.polygons)
     if not (0 < t2 < t1 and t2 <= lod2_max):
         raise ValueError(
@@ -854,12 +1405,14 @@ def generate_three_lods(
         if poly_count > 0:
             obj.data.polygons.foreach_set("use_smooth", [True] * poly_count)
         obj.data.update()
+        ensure_emissive_slot_present(obj, asset_id, expected_emissive_material)
 
-    # Remove intermediate base mesh object.
-    base_mesh = base_obj.data
-    bpy.data.objects.remove(base_obj, do_unlink=True)
-    if base_mesh is not None and base_mesh.users == 0:
-        bpy.data.meshes.remove(base_mesh, do_unlink=True)
+    if not keep_base:
+        # Remove intermediate base mesh object.
+        base_mesh = base_obj.data
+        bpy.data.objects.remove(base_obj, do_unlink=True)
+        if base_mesh is not None and base_mesh.users == 0:
+            bpy.data.meshes.remove(base_mesh, do_unlink=True)
 
     return lods
 
@@ -1074,17 +1627,7 @@ def build_export_kwargs(out_path: Path, image_quality: int) -> dict[str, Any]:
     return kwargs
 
 
-def export_with_budget_retry(
-    lods: list[bpy.types.Object],
-    out_path: Path,
-    max_bytes: int,
-    max_tex_size: int,
-) -> tuple[int, int, int]:
-    """Export LODs to GLB with adaptive JPEG quality and fallback texture downscale if > max_bytes."""
-    used_images = collect_used_images(lods)
-    snaps = snapshot_images(used_images, max_tex_size=max_tex_size)
-
-    # Start at the caller's exact max_tex_size (honoring > 512px when requested), then step down.
+def _build_texture_retry_schedule(max_tex_size: int) -> list[tuple[int, int]]:
     raw_schedule: list[tuple[int, int]] = [
         (max_tex_size, 82),
         (max_tex_size, 68),
@@ -1103,6 +1646,27 @@ def export_with_budget_retry(
         if pair not in seen_pairs:
             seen_pairs.add(pair)
             schedule.append(pair)
+    return schedule
+
+
+def export_with_budget_retry(
+    lods: list[bpy.types.Object],
+    out_path: Path,
+    max_bytes: int,
+    max_tex_size: int,
+    *,
+    used_images: list[bpy.types.Image] | None = None,
+    snaps: dict[str, tuple[int, int, np.ndarray]] | None = None,
+    schedule: list[tuple[int, int]] | None = None,
+    raise_on_over_budget: bool = True,
+) -> tuple[int, int, int]:
+    """Export LODs to GLB with adaptive JPEG quality and fallback texture downscale if > max_bytes."""
+    if used_images is None:
+        used_images = collect_used_images(lods)
+    if snaps is None:
+        snaps = snapshot_images(used_images, max_tex_size=max_tex_size)
+    if schedule is None:
+        schedule = _build_texture_retry_schedule(max_tex_size)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     last_bytes = 0
@@ -1125,6 +1689,9 @@ def export_with_budget_retry(
             return last_bytes, chosen_tex, chosen_q
         if not used_images:
             break
+
+    if not raise_on_over_budget:
+        return last_bytes, chosen_tex, chosen_q
 
     raise RuntimeError(
         f"Exported GLB {out_path.name} ({last_bytes} B) still exceeds budget {max_bytes} B "
@@ -1285,6 +1852,18 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--lod1-max", type=int, default=DEFAULT_LOD1_MAX, help="Maximum triangles for LOD1_Medium (default: 1600).")
     parser.add_argument("--lod2-max", type=int, default=DEFAULT_LOD2_MAX, help="Maximum triangles for LOD2_Low (default: 650).")
     parser.add_argument("--yaw-deg", type=float, default=None, help="Manual facing yaw override in degrees around +Y up (overrides prompts.json yaw_deg).")
+    parser.add_argument(
+        "--max-footprint-ratio",
+        type=float,
+        default=MAX_FOOTPRINT_RATIO,
+        help=f"Maximum horizontal footprint ratio relative to manifest size_m before clamping height (default: {MAX_FOOTPRINT_RATIO}).",
+    )
+    parser.add_argument(
+        "--auto-emissive-slots",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Auto-extract PBR_robot_visor_emissive / PBR_fission_beacon_emissive slots on hero robot/fission assets (default: enabled).",
+    )
     parser.add_argument("--allow-unknown-asset", action="store_true", help="Allow ingesting an asset ID not yet listed in assets-manifest.json.")
     parser.add_argument("--target-height", type=float, default=None, help="Target height in meters (required with --allow-unknown-asset for unknown IDs).")
     parser.add_argument("--dry-run", action="store_true", help="Resolve inputs and print ingest plan without modifying files.")
@@ -1418,24 +1997,79 @@ def main() -> int:
             target_size_m=target_size,
             target_height_override=args.target_height,
             yaw_deg=yaw_deg,
+            max_footprint_ratio=float(args.max_footprint_ratio),
         )
 
-        lods = generate_three_lods(
-            base_obj,
-            lod0_max=int(args.lod0_max),
-            lod1_max=int(args.lod1_max),
-            lod2_max=int(args.lod2_max),
-        )
-        for obj in lods:
-            bake_vertex_ao(obj)
+        emissive_mat_name: str | None = None
+        emissive_poly_count = 0
+        if args.auto_emissive_slots:
+            emissive_mat_name, emissive_poly_count = extract_emissive_slot(base_obj, aid)
 
         out_path = out_dir / f"{aid}.glb"
-        byte_size, used_tex_cap, used_jpeg_q = export_with_budget_retry(
-            lods=lods,
-            out_path=out_path,
-            max_bytes=int(args.max_bytes),
-            max_tex_size=int(args.max_tex_size),
-        )
+        max_bytes = int(args.max_bytes)
+        max_tex = int(args.max_tex_size)
+        full_tex_schedule = _build_texture_retry_schedule(max_tex)
+        used_images = collect_used_images([base_obj])
+        img_snaps = snapshot_images(used_images, max_tex_size=max_tex)
+
+        if len(base_obj.data.polygons) <= 1000:
+            budget_tiers: list[tuple[float, list[tuple[int, int]]]] = [
+                (1.0, full_tex_schedule),
+            ]
+        else:
+            budget_tiers = [
+                (1.0, [(max_tex, 82), (max_tex, 68)]),
+                (0.78, [(max_tex, 82), (max_tex, 68)]),
+                (0.62, [(max_tex, 82), (max_tex, 68), (max_tex, 52)]),
+                (0.48, full_tex_schedule),
+            ]
+
+        byte_size = 0
+        used_tex_cap = max_tex
+        used_jpeg_q = 82
+        lods: list[bpy.types.Object] = []
+        for tier_idx, (lod_scale, tier_schedule) in enumerate(budget_tiers):
+            for old_obj in lods:
+                old_me = old_obj.data
+                bpy.data.objects.remove(old_obj, do_unlink=True)
+                if old_me is not None and old_me.users == 0:
+                    bpy.data.meshes.remove(old_me, do_unlink=True)
+            lods = []
+
+            cur_l0 = max(24, int(round(int(args.lod0_max) * lod_scale)))
+            cur_l1 = max(12, min(cur_l0 - 1, int(round(int(args.lod1_max) * lod_scale))))
+            cur_l2 = max(6, min(cur_l1 - 1, int(round(int(args.lod2_max) * lod_scale))))
+            is_last_tier = tier_idx == (len(budget_tiers) - 1)
+
+            lods = generate_three_lods(
+                base_obj,
+                lod0_max=cur_l0,
+                lod1_max=cur_l1,
+                lod2_max=cur_l2,
+                asset_id=aid,
+                expected_emissive_material=emissive_mat_name,
+                keep_base=not is_last_tier,
+            )
+            for obj in lods:
+                bake_vertex_ao(obj)
+
+            byte_size, used_tex_cap, used_jpeg_q = export_with_budget_retry(
+                lods=lods,
+                out_path=out_path,
+                max_bytes=max_bytes,
+                max_tex_size=max_tex,
+                used_images=used_images,
+                snaps=img_snaps,
+                schedule=tier_schedule,
+                raise_on_over_budget=is_last_tier,
+            )
+            if byte_size <= max_bytes:
+                if not is_last_tier and base_obj.name in bpy.data.objects:
+                    base_mesh = base_obj.data
+                    bpy.data.objects.remove(base_obj, do_unlink=True)
+                    if base_mesh is not None and base_mesh.users == 0:
+                        bpy.data.meshes.remove(base_mesh, do_unlink=True)
+                break
 
         verified = verify_exported_glb(
             glb_path=out_path,
@@ -1445,6 +2079,7 @@ def main() -> int:
             lod0_max=int(args.lod0_max),
             lod1_max=int(args.lod1_max),
             lod2_max=int(args.lod2_max),
+            expected_emissive_material=emissive_mat_name,
         )
         digest = sha256_file(out_path)
         t_size_record = (
@@ -1467,11 +2102,12 @@ def main() -> int:
             if verified["images"]
             else "none"
         )
+        em_tag = f" | emissive={emissive_mat_name}({emissive_poly_count})" if emissive_mat_name else ""
         print(
             f"[ingest] {aid:24s} | raw={raw_tris:6d} -> lods={lt['lod0']}/{lt['lod1']}/{lt['lod2']} | "
             f"{byte_size:7d} B ({byte_size / 1024.0:5.1f} KiB) | tex={img_summary} (cap={used_tex_cap},q={used_jpeg_q}) | "
             f"COLOR_0={verified['color0_primitives']}/{verified['primitives']} | "
-            f"aabb={verified['aabb_m']} | min_y={verified['min_y']}"
+            f"aabb={verified['aabb_m']} | min_y={verified['min_y']}{em_tag}"
         )
 
     if not args.no_update_manifests:

@@ -348,12 +348,12 @@ func _test_robot_visual_3d_sculpted_atlas_pocketpal_and_slots(t: TestHarness) ->
 		t.assert_true(rv.status_label != null and rv.status_label.visible, lbl + " status_label remains visible in tier1")
 	t.assert_true(
 		pp.status_led_mesh.position.y >= 0.95 and pp.status_led_mesh.position.y <= 1.09
-		and pp.status_led_mesh.position.z >= -0.155 and pp.status_led_mesh.position.z <= -0.125,
+		and pp.status_led_mesh.position.z >= -0.175 and pp.status_led_mesh.position.z <= -0.145,
 		"PocketPal-02 Tier-1 StatusLedMesh sits flush on sculpted chest (not floating at neck)"
 	)
 	t.assert_true(
-		atlas.status_led_mesh.position.y >= 1.25 and atlas.status_led_mesh.position.y <= 1.36
-		and atlas.status_led_mesh.position.z >= -0.160 and atlas.status_led_mesh.position.z <= -0.130,
+		atlas.status_led_mesh.position.y >= 1.15 and atlas.status_led_mesh.position.y <= 1.28
+		and atlas.status_led_mesh.position.z >= -0.155 and atlas.status_led_mesh.position.z <= -0.125,
 		"Atlas-01 Tier-1 StatusLedMesh sits flush on sculpted chest cuirass"
 	)
 
@@ -388,9 +388,9 @@ func _test_robot_visual_3d_sculpted_atlas_pocketpal_and_slots(t: TestHarness) ->
 	var pp_nodes := _count_all_nodes(pp)
 	var lib := AssetLibrary.new()
 	var atlas_tier0_led := Vector3(0.0, 1.32, -0.155)
-	var atlas_tier1_led := Vector3(0.0, 1.32, -0.146)
+	var atlas_tier1_led := Vector3(0.0, 1.20, -0.138)
 	var pp_tier0_led := Vector3(0.0, 1.32 * 0.87, -0.155 * 0.87)
-	var pp_tier1_led := Vector3(0.0, 1.025, -0.140)
+	var pp_tier1_led := Vector3(0.0, 0.99, -0.162)
 	for cycle in range(3):
 		t.assert_false(atlas.set_visual_asset_tier("tier0", lib, "medium"), "cycle %d: atlas tier0 returns false" % cycle)
 		t.assert_false(atlas.has_tier1_visual(), "cycle %d: atlas has_tier1_visual == false" % cycle)

@@ -300,6 +300,7 @@ func instantiate_visual(
 	wrapper.name = "Tier1Visual_%s" % asset_id
 	wrapper.set_meta("tier1_asset_id", asset_id)
 	wrapper.set_meta("tier1_visual_root", true)
+	wrapper.set_meta("tier1_uniform_fit", str(entry.get("source_provenance", "")) == "ai_ingested")
 
 	var fit_pivot := Node3D.new()
 	fit_pivot.name = "FitPivot"
@@ -336,11 +337,15 @@ static func refit_visual(wrapper: Node3D, target_size_m: Vector3) -> void:
 		and target_size_m.z > 0.001
 	)
 	if has_valid_target:
-		fit_scale = Vector3(
-			target_size_m.x / aabb.size.x,
-			target_size_m.y / aabb.size.y,
-			target_size_m.z / aabb.size.z
-		)
+		if bool(wrapper.get_meta("tier1_uniform_fit", false)):
+			var uniform_s := target_size_m.y / aabb.size.y
+			fit_scale = Vector3(uniform_s, uniform_s, uniform_s)
+		else:
+			fit_scale = Vector3(
+				target_size_m.x / aabb.size.x,
+				target_size_m.y / aabb.size.y,
+				target_size_m.z / aabb.size.z
+			)
 
 	var center_x := aabb.position.x + aabb.size.x * 0.5
 	var center_z := aabb.position.z + aabb.size.z * 0.5

@@ -919,19 +919,20 @@
         "category": "character"
       },
       "tier1_glb": "res://assets/tier1/researcher_avatar.glb",
-      "tier1_sha256": "d10187018b2f0c2571b0e8f254e657f499f4aae79929b434db4c5dd09327e416",
-      "tier1_bytes": 261784,
+      "tier1_sha256": "965c28eab9dbe7cf4b2639854fbebc347449470d01d8d3405fd89ebd5b22e54c",
+      "tier1_bytes": 338080,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 4340,
-        "lod1": 2048,
-        "lod2": 1048
+        "lod0": 3920,
+        "lod1": 1568,
+        "lod2": 636
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "robot_atlas_01": {
       "tier0_procedural": {
@@ -946,19 +947,20 @@
         "category": "character"
       },
       "tier1_glb": "res://assets/tier1/robot_atlas_01.glb",
-      "tier1_sha256": "6147eff7d63d0d8d73a63fd5be03f0fa36d36844c6633d0e17b2d7abbfc2802f",
-      "tier1_bytes": 317576,
+      "tier1_sha256": "8b0c8ab192ecad189a3ebe216d611fed5f8df96d323ef3e74bb92d7814e63b30",
+      "tier1_bytes": 323104,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 4300,
-        "lod1": 2010,
-        "lod2": 1310
+        "lod0": 3056,
+        "lod1": 1222,
+        "lod2": 496
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "robot_pocketpal_02": {
       "tier0_procedural": {
@@ -973,19 +975,20 @@
         "category": "character"
       },
       "tier1_glb": "res://assets/tier1/robot_pocketpal_02.glb",
-      "tier1_sha256": "67087666dda51c335faa23f5f8441f805231d51bdb95d3186898985bd304368f",
-      "tier1_bytes": 219884,
+      "tier1_sha256": "bf2f941ddebc8392c6fb6e6a835080c2cb09fffc5311fe627a0d63405dda5b26",
+      "tier1_bytes": 332592,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 3924,
-        "lod1": 1852,
-        "lod2": 1318
+        "lod0": 3056,
+        "lod1": 1222,
+        "lod2": 496
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "animal_rover_01": {
       "tier0_procedural": {
@@ -1000,19 +1003,20 @@
         "category": "animal"
       },
       "tier1_glb": "res://assets/tier1/animal_rover_01.glb",
-      "tier1_sha256": "0efb7ba6e4ae4ea347da548e7b0857ebd685ac948180513f0def23f1cb74ba99",
-      "tier1_bytes": 145020,
+      "tier1_sha256": "54655c42cdad9700bc1bc50f9c8bc3e116c68a901f5a45ed051e317ce3b44c75",
+      "tier1_bytes": 344964,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 2852,
-        "lod1": 1550,
-        "lod2": 1202
+        "lod0": 3920,
+        "lod1": 1568,
+        "lod2": 636
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "animal_clover_02": {
       "tier0_procedural": {
@@ -1027,19 +1031,20 @@
         "category": "animal"
       },
       "tier1_glb": "res://assets/tier1/animal_clover_02.glb",
-      "tier1_sha256": "a8bc65cde97e5bbf13207c6b78f7e9a04c8b61b355a3eb7455b3f947fa8ad740",
-      "tier1_bytes": 143236,
+      "tier1_sha256": "82792b4a6c7ba2c0a6ba0551f8155820158a3d7cfc3ad8473eddc4603c53d0a4",
+      "tier1_bytes": 323112,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 2764,
-        "lod1": 1408,
-        "lod2": 1030
+        "lod0": 3920,
+        "lod1": 1568,
+        "lod2": 636
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "offworld_fission_pod": {
       "tier0_procedural": {
@@ -1054,19 +1059,20 @@
         "category": "offworld_prop"
       },
       "tier1_glb": "res://assets/tier1/offworld_fission_pod.glb",
-      "tier1_sha256": "72534c26345b17b66d1e783dbd7d2afe8b7a8507005d229ea3da39a6c99d6093",
-      "tier1_bytes": 337796,
+      "tier1_sha256": "900d34cf83835592b1b20a6b575158ac8e7fe8aff1e55f7f37cbbbdc2afae8b2",
+      "tier1_bytes": 325104,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 2748,
-        "lod1": 1656,
-        "lod2": 652
+        "lod0": 3056,
+        "lod1": 1222,
+        "lod2": 496
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "offworld_airlock_collar": {
       "tier0_procedural": {
@@ -1135,19 +1141,20 @@
         "category": "surface_prop"
       },
       "tier1_glb": "res://assets/tier1/florida_pine_tree.glb",
-      "tier1_sha256": "3263e22c7a2af3f0c31a6a95affd3642fbe0f14d29c265fa57d9fb27b3bdc1aa",
-      "tier1_bytes": 80656,
+      "tier1_sha256": "b5098956ceabf843d4a85e842e0959776d765c2350e5a26631f5a60595f205df",
+      "tier1_bytes": 354424,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 2260,
-        "lod1": 566,
-        "lod2": 404
+        "lod0": 2430,
+        "lod1": 855,
+        "lod2": 291
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     }
   }
 }

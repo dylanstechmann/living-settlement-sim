@@ -211,20 +211,20 @@ func run(t: TestHarness) -> void:
 						if sz_arr.size() == 3:
 							var target := Vector3(float(sz_arr[0]), float(sz_arr[1]), float(sz_arr[2]))
 							if src_prov == "ai_ingested":
-								# AI-ingested assets scale uniformly to target height with a 1.8x footprint safety clamp.
-								var max_fp_x := target.x * 1.85 + 0.03
-								var max_fp_z := target.z * 1.85 + 0.03
+								# AI-ingested assets scale uniformly to target height with a 2.15x footprint safety clamp (allows splayed A-pose arms).
+								var max_fp_x := target.x * 2.20 + 0.03
+								var max_fp_z := target.z * 2.20 + 0.03
 								t.assert_gt(aabb.size.x, 0.02, "AI-ingested LOD0_High AABB size.x > 0.02 on " + asset_id)
 								t.assert_gt(aabb.size.z, 0.02, "AI-ingested LOD0_High AABB size.z > 0.02 on " + asset_id)
 								t.assert_true(
 									aabb.size.x <= max_fp_x,
-									"AI-ingested LOD0_High AABB size.x (%.3f) <= 1.85x target (%.3f) on %s" % [aabb.size.x, max_fp_x, asset_id]
+									"AI-ingested LOD0_High AABB size.x (%.3f) <= 2.20x target (%.3f) on %s" % [aabb.size.x, max_fp_x, asset_id]
 								)
 								t.assert_true(
 									aabb.size.z <= max_fp_z,
-									"AI-ingested LOD0_High AABB size.z (%.3f) <= 1.85x target (%.3f) on %s" % [aabb.size.z, max_fp_z, asset_id]
+									"AI-ingested LOD0_High AABB size.z (%.3f) <= 2.20x target (%.3f) on %s" % [aabb.size.z, max_fp_z, asset_id]
 								)
-								var footprint_clamped := (aabb.size.x >= target.x * 1.75) or (aabb.size.z >= target.z * 1.75)
+								var footprint_clamped := (aabb.size.x >= target.x * 2.10) or (aabb.size.z >= target.z * 2.10)
 								if footprint_clamped:
 									t.assert_true(
 										aabb.size.y <= target.y + 0.05 and aabb.size.y >= target.y * 0.35,

@@ -303,6 +303,7 @@ def test_local_3d_gen_dry_run_and_cli(tmp_dir: Path) -> None:
         "animal_rover_01",
         "animal_clover_02",
         "offworld_fission_pod",
+        "florida_pine_tree",
     ):
         assert aid in p1.stdout, f"Missing concept asset '{aid}' in dry-run plan"
 
@@ -319,7 +320,7 @@ def test_local_3d_gen_dry_run_and_cli(tmp_dir: Path) -> None:
     assert "animal_rover_01" not in p4.stdout, "Filtered-out asset should not appear in --only plan"
 
     p5 = run_cmd([py, "-B", str(RUNNER_SCRIPT), "--list-assets"])
-    assert "Track B Concept Assets (6 discovered):" in p5.stdout
+    assert "Track B Concept Assets (7 discovered):" in p5.stdout
     assert "3.30m" in p5.stdout, "Expected offworld_fission_pod height synced to 3.30m"
 
     p6 = run_cmd([py, "-B", str(RUNNER_SCRIPT), "--print-setup", "--backend", "hunyuan3d"])
