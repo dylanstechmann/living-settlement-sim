@@ -530,15 +530,29 @@ func set_visual_asset_tier(tier: String) -> Dictionary:
 
 
 func activate_soft_contact_bench(bench_id: String = "") -> Dictionary:
+	var clean_id := bench_id.strip_edges()
 	if mujoco_bridge != null:
-		var res := mujoco_bridge.activate_bench(bench_id)
+		var already_active := mujoco_bridge.worker_started or (
+			sim != null
+			and sim.soft_contact != null
+			and sim.soft_contact.backend_mode == "local_mujoco_sidecar"
+		)
+		if clean_id.is_empty() and already_active:
+			if hud != null:
+				hud.sync_soft_contact_controls_from_sim(true)
+				hud.refresh_hud()
+			_push_js_bridge_state()
+			var cur_state := get_soft_contact_state()
+			cur_state["ok"] = true
+			cur_state["error"] = ""
+			return cur_state
+		var res := mujoco_bridge.activate_bench(clean_id)
 		if bool(res.get("ok", false)) and hud != null:
 			hud.sync_soft_contact_controls_from_sim(true)
 			hud.refresh_hud()
 		_push_js_bridge_state()
 		return res
 	if sim != null and sim.soft_contact != null:
-		var clean_id := bench_id.strip_edges()
 		if not clean_id.is_empty() and not sim.soft_contact.select_bench(clean_id):
 			return {"ok": false, "error": "unknown_bench_id", "bench_id": sim.soft_contact.active_bench_id}
 		var state := sim.soft_contact.get_state_summary()
@@ -676,6 +690,9 @@ func load_save_json(raw_json: String) -> Dictionary:
 		return {"ok": false, "error": "Simulation not initialized"}
 	var res := sim.load_save_json(raw_json)
 	if bool(res.get("ok", false)):
+		if sim.soft_contact != null:
+			sim.soft_contact.running = false
+		_soft_contact_play_accum = 0.0
 		if world_builder != null:
 			world_builder.set_visual_asset_tier(sim.visual_asset_tier, sim.layout)
 			if sim.visual_asset_tier == "tier1" and quality_manager != null:
@@ -688,7 +705,6 @@ func load_save_json(raw_json: String) -> Dictionary:
 			voice_bridge.sync_from_sim()
 		if mujoco_bridge != null:
 			mujoco_bridge.sync_from_sim()
-		_soft_contact_play_accum = 0.0
 		if activity_entities != null:
 			activity_entities.setup(sim, world_builder)
 		if consequence_vfx != null:
@@ -1027,6 +1043,17 @@ func _arg_float(args: Array, idx: int, fallback: float) -> float:
 	return fallback
 
 
+func _arg_float_preserving_nonfinite(args: Array, idx: int, fallback: float) -> float:
+	if idx < args.size() and args[idx] != null:
+		var v: Variant = args[idx]
+		var tv := typeof(v)
+		if tv == TYPE_INT or tv == TYPE_FLOAT:
+			return float(v)
+		elif tv == TYPE_STRING and str(v).is_valid_float():
+			return float(str(v))
+	return fallback
+
+
 func _arg_int(args: Array, idx: int, fallback: int) -> int:
 	if idx < args.size() and args[idx] != null:
 		var v: Variant = args[idx]
@@ -1314,14 +1341,10 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 
 		"setSoftContactCommand":
 			if sim != null and sim.soft_contact != null:
-				var force_n := _arg_float(args, 0, sim.soft_contact.target_force_n)
-				if args.size() > 0 and (typeof(args[0]) == TYPE_FLOAT or typeof(args[0]) == TYPE_INT):
-					var raw_f := float(args[0])
-					if not is_finite(raw_f):
-						force_n = raw_f
-				var speed := _arg_float(args, 1, -1.0)
-				var comp := _arg_float(args, 2, -1.0)
-				var pos_mm := _arg_float(args, 3, NAN)
+				var force_n := _arg_float_preserving_nonfinite(args, 0, sim.soft_contact.target_force_n)
+				var speed := _arg_float_preserving_nonfinite(args, 1, -1.0)
+				var comp := _arg_float_preserving_nonfinite(args, 2, -1.0)
+				var pos_mm := _arg_float_preserving_nonfinite(args, 3, NAN)
 				result = set_soft_contact_command(force_n, speed, comp, pos_mm)
 			else:
 				result = {"ok": false, "error": "soft_contact_unavailable"}

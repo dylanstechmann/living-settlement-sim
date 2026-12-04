@@ -7,6 +7,7 @@ func run(t: TestHarness) -> void:
 	_test_bench_switching_controls_focus_guard_and_play_pause(t)
 	_test_visual_asset_tier_toggle_sidecar_and_save_v3_roundtrip(t)
 	_test_m3_js_bridge_properties_and_methods(t)
+	_test_fix_round_1_regressions(t)
 
 
 func _spawn_main_scene(t: TestHarness) -> Node:
@@ -515,4 +516,151 @@ func _test_m3_js_bridge_properties_and_methods(t: TestHarness) -> void:
 	t.assert_eq(int(sc_rst.get("ncon", -1)), 0, "bridge reset clears ncon to 0")
 	t.assert_false(sm.sim.hazards.has_hazard("mujoco_bioprint_crush"), "bridge reset clears mujoco_bioprint_crush")
 
+	_free_node(main)
+
+
+func _test_fix_round_1_regressions(t: TestHarness) -> void:
+	var main := _spawn_main_scene(t)
+	if not (main is SettlementMain):
+		_free_node(main)
+		return
+	var sm := main as SettlementMain
+	var hud: HudController = sm.hud
+	var mjb: MuJoCoBridge = sm.mujoco_bridge
+
+	# 1) Important #1a: load_save_json auto-pauses soft_contact.running even when save/3 captured running == true
+	sm.select_soft_contact_bench("bioprint_gripper_bench")
+	sm.step_soft_contact(25)
+	sm.set_soft_contact_running(true)
+	t.assert_true(sm.sim.soft_contact.running, "pre-save soft_contact.running == true")
+	var saved_steps := sm.sim.soft_contact.step_count
+	var running_save := sm.sim.serialize_save_json()
+	t.assert_contains(running_save, "\"running\": true", "save/3 payload preserves running == true for pure sim round-trip")
+
+	# Reset & load via SettlementMain.load_save_json -> must auto-pause without launching worker or stepping on _process
+	sm.reset_soft_contact_bench()
+	var load_res := sm.load_save_json(running_save)
+	t.assert_true(bool(load_res.get("ok", false)), "load_save_json succeeds for running=true save/3 payload")
+	t.assert_false(sm.sim.soft_contact.running, "Important #1: load_save_json auto-pauses sim.soft_contact.running")
+	t.assert_false(mjb.worker_started, "Important #1: load_save_json keeps mujoco_bridge.worker_started == false")
+	t.assert_eq(sm.sim.soft_contact.step_count, saved_steps, "load_save_json restores exact saved step_count")
+	for _i in range(4):
+		sm._process(0.15)
+	t.assert_eq(sm.sim.soft_contact.step_count, saved_steps, "Important #1: subsequent _process ticks do not step or launch worker after load_save_json")
+	t.assert_false(mjb.worker_started, "Important #1: worker_started remains false after _process ticks post-load")
+
+	# 2) Important #1b: close_all_panels() unconditionally stops play even when active_panel != 'soft_contact'
+	hud.close_all_panels()
+	t.assert_eq(hud.get_active_panel(), "", "no panel open before programmatic Play test")
+	sm.set_soft_contact_running(true)
+	t.assert_true(sm.sim.soft_contact.running, "programmatic set_soft_contact_running(true) enables play")
+	hud.close_all_panels()
+	t.assert_false(sm.sim.soft_contact.running, "Important #1: close_all_panels() unconditionally pauses play when no panel was open")
+	var steps_after_close := sm.sim.soft_contact.step_count
+	sm._process(0.15)
+	sm._process(0.15)
+	t.assert_eq(sm.sim.soft_contact.step_count, steps_after_close, "step_count stays frozen after unconditional close_all_panels()")
+
+	hud.open_panel("settings")
+	sm.set_soft_contact_running(true)
+	hud.close_all_panels()
+	t.assert_false(sm.sim.soft_contact.running, "Important #1: close_all_panels() stops play even when closing another panel ('settings')")
+
+	# 3) Important #2: Re-opening SoftContactPanel preserves already-active WASM worker or sidecar live state
+	hud.open_panel("soft_contact")
+	var snap_wasm := mjb.ingest_external_snapshot({
+		"ok": true,
+		"bench_id": "bioprint_gripper_bench",
+		"backend_mode": "mujoco_wasm_worker",
+		"sim_time_s": 0.15,
+		"step_count": 75,
+		"ncon": 8,
+		"contact_force_n": 7.5,
+		"peak_force_n": 7.5,
+		"indentation_mm": 2.25,
+		"qpos": [0.002, 0.002, 0.0],
+		"all_finite": true,
+	})
+	t.assert_true(bool(snap_wasm.get("ok", false)), "WASM snapshot ingested cleanly")
+	t.assert_true(mjb.worker_started, "worker_started == true while WASM active")
+	t.assert_eq(sm.sim.soft_contact.backend_mode, "mujoco_wasm_worker", "backend_mode == mujoco_wasm_worker")
+
+	# Close to inspect 3D VFX, then re-open SoftContactPanel -> live WASM state & backend MUST be preserved!
+	hud.close_all_panels()
+	hud.open_panel("soft_contact")
+	t.assert_true(mjb.worker_started, "Important #2: re-opening soft_contact preserves worker_started == true")
+	t.assert_eq(sm.sim.soft_contact.backend_mode, "mujoco_wasm_worker", "Important #2: re-opening soft_contact preserves mujoco_wasm_worker backend")
+	t.assert_eq(sm.sim.soft_contact.step_count, 75, "Important #2: re-opening soft_contact preserves step_count == 75")
+	t.assert_eq(sm.sim.soft_contact.ncon, 8, "Important #2: re-opening soft_contact preserves ncon == 8")
+	t.assert_near(sm.sim.soft_contact.peak_force_n, 7.5, 1e-3, "Important #2: re-opening soft_contact preserves peak_force_n == 7.5")
+
+	# Same preservation check when backend_mode == local_mujoco_sidecar
+	mjb.worker_started = false
+	sm.sim.soft_contact.worker_started = false
+	var snap_sidecar := mjb.ingest_external_snapshot({
+		"ok": true,
+		"bench_id": "bioprint_gripper_bench",
+		"backend_mode": "local_mujoco_sidecar",
+		"sim_time_s": 0.10,
+		"step_count": 50,
+		"ncon": 8,
+		"contact_force_n": 6.2,
+		"peak_force_n": 6.2,
+		"indentation_mm": 1.8,
+		"qpos": [0.0018, 0.0018, 0.0],
+		"all_finite": true,
+	})
+	t.assert_true(bool(snap_sidecar.get("ok", false)), "local sidecar snapshot ingested cleanly")
+	t.assert_eq(sm.sim.soft_contact.backend_mode, "local_mujoco_sidecar", "backend_mode == local_mujoco_sidecar")
+	hud.close_all_panels()
+	hud.open_panel("soft_contact")
+	t.assert_eq(sm.sim.soft_contact.backend_mode, "local_mujoco_sidecar", "Important #2: re-opening soft_contact preserves local_mujoco_sidecar backend")
+	t.assert_eq(sm.sim.soft_contact.step_count, 50, "Important #2: re-opening soft_contact preserves sidecar step_count == 50")
+	t.assert_near(sm.sim.soft_contact.peak_force_n, 6.2, 1e-3, "Important #2: re-opening soft_contact preserves sidecar peak_force_n == 6.2")
+
+	# 4) Quick Minor #1: Amber hazard warning banner aligns with force_bar at exact 80% boundary (force_ratio >= 0.8)
+	var hazard_banner := hud.find_child("SoftContactHazardBanner", true, false) as Control
+	var hazard_lbl := hud.find_child("SoftContactHazardLabel", true, false) as Label
+	t.assert_true(hazard_banner != null and hazard_lbl != null, "SoftContactHazardBanner & label exist for boundary test")
+	if hazard_banner != null and hazard_lbl != null:
+		# bioprint_gripper_bench threshold == 12.0 N -> exact 80% == 9.6 N
+		mjb.ingest_external_snapshot({
+			"ok": true,
+			"bench_id": "bioprint_gripper_bench",
+			"backend_mode": "analytical_soft_contact",
+			"sim_time_s": 0.12,
+			"step_count": 60,
+			"ncon": 8,
+			"contact_force_n": 9.6,
+			"peak_force_n": 9.6,
+			"indentation_mm": 2.9,
+			"qpos": [0.0029, 0.0029, 0.0],
+			"all_finite": true,
+		})
+		t.assert_false(sm.sim.soft_contact.fault_active, "exact 80% limit (9.6 N / 12.0 N) is not yet faulted")
+		t.assert_true(hazard_banner.visible, "Quick Minor #1: amber hazard banner visible at exact force_ratio == 0.8")
+		t.assert_contains(hazard_lbl.text, "AMBER WARNING", "Quick Minor #1: amber banner shows AMBER WARNING at exact 80% boundary")
+
+	# 5) Quick Minor #2: setSoftContactCommand rejects non-finite optional args[1..3] while preserving null-safe partial args
+	sm.invoke_bridge_method("setSoftContactCommand", [6.0, 0.75, 1.25, 10.0])
+	var bad_speed: Variant = sm.invoke_bridge_method("setSoftContactCommand", [6.0, NAN, 1.25])
+	t.assert_true(bad_speed is Dictionary and not bool((bad_speed as Dictionary).get("ok", true)), "Quick Minor #2: NAN speed rejected")
+	t.assert_eq(str((bad_speed as Dictionary).get("error", "")), "non_finite_command", "Quick Minor #2: NAN speed returns non_finite_command")
+
+	var bad_comp: Variant = sm.invoke_bridge_method("setSoftContactCommand", [6.0, 0.75, INF])
+	t.assert_true(bad_comp is Dictionary and not bool((bad_comp as Dictionary).get("ok", true)), "Quick Minor #2: INF compliance rejected")
+	t.assert_eq(str((bad_comp as Dictionary).get("error", "")), "non_finite_command", "Quick Minor #2: INF compliance returns non_finite_command")
+
+	var bad_pos: Variant = sm.invoke_bridge_method("setSoftContactCommand", [6.0, 0.75, 1.25, INF])
+	t.assert_true(bad_pos is Dictionary and not bool((bad_pos as Dictionary).get("ok", true)), "Quick Minor #2: INF position_mm rejected")
+	t.assert_eq(str((bad_pos as Dictionary).get("error", "")), "non_finite_command", "Quick Minor #2: INF position_mm returns non_finite_command")
+
+	var partial_ok: Variant = sm.invoke_bridge_method("setSoftContactCommand", [7.5, null, null, null])
+	t.assert_true(partial_ok is Dictionary and bool((partial_ok as Dictionary).get("ok", false)), "Quick Minor #2: null optional args remain valid")
+	t.assert_near(sm.sim.soft_contact.target_force_n, 7.5, 1e-4, "partial command updates target_force_n to 7.5")
+	t.assert_near(sm.sim.soft_contact.actuator_speed, 0.75, 1e-4, "partial command preserves actuator_speed == 0.75")
+	t.assert_near(sm.sim.soft_contact.pad_compliance, 1.25, 1e-4, "partial command preserves pad_compliance == 1.25")
+	t.assert_near(sm.sim.soft_contact.command_position_mm, 10.0, 1e-4, "partial command preserves command_position_mm == 10.0")
+
+	hud.close_all_panels()
 	_free_node(main)

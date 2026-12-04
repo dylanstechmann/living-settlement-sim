@@ -747,8 +747,7 @@ func close_all_panels() -> void:
 	var was_open := not prev_panel.is_empty()
 	active_panel = ""
 
-	if prev_panel == "soft_contact":
-		_stop_soft_contact_play_if_running()
+	_stop_soft_contact_play_if_running()
 
 	if _modal_backdrop != null:
 		_modal_backdrop.visible = false
@@ -2093,8 +2092,9 @@ func _refresh_soft_contact_panel() -> void:
 	# Contact force progress bar (green -> amber -> red as force approaches/exceeds threshold)
 	var max_f := maxf(contact_f, peak_f)
 	var force_ratio := max_f / threshold_n
+	var near_limit := force_ratio >= (0.8 - 1e-6)
 	var force_pct := clampf(force_ratio * 100.0, 0.0, 100.0)
-	var force_col := COL_RED if (fault_val or force_ratio >= 1.0) else (COL_AMBER if force_ratio >= 0.8 else COL_EMERALD)
+	var force_col := COL_RED if (fault_val or force_ratio >= 1.0) else (COL_AMBER if near_limit else COL_EMERALD)
 	if _sc_force_readout_label != null:
 		_sc_force_readout_label.text = "Contact Force: %.2f N (Peak %.2f N / Limit %.1f N)" % [contact_f, peak_f, threshold_n]
 		_sc_force_readout_label.add_theme_color_override("font_color", force_col)
@@ -2103,7 +2103,7 @@ func _refresh_soft_contact_panel() -> void:
 		_sc_force_bar.add_theme_stylebox_override("fill", _make_panel_style(force_col, force_col, 3, 0))
 
 	# Contact pressure bar
-	var pres_col := COL_RED if fault_val else (COL_AMBER if force_ratio >= 0.8 else COL_CYAN)
+	var pres_col := COL_RED if fault_val else (COL_AMBER if near_limit else COL_CYAN)
 	if _sc_pressure_readout_label != null:
 		_sc_pressure_readout_label.text = "Contact Pressure: %.2f kPa" % pressure_kpa
 		_sc_pressure_readout_label.add_theme_color_override("font_color", pres_col)
@@ -2120,7 +2120,7 @@ func _refresh_soft_contact_panel() -> void:
 		_sc_indent_bar.value = clampf(indent_mm, 0.0, _sc_indent_bar.max_value)
 		_sc_indent_bar.add_theme_stylebox_override("fill", _make_panel_style(ind_col, ind_col, 3, 0))
 
-	# Hazard warning banner (amber when > 80% limit, red when fault_active)
+	# Hazard warning banner (amber when >= 80% limit, red when fault_active)
 	if _sc_hazard_banner != null and _sc_hazard_label != null:
 		if fault_val:
 			_sc_hazard_banner.visible = true
@@ -2128,7 +2128,7 @@ func _refresh_soft_contact_panel() -> void:
 			_sc_hazard_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.84))
 			var reason_txt := fault_reason if not fault_reason.is_empty() else ("%s: overload exceeded %.1f N limit" % [hazard_label, threshold_n])
 			_sc_hazard_label.text = "RED HAZARD: %s" % reason_txt
-		elif force_ratio > 0.8:
+		elif near_limit:
 			_sc_hazard_banner.visible = true
 			_sc_hazard_banner.add_theme_stylebox_override("panel", _make_panel_style(Color(0.22, 0.15, 0.04, 0.95), COL_AMBER, 6, 2, 10, 6))
 			_sc_hazard_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.72))
