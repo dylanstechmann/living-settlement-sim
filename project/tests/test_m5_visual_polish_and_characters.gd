@@ -333,6 +333,16 @@ func _test_robot_visual_3d_sculpted_atlas_pocketpal_and_slots(t: TestHarness) ->
 
 	t.assert_true(atlas.has_tier1_visual(), "Atlas-01 auto-attaches Tier-1 visual")
 	t.assert_true(pp.has_tier1_visual(), "PocketPal-02 auto-attaches Tier-1 visual")
+	t.assert_eq(atlas.covering, "none", "Atlas-01 defaults to covering == none")
+	t.assert_eq(pp.covering, "none", "PocketPal-02 defaults to covering == none")
+	t.assert_true(atlas.has_anthro_rig(), "Atlas-01 attaches AnthroRig by default")
+	t.assert_true(pp.has_anthro_rig(), "PocketPal-02 attaches AnthroRig by default")
+
+	# Switch both robots to legacy_printed_shell to verify Milestone 6 Tripo H3.1 GLB visor, LED & LODs
+	t.assert_true(bool(atlas.set_covering("legacy_printed_shell").get("ok", false)), "Atlas-01 switches to legacy_printed_shell")
+	t.assert_true(bool(pp.set_covering("legacy_printed_shell").get("ok", false)), "PocketPal-02 switches to legacy_printed_shell")
+	t.assert_false(atlas.has_anthro_rig(), "Atlas-01 detaches AnthroRig under legacy_printed_shell")
+	t.assert_false(pp.has_anthro_rig(), "PocketPal-02 detaches AnthroRig under legacy_printed_shell")
 	t.assert_eq(str(atlas.get_tier1_visual().name), "Tier1Visual_robot_atlas_01", "Atlas-01 uses Tier1Visual_robot_atlas_01")
 	t.assert_eq(str(pp.get_tier1_visual().name), "Tier1Visual_robot_pocketpal_02", "PocketPal-02 uses Tier1Visual_robot_pocketpal_02")
 
@@ -504,20 +514,23 @@ func _test_main_scene_full_tier_toggle_lod_propagation_and_zero_leaks(t: TestHar
 	t.assert_true(main.get_robot_visual("pocketpal-02").has_tier1_visual(), "PocketPal-02 has Tier-1 visual at boot")
 	t.assert_eq(main.activity_entities.get_tier1_visual_count(), 2, "ActivityEntities3D has 2 animal Tier-1 visuals at boot")
 
-	# QualityManager LOD propagation reaches player, robots, and animals too!
+	# QualityManager LOD propagation reaches player, robots (AnthroRig), and animals too!
 	for q_tier in ["low", "medium", "high"]:
 		main.set_quality_tier(q_tier)
 		var p_lod0 := _find_lod_mesh(main.player.get_tier1_visual(), "LOD0_High")
 		var p_lod1 := _find_lod_mesh(main.player.get_tier1_visual(), "LOD1_Medium")
 		var p_lod2 := _find_lod_mesh(main.player.get_tier1_visual(), "LOD2_Low")
-		var r_lod0 := _find_lod_mesh(main.get_robot_visual("atlas-01").get_tier1_visual(), "LOD0_High")
+		var r_anthro := main.get_robot_visual("atlas-01").get_anthro_rig()
+		var r_head0 := _find_lod_mesh(r_anthro, "head__LOD0")
+		var r_head1 := _find_lod_mesh(r_anthro, "head__LOD1")
+		var r_head2 := _find_lod_mesh(r_anthro, "head__LOD2")
 		var a_lod0 := _find_lod_mesh(main.activity_entities.get_animal_tier1_visual("rover-01"), "LOD0_High")
 		if q_tier == "high":
-			t.assert_true(p_lod0.visible and r_lod0.visible and a_lod0.visible, "high quality enables LOD0_High on player, robots & animals")
+			t.assert_true(p_lod0.visible and r_head0 != null and r_head0.visible and a_lod0.visible, "high quality enables LOD0 on player, AnthroRig & animals")
 		elif q_tier == "medium":
-			t.assert_true((not p_lod0.visible) and p_lod1.visible and (not r_lod0.visible) and (not a_lod0.visible), "medium quality hides LOD0_High and shows LOD1_Medium on player, robots & animals")
+			t.assert_true((not p_lod0.visible) and p_lod1.visible and r_head0 != null and (not r_head0.visible) and r_head1.visible and (not a_lod0.visible), "medium quality enables LOD1 on player, AnthroRig & animals")
 		else:
-			t.assert_true((not p_lod0.visible) and (not p_lod1.visible) and p_lod2.visible and (not r_lod0.visible) and (not a_lod0.visible), "low quality forces LOD2_Low on player, robots & animals")
+			t.assert_true((not p_lod0.visible) and (not p_lod1.visible) and p_lod2.visible and r_head2 != null and r_head2.visible and (not r_head0.visible) and (not a_lod0.visible), "low quality forces LOD2 on player, AnthroRig & animals")
 	main.set_quality_tier("medium")
 
 	# HUD visual tier status chip agrees with JS bridge tier1LoadedCount & main.get_total_tier1_loaded_count()
@@ -563,7 +576,6 @@ func _test_main_scene_full_tier_toggle_lod_propagation_and_zero_leaks(t: TestHar
 	var low_hosts := [
 		["WorldBuilder", wb_sample_vis],
 		["PlayerController", main.player.get_tier1_visual()],
-		["RobotVisual3D", main.get_robot_visual("atlas-01").get_tier1_visual()],
 		["ActivityEntities3D", main.activity_entities.get_animal_tier1_visual("rover-01")],
 	]
 	for host_pair in low_hosts:
@@ -577,6 +589,8 @@ func _test_main_scene_full_tier_toggle_lod_propagation_and_zero_leaks(t: TestHar
 			t.assert_true(h_l0 != null and not h_l0.visible, "tier0->low->tier1 hides LOD0_High on " + h_lbl)
 			t.assert_true(h_l1 != null and not h_l1.visible, "tier0->low->tier1 hides LOD1_Medium on " + h_lbl)
 			t.assert_true(h_l2 != null and h_l2.visible, "tier0->low->tier1 shows LOD2_Low on " + h_lbl)
+	var low_anthro := main.get_robot_visual("atlas-01").get_anthro_rig()
+	t.assert_true(low_anthro != null and low_anthro.get_active_bone_lod() == 2 and low_anthro.get_active_muscle_count() == 64, "tier0->low->tier1 forces LOD2 & 64 muscles on AnthroRig")
 	main.set_quality_tier("medium")
 
 	# Save/load round-trip (tier0 save & tier1 save) syncs all 4 hosts + PBR surface textures with zero leaked nodes

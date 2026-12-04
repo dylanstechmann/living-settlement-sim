@@ -363,7 +363,7 @@ func _test_dialogue_router_m3_m4_reports_and_llm_helpers(t: TestHarness) -> void
 
 
 func _test_save_v1_v2_v3_migration_and_save_v4_atomic_rollback(t: TestHarness) -> void:
-	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/4", "SettlementSim.SAVE_SCHEMA == living-settlement-sim/save/4")
+	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/5", "SettlementSim.SAVE_SCHEMA == living-settlement-sim/save/5")
 
 	# Build rich baseline state for generating genuine v1/v2/v3 payloads
 	var base := SettlementSim.new()
@@ -383,7 +383,7 @@ func _test_save_v1_v2_v3_migration_and_save_v4_atomic_rollback(t: TestHarness) -
 	base.soft_contact.step_analytical(12, base.hazards, 63.25)
 
 	var full_v4_dict: Dictionary = JSON.parse_string(base.serialize_save_json())
-	t.assert_eq(str(full_v4_dict.get("schema", "")), "living-settlement-sim/save/4", "serialized schema is living-settlement-sim/save/4")
+	t.assert_eq(str(full_v4_dict.get("schema", "")), "living-settlement-sim/save/5", "serialized schema is living-settlement-sim/save/5")
 	t.assert_eq(str(full_v4_dict.get("biome_id", "")), "earth_underground_fl", "default save/4 biome_id == earth_underground_fl")
 	t.assert_true(full_v4_dict.has("offworld_eclss"), "save/4 includes offworld_eclss section")
 	t.assert_eq(str((full_v4_dict["voice_settings"] as Dictionary).get("llm_model", "")), "local-instruct", "save/4 includes voice_settings.llm_model default")

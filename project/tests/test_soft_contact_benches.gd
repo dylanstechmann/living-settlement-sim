@@ -500,7 +500,7 @@ func _test_extreme_analytical_parameter_sweeps(t: TestHarness) -> void:
 
 
 func _test_save_v1_and_v2_migration_to_v3_and_atomic_rollback(t: TestHarness) -> void:
-	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/4", "SettlementSim.SAVE_SCHEMA == living-settlement-sim/save/4")
+	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/5", "SettlementSim.SAVE_SCHEMA == living-settlement-sim/save/5")
 
 	var src := SettlementSim.new()
 	t.assert_true(src.soft_contact is SoftContactSolverAdapter, "SettlementSim owns SoftContactSolverAdapter")
@@ -521,7 +521,7 @@ func _test_save_v1_and_v2_migration_to_v3_and_atomic_rollback(t: TestHarness) ->
 	src.last_food_self_frac = 0.64
 
 	var full_v3_dict: Dictionary = JSON.parse_string(src.serialize_save_json())
-	t.assert_eq(str(full_v3_dict.get("schema", "")), "living-settlement-sim/save/4", "serialized schema is living-settlement-sim/save/4")
+	t.assert_eq(str(full_v3_dict.get("schema", "")), "living-settlement-sim/save/5", "serialized schema is living-settlement-sim/save/5")
 	t.assert_true(full_v3_dict.has("soft_contact"), "save/3 includes soft_contact section")
 	t.assert_eq(str(full_v3_dict.get("visual_asset_tier", "")), "tier1", "save/3 includes visual_asset_tier")
 

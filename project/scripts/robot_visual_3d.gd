@@ -19,6 +19,25 @@ const SHAFT_SURFACE_EXIT := Vector3(0.0, 0.05, 6.0)
 const SURFACE_YARD_SAFE_POS := Vector3(0.0, 0.0, 5.2)
 const SHAFT_VERTICAL_TOLERANCE_M := 0.15
 
+const VALID_COVERINGS: Array[String] = [
+	"none",
+	"legacy_printed_shell",
+	"printed_polymer",
+	"printed_metal",
+	"bioprinted_skin",
+]
+const UNLOCKED_COVERINGS: Array[String] = [
+	"none",
+	"legacy_printed_shell",
+]
+const LOCKED_COVERINGS: Array[String] = [
+	"printed_polymer",
+	"printed_metal",
+	"bioprinted_skin",
+]
+const ANTHRO_ATLAS_SCALE := 1.0
+const ANTHRO_POCKETPAL_SCALE := 1.44 / 1.68867
+
 var robot_id: String = ""
 var display_name: String = ""
 var sim: SettlementSim = null
@@ -33,8 +52,12 @@ var last_nav_blocked: bool = false
 var last_step_mode: String = "idle"
 var visual_asset_tier: String = "tier1"
 var active_quality_tier: String = "medium"
+var covering: String = "none"
+var anthro_view_mode: String = "all"
 
 var _rig_root: Node3D = null
+var _anthro_pivot: Node3D = null
+var _anthro_rig: AnthroRig = null
 var _tier1_pivot: Node3D = null
 var _tier1_visual: Node3D = null
 var _tier1_visor_material: StandardMaterial3D = null
@@ -68,6 +91,8 @@ var _last_seen_sim_hours: float = 0.0
 var _visual_marked_blocked: bool = false
 var _shaft_phase: String = ""
 var _shaft_target_level: String = ""
+var _last_sim_state: String = "idle"
+var _last_sim_task: String = "idle"
 
 
 func _init() -> void:
@@ -82,9 +107,12 @@ func setup(p_robot_id: String, p_sim: SettlementSim) -> void:
 	sim = p_sim
 	_load_manifest()
 	_rig_scale = 0.87 if robot_id.to_lower().contains("pocketpal") else 1.0
-	_ensure_rig()
-
 	var r: Dictionary = sim.robots.get_robot(robot_id) if sim != null else {}
+	if sim != null and not r.is_empty():
+		covering = sim.robots.get_robot_covering(robot_id)
+		_last_sim_state = str(r.get("state", "idle"))
+		_last_sim_task = str(r.get("current_task", "idle"))
+	_ensure_rig()
 	display_name = str(r.get("name", robot_id))
 	name = "Robot_%s" % robot_id
 
@@ -129,11 +157,16 @@ func reconcile_to_sim() -> Dictionary:
 
 	if r.get("installed_parts", null) is Dictionary:
 		_maybe_sync_parts(r["installed_parts"])
+	var sim_cov := sim.robots.get_robot_covering(robot_id)
+	if sim_cov != covering:
+		set_covering(sim_cov)
 
 	var auth_pos: Vector3 = _safe_walkable_pos(r.get("position", _get_world_pos()), str(r.get("zone", "")))
 	_set_world_pos(auth_pos)
 	last_nav_blocked = bool(r.get("path_blocked", false))
 	last_step_mode = "reconciled"
+	_last_sim_state = str(r.get("state", "idle"))
+	_last_sim_task = str(r.get("current_task", "idle"))
 	_animate_walk_limbs(0.0, 0.0)
 	_update_visual_indicators(r, last_nav_blocked, 0.0)
 	return _build_step_summary(r)
@@ -188,6 +221,8 @@ func _ensure_rig() -> void:
 	if _rig_built:
 		if _rig_root != null:
 			_rig_root.scale = Vector3.ONE * _rig_scale
+		if _anthro_pivot != null:
+			_anthro_pivot.scale = Vector3.ONE * _get_anthro_scale()
 		return
 	_rig_built = true
 
@@ -379,7 +414,13 @@ func _ensure_rig() -> void:
 		_tool_mount_mesh,
 	]
 
-	# Tier-1 sculpted robot pivot (unscaled 1:1 metric so Atlas=1.65m and PocketPal=1.44m match manifest exact sizes)
+	# Anatomical Anthro-01 endoskeleton pivot (Atlas=1.0x, PocketPal=1.44/1.68867x uniform)
+	_anthro_pivot = Node3D.new()
+	_anthro_pivot.name = "AnthroPivot"
+	_anthro_pivot.scale = Vector3.ONE * _get_anthro_scale()
+	add_child(_anthro_pivot)
+
+	# Tier-1 sculpted legacy shell pivot (unscaled 1:1 metric so Atlas=1.65m and PocketPal=1.44m match manifest exact sizes)
 	_tier1_pivot = Node3D.new()
 	_tier1_pivot.name = "Tier1Pivot"
 	add_child(_tier1_pivot)
@@ -430,6 +471,10 @@ func _is_pocketpal() -> bool:
 	return robot_id.to_lower().contains("pocketpal")
 
 
+func _get_anthro_scale() -> float:
+	return ANTHRO_POCKETPAL_SCALE if _is_pocketpal() else ANTHRO_ATLAS_SCALE
+
+
 func _get_tier1_asset_id() -> String:
 	return "robot_pocketpal_02" if _is_pocketpal() else "robot_atlas_01"
 
@@ -438,7 +483,21 @@ func _get_tier1_target_size() -> Vector3:
 	return Vector3(0.58, 1.44, 0.36) if _is_pocketpal() else Vector3(0.68, 1.65, 0.38)
 
 
-func has_tier1_visual() -> bool:
+func has_anthro_rig() -> bool:
+	return (
+		_anthro_rig != null
+		and is_instance_valid(_anthro_rig)
+		and not _anthro_rig.is_queued_for_deletion()
+		and _anthro_pivot != null
+		and _anthro_rig.get_parent() == _anthro_pivot
+	)
+
+
+func get_anthro_rig() -> AnthroRig:
+	return _anthro_rig if has_anthro_rig() else null
+
+
+func has_legacy_shell_visual() -> bool:
 	return (
 		_tier1_visual != null
 		and is_instance_valid(_tier1_visual)
@@ -448,13 +507,63 @@ func has_tier1_visual() -> bool:
 	)
 
 
+func get_legacy_shell_visual() -> Node3D:
+	return _tier1_visual if has_legacy_shell_visual() else null
+
+
+func has_tier1_visual() -> bool:
+	return has_anthro_rig() or has_legacy_shell_visual()
+
+
 func get_tier1_visual() -> Node3D:
-	return _tier1_visual if has_tier1_visual() else null
+	if has_anthro_rig():
+		return _anthro_rig
+	return _tier1_visual if has_legacy_shell_visual() else null
+
+
+func set_covering(new_covering: String, lib: AssetLibrary = null) -> Dictionary:
+	_ensure_rig()
+	var clean := new_covering.strip_edges().to_lower()
+	if LOCKED_COVERINGS.has(clean):
+		return {
+			"ok": false,
+			"reason": "requires fabrication",
+			"robot_id": robot_id,
+			"requested_covering": clean,
+			"covering": covering,
+		}
+	if not UNLOCKED_COVERINGS.has(clean):
+		return {
+			"ok": false,
+			"reason": "invalid_covering",
+			"robot_id": robot_id,
+			"requested_covering": clean,
+			"covering": covering,
+		}
+	covering = clean
+	if sim != null and not robot_id.is_empty():
+		sim.robots.set_robot_covering(robot_id, clean)
+	set_visual_asset_tier(visual_asset_tier, lib, active_quality_tier)
+	return {
+		"ok": true,
+		"reason": "",
+		"robot_id": robot_id,
+		"covering": covering,
+	}
+
+
+func set_anthro_view_mode(mode: String) -> String:
+	anthro_view_mode = AnthroRig.normalize_view_mode(mode)
+	if has_anthro_rig():
+		_anthro_rig.set_anthro_view_mode(anthro_view_mode)
+	return anthro_view_mode
 
 
 func apply_lod_quality_tier(quality_tier: String) -> int:
 	active_quality_tier = AssetLibrary.normalize_quality_tier(quality_tier)
-	if has_tier1_visual():
+	if has_anthro_rig():
+		return _anthro_rig.apply_quality_tier(active_quality_tier)
+	if has_legacy_shell_visual():
 		return AssetLibrary.apply_lod_tier_to_subtree(_tier1_visual, active_quality_tier)
 	return 0
 
@@ -466,13 +575,43 @@ func set_visual_asset_tier(tier: String, lib: AssetLibrary = null, quality_tier:
 		active_quality_tier = AssetLibrary.normalize_quality_tier(quality_tier)
 
 	if visual_asset_tier == "tier0":
+		_detach_anthro_rig()
 		_detach_tier1_visual()
 		_set_tier0_body_visible(true)
 		_sync_tier1_modular_accents()
 		return false
 
+	# Tier-1 + covering == "none" -> Anatomical Anthro-01 Endoskeleton
+	if covering == "none":
+		_detach_tier1_visual()
+		if not has_anthro_rig():
+			var rig := AnthroRig.new()
+			_anthro_pivot.add_child(rig)
+			if rig.setup(active_quality_tier, anthro_view_mode):
+				_anthro_rig = rig
+			else:
+				_anthro_pivot.remove_child(rig)
+				rig.free()
+		if has_anthro_rig():
+			_anthro_rig.apply_quality_tier(active_quality_tier)
+			_anthro_rig.set_anthro_view_mode(anthro_view_mode)
+			if not current_visual_parts.is_empty():
+				_anthro_rig.apply_installed_parts(current_visual_parts)
+			_set_tier0_body_visible(false)
+			_sync_tier1_modular_accents()
+			if sim != null and not robot_id.is_empty():
+				var r_live := sim.robots.get_robot(robot_id)
+				if not r_live.is_empty():
+					_update_visual_indicators(r_live, last_nav_blocked, 0.0)
+			return true
+		_set_tier0_body_visible(true)
+		_sync_tier1_modular_accents()
+		return false
+
+	# Tier-1 + covering == "legacy_printed_shell" -> Milestone 6 Tripo H3.1 GLB
+	_detach_anthro_rig()
 	var wanted_id := _get_tier1_asset_id()
-	if has_tier1_visual() and str(_tier1_visual.get_meta("tier1_asset_id", "")) == wanted_id:
+	if has_legacy_shell_visual() and str(_tier1_visual.get_meta("tier1_asset_id", "")) == wanted_id:
 		AssetLibrary.apply_lod_tier_to_subtree(_tier1_visual, active_quality_tier)
 		_set_tier0_body_visible(false)
 		_sync_tier1_modular_accents()
@@ -502,6 +641,14 @@ func set_visual_asset_tier(tier: String, lib: AssetLibrary = null, quality_tier:
 	_set_tier0_body_visible(true)
 	_sync_tier1_modular_accents()
 	return false
+
+
+func _detach_anthro_rig() -> void:
+	if _anthro_rig != null and is_instance_valid(_anthro_rig):
+		if _anthro_rig.get_parent() != null:
+			_anthro_rig.get_parent().remove_child(_anthro_rig)
+		_anthro_rig.free()
+	_anthro_rig = null
 
 
 func _detach_tier1_visual() -> void:
@@ -550,27 +697,32 @@ func _bind_tier1_visor_material(vis: Node3D) -> void:
 
 
 func _sync_tier1_modular_accents() -> void:
-	var active := has_tier1_visual()
+	var legacy_active := has_legacy_shell_visual()
+	var anthro_active := has_anthro_rig()
 	var is_pp := _is_pocketpal()
 	if _tier1_lidar_ring != null:
 		_tier1_lidar_ring.position.y = 1.46 if is_pp else 1.67
-		_tier1_lidar_ring.visible = active and (str(current_visual_parts.get("sensor_head", "")) == "sensor_head_lidar_bio")
+		_tier1_lidar_ring.visible = legacy_active and (str(current_visual_parts.get("sensor_head", "")) == "sensor_head_lidar_bio")
 	if _tier1_battery_accent != null:
 		_tier1_battery_accent.position = Vector3(0.0, 1.00 if is_pp else 1.22, 0.195 if is_pp else 0.215)
-		_tier1_battery_accent.visible = active and (str(current_visual_parts.get("battery_pack", "")) == "battery_pack_2400wh")
+		_tier1_battery_accent.visible = legacy_active and (str(current_visual_parts.get("battery_pack", "")) == "battery_pack_2400wh")
 	if _tier1_tool_pod_accent != null:
 		var t_id := str(current_visual_parts.get("tool_mount", ""))
 		var is_diag := (t_id == "tool_mount_diagnostics")
 		var x_side := -1.0 if is_diag else 1.0
 		_tier1_tool_pod_accent.position = Vector3(x_side * (0.21 if is_pp else 0.23), 0.76 if is_pp else 0.86, 0.05)
-		_tier1_tool_pod_accent.visible = active and not t_id.is_empty()
+		_tier1_tool_pod_accent.visible = legacy_active and not t_id.is_empty()
 		if _tier1_tool_pod_accent.material_override is StandardMaterial3D:
 			var tmat := _tier1_tool_pod_accent.material_override as StandardMaterial3D
 			tmat.albedo_color = Color.html("#b8963e") if is_diag else Color.html("#6ab08c")
 			tmat.emission = Color(0.98, 0.72, 0.20) if is_diag else Color(0.32, 0.85, 0.65)
 			tmat.emission_energy_multiplier = 0.75 if is_diag else 0.55
 	if status_led_mesh != null:
-		if active:
+		if anthro_active:
+			status_led_mesh.scale = Vector3(0.70, 0.70, 0.70)
+			_update_anthro_sternum_led()
+		elif legacy_active:
+			status_led_mesh.scale = Vector3.ONE
 			if is_pp:
 				# Tripo H3.1 PocketPal-02 pearl chest spans y=0.88..1.05 (front surface z=-0.160 at y=0.99)
 				status_led_mesh.position = Vector3(0.0, 0.99, -0.162)
@@ -578,7 +730,13 @@ func _sync_tier1_modular_accents() -> void:
 				# Tripo H3.1 Atlas-01 brushed aluminum chest cuirass spans y=1.12..1.26 (front surface z=-0.135 at y=1.20)
 				status_led_mesh.position = Vector3(0.0, 1.20, -0.138)
 		else:
+			status_led_mesh.scale = Vector3.ONE
 			status_led_mesh.position = Vector3(0.0, 1.32 * _rig_scale, -0.155 * _rig_scale)
+
+
+func _update_anthro_sternum_led() -> void:
+	if status_led_mesh != null and has_anthro_rig() and _anthro_pivot != null:
+		status_led_mesh.position = _anthro_pivot.transform * _anthro_rig.get_sternum_local_pos()
 
 
 func _add_box_mesh(parent: Node3D, node_name: String, pos: Vector3, size: Vector3, mat: StandardMaterial3D) -> MeshInstance3D:
@@ -628,6 +786,8 @@ func sync_installed_parts(installed_parts: Dictionary) -> void:
 		current_visual_parts["tool_mount"] = tid
 		_apply_tool_mount_visual(tid)
 
+	if has_anthro_rig():
+		_anthro_rig.apply_installed_parts(current_visual_parts)
 	_sync_tier1_modular_accents()
 
 
@@ -803,9 +963,12 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 	var safe_dt := maxf(0.0, dt) if (not is_nan(dt) and not is_inf(dt)) else 0.0
 	_pulse_time += safe_dt
 
-	# Auto-sync modular visual sub-meshes if Workshop/Dialogue swapped any parts
+	# Auto-sync modular visual sub-meshes & covering if Workshop/Dialogue/Save changed them
 	if r.get("installed_parts", null) is Dictionary:
 		_maybe_sync_parts(r["installed_parts"])
+	var sim_cov := sim.robots.get_robot_covering(robot_id)
+	if sim_cov != covering:
+		set_covering(sim_cov)
 
 	var speed_scale := float(sim.clock.speed_scale)
 	var now_h := float(sim.clock.sim_hours)
@@ -815,6 +978,8 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 	var auth_pos: Vector3 = r.get("position", _get_world_pos())
 	var task := str(r.get("current_task", "idle"))
 	var state := str(r.get("state", "idle"))
+	_last_sim_state = state
+	_last_sim_task = task
 	var target_zone := str(r.get("target_zone", ""))
 	var sim_path_blocked := bool(r.get("path_blocked", false))
 	var bat_wh := float(r.get("battery_wh", 0.0))
@@ -1268,6 +1433,20 @@ func _update_visual_indicators(r: Dictionary, is_blocked: bool, _dt: float) -> v
 				_tier1_visor_material.emission = visor_col
 				_tier1_visor_material.emission_energy_multiplier = maxf(1.2, led_energy)
 
+		if has_anthro_rig():
+			var skull_mat := _anthro_rig.get_skull_sensor_material()
+			if skull_mat != null:
+				skull_mat.emission_enabled = true
+				if thermal_glow_active:
+					skull_mat.albedo_color = heat_col
+					skull_mat.emission = heat_col
+					skull_mat.emission_energy_multiplier = maxf(1.35, heat_energy)
+				else:
+					var eye_col := led_col.lerp(Color(0.22, 0.92, 1.0), 0.35)
+					skull_mat.albedo_color = eye_col
+					skull_mat.emission = eye_col
+					skull_mat.emission_energy_multiplier = maxf(1.2, led_energy)
+
 	# Overhead status badge
 	if status_label != null:
 		var nice_task := task.replace("_", " ").capitalize()
@@ -1282,6 +1461,16 @@ func _update_visual_indicators(r: Dictionary, is_blocked: bool, _dt: float) -> v
 
 
 func _animate_walk_limbs(speed: float, dt: float) -> void:
+	if has_anthro_rig():
+		_anthro_rig.step_kinematic(
+			dt,
+			_last_sim_state,
+			speed,
+			_last_sim_state == "working",
+			_last_sim_task
+		)
+		_update_anthro_sternum_led()
+
 	if _left_leg_pivot == null or _right_leg_pivot == null:
 		return
 	var alpha := clampf(dt * 10.0, 0.0, 1.0)
@@ -1293,7 +1482,7 @@ func _animate_walk_limbs(speed: float, dt: float) -> void:
 		if _left_shoulder_pivot != null and _right_shoulder_pivot != null:
 			_left_shoulder_pivot.rotation.x = -swing * 0.7
 			_right_shoulder_pivot.rotation.x = swing * 0.7
-		if _tier1_pivot != null and has_tier1_visual():
+		if _tier1_pivot != null and has_legacy_shell_visual():
 			_tier1_pivot.position.y = lerpf(_tier1_pivot.position.y, absf(sin(_walk_phase)) * 0.036, alpha)
 			_tier1_pivot.rotation.x = lerpf(_tier1_pivot.rotation.x, -clampf(speed * 0.025, 0.02, 0.08), alpha)
 			_tier1_pivot.rotation.z = lerpf(_tier1_pivot.rotation.z, sin(_walk_phase) * 0.026, alpha)

@@ -39,6 +39,24 @@ const PART_SLOTS: Array[String] = [
 	"tool_mount",
 ]
 
+const DEFAULT_COVERING := "none"
+const VALID_COVERINGS: Array[String] = [
+	"none",
+	"legacy_printed_shell",
+	"printed_polymer",
+	"printed_metal",
+	"bioprinted_skin",
+]
+const UNLOCKED_COVERINGS: Array[String] = [
+	"none",
+	"legacy_printed_shell",
+]
+const LOCKED_COVERINGS: Array[String] = [
+	"printed_polymer",
+	"printed_metal",
+	"bioprinted_skin",
+]
+
 ## Authoritative 3D metric coordinates (1 unit = 1 meter).
 ## Subsurface Bell Labs campus sits at y = -8.0 m; concealed surface parcel sits at y = 0.0 m.
 const ZONE_WAYPOINTS := {
@@ -311,6 +329,7 @@ func _make_robot(id: String, display_name: String, start_zone: String, parts: Di
 		"draw_kw": 0.46,
 		"draw_w": 460.0,
 		"installed_parts": parts.duplicate(true),
+		"covering": DEFAULT_COVERING,
 		"unlocked_skills": [],
 		"path_blocked": false,
 		"path_blocked_reason": "",
@@ -422,6 +441,43 @@ func set_robot_charging(robot_id: String, enabled: bool) -> bool:
 		return false
 	robots[robot_id]["charging_enabled"] = enabled
 	return true
+
+
+func get_robot_covering(robot_id: String) -> String:
+	if not robots.has(robot_id):
+		return DEFAULT_COVERING
+	var cov := str((robots[robot_id] as Dictionary).get("covering", DEFAULT_COVERING)).strip_edges().to_lower()
+	return cov if UNLOCKED_COVERINGS.has(cov) else DEFAULT_COVERING
+
+
+func set_robot_covering(robot_id: String, covering: String) -> Dictionary:
+	if not robots.has(robot_id):
+		return {"ok": false, "reason": "unknown_robot", "robot_id": robot_id, "covering": ""}
+	var clean := covering.strip_edges().to_lower()
+	var current := get_robot_covering(robot_id)
+	if LOCKED_COVERINGS.has(clean):
+		return {
+			"ok": false,
+			"reason": "requires fabrication",
+			"robot_id": robot_id,
+			"requested_covering": clean,
+			"covering": current,
+		}
+	if not UNLOCKED_COVERINGS.has(clean):
+		return {
+			"ok": false,
+			"reason": "invalid_covering",
+			"robot_id": robot_id,
+			"requested_covering": clean,
+			"covering": current,
+		}
+	robots[robot_id]["covering"] = clean
+	return {
+		"ok": true,
+		"reason": "",
+		"robot_id": robot_id,
+		"covering": clean,
+	}
 
 
 ## Syncs live 3D visual pose back into authoritative sim state (used by RobotVisual3D during 1x-10x follow/walk).
@@ -1267,6 +1323,7 @@ func to_save_dict() -> Dictionary:
 			"motor_temp_c": float(r.get("motor_temp_c", 28.0)),
 			"wear_pct": float(r.get("wear_pct", 0.0)),
 			"installed_parts": (r.get("installed_parts", {}) as Dictionary).duplicate(true),
+			"covering": get_robot_covering(rid),
 			"path_blocked": bool(r.get("path_blocked", false)),
 			"path_blocked_reason": str(r.get("path_blocked_reason", "")),
 			"docked_at_workshop": bool(r.get("docked_at_workshop", false)),
@@ -1313,6 +1370,15 @@ func from_save_dict(data: Dictionary) -> bool:
 		if not TASK_TYPES.has(task_str):
 			task_str = "idle"
 		var r := _make_robot(rid, str(e.get("name", rid)), zone_str, (parts_raw as Dictionary).duplicate(true))
+		var cov_str := DEFAULT_COVERING
+		if e.has("covering"):
+			if typeof(e["covering"]) != TYPE_STRING:
+				return false
+			var clean_cov := str(e["covering"]).strip_edges().to_lower()
+			if not UNLOCKED_COVERINGS.has(clean_cov):
+				return false
+			cov_str = clean_cov
+		r["covering"] = cov_str
 		r["position"] = pos_val
 		var tgt := str(e.get("target_zone", zone_str))
 		r["target_zone"] = resolve_zone(tgt) if not tgt.is_empty() else ""

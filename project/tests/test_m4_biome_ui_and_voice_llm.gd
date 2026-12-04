@@ -419,7 +419,7 @@ func _test_chat_and_settings_provider_controls_single_stt_tts_and_save_v4(t: Tes
 	)
 	if prov_opt != null and model_in != null and model_btn != null and save_txt != null:
 		t.assert_eq(prov_opt.item_count, 3, "ProviderModeOption exposes all 3 providers (Offline, Loopback, WebGPU)")
-		t.assert_contains(save_txt.placeholder_text, "living-settlement-sim/save/4", "SaveJsonText placeholder references save/4")
+		t.assert_contains(save_txt.placeholder_text, "living-settlement-sim/save/5", "SaveJsonText placeholder references save/5")
 
 		# Focus-safe 8 Hz edit of LlmModelInput
 		model_in.grab_focus()
@@ -457,7 +457,7 @@ func _test_chat_and_settings_provider_controls_single_stt_tts_and_save_v4(t: Tes
 	sm.call("set_dialogue_provider", "browser_webgpu_llm")
 	sm.call("set_llm_model", "qwen2.5:3b-instruct")
 	var saved_v4 := sm.sim.serialize_save_json()
-	t.assert_contains(saved_v4, "living-settlement-sim/save/4", "serialize_save_json writes save/4")
+	t.assert_contains(saved_v4, "living-settlement-sim/save/5", "serialize_save_json writes save/5")
 
 	# Mutate back to Earth / baseline / offline
 	sm.call("set_biome_scenario", "earth_underground_fl")

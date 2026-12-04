@@ -22,6 +22,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     cropHealthPct: 100,
     activeHazards: [],
     robotStates: {},
+    robotCoverings: {},
+    anthroViewMode: "all",
     buildModeActive: false,
     activePanel: "",
     qualityTier: "medium",
@@ -157,6 +159,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         cropHealthPct: this.cropHealthPct,
         activeHazards: this.activeHazards,
         robotStates: this.robotStates,
+        robotCoverings: this.robotCoverings,
+        anthroViewMode: this.anthroViewMode,
         buildModeActive: this.buildModeActive,
         activePanel: this.activePanel,
         qualityTier: this.qualityTier,
@@ -222,6 +226,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     kickBall: function(power) { return this._call("kickBall", [power]); },
     performLift: function(loadKg, reps) { return this._call("performLift", [loadKg, reps]); },
     setVisualAssetTier: function(tier) { return this._call("setVisualAssetTier", [tier]); },
+    setRobotCovering: function(robotId, covering) { return this._call("setRobotCovering", [robotId, covering]); },
+    setAnthroViewMode: function(mode) { return this._call("setAnthroViewMode", [mode]); },
     selectSoftContactBench: function(benchId) { return this._call("selectSoftContactBench", [benchId]); },
     setSoftContactCommand: function(targetForceN, speed, compliance, positionMm) {
       return this._call("setSoftContactCommand", [targetForceN, speed, compliance, positionMm]);
@@ -268,6 +274,7 @@ var build_mode: BuildModeController = null
 var hud: HudController = null
 
 var robot_visuals: Dictionary = {}
+var anthro_view_mode: String = "all"
 var is_ready: bool = false
 
 var _hud_refresh_accum: float = 0.0
@@ -522,6 +529,7 @@ func _ensure_robot_visuals() -> void:
 			var rv := RobotVisual3D.new()
 			robots_root.add_child(rv)
 			rv.setup(rid, sim)
+			rv.set_anthro_view_mode(anthro_view_mode)
 			rv.set_visual_asset_tier(cur_v_tier, shared_lib, cur_q_tier)
 			robot_visuals[rid] = rv
 
@@ -684,6 +692,44 @@ func set_visual_asset_tier(tier: String) -> Dictionary:
 		"visual_asset_tier": norm_tier,
 		"tier1_loaded_count": loaded_count,
 		"pbr_texture_sets_applied": pbr_applied,
+	}
+
+
+func set_robot_covering(robot_id: String, covering: String) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "covering": ""}
+	var res := sim.robots.set_robot_covering(robot_id, covering)
+	if bool(res.get("ok", false)):
+		var rv := get_robot_visual(robot_id)
+		var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
+		if rv != null:
+			rv.set_covering(str(res.get("covering", "none")), shared_lib)
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func set_anthro_view_mode(mode: String) -> Dictionary:
+	var clean := mode.strip_edges().to_lower()
+	if not AnthroRig.VALID_VIEW_MODES.has(clean):
+		return {
+			"ok": false,
+			"reason": "invalid_anthro_view_mode",
+			"anthro_view_mode": anthro_view_mode,
+		}
+	anthro_view_mode = clean
+	for rid in robot_visuals.keys():
+		var rv := robot_visuals[rid] as RobotVisual3D
+		if rv != null and is_instance_valid(rv):
+			rv.set_anthro_view_mode(anthro_view_mode)
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return {
+		"ok": true,
+		"reason": "",
+		"anthro_view_mode": anthro_view_mode,
 	}
 
 
@@ -1065,6 +1111,10 @@ func load_save_json(raw_json: String) -> Dictionary:
 		for rid in robot_visuals.keys():
 			var rv := robot_visuals[rid] as RobotVisual3D
 			if rv != null and is_instance_valid(rv):
+				var saved_cov := sim.robots.get_robot_covering(str(rid))
+				rv.set_anthro_view_mode(anthro_view_mode)
+				if rv.covering != saved_cov:
+					rv.set_covering(saved_cov, shared_lib)
 				rv.set_visual_asset_tier(sim.visual_asset_tier, shared_lib, cur_q_tier)
 		if voice_bridge != null:
 			voice_bridge.sync_from_sim()
@@ -1447,12 +1497,15 @@ func get_bridge_state() -> Dictionary:
 			})
 
 	var robot_states_out: Dictionary = {}
+	var robot_coverings_out: Dictionary = {}
 	if sim != null:
 		for rid in sim.robots.get_robot_ids():
 			var r := sim.robots.get_robot(rid)
 			var parts: Dictionary = {}
 			if r.get("installed_parts", null) is Dictionary:
 				parts = (r["installed_parts"] as Dictionary).duplicate(true)
+			var cov := sim.robots.get_robot_covering(rid)
+			robot_coverings_out[rid] = cov
 			robot_states_out[rid] = {
 				"zone": str(r.get("zone", "")),
 				"current_task": str(r.get("current_task", "idle")),
@@ -1460,6 +1513,7 @@ func get_bridge_state() -> Dictionary:
 				"battery_wh": float(r.get("battery_wh", 0.0)),
 				"path_blocked": bool(r.get("path_blocked", false)),
 				"installed_parts": parts,
+				"covering": cov,
 			}
 
 	var p_pos := Vector3(0.0, -7.9, 2.0)
@@ -1514,6 +1568,8 @@ func get_bridge_state() -> Dictionary:
 		"cropHealthPct": sim.hydro.crop_health_pct if sim != null else 100.0,
 		"activeHazards": active_hazards_out,
 		"robotStates": robot_states_out,
+		"robotCoverings": robot_coverings_out,
+		"anthroViewMode": anthro_view_mode,
 		"buildModeActive": build_mode.active if build_mode != null else false,
 		"activePanel": hud.get_active_panel() if hud != null else "",
 		"qualityTier": quality_manager.current_tier if quality_manager != null else "medium",
@@ -1858,6 +1914,15 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 		"setVisualAssetTier":
 			var vtier := _arg_str(args, 0, "tier1")
 			result = set_visual_asset_tier(vtier)
+
+		"setRobotCovering":
+			var cov_rid := _arg_str(args, 0, "atlas-01")
+			var cov_val := _arg_str(args, 1, "none")
+			result = set_robot_covering(cov_rid, cov_val)
+
+		"setAnthroViewMode":
+			var view_val := _arg_str(args, 0, "all")
+			result = set_anthro_view_mode(view_val)
 
 		"selectSoftContactBench":
 			var bid := _arg_str(args, 0, "")

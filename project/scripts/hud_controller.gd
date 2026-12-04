@@ -289,10 +289,30 @@ var _ws_robot_buttons: Dictionary = {}
 var _ws_dock_badge: Label = null
 var _ws_telemetry_label: Label = null
 var _ws_charge_check: CheckBox = null
+var _ws_covering_opt: OptionButton = null
+var _ws_anthro_view_opt: OptionButton = null
+var _ws_anthro_mode_label: Label = null
 var _ws_status_label: Label = null
 var _ws_slot_current_labels: Dictionary = {}
 var _ws_slot_options: Dictionary = {}
 var _ws_slot_part_ids: Dictionary = {}
+
+const WS_COVERING_IDS: Array[String] = [
+	"none",
+	"legacy_printed_shell",
+	"printed_polymer",
+	"printed_metal",
+	"bioprinted_skin",
+]
+const WS_COVERING_LABELS: Array[String] = [
+	"None (Anthro Endoskeleton)",
+	"Legacy Printed Shell",
+	"Printed Polymer (Requires Fabrication)",
+	"Printed Metal (Requires Fabrication)",
+	"Bioprinted Skin (Requires Fabrication)",
+]
+const WS_ANTHRO_VIEW_IDS: Array[String] = ["all", "bones", "muscles", "tendons"]
+const WS_ANTHRO_VIEW_LABELS: Array[String] = ["All", "Bones", "Muscles", "Tendons"]
 
 # Satellite Desk controls
 var _sat_status_badge: Label = null
@@ -1532,6 +1552,48 @@ func repair_robot(robot_id: String) -> Dictionary:
 	return res
 
 
+func set_workshop_robot_covering(robot_id: String, covering: String) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("set_robot_covering"):
+		res = main_ref.call("set_robot_covering", robot_id, covering)
+	elif sim != null:
+		res = sim.robots.set_robot_covering(robot_id, covering)
+	if bool(res.get("ok", false)):
+		var cov_out := str(res.get("covering", covering))
+		var msg := "Updated %s covering to %s." % [robot_id, cov_out]
+		last_error_message = ""
+		show_toast(msg, false)
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		state_mutated.emit()
+	else:
+		var reason := str(res.get("reason", "invalid_covering"))
+		var err := "Covering change blocked (%s)." % reason
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_AMBER)
+	refresh_hud()
+	return res
+
+
+func set_workshop_anthro_view_mode(mode: String) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "main_unavailable"}
+	if main_ref != null and main_ref.has_method("set_anthro_view_mode"):
+		res = main_ref.call("set_anthro_view_mode", mode)
+	else:
+		res = {"ok": AnthroRig.VALID_VIEW_MODES.has(mode.strip_edges().to_lower()), "anthro_view_mode": AnthroRig.normalize_view_mode(mode)}
+	if bool(res.get("ok", false)):
+		var msg := "Anthro view filter: %s." % str(res.get("anthro_view_mode", mode))
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_CYAN)
+		state_mutated.emit()
+	refresh_hud()
+	return res
+
+
 func complete_freelance_contract(contract_id: String) -> Dictionary:
 	if sim == null:
 		return {"ok": false, "reason": "sim_unavailable"}
@@ -2036,6 +2098,25 @@ func _refresh_workshop_panel() -> void:
 
 	if _ws_charge_check != null:
 		_ws_charge_check.button_pressed = bool(r.get("charging_enabled", true))
+
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	if _ws_covering_opt != null:
+		var cur_cov := sim.robots.get_robot_covering(_selected_workshop_robot)
+		var cov_idx := WS_COVERING_IDS.find(cur_cov)
+		if cov_idx >= 0 and cov_idx < _ws_covering_opt.item_count:
+			_ws_covering_opt.select(cov_idx)
+	if _ws_anthro_view_opt != null:
+		var cur_view := "all"
+		if main_ref != null and "anthro_view_mode" in main_ref:
+			cur_view = str(main_ref.get("anthro_view_mode"))
+		var view_idx := WS_ANTHRO_VIEW_IDS.find(cur_view)
+		if view_idx >= 0 and view_idx < _ws_anthro_view_opt.item_count:
+			_ws_anthro_view_opt.select(view_idx)
+	_syncing_ui = prev_sync
+
+	if _ws_anthro_mode_label != null:
+		_ws_anthro_mode_label.text = "Anthro Mode: Kinematic Preview"
 
 	var installed: Dictionary = r.get("installed_parts", {})
 	var part_cat := sim.robots.get_part_catalog()
@@ -4086,6 +4167,64 @@ func _build_workshop_modal() -> void:
 	_ws_telemetry_label.add_theme_color_override("font_color", COL_MUTED)
 	outer.add_child(_ws_telemetry_label)
 
+	# Anthro-01 Covering & Endoskeleton View Filter card
+	var anthro_card := PanelContainer.new()
+	anthro_card.name = "WorkshopAnthroCard"
+	anthro_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	outer.add_child(anthro_card)
+
+	var anthro_row := HBoxContainer.new()
+	anthro_row.add_theme_constant_override("separation", 8)
+	anthro_card.add_child(anthro_row)
+
+	var cov_lbl := Label.new()
+	cov_lbl.text = "Covering:"
+	cov_lbl.add_theme_font_size_override("font_size", 12)
+	anthro_row.add_child(cov_lbl)
+
+	_ws_covering_opt = OptionButton.new()
+	_ws_covering_opt.name = "WorkshopCoveringOption"
+	_ws_covering_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ws_covering_opt.fit_to_longest_item = false
+	_ws_covering_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_ws_covering_opt.clip_text = true
+	for ci in range(WS_COVERING_IDS.size()):
+		_ws_covering_opt.add_item(WS_COVERING_LABELS[ci])
+		if RobotFleetSim.LOCKED_COVERINGS.has(WS_COVERING_IDS[ci]):
+			_ws_covering_opt.set_item_disabled(ci, true)
+	_ws_covering_opt.select(0)
+	_ws_covering_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= WS_COVERING_IDS.size():
+			return
+		set_workshop_robot_covering(_selected_workshop_robot, WS_COVERING_IDS[idx])
+	)
+	anthro_row.add_child(_ws_covering_opt)
+
+	var view_lbl := Label.new()
+	view_lbl.text = "Anthro View:"
+	view_lbl.add_theme_font_size_override("font_size", 12)
+	anthro_row.add_child(view_lbl)
+
+	_ws_anthro_view_opt = OptionButton.new()
+	_ws_anthro_view_opt.name = "WorkshopAnthroViewOption"
+	_ws_anthro_view_opt.custom_minimum_size = Vector2(115.0, 0.0)
+	for vi in range(WS_ANTHRO_VIEW_IDS.size()):
+		_ws_anthro_view_opt.add_item(WS_ANTHRO_VIEW_LABELS[vi])
+	_ws_anthro_view_opt.select(0)
+	_ws_anthro_view_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= WS_ANTHRO_VIEW_IDS.size():
+			return
+		set_workshop_anthro_view_mode(WS_ANTHRO_VIEW_IDS[idx])
+	)
+	anthro_row.add_child(_ws_anthro_view_opt)
+
+	_ws_anthro_mode_label = Label.new()
+	_ws_anthro_mode_label.name = "WorkshopAnthroModeLabel"
+	_ws_anthro_mode_label.text = "Anthro Mode: Kinematic Preview"
+	_ws_anthro_mode_label.add_theme_font_size_override("font_size", 11)
+	_ws_anthro_mode_label.add_theme_color_override("font_color", COL_CYAN)
+	anthro_row.add_child(_ws_anthro_mode_label)
+
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	outer.add_child(scroll)
@@ -4480,7 +4619,7 @@ func _build_settings_save_modal() -> void:
 	_save_json_text.name = "SaveJsonText"
 	_save_json_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_save_json_text.custom_minimum_size = Vector2(0.0, 140.0)
-	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a living-settlement-sim/save/4 JSON payload here..."
+	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a living-settlement-sim/save/5 JSON payload here..."
 	body.add_child(_save_json_text)
 
 	# Controls & Disclaimers card

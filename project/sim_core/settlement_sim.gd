@@ -1,15 +1,17 @@
 class_name SettlementSim
 extends RefCounted
 
-const SAVE_SCHEMA := "living-settlement-sim/save/4"
+const SAVE_SCHEMA := "living-settlement-sim/save/5"
 const SAVE_SCHEMA_V1 := "living-settlement-sim/save/1"
 const SAVE_SCHEMA_V2 := "living-settlement-sim/save/2"
 const SAVE_SCHEMA_V3 := "living-settlement-sim/save/3"
+const SAVE_SCHEMA_V4 := "living-settlement-sim/save/4"
 const SUPPORTED_SAVE_SCHEMAS: Array[String] = [
 	"living-settlement-sim/save/1",
 	"living-settlement-sim/save/2",
 	"living-settlement-sim/save/3",
 	"living-settlement-sim/save/4",
+	"living-settlement-sim/save/5",
 ]
 const CATALOG_PATH := "res://data/catalog.json"
 const BASE_FACILITY_LOAD_KW := 0.8
@@ -880,7 +882,7 @@ func _validate_drone_job(raw: Variant, label: String) -> Dictionary:
 	}
 
 
-func _validate_robots_section(raw: Variant) -> Dictionary:
+func _validate_robots_section(raw: Variant, require_covering: bool = false) -> Dictionary:
 	if not (raw is Dictionary):
 		return {"ok": false, "error": "robots section must be a Dictionary"}
 	var d: Dictionary = raw
@@ -935,6 +937,13 @@ func _validate_robots_section(raw: Variant) -> Dictionary:
 			var pid := str((e["installed_parts"] as Dictionary)[slot_k])
 			if not pid.is_empty() and not part_cat.has(pid):
 				return {"ok": false, "error": "%s.installed_parts[%s] unknown part '%s'" % [lbl, str(slot_k), pid]}
+		if require_covering or e.has("covering"):
+			var cov_r := _req_str(e, "covering", lbl)
+			if not cov_r["ok"]:
+				return cov_r
+			var clean_cov := str(cov_r["value"]).strip_edges().to_lower()
+			if not RobotFleetSim.UNLOCKED_COVERINGS.has(clean_cov):
+				return {"ok": false, "error": "%s.covering '%s' must be one of %s" % [lbl, clean_cov, str(RobotFleetSim.UNLOCKED_COVERINGS)]}
 
 	if d.has("spare_parts"):
 		if not (d["spare_parts"] is Dictionary):
@@ -976,7 +985,7 @@ func from_save_dict(d: Dictionary) -> bool:
 	return bool(load_save_dict(d).get("ok", false))
 
 
-## Strictly validates a decoded save Dictionary (save/1, save/2, save/3, or save/4) BEFORE mutating live state.
+## Strictly validates a decoded save Dictionary (save/1, save/2, save/3, save/4, or save/5) BEFORE mutating live state.
 ## Returns {ok: bool, error: String}.
 func load_save_dict(root: Dictionary) -> Dictionary:
 	if not (root is Dictionary):
@@ -987,17 +996,19 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 	if not SUPPORTED_SAVE_SCHEMAS.has(schema_str):
 		return {
 			"ok": false,
-			"error": "Unsupported save schema '%s' (expected '%s', '%s', '%s', or '%s')" % [
+			"error": "Unsupported save schema '%s' (expected '%s', '%s', '%s', '%s', or '%s')" % [
 				schema_str,
 				SAVE_SCHEMA_V1,
 				SAVE_SCHEMA_V2,
 				SAVE_SCHEMA_V3,
+				SAVE_SCHEMA_V4,
 				SAVE_SCHEMA,
 			],
 		}
-	var is_v2_or_newer := (schema_str == SAVE_SCHEMA_V2 or schema_str == SAVE_SCHEMA_V3 or schema_str == SAVE_SCHEMA)
-	var is_v3_or_newer := (schema_str == SAVE_SCHEMA_V3 or schema_str == SAVE_SCHEMA)
-	var is_v4 := (schema_str == SAVE_SCHEMA)
+	var is_v2_or_newer := (schema_str == SAVE_SCHEMA_V2 or schema_str == SAVE_SCHEMA_V3 or schema_str == SAVE_SCHEMA_V4 or schema_str == SAVE_SCHEMA)
+	var is_v3_or_newer := (schema_str == SAVE_SCHEMA_V3 or schema_str == SAVE_SCHEMA_V4 or schema_str == SAVE_SCHEMA)
+	var is_v4_or_newer := (schema_str == SAVE_SCHEMA_V4 or schema_str == SAVE_SCHEMA)
+	var is_v5 := (schema_str == SAVE_SCHEMA)
 
 	for sec in REQUIRED_SAVE_SECTIONS:
 		if not root.has(sec) or not (root[sec] is Dictionary):
@@ -1017,7 +1028,7 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 		if not VALID_VISUAL_ASSET_TIERS.has(str(root["visual_asset_tier"])):
 			return {"ok": false, "error": "visual_asset_tier must be one of %s" % str(VALID_VISUAL_ASSET_TIERS)}
 
-	if is_v4:
+	if is_v4_or_newer:
 		for sec_v4 in REQUIRED_SAVE_V4_SECTIONS:
 			if not root.has(sec_v4) or not (root[sec_v4] is Dictionary):
 				return {"ok": false, "error": "Missing or invalid required save/4 section '%s'" % sec_v4}
@@ -1316,7 +1327,7 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 		staged_milestones.append(str(mv))
 
 	# --- 8. Validate robots ---
-	var robots_val := _validate_robots_section(root["robots"])
+	var robots_val := _validate_robots_section(root["robots"], is_v5)
 	if not bool(robots_val.get("ok", false)):
 		return {"ok": false, "error": str(robots_val.get("error", "invalid robots section"))}
 
@@ -1395,7 +1406,7 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 		if not SoftContactSolverAdapter.is_loopback_url(clean_vs_url):
 			return {"ok": false, "error": "voice_settings.local_endpoint_url must be a strict loopback URL"}
 		var clean_llm_model := "local-instruct"
-		if is_v4 or d_vs.has("llm_model"):
+		if is_v4_or_newer or d_vs.has("llm_model"):
 			var vs_model := _req_str(d_vs, "llm_model", "voice_settings")
 			if not vs_model["ok"]:
 				return {"ok": false, "error": str(vs_model["error"])}
@@ -1451,10 +1462,10 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 		staged_soft_contact_dict = SoftContactSolverAdapter.new().to_save_dict()
 		staged_visual_asset_tier = "tier1"
 
-	# --- 18-19. Validate M4 sections (save/4) or prepare safe Earth defaults (save/1, save/2, save/3 migration) ---
+	# --- 18-19. Validate M4 sections (save/4 & save/5) or prepare safe Earth defaults (save/1, save/2, save/3 migration) ---
 	var staged_biome_id := BiomeConfig.DEFAULT_BIOME_ID
 	var staged_eclss_dict: Dictionary = {}
-	if is_v4:
+	if is_v4_or_newer:
 		staged_biome_id = str(root["biome_id"]).strip_edges()
 		var staged_eclss := OffWorldEclssSim.new()
 		staged_eclss.configure_for_biome(staged_biome_id, _catalog)
