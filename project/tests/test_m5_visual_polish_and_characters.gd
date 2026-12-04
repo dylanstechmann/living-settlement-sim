@@ -346,6 +346,16 @@ func _test_robot_visual_3d_sculpted_atlas_pocketpal_and_slots(t: TestHarness) ->
 		t.assert_true(chassis != null and not chassis.visible, lbl + " Tier-0 ChassisMesh hidden in tier1")
 		t.assert_true(rv.status_led_mesh != null and rv.status_led_mesh.visible, lbl + " status_led_mesh remains visible in tier1")
 		t.assert_true(rv.status_label != null and rv.status_label.visible, lbl + " status_label remains visible in tier1")
+	t.assert_true(
+		pp.status_led_mesh.position.y >= 0.95 and pp.status_led_mesh.position.y <= 1.09
+		and pp.status_led_mesh.position.z >= -0.155 and pp.status_led_mesh.position.z <= -0.125,
+		"PocketPal-02 Tier-1 StatusLedMesh sits flush on sculpted chest (not floating at neck)"
+	)
+	t.assert_true(
+		atlas.status_led_mesh.position.y >= 1.25 and atlas.status_led_mesh.position.y <= 1.36
+		and atlas.status_led_mesh.position.z >= -0.160 and atlas.status_led_mesh.position.z <= -0.130,
+		"Atlas-01 Tier-1 StatusLedMesh sits flush on sculpted chest cuirass"
+	)
 
 	# 6-slot part swapping + thermal glow preserved on sculpted robots
 	var lidar_accent := atlas.find_child("Tier1LidarCrown", true, false) as Node3D

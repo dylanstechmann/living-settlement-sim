@@ -569,6 +569,16 @@ func _sync_tier1_modular_accents() -> void:
 			tmat.albedo_color = Color.html("#b8963e") if is_diag else Color.html("#6ab08c")
 			tmat.emission = Color(0.98, 0.72, 0.20) if is_diag else Color(0.32, 0.85, 0.65)
 			tmat.emission_energy_multiplier = 0.75 if is_diag else 0.55
+	if status_led_mesh != null:
+		if active:
+			if is_pp:
+				# Sculpted PocketPal-02 pearl chest spans y=0.885..1.115 (front surface z=-0.137 at y=1.025)
+				status_led_mesh.position = Vector3(0.0, 1.025, -0.140)
+			else:
+				# Sculpted Atlas-01 titanium chest cuirass spans y=1.085..1.398 (front surface z=-0.138 at y=1.32)
+				status_led_mesh.position = Vector3(0.0, 1.32, -0.146)
+		else:
+			status_led_mesh.position = Vector3(0.0, 1.32 * _rig_scale, -0.155 * _rig_scale)
 
 
 func _add_box_mesh(parent: Node3D, node_name: String, pos: Vector3, size: Vector3, mat: StandardMaterial3D) -> MeshInstance3D:

@@ -512,6 +512,16 @@ async function runPassA_iOSSafariST(browser, plainPort, opts) {
         dialogueProviderState: state.dialogueProviderState,
       })}`
     );
+    assert(
+      state.visualAssetTier === 'tier1' &&
+        Number(state.tier1LoadedCount) >= 30 &&
+        Number(state.pbrTextureSetsApplied) === 4,
+      `Pass A: expected Milestone 5 Tier-1 PBR + 4 PBR surface texture sets active on iOS ST boot, got ${JSON.stringify({
+        visualAssetTier: state.visualAssetTier,
+        tier1LoadedCount: state.tier1LoadedCount,
+        pbrTextureSetsApplied: state.pbrTextureSetsApplied,
+      })}`
+    );
 
     const shot = await captureAndVerify(page, opts.shotsDir, 'passA-ios-safari-st.png');
     guards.assertClean('Pass A (iOS Safari ST)');
@@ -522,6 +532,9 @@ async function runPassA_iOSSafariST(browser, plainPort, opts) {
       boot,
       mobileHudVisible: state.mobileHudVisible,
       qualityTier: state.qualityTier,
+      visualAssetTier: state.visualAssetTier,
+      tier1LoadedCount: state.tier1LoadedCount,
+      pbrTextureSetsApplied: state.pbrTextureSetsApplied,
       screenshotStats: shot.stats,
       errors: guards.counts(),
     };
@@ -787,10 +800,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: expected initial softContactState.workerStarted === false (lazy worker), got ${JSON.stringify(initialState.softContactState)}`
     );
     assert(
-      initialState.visualAssetTier === 'tier1' && Number(initialState.tier1LoadedCount) >= 12,
-      `Pass C: expected default Tier-1 PBR active (visualAssetTier="tier1", tier1LoadedCount>=12), got ${JSON.stringify({
+      initialState.visualAssetTier === 'tier1' &&
+        Number(initialState.tier1LoadedCount) >= 30 &&
+        Number(initialState.pbrTextureSetsApplied) === 4,
+      `Pass C: expected default Milestone 5 Tier-1 PBR + 4 PBR texture sets active (visualAssetTier="tier1", tier1LoadedCount>=30, pbrTextureSetsApplied===4), got ${JSON.stringify({
         visualAssetTier: initialState.visualAssetTier,
         tier1LoadedCount: initialState.tier1LoadedCount,
+        pbrTextureSetsApplied: initialState.pbrTextureSetsApplied,
       })}`
     );
 
@@ -875,6 +891,21 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     await waitFrames(page, 350);
     await captureAndVerify(page, opts.shotsDir, 'passC-03-grow-heat-stress.png');
     await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
+
+    // 2a. Grow Room 3D visual check (unobstructed front close-up of sculpted PocketPal-02 + StatusLedMesh + PBR textures + hydro racks)
+    const ppCamOn = await page.evaluate(() => window.__LIVING_SETTLEMENT__.toggleCamera());
+    assert(ppCamOn === 'first_person', `Pass C: expected first_person for PocketPal-02 shot, got ${ppCamOn}`);
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(-16.0, -7.9, -2.1, 180.0));
+    await waitFrames(page, 350);
+    const growRoomPocketPalShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-03b-grow-room-pocketpal.png'
+    );
+    const ppCamOff = await page.evaluate(() => window.__LIVING_SETTLEMENT__.toggleCamera());
+    assert(ppCamOff === 'third_person', `Pass C: expected third_person restored after PocketPal-02 shot, got ${ppCamOff}`);
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, -7.9, 2.0, 0.0));
+    await waitFrames(page, 200);
 
     // 2b. Workshop modal visual verification (zero missing-glyph tofu boxes on Close & dMass/dPwr labels)
     const openedWorkshop = await page.evaluate(() => window.__LIVING_SETTLEMENT__.openPanel('workshop'));
@@ -1117,6 +1148,35 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const activitiesShot = await captureAndVerify(page, opts.shotsDir, 'passC-08-activities.png');
     await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
 
+    // 7b. Outdoor Florida surface yard visual audit (clear daylight BEFORE storm_3d_fl):
+    //     Florida PBR grass/soil, sculpted Rover-01 & Clover-02 in Animal Pen, perimeter Florida pines, & Hatch House
+    const yardPoseRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setPlayerPose(-17.4, 0.05, -8.5, 38.0)
+    );
+    assert(
+      yardPoseRes && yardPoseRes.ok === true,
+      `Pass C: setPlayerPose for Florida activities yard failed: ${JSON.stringify(yardPoseRes)}`
+    );
+    await waitFrames(page, 400);
+    const activitiesYardShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-08-activities-yard.png'
+    );
+    assert(
+      !thirdPersonShot.buf.equals(activitiesYardShot.buf),
+      'Pass C: outdoor Florida activities yard screenshot must visually differ from underground atrium'
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, 0.05, -0.5, 180.0));
+    await waitFrames(page, 350);
+    const hatchHouseShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-08b-florida-hatch-house.png'
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, -7.9, 2.0, 0.0));
+    await waitFrames(page, 200);
+
     const stormRes = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.startWeatherSequence('storm_3d_fl')
     );
@@ -1144,11 +1204,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       tier0Res &&
         tier0Res.ok === true &&
         stateTier0.visualAssetTier === 'tier0' &&
-        Number(stateTier0.tier1LoadedCount) === 0,
+        Number(stateTier0.tier1LoadedCount) === 0 &&
+        Number(stateTier0.pbrTextureSetsApplied) === 0,
       `Pass C: setVisualAssetTier("tier0") failed: ${JSON.stringify({
         tier0Res,
         visualAssetTier: stateTier0.visualAssetTier,
         tier1LoadedCount: stateTier0.tier1LoadedCount,
+        pbrTextureSetsApplied: stateTier0.pbrTextureSetsApplied,
       })}`
     );
     await waitFrames(page, 250);
@@ -1159,11 +1221,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       tier1Res &&
         tier1Res.ok === true &&
         stateTier1.visualAssetTier === 'tier1' &&
-        Number(stateTier1.tier1LoadedCount) >= 12,
+        Number(stateTier1.tier1LoadedCount) >= 30 &&
+        Number(stateTier1.pbrTextureSetsApplied) === 4,
       `Pass C: setVisualAssetTier("tier1") failed: ${JSON.stringify({
         tier1Res,
         visualAssetTier: stateTier1.visualAssetTier,
         tier1LoadedCount: stateTier1.tier1LoadedCount,
+        pbrTextureSetsApplied: stateTier1.pbrTextureSetsApplied,
       })}`
     );
     await waitFrames(page, 350);
@@ -1545,6 +1609,20 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       !thirdPersonShot.buf.equals(marsBiome3dShot.buf),
       'Pass C: Martian 3D surface screenshot must visually differ from underground Earth screenshot'
     );
+    assert(
+      Number(marsState.pbrTextureSetsApplied) === 4 && Number(marsState.tier1LoadedCount) >= 30,
+      `Pass C: expected 4 PBR texture sets & >=30 Tier-1 instances on Mars, got ${JSON.stringify({
+        pbrTextureSetsApplied: marsState.pbrTextureSetsApplied,
+        tier1LoadedCount: marsState.tier1LoadedCount,
+      })}`
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, 0.05, -1.5, 180.0));
+    await waitFrames(page, 350);
+    const marsAirlockShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-12b-mars-airlock.png'
+    );
 
     // Switch to Orbital Spin-Ring
     const orbitalRes = await page.evaluate(() =>
@@ -1834,13 +1912,17 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       canvasBox,
       thirdPersonStats: thirdPersonShot.stats,
       firstPersonStats: firstPersonShot.stats,
+      growRoomPocketPalStats: growRoomPocketPalShot.stats,
       chatVoiceStats: chatVoiceShot.stats,
       bioLabsStats: bioLabsShot.stats,
       activitiesStats: activitiesShot.stats,
+      activitiesYardStats: activitiesYardShot.stats,
+      hatchHouseStats: hatchHouseShot.stats,
       tier1PbrStats: tier1PbrShot.stats,
       mujocoSoftContactStats: mujocoSoftContactShot.stats,
       lunarBiomeEclssStats: lunarBiomeEclssShot.stats,
       marsBiome3dStats: marsBiome3dShot.stats,
+      marsAirlockStats: marsAirlockShot.stats,
       growHeatStress: {
         cropHealthPct: growState.cropHealthPct,
         activeHazardIds: growState.activeHazards.map((h) => h.id),
@@ -1870,8 +1952,11 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       tier1Pbr: {
         initialTier: initialState.visualAssetTier,
         initialLoadedCount: initialState.tier1LoadedCount,
+        initialPbrTextureSetsApplied: initialState.pbrTextureSetsApplied,
         tier0LoadedCount: stateTier0.tier1LoadedCount,
+        tier0PbrTextureSetsApplied: stateTier0.pbrTextureSetsApplied,
         restoredTier1LoadedCount: stateTier1.tier1LoadedCount,
+        restoredPbrTextureSetsApplied: stateTier1.pbrTextureSetsApplied,
       },
       mujocoSoftContact: {
         lazyBeforePanel: preBenchWorkerStarted === false,
