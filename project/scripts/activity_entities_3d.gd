@@ -480,8 +480,8 @@ func set_visual_asset_tier(tier: String, lib: AssetLibrary = null, quality_tier:
 		else:
 			_set_nodes_visible(tier0_nodes, true)
 
-	if lib != null and use_lib == lib and prev_lib_tier != lib.visual_asset_tier:
-		lib.set_visual_asset_tier(prev_lib_tier)
+	if use_lib != null and prev_lib_tier != use_lib.visual_asset_tier:
+		use_lib.set_visual_asset_tier(prev_lib_tier)
 
 	return get_tier1_visual_count() > 0
 

@@ -642,7 +642,6 @@ func _setup_lighting_and_environment() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.46, 0.50, 0.56)
 	env.ambient_light_energy = 0.62
-	env.ambient_light_sky_contribution = 0.35
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 1.08
 	env.tonemap_white = 6.0
@@ -2038,9 +2037,7 @@ func _apply_architectural_pbr_textures() -> void:
 				_surface_ground_material,
 				biome_set_id,
 				true,
-				ground_col,
-				biome_rough,
-				true
+				Color.WHITE
 			)
 		else:
 			asset_library.apply_pbr_textures_to_material(
@@ -2048,8 +2045,7 @@ func _apply_architectural_pbr_textures() -> void:
 				biome_set_id,
 				false,
 				ground_col,
-				biome_rough,
-				false
+				biome_rough
 			)
 			_surface_ground_material.metallic = fallback_metal
 		_surface_ground_material.vertex_color_use_as_albedo = true

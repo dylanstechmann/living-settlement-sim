@@ -177,20 +177,6 @@ func _apply_world_lod_and_lights(world_root: Node, cfg: Dictionary) -> void:
 		last_lod_nodes_updated = AssetLibrary.apply_lod_tier_to_subtree(world_root, norm_tier)
 
 
-func apply_lod_to_targets(targets: Array, tier: String = "") -> int:
-	var norm_tier := normalize_tier(tier if not tier.is_empty() else current_tier)
-	var updated := 0
-	for target in targets:
-		if target == null or not is_instance_valid(target):
-			continue
-		if target.has_method("apply_lod_quality_tier"):
-			updated += int(target.call("apply_lod_quality_tier", norm_tier))
-		elif target is Node:
-			updated += AssetLibrary.apply_lod_tier_to_subtree(target as Node, norm_tier)
-	last_lod_nodes_updated += updated
-	return updated
-
-
 func _apply_viewport_and_renderer_settings(cfg: Dictionary) -> void:
 	var vp := get_viewport()
 	if vp != null:

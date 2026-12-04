@@ -166,8 +166,7 @@ func apply_pbr_textures_to_material(
 	set_id: String,
 	enabled: bool = true,
 	tint_color: Color = Color.WHITE,
-	roughness_override: float = -1.0,
-	preserve_tint_with_detail_albedo: bool = false
+	roughness_override: float = -1.0
 ) -> bool:
 	if mat == null:
 		return false
@@ -186,6 +185,7 @@ func apply_pbr_textures_to_material(
 		mat.uv1_scale = Vector3.ONE
 		mat.detail_enabled = false
 		mat.detail_albedo = null
+		mat.detail_normal = null
 		_applied_pbr_materials.erase(mat_key)
 		pbr_texture_sets_applied = _applied_pbr_materials.size()
 		return true
@@ -216,14 +216,9 @@ func apply_pbr_textures_to_material(
 	mat.uv1_world_triplanar = true
 	mat.uv1_scale = Vector3.ONE * maxf(0.01, float(spec.get("uv1_triplanar_scale", 0.25)))
 	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	if preserve_tint_with_detail_albedo:
-		mat.detail_enabled = true
-		mat.detail_albedo = albedo_tex
-		mat.detail_uv_layer = BaseMaterial3D.DETAIL_UV_1
-		mat.detail_blend_mode = BaseMaterial3D.BLEND_MODE_MIX
-	else:
-		mat.detail_enabled = false
-		mat.detail_albedo = null
+	mat.detail_enabled = false
+	mat.detail_albedo = null
+	mat.detail_normal = null
 
 	_applied_pbr_materials[mat_key] = set_id
 	pbr_texture_sets_applied = _applied_pbr_materials.size()

@@ -2219,6 +2219,8 @@ func _refresh_settings_panel() -> void:
 
 func _get_tier1_loaded_count() -> int:
 	if main_ref != null:
+		if main_ref.has_method("get_total_tier1_loaded_count"):
+			return int(main_ref.call("get_total_tier1_loaded_count"))
 		var wb_raw: Variant = main_ref.get("world_builder")
 		if wb_raw is WorldBuilder:
 			return (wb_raw as WorldBuilder).tier1_visual_instance_count

@@ -190,12 +190,26 @@ func _test_world_builder_biome_switching_and_zero_leaks(t: TestHarness) -> void:
 		var gnd_mat := ground_mesh.get_active_material(0) as StandardMaterial3D
 		t.assert_true(gnd_mat != null, bid + " Ground_North material exists")
 		if gnd_mat != null:
-			_assert_color_near(t, gnd_mat.albedo_color, exp_gnd, 0.02, bid + " SurfaceGround albedo")
+			var exp_pbr_set := "lunar_regolith" if bid == "lunar_south_pole" else ("mars_regolith" if bid == "martian_lava_tube" else "orbital_hull_deck")
+			# Tier-1 PBR textures active with pure white albedo tint, roughness=1.0, normal map enabled, and detail_enabled=false
+			t.assert_true(gnd_mat.albedo_texture != null and gnd_mat.albedo_texture.resource_path.contains(exp_pbr_set), bid + " tier1 SurfaceGround albedo_texture uses " + exp_pbr_set)
+			t.assert_true(gnd_mat.normal_enabled and gnd_mat.normal_texture != null and gnd_mat.normal_texture.resource_path.contains(exp_pbr_set), bid + " tier1 SurfaceGround normal_texture uses " + exp_pbr_set)
+			t.assert_true(gnd_mat.roughness_texture != null and gnd_mat.roughness_texture.resource_path.contains(exp_pbr_set), bid + " tier1 SurfaceGround roughness_texture uses " + exp_pbr_set)
+			_assert_color_near(t, gnd_mat.albedo_color, Color.WHITE, 0.01, bid + " tier1 SurfaceGround albedo_color == Color.WHITE")
+			t.assert_near(gnd_mat.roughness, 1.0, 0.01, bid + " tier1 SurfaceGround roughness == 1.0")
+			t.assert_false(gnd_mat.detail_enabled, bid + " tier1 SurfaceGround keeps detail_enabled == false")
+			t.assert_true(gnd_mat.uv1_triplanar and gnd_mat.uv1_world_triplanar, bid + " tier1 SurfaceGround enables world triplanar")
 			t.assert_true(gnd_mat.vertex_color_use_as_albedo, bid + " SurfaceGround AO ArrayMesh keeps vertex_color_use_as_albedo=true")
+
+			# Tier-0 blockout toggle restores exact biome flat albedo_color and roughness
+			wb.set_visual_asset_tier("tier0")
+			t.assert_true(gnd_mat.albedo_texture == null and not gnd_mat.normal_enabled and not gnd_mat.detail_enabled, bid + " tier0 clears PBR textures and detail")
+			_assert_color_near(t, gnd_mat.albedo_color, exp_gnd, 0.02, bid + " tier0 SurfaceGround albedo")
 			if bid == "orbital_spin_ring":
-				t.assert_near(gnd_mat.roughness, 0.45, 0.05, "Orbital metallic deck roughness near 0.45")
+				t.assert_near(gnd_mat.roughness, 0.45, 0.05, "Orbital tier0 metallic deck roughness near 0.45")
 			else:
-				t.assert_near(gnd_mat.roughness, 0.92, 0.05, bid + " regolith/dust roughness near 0.92")
+				t.assert_near(gnd_mat.roughness, 0.92, 0.05, bid + " tier0 regolith/dust roughness near 0.92")
+			wb.set_visual_asset_tier("tier1")
 
 		t.assert_eq(surf_title.text, str(cfg["surface_title"]), bid + " SurfaceTitle updated")
 		_assert_ascii_string(t, surf_title.text, "SurfaceTitle(" + bid + ")")
@@ -226,7 +240,18 @@ func _test_world_builder_biome_switching_and_zero_leaks(t: TestHarness) -> void:
 		t.assert_true(trees.visible, "Earth surface trees restored on earth_underground_fl")
 		var earth_cfg := BiomeConfig.get_biome("earth_underground_fl", catalog)
 		_assert_color_near(t, sky_mat.sky_top_color, Color.html(str(earth_cfg["sky_top_hex"])), 0.02, "Earth sky_top_color restored")
-		_assert_color_near(t, (ground_mesh.get_active_material(0) as StandardMaterial3D).albedo_color, Color.html(str(earth_cfg["ground_hex"])), 0.02, "Earth ground albedo restored")
+		var earth_gnd_mat := ground_mesh.get_active_material(0) as StandardMaterial3D
+		t.assert_true(earth_gnd_mat != null and earth_gnd_mat.albedo_texture != null and earth_gnd_mat.albedo_texture.resource_path.contains("florida_grass_soil"), "Earth tier1 ground albedo_texture restored to florida_grass_soil")
+		t.assert_true(earth_gnd_mat != null and earth_gnd_mat.normal_enabled and earth_gnd_mat.normal_texture != null and earth_gnd_mat.normal_texture.resource_path.contains("florida_grass_soil"), "Earth tier1 ground normal_texture restored to florida_grass_soil")
+		t.assert_true(earth_gnd_mat != null and earth_gnd_mat.roughness_texture != null and earth_gnd_mat.roughness_texture.resource_path.contains("florida_grass_soil"), "Earth tier1 ground roughness_texture restored to florida_grass_soil")
+		_assert_color_near(t, earth_gnd_mat.albedo_color, Color.WHITE, 0.01, "Earth tier1 ground albedo_color == Color.WHITE")
+		t.assert_near(earth_gnd_mat.roughness, 1.0, 0.01, "Earth tier1 ground roughness == 1.0")
+		t.assert_false(earth_gnd_mat.detail_enabled, "Earth tier1 ground keeps detail_enabled == false")
+		t.assert_true(earth_gnd_mat.uv1_triplanar and earth_gnd_mat.vertex_color_use_as_albedo, "Earth tier1 ground keeps triplanar & vertex AO")
+		wb.set_visual_asset_tier("tier0")
+		_assert_color_near(t, earth_gnd_mat.albedo_color, Color.html(str(earth_cfg["ground_hex"])), 0.02, "Earth tier0 ground albedo restored")
+		t.assert_near(earth_gnd_mat.roughness, 0.85, 0.05, "Earth tier0 ground roughness near 0.85")
+		wb.set_visual_asset_tier("tier1")
 		t.assert_eq(surf_title.text, str(earth_cfg["surface_title"]), "Earth SurfaceTitle restored")
 		t.assert_eq(_count_nodes_in_group(wb, &"nav_source"), initial_nav_source_count, "Earth return preserves exact nav_source group count")
 		t.assert_eq(_count_nodes_in_group(wb, &"mantle_ledge"), initial_mantle_ledge_count, "Earth return preserves exact mantle_ledge group count")

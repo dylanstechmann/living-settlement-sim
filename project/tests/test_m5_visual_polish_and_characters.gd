@@ -106,6 +106,10 @@ func _test_world_builder_pbr_surfaces_biomes_and_hero_glbs(t: TestHarness) -> vo
 			t.assert_true(m.albedo_texture != null, label + " has 1024px albedo_texture in tier1")
 			t.assert_true(m.normal_enabled and m.normal_texture != null, label + " has normal_texture in tier1")
 			t.assert_true(m.roughness_texture != null, label + " has roughness_texture in tier1")
+			t.assert_eq(m.albedo_color, Color.WHITE, label + " keeps albedo_color == Color.WHITE in tier1")
+			t.assert_near(m.roughness, 1.0, 0.001, label + " keeps roughness == 1.0 so roughness_texture drives roughness")
+			t.assert_false(m.detail_enabled, label + " keeps detail_enabled == false so normal map & vertex AO are intact")
+			t.assert_true(m.detail_albedo == null and m.detail_normal == null, label + " keeps detail_albedo & detail_normal null")
 			t.assert_true(m.uv1_triplanar and m.uv1_world_triplanar, label + " enables world-space uv1_triplanar in tier1")
 			t.assert_true(m.vertex_color_use_as_albedo, label + " keeps vertex_color_use_as_albedo=true for AO ArrayMesh")
 			if m.albedo_texture != null:
@@ -134,6 +138,9 @@ func _test_world_builder_pbr_surfaces_biomes_and_hero_glbs(t: TestHarness) -> vo
 		t.assert_true(surf_gnd.albedo_texture != null and surf_gnd.albedo_texture.resource_path.contains(expected_set), bid + " swaps surface ground albedo to " + expected_set)
 		t.assert_true(surf_gnd.normal_enabled and surf_gnd.normal_texture != null and surf_gnd.normal_texture.resource_path.contains(expected_set), bid + " swaps surface ground normal to " + expected_set)
 		t.assert_true(surf_gnd.roughness_texture != null and surf_gnd.roughness_texture.resource_path.contains(expected_set), bid + " swaps surface ground roughness to " + expected_set)
+		t.assert_eq(surf_gnd.albedo_color, Color.WHITE, bid + " keeps surf_gnd.albedo_color == Color.WHITE in tier1")
+		t.assert_near(surf_gnd.roughness, 1.0, 0.001, bid + " keeps surf_gnd.roughness == 1.0 in tier1")
+		t.assert_false(surf_gnd.detail_enabled, bid + " keeps surf_gnd.detail_enabled == false in tier1")
 	wb.apply_biome_visuals("earth_underground_fl", sim.get_catalog())
 
 	# 3) 4 new hero surface/off-world GLB slots attached & colliders preserved
@@ -244,7 +251,12 @@ func _test_world_builder_pbr_surfaces_biomes_and_hero_glbs(t: TestHarness) -> vo
 	t.assert_true(ug_floor.albedo_texture == null and not ug_floor.normal_enabled and not ug_floor.uv1_triplanar, "tier0 clears ug_floor PBR textures")
 	t.assert_true(ug_wall.albedo_texture == null and not ug_wall.normal_enabled and not ug_wall.uv1_triplanar, "tier0 clears ug_wall PBR textures")
 	t.assert_true(ug_ceil.albedo_texture == null and not ug_ceil.normal_enabled and not ug_ceil.uv1_triplanar, "tier0 clears ug_ceil PBR textures")
-	t.assert_true(surf_gnd.albedo_texture == null and not surf_gnd.normal_enabled and not surf_gnd.uv1_triplanar, "tier0 clears surf_gnd PBR textures")
+	t.assert_true(surf_gnd.albedo_texture == null and not surf_gnd.normal_enabled and not surf_gnd.uv1_triplanar and not surf_gnd.detail_enabled, "tier0 clears surf_gnd PBR textures & detail")
+	var earth_gnd_col := Color.html(str(BiomeConfig.get_biome("earth_underground_fl", sim.get_catalog()).get("ground_hex", "#3f5938")))
+	t.assert_near(surf_gnd.albedo_color.r, earth_gnd_col.r, 0.02, "tier0 restores Earth ground albedo_color.r")
+	t.assert_near(surf_gnd.albedo_color.g, earth_gnd_col.g, 0.02, "tier0 restores Earth ground albedo_color.g")
+	t.assert_near(surf_gnd.albedo_color.b, earth_gnd_col.b, 0.02, "tier0 restores Earth ground albedo_color.b")
+	t.assert_near(surf_gnd.roughness, 0.85, 0.02, "tier0 restores Earth ground roughness == 0.85")
 	t.assert_true(blockout_trees.visible, "tier0 restores MM_WoodedBermTrees_Blockout")
 	t.assert_true((hh_west.get_node_or_null("Mesh") as Node3D).visible, "tier0 restores HatchHouse_West Mesh")
 	t.assert_true(pod_core_t0.visible and al_west_t0.visible, "tier0 restores Fission & Airlock primitives")
@@ -424,6 +436,13 @@ func _test_activity_entities_3d_sculpted_animals_and_toggle(t: TestHarness) -> v
 		t.assert_false(rover_body_t0.visible, "cycle %d: Tier-0 BodyPivot re-hidden" % cycle)
 		t.assert_eq(_count_all_nodes(act), init_nodes, "cycle %d: zero leaked nodes on ActivityEntities3D" % cycle)
 
+	# Calling set_visual_asset_tier("tier1", null) must NOT mutate world_builder.asset_library.visual_asset_tier
+	wb.asset_library.set_visual_asset_tier("tier0")
+	act.set_visual_asset_tier("tier0", null, "medium")
+	t.assert_true(act.set_visual_asset_tier("tier1", null, "medium"), "activities tier1 with lib=null attaches sculpted animals")
+	t.assert_eq(wb.asset_library.visual_asset_tier, "tier0", "activities set_visual_asset_tier(lib=null) restores world_builder.asset_library.visual_asset_tier")
+	wb.asset_library.set_visual_asset_tier("tier1")
+
 	_free_node(act)
 	_free_node(wb)
 
@@ -464,6 +483,14 @@ func _test_main_scene_full_tier_toggle_lod_propagation_and_zero_leaks(t: TestHar
 			t.assert_true((not p_lod0.visible) and (not p_lod1.visible) and p_lod2.visible and (not r_lod0.visible) and (not a_lod0.visible), "low quality forces LOD2_Low on player, robots & animals")
 	main.set_quality_tier("medium")
 
+	# HUD visual tier status chip agrees with JS bridge tier1LoadedCount & main.get_total_tier1_loaded_count()
+	if main.hud != null:
+		t.assert_true(main.hud.open_panel("settings"), "HUD opens settings panel cleanly")
+	var hud_tier_label := main.hud.find_child("VisualTierStatusLabel", true, false) as Label if main.hud != null else null
+	t.assert_true(hud_tier_label != null, "HUD exposes VisualTierStatusLabel")
+	if hud_tier_label != null:
+		t.assert_eq(hud_tier_label.text, "Active: Tier-1 PBR GLB (%d instances)" % int(st0.get("tier1LoadedCount", 0)), "HUD VisualTierStatusLabel count matches total tier1LoadedCount at boot")
+
 	# Full tier1 -> tier0 -> tier1 toggle via JS bridge method across ALL 4 hosts with ZERO leaked nodes
 	var boot_total_nodes := _count_all_nodes(main)
 	var boot_t1_count := int(main.get_bridge_state().get("tier1LoadedCount", 0))
@@ -472,6 +499,8 @@ func _test_main_scene_full_tier_toggle_lod_propagation_and_zero_leaks(t: TestHar
 		var s0 := main.get_bridge_state()
 		t.assert_eq(int(s0.get("tier1LoadedCount", -1)), 0, "cycle %d: setVisualAssetTier('tier0') yields tier1LoadedCount == 0" % cycle)
 		t.assert_eq(int(s0.get("pbrTextureSetsApplied", -1)), 0, "cycle %d: setVisualAssetTier('tier0') yields pbrTextureSetsApplied == 0" % cycle)
+		if hud_tier_label != null:
+			t.assert_eq(hud_tier_label.text, "Active: Tier-0 Blockout (0 PBR instances)", "cycle %d: HUD VisualTierStatusLabel updates in tier0" % cycle)
 		t.assert_false(main.player.has_tier1_visual(), "cycle %d: player detached in tier0" % cycle)
 		t.assert_false(main.get_robot_visual("atlas-01").has_tier1_visual(), "cycle %d: atlas detached in tier0" % cycle)
 		t.assert_eq(main.activity_entities.get_tier1_visual_count(), 0, "cycle %d: animals detached in tier0" % cycle)
@@ -480,10 +509,66 @@ func _test_main_scene_full_tier_toggle_lod_propagation_and_zero_leaks(t: TestHar
 		var s1 := main.get_bridge_state()
 		t.assert_eq(int(s1.get("tier1LoadedCount", -1)), boot_t1_count, "cycle %d: setVisualAssetTier('tier1') restores exact tier1LoadedCount" % cycle)
 		t.assert_eq(int(s1.get("pbrTextureSetsApplied", -1)), 4, "cycle %d: setVisualAssetTier('tier1') restores 4 PBR texture sets" % cycle)
+		if hud_tier_label != null:
+			t.assert_eq(hud_tier_label.text, "Active: Tier-1 PBR GLB (%d instances)" % boot_t1_count, "cycle %d: HUD VisualTierStatusLabel matches total count in tier1" % cycle)
 		t.assert_true(main.player.has_tier1_visual(), "cycle %d: player restored in tier1" % cycle)
 		t.assert_true(main.get_robot_visual("atlas-01").has_tier1_visual(), "cycle %d: atlas restored in tier1" % cycle)
 		t.assert_eq(main.activity_entities.get_tier1_visual_count(), 2, "cycle %d: animals restored in tier1" % cycle)
 		t.assert_eq(_count_all_nodes(main), boot_total_nodes, "cycle %d: zero leaked nodes across entire main.tscn" % cycle)
+	if main.hud != null:
+		main.hud.close_all_panels()
+
+	# Switching quality to "low" while in "tier0" and toggling back to "tier1" forces LOD2_Low across ALL 4 hosts
+	main.set_visual_asset_tier("tier0")
+	main.set_quality_tier("low")
+	main.set_visual_asset_tier("tier1")
+	var wb_sample_vis := main.world_builder.find_child("Tier1Visual_surface_hatch_house", true, false) as Node3D
+	var low_hosts := [
+		["WorldBuilder", wb_sample_vis],
+		["PlayerController", main.player.get_tier1_visual()],
+		["RobotVisual3D", main.get_robot_visual("atlas-01").get_tier1_visual()],
+		["ActivityEntities3D", main.activity_entities.get_animal_tier1_visual("rover-01")],
+	]
+	for host_pair in low_hosts:
+		var h_lbl := str(host_pair[0])
+		var h_vis := host_pair[1] as Node3D
+		t.assert_true(h_vis != null, "tier0->low->tier1 attaches visual on " + h_lbl)
+		if h_vis != null:
+			var h_l0 := _find_lod_mesh(h_vis, "LOD0_High")
+			var h_l1 := _find_lod_mesh(h_vis, "LOD1_Medium")
+			var h_l2 := _find_lod_mesh(h_vis, "LOD2_Low")
+			t.assert_true(h_l0 != null and not h_l0.visible, "tier0->low->tier1 hides LOD0_High on " + h_lbl)
+			t.assert_true(h_l1 != null and not h_l1.visible, "tier0->low->tier1 hides LOD1_Medium on " + h_lbl)
+			t.assert_true(h_l2 != null and h_l2.visible, "tier0->low->tier1 shows LOD2_Low on " + h_lbl)
+	main.set_quality_tier("medium")
+
+	# Save/load round-trip (tier0 save & tier1 save) syncs all 4 hosts + PBR surface textures with zero leaked nodes
+	var tier1_save_json := main.sim.serialize_save_json()
+	main.set_visual_asset_tier("tier0")
+	var tier0_save_json := main.sim.serialize_save_json()
+	main.set_visual_asset_tier("tier1")
+	t.assert_eq(_count_all_nodes(main), boot_total_nodes, "pre-save-load node baseline intact")
+
+	var load0 := main.load_save_json(tier0_save_json)
+	t.assert_true(bool(load0.get("ok", false)), "load_save_json(tier0_save_json) succeeds")
+	var sl0 := main.get_bridge_state()
+	t.assert_eq(str(sl0.get("visualAssetTier", "")), "tier0", "loading tier0 save switches visualAssetTier to tier0")
+	t.assert_eq(int(sl0.get("tier1LoadedCount", -1)), 0, "loading tier0 save detaches all Tier-1 GLBs across all 4 hosts")
+	t.assert_eq(int(sl0.get("pbrTextureSetsApplied", -1)), 0, "loading tier0 save clears all PBR surface textures")
+	t.assert_false(main.player.has_tier1_visual(), "loading tier0 save detaches player Tier-1 visual")
+	t.assert_false(main.get_robot_visual("atlas-01").has_tier1_visual(), "loading tier0 save detaches Atlas Tier-1 visual")
+	t.assert_eq(main.activity_entities.get_tier1_visual_count(), 0, "loading tier0 save detaches animal Tier-1 visuals")
+
+	var load1 := main.load_save_json(tier1_save_json)
+	t.assert_true(bool(load1.get("ok", false)), "load_save_json(tier1_save_json) succeeds")
+	var sl1 := main.get_bridge_state()
+	t.assert_eq(str(sl1.get("visualAssetTier", "")), "tier1", "loading tier1 save switches visualAssetTier to tier1")
+	t.assert_eq(int(sl1.get("tier1LoadedCount", -1)), boot_t1_count, "loading tier1 save restores exact tier1LoadedCount")
+	t.assert_eq(int(sl1.get("pbrTextureSetsApplied", -1)), 4, "loading tier1 save restores 4 PBR surface texture sets")
+	t.assert_true(main.player.has_tier1_visual(), "loading tier1 save restores player Tier-1 visual")
+	t.assert_true(main.get_robot_visual("atlas-01").has_tier1_visual(), "loading tier1 save restores Atlas Tier-1 visual")
+	t.assert_eq(main.activity_entities.get_tier1_visual_count(), 2, "loading tier1 save restores animal Tier-1 visuals")
+	t.assert_eq(_count_all_nodes(main), boot_total_nodes, "tier0 <-> tier1 load_save_json round-trip leaks zero nodes")
 
 	_free_node(main)
 
