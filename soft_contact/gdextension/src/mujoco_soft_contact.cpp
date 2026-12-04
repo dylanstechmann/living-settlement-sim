@@ -24,6 +24,18 @@ double round6(double v) {
     return std::round(v * 1000000.0) / 1000000.0;
 }
 
+std::string get_string_or_default(
+    const godot::Dictionary &p_dict,
+    const char *p_key,
+    const std::string &p_default
+) {
+    if (p_dict.has(p_key) && p_dict[p_key].get_type() == godot::Variant::STRING) {
+        const godot::CharString utf8 = godot::String(p_dict[p_key]).utf8();
+        return std::string(utf8.get_data());
+    }
+    return p_default;
+}
+
 }  // namespace
 
 MuJoCoSoftContactNode::~MuJoCoSoftContactNode() {
@@ -39,10 +51,22 @@ void MuJoCoSoftContactNode::unload_model() {
         mj_deleteModel(model_);
         model_ = nullptr;
     }
+    bench_id_.clear();
+    force_aggregation_mode_ = "total_workpiece_normal";
+    hazard_id_.clear();
+    hazard_label_ = "Overload Hazard";
     workpiece_body_id_ = -1;
     primary_contact_body_id_ = -1;
     compliance_qpos_adr_ = -1;
+    contact_area_m2_ = 0.001;
+    hazard_threshold_n_ = 12.0;
+    last_contact_force_n_ = 0.0;
+    peak_force_n_ = 0.0;
+    last_compression_mm_ = 0.0;
+    last_active_contacts_ = 0;
+    all_finite_ = true;
     control_bindings_.clear();
+    last_telemetry_ = godot::Dictionary();
 }
 
 bool MuJoCoSoftContactNode::load_bench_xml(
@@ -62,13 +86,18 @@ bool MuJoCoSoftContactNode::load_bench_xml(
     }
 
     model_ = mj_compile(spec, nullptr);
-    mj_deleteSpec(spec);
     if (model_ == nullptr) {
+        const char *spec_err = mjs_getError(spec);
+        const std::string err_msg = (spec_err != nullptr && spec_err[0] != '\0')
+            ? std::string(spec_err)
+            : std::string("unknown compile error");
+        mj_deleteSpec(spec);
         godot::UtilityFunctions::push_error(
-            "MuJoCoSoftContactNode: mj_compile failed for bench XML."
+            godot::String("MuJoCoSoftContactNode: mj_compile failed: ") + err_msg.c_str()
         );
         return false;
     }
+    mj_deleteSpec(spec);
 
     data_ = mj_makeData(model_);
     if (data_ == nullptr) {
@@ -76,18 +105,12 @@ bool MuJoCoSoftContactNode::load_bench_xml(
         return false;
     }
 
-    bench_id_ = p_bench_meta.has("id")
-        ? std::string(godot::String(p_bench_meta["id"]).utf8().get_data())
-        : std::string("custom_bench");
-    force_aggregation_mode_ = p_bench_meta.has("force_aggregation_mode")
-        ? std::string(godot::String(p_bench_meta["force_aggregation_mode"]).utf8().get_data())
-        : std::string("total_workpiece_normal");
-    hazard_id_ = p_bench_meta.has("hazard_id")
-        ? std::string(godot::String(p_bench_meta["hazard_id"]).utf8().get_data())
-        : std::string("");
-    hazard_label_ = p_bench_meta.has("hazard_label")
-        ? std::string(godot::String(p_bench_meta["hazard_label"]).utf8().get_data())
-        : std::string("Overload Hazard");
+    bench_id_ = get_string_or_default(p_bench_meta, "id", "custom_bench");
+    force_aggregation_mode_ = get_string_or_default(
+        p_bench_meta, "force_aggregation_mode", "total_workpiece_normal"
+    );
+    hazard_id_ = get_string_or_default(p_bench_meta, "hazard_id", "");
+    hazard_label_ = get_string_or_default(p_bench_meta, "hazard_label", "Overload Hazard");
     hazard_threshold_n_ = p_bench_meta.has("hazard_threshold_n")
         ? static_cast<double>(p_bench_meta["hazard_threshold_n"])
         : 12.0;
@@ -95,15 +118,18 @@ bool MuJoCoSoftContactNode::load_bench_xml(
         ? std::max(1e-8, static_cast<double>(p_bench_meta["contact_area_m2"]))
         : 0.001;
 
-    if (p_bench_meta.has("workpiece_body_name")) {
+    if (p_bench_meta.has("workpiece_body_name") &&
+        p_bench_meta["workpiece_body_name"].get_type() == godot::Variant::STRING) {
         const godot::CharString name = godot::String(p_bench_meta["workpiece_body_name"]).utf8();
         workpiece_body_id_ = mj_name2id(model_, mjOBJ_BODY, name.get_data());
     }
-    if (p_bench_meta.has("primary_contact_body") && p_bench_meta["primary_contact_body"].get_type() == godot::Variant::STRING) {
+    if (p_bench_meta.has("primary_contact_body") &&
+        p_bench_meta["primary_contact_body"].get_type() == godot::Variant::STRING) {
         const godot::CharString name = godot::String(p_bench_meta["primary_contact_body"]).utf8();
         primary_contact_body_id_ = mj_name2id(model_, mjOBJ_BODY, name.get_data());
     }
-    if (p_bench_meta.has("compliance_joint_name") && p_bench_meta["compliance_joint_name"].get_type() == godot::Variant::STRING) {
+    if (p_bench_meta.has("compliance_joint_name") &&
+        p_bench_meta["compliance_joint_name"].get_type() == godot::Variant::STRING) {
         const godot::CharString name = godot::String(p_bench_meta["compliance_joint_name"]).utf8();
         const int jid = mj_name2id(model_, mjOBJ_JOINT, name.get_data());
         if (jid >= 0 && jid < model_->njnt) {
@@ -112,14 +138,16 @@ bool MuJoCoSoftContactNode::load_bench_xml(
     }
 
     control_bindings_.clear();
-    if (p_bench_meta.has("actuator_control_map") && p_bench_meta["actuator_control_map"].get_type() == godot::Variant::ARRAY) {
+    if (p_bench_meta.has("actuator_control_map") &&
+        p_bench_meta["actuator_control_map"].get_type() == godot::Variant::ARRAY) {
         const godot::Array map_arr = p_bench_meta["actuator_control_map"];
         for (int i = 0; i < map_arr.size(); ++i) {
+            if (map_arr[i].get_type() != godot::Variant::DICTIONARY) {
+                continue;
+            }
             const godot::Dictionary item = map_arr[i];
             ActuatorControlBinding b;
-            b.input_source = item.has("input")
-                ? std::string(godot::String(item["input"]).utf8().get_data())
-                : std::string("command_force_n");
+            b.input_source = get_string_or_default(item, "input", "command_force_n");
             b.scale = item.has("scale") ? static_cast<double>(item["scale"]) : 1.0;
             b.offset = item.has("offset") ? static_cast<double>(item["offset"]) : 0.0;
             if (item.has("clamp_min")) {
@@ -150,19 +178,20 @@ void MuJoCoSoftContactNode::apply_controls(double p_command_force_n, double p_co
     if (model_ == nullptr || data_ == nullptr) {
         return;
     }
-    // Zero artificial safety lockouts: excessive operator forces pass directly to MuJoCo.
-    const double force_val = std::max(0.0, p_command_force_n);
+    // Zero artificial safety lockouts: excessive finite operator forces pass directly to MuJoCo.
+    const double safe_force = std::isfinite(p_command_force_n) ? std::max(0.0, p_command_force_n) : 0.0;
+    const double safe_pos = std::isfinite(p_command_position_mm) ? p_command_position_mm : 0.0;
     const int count = std::min(static_cast<int>(control_bindings_.size()), model_->nu);
     for (int i = 0; i < count; ++i) {
         const ActuatorControlBinding &b = control_bindings_[static_cast<size_t>(i)];
-        double val = (b.input_source == "command_force_n" ? force_val : p_command_position_mm) * b.scale + b.offset;
+        double val = (b.input_source == "command_force_n" ? safe_force : safe_pos) * b.scale + b.offset;
         if (b.has_clamp_min) {
             val = std::max(b.clamp_min, val);
         }
         if (b.has_clamp_max) {
             val = std::min(b.clamp_max, val);
         }
-        data_->ctrl[i] = static_cast<mjtNum>(val);
+        data_->ctrl[i] = static_cast<mjtNum>(std::isfinite(val) ? val : 0.0);
     }
 }
 
@@ -179,6 +208,9 @@ void MuJoCoSoftContactNode::measure_contact(
 
     for (int i = 0; i < data_->ncon; ++i) {
         const mjContact &c = data_->contact[i];
+        if (c.geom1 < 0 || c.geom1 >= model_->ngeom || c.geom2 < 0 || c.geom2 >= model_->ngeom) {
+            continue;
+        }
         const int b1 = model_->geom_bodyid[c.geom1];
         const int b2 = model_->geom_bodyid[c.geom2];
         if (workpiece_body_id_ >= 0 && b1 != workpiece_body_id_ && b2 != workpiece_body_id_) {

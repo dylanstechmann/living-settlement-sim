@@ -354,6 +354,25 @@ def audit_mjcf_static(spec: BenchSpec, xml_path: Path, xml_text: str) -> mujoco.
     if not visual_default_ok:
         errors.append("<default class='visual'> must define group=2 contype=0 conaffinity=0 density=0 mass=0")
 
+    # Enforce mujoco_asset_standards.md Section 2.1: <worldbody> contains ONLY the single semantic root <body>
+    worldbody_el = root_el.find("worldbody")
+    if worldbody_el is None:
+        errors.append("Missing <worldbody> element")
+    else:
+        direct_children = list(worldbody_el)
+        direct_geoms = [child for child in direct_children if child.tag == "geom"]
+        direct_bodies = [child for child in direct_children if child.tag == "body"]
+        if direct_geoms:
+            geom_names = [g.attrib.get("name", "<unnamed>") for g in direct_geoms]
+            errors.append(
+                f"<worldbody> must contain zero direct <geom> children (no floor planes); found {geom_names}"
+            )
+        if len(direct_children) != 1 or len(direct_bodies) != 1:
+            child_tags = [child.tag for child in direct_children]
+            errors.append(
+                f"<worldbody> must contain only a single semantic root <body>; found children {child_tags}"
+            )
+
     for g_el in root_el.findall(".//worldbody//geom"):
         g_name = g_el.attrib.get("name", "")
         if not g_name:
@@ -414,9 +433,12 @@ def audit_mjcf_static(spec: BenchSpec, xml_path: Path, xml_text: str) -> mujoco.
             if j_body == root_id:
                 errors.append("Root body must not have a <freejoint/>")
 
-    # Geom group, contype/conaffinity, and alpha checks
+    # Geom group, contype/conaffinity, alpha, solref, and margin checks
+    min_solref_tc = 2.0 * float(model.opt.timestep)
     for g in range(int(model.ngeom)):
         g_name = model.geom(g).name
+        if int(model.geom_bodyid[g]) == 0:
+            errors.append(f"Geom {g_name!r} is attached directly to worldbody (body_id=0)")
         grp = int(model.geom_group[g])
         ctype = int(model.geom_contype[g])
         caff = int(model.geom_conaffinity[g])
@@ -431,6 +453,14 @@ def audit_mjcf_static(spec: BenchSpec, xml_path: Path, xml_text: str) -> mujoco.
                 errors.append(f"Collision geom {g_name!r} (group=3) alpha {alpha:.3f} not in [0.35, 0.60]")
             if int(model.geom_condim[g]) != 4:
                 errors.append(f"Collision geom {g_name!r} must have condim=4, got {model.geom_condim[g]}")
+            solref_tc = float(model.geom_solref[g][0])
+            if solref_tc < min_solref_tc - 1e-9:
+                errors.append(
+                    f"Collision geom {g_name!r} solref[0]={solref_tc:.6f} < 2*timestep ({min_solref_tc:.6f})"
+                )
+            margin_val = float(model.geom_margin[g])
+            if abs(margin_val) > 1e-9:
+                errors.append(f"Collision geom {g_name!r} must have margin=0, got {margin_val}")
         else:
             errors.append(f"Geom {g_name!r} uses disallowed group={grp} (must be 2 or 3)")
 
@@ -578,6 +608,7 @@ def verify_and_build_payload() -> dict[str, Any]:
         model = audit_mjcf_static(spec, xml_path, xml_text)
 
         rest = run_sweep(model, spec, command_force_n=0.0, steps=500)
+        single_tick = run_sweep(model, spec, command_force_n=spec.nominal_command_n, steps=25)
         nominal = run_sweep(model, spec, command_force_n=spec.nominal_command_n, steps=500)
         overload = run_sweep(model, spec, command_force_n=spec.overload_command_n, steps=500)
         extreme = run_sweep(model, spec, command_force_n=spec.unclamped_max_command_n, steps=500)
@@ -587,6 +618,32 @@ def verify_and_build_payload() -> dict[str, Any]:
             raise RuntimeError(f"{spec.id} rest sweep failed: {rest}")
         if rest["hazard_triggered"]:
             raise RuntimeError(f"{spec.id} rest sweep unexpectedly triggered hazard")
+
+        # Validate single-tick (25 substeps) nominal engagement
+        if not single_tick["all_finite"] or single_tick["active_contacts"] < 1:
+            raise RuntimeError(f"{spec.id} 25-substep single-tick nominal sweep made no contact: {single_tick}")
+        if single_tick["steady_force_n"] <= 0.25 or single_tick["peak_force_n"] <= 0.25:
+            raise RuntimeError(
+                f"{spec.id} 25-substep single-tick nominal force too low: {single_tick}"
+            )
+        if single_tick["peak_force_n"] >= spec.hazard_threshold_n or single_tick["hazard_triggered"]:
+            raise RuntimeError(
+                f"{spec.id} 25-substep single-tick nominal unexpectedly triggered hazard: {single_tick}"
+            )
+
+        # On bioprint_gripper_bench, also verify 6.0 N single-tick + 500-step nominal margin (< 12.0 N)
+        if spec.id == "bioprint_gripper_bench":
+            nom_6n_tick = run_sweep(model, spec, command_force_n=6.0, steps=25)
+            nom_6n_full = run_sweep(model, spec, command_force_n=6.0, steps=500)
+            if (
+                not nom_6n_tick["all_finite"]
+                or nom_6n_tick["active_contacts"] < 1
+                or nom_6n_tick["steady_force_n"] <= 0.25
+                or nom_6n_tick["hazard_triggered"]
+            ):
+                raise RuntimeError(f"{spec.id} 6.0 N 25-substep sweep failed: {nom_6n_tick}")
+            if not nom_6n_full["all_finite"] or nom_6n_full["hazard_triggered"]:
+                raise RuntimeError(f"{spec.id} 6.0 N 500-step nominal sweep failed: {nom_6n_full}")
 
         # Validate nominal sweep
         band_lo, band_hi = spec.nominal_force_band_n

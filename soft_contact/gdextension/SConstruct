@@ -88,7 +88,7 @@ env.Append(
 )
 
 if env["platform"] == "linux":
-    env.Append(CXXFLAGS=["-std=c++17", "-fPIC"], LINKFLAGS=["-Wl,-rpath,$ORIGIN"])
+    env.Append(CXXFLAGS=["-std=c++17", "-fPIC"], LINKFLAGS=["-Wl,-rpath,$$ORIGIN"])
 elif env["platform"] == "macos":
     env.Append(CXXFLAGS=["-std=c++17"], LINKFLAGS=["-Wl,-rpath,@loader_path"])
 elif env["platform"] == "windows":

@@ -29,9 +29,6 @@
   </asset>
 
   <worldbody>
-    <geom name="bench_floor" class="visual" type="plane" size="0.45 0.45 0.05"
-          pos="0 0 0" rgba="0.14 0.17 0.21 1.0"/>
-
     <!-- Semantic root body at exact zero transform, R2 alignment fixture (no freejoint) -->
     <body name="drone_fixture_assembly_bench_root" pos="0 0 0" quat="1 0 0 0"
           childclass="drone_fixture_assembly_bench">
@@ -96,8 +93,8 @@
               pos="0 0 0" size="0.046 0.026 0.0085" rgba="0.15 0.80 0.85 0.30"/>
       </body>
 
-      <!-- Left (+Y) precision centering gripper jaw (1.0 mm clearance from enclosure edge) -->
-      <body name="jaw_left" pos="0 0.0265 0.036">
+      <!-- Left (+Y) precision centering gripper jaw (0.30 mm clearance from enclosure edge) -->
+      <body name="jaw_left" pos="0 0.0258 0.036">
         <joint name="jaw_left_slide" type="slide" axis="0 -1 0" range="-0.020 0.008"
                damping="95.0" armature="2.5" frictionloss="0.05" solreflimit="0.005 1"/>
         <geom name="jaw_left_body_vis" class="visual" type="box"
@@ -115,8 +112,8 @@
               pos="0 0.002 0" size="0.019 0.005 0.005" rgba="0.95 0.25 0.25 0.35"/>
       </body>
 
-      <!-- Right (-Y) precision centering gripper jaw (1.0 mm clearance from enclosure edge) -->
-      <body name="jaw_right" pos="0 -0.0265 0.036">
+      <!-- Right (-Y) precision centering gripper jaw (0.30 mm clearance from enclosure edge) -->
+      <body name="jaw_right" pos="0 -0.0258 0.036">
         <joint name="jaw_right_slide" type="slide" axis="0 1 0" range="-0.020 0.008"
                damping="95.0" armature="2.5" frictionloss="0.05" solreflimit="0.005 1"/>
         <geom name="jaw_right_body_vis" class="visual" type="box"
@@ -134,8 +131,8 @@
               pos="0 -0.002 0" size="0.019 0.005 0.005" rgba="0.95 0.25 0.25 0.35"/>
       </body>
 
-      <!-- Vertical seating press (gravity-counterbalanced spring return, 1.0 mm clearance above enclosure) -->
-      <body name="press_head" pos="0 0 0.041">
+      <!-- Vertical seating press (gravity-counterbalanced spring return, 0.30 mm clearance above enclosure) -->
+      <body name="press_head" pos="0 0 0.0403">
         <joint name="press_z_slide" type="slide" axis="0 0 -1" range="-0.015 0.018"
                stiffness="150.0" springref="-0.01308" damping="140.0" armature="4.0"
                frictionloss="0.10" solreflimit="0.005 1"/>

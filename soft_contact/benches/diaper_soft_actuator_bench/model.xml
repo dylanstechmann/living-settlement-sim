@@ -29,9 +29,6 @@
   </asset>
 
   <worldbody>
-    <geom name="bench_floor" class="visual" type="plane" size="0.80 0.80 0.05"
-          pos="0 0 0" rgba="0.14 0.17 0.21 1.0"/>
-
     <!-- Semantic root body at exact zero transform, M01 600x400x360 mm gantry frame (no freejoint) -->
     <body name="diaper_soft_actuator_bench_root" pos="0 0 0" quat="1 0 0 0"
           childclass="diaper_soft_actuator_bench">
@@ -101,8 +98,8 @@
               pos="0 0 0" size="0.050 0.100 0.004" mass="1.20"
               rgba="0.95 0.55 0.15 0.50"/>
 
-        <!-- Vertical Soft-Actuator Press Head (gravity-counterbalanced spring return, 1.5 mm rest gap) -->
-        <body name="press_head" pos="0 0 -0.1765">
+        <!-- Vertical Soft-Actuator Press Head (gravity-counterbalanced spring return, 0.40 mm rest gap) -->
+        <body name="press_head" pos="0 0 -0.1776">
           <joint name="head_z_slide" type="slide" axis="0 0 -1" range="-0.020 0.080"
                  stiffness="120.0" springref="-0.0286125" damping="150.0" armature="10.0"
                  frictionloss="0.15" solreflimit="0.005 1"/>

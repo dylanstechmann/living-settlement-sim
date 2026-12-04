@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import socket
 import sys
 import threading
@@ -39,6 +40,27 @@ ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_BODY_BYTES = 65536
 MIN_SUBSTEPS = 1
 MAX_SUBSTEPS = 2000
+
+
+def _reject_non_finite_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant not permitted: {token!r}")
+
+
+def _parse_finite_float(payload: dict[str, Any], key: str, default: float) -> float:
+    raw = payload.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(f"Field {key!r} must be a finite number")
+    val = float(raw)
+    if not math.isfinite(val):
+        raise ValueError(f"Field {key!r} must be finite")
+    return val
+
+
+def _parse_substeps(payload: dict[str, Any], key: str, default: int) -> int:
+    raw = payload.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"Field {key!r} must be an integer")
+    return int(raw)
 
 
 def validate_loopback_host(host: str) -> str:
@@ -289,7 +311,7 @@ class SidecarRequestHandler(BaseHTTPRequestHandler):
         return
 
     def _write_json(self, status: int, payload: dict[str, Any]) -> None:
-        body = (json.dumps(payload, ensure_ascii=True) + "\n").encode("utf-8")
+        body = (json.dumps(payload, ensure_ascii=True, allow_nan=False) + "\n").encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -309,7 +331,7 @@ class SidecarRequestHandler(BaseHTTPRequestHandler):
         if length < 0 or length > MAX_BODY_BYTES:
             raise ValueError(f"Request body exceeds limit ({MAX_BODY_BYTES} bytes)")
         raw = self.rfile.read(length) if length > 0 else b"{}"
-        parsed = json.loads(raw.decode("utf-8"))
+        parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite_json_constant)
         if not isinstance(parsed, dict):
             raise ValueError("JSON body must be an object")
         return parsed
@@ -333,37 +355,39 @@ class SidecarRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path not in ("/reset", "/step"):
+            self._write_json(404, {"ok": False, "error": f"Unknown endpoint: {path}"})
+            return
+
         try:
             payload = self._read_json_body()
         except (ValueError, json.JSONDecodeError) as exc:
             self._write_json(400, {"ok": False, "error": str(exc)})
             return
 
-        bench_id = str(payload.get("bench_id", "")).strip()
-        if not bench_id:
-            self._write_json(400, {"ok": False, "error": "Missing required field 'bench_id'"})
+        bench_id_raw = payload.get("bench_id", "")
+        if not isinstance(bench_id_raw, str) or not bench_id_raw.strip():
+            self._write_json(400, {"ok": False, "error": "Missing required string field 'bench_id'"})
             return
+        bench_id = bench_id_raw.strip()
 
         try:
             if path == "/reset":
                 snap = self.server.engine.reset(bench_id)
                 self._write_json(200, snap)
                 return
-            if path == "/step":
-                cmd_force = float(payload.get("command_force_n", 0.0))
-                cmd_pos = float(payload.get("command_position_mm", 0.0))
-                substeps = int(payload.get("substeps", 25))
-                snap = self.server.engine.step(bench_id, cmd_force, cmd_pos, substeps)
-                self._write_json(200, snap)
-                return
+            cmd_force = _parse_finite_float(payload, "command_force_n", 0.0)
+            cmd_pos = _parse_finite_float(payload, "command_position_mm", 0.0)
+            substeps = _parse_substeps(payload, "substeps", 25)
+            snap = self.server.engine.step(bench_id, cmd_force, cmd_pos, substeps)
+            self._write_json(200, snap)
+            return
         except KeyError as exc:
             self._write_json(404, {"ok": False, "error": str(exc)})
             return
         except (TypeError, ValueError) as exc:
             self._write_json(400, {"ok": False, "error": str(exc)})
             return
-
-        self._write_json(404, {"ok": False, "error": f"Unknown endpoint: {path}"})
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -401,9 +425,10 @@ def main(argv: list[str]) -> int:
     engine = SidecarEngine(args.benches_json)
     server = SidecarHTTPServer(safe_host, args.port, engine)
     bound_host, bound_port = server.server_address[:2]
+    display_host = f"[{bound_host}]" if ":" in str(bound_host) else str(bound_host)
     print(
         f"MuJoCo {mujoco.__version__} loopback sidecar listening on "
-        f"http://{bound_host}:{bound_port} ({len(engine.bench_ids())} benches)",
+        f"http://{display_host}:{bound_port} ({len(engine.bench_ids())} benches)",
         flush=True,
     )
     try:
