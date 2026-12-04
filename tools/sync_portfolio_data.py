@@ -39,6 +39,7 @@ ARTIFACT_FILES = {
     "rural_fl": "rural-fl-multiday-storm-and-30d-nutrient-ledger.json",
     "drone_r3": "drone-r3-spc-batch-and-lip-trade.json",
     "deep_space_o2": "deep-space-o2-pyrolysis-bosch-trade.json",
+    "transient_bus": "transient-bus-storage-study.json",
     "oce_workshop": "oce-workshop-campaign-energy-and-bom-rollup.json",
     "womb_audit": "womb-transient-bus-failover-hysteresis-audit.json",
     "bioprint_exchange": "bioprinting-virtual-cell-exchange-bundle.json",
@@ -70,6 +71,13 @@ PINNED_SOURCE_DIGESTS: dict[str, dict[str, str]] = {
         "scenario_id": "settlement-007",
         "schema": "deep-space-o2-pyrolysis-bosch-trade/1",
         "sha256": "c7044a0a40e5946a1acf4f17b19bf0d85c8da8d058649a1ee42bad5d3d64a8ec",
+    },
+    "transient_bus": {
+        "source_path": "portfolio-settlement-007-2026-12-02/artifacts/transient-bus-storage-study.json",
+        "repo": "habitat-resource-sandbox",
+        "scenario_id": "settlement-007",
+        "schema": "transient-bus-storage-study/1",
+        "sha256": "2e7e06dd901ac2b4972e8a9ca5dfe1a20b97c11fa08adcfc6154f9bf55c8058b",
     },
     "oce_workshop": {
         "source_path": "portfolio-settlement-007-2026-12-02/artifacts/oce-workshop-campaign-energy-and-bom-rollup.json",
@@ -126,6 +134,20 @@ PINNED_ANCHORS: dict[str, Any] = {
     "fl_storm_day2_outage_hours": 7,
     "regen_virtual_cell_adapter_count": 11,
     "bioprint_hypothesis_count": 2,
+    "moon_subsurface_fission_kwe": 43.0,
+    "moon_subsurface_24h_battery_kwh": 1422.586212,
+    "moon_subsurface_horizon_hours": 708,
+    "moon_subsurface_48h_scram_shortfall_ratio": 0.033898,
+    "mars_subsurface_fission_kwe": 43.0,
+    "mars_subsurface_24h_battery_kwh": 1422.326976,
+    "mars_subsurface_horizon_hours": 720,
+    "mars_subsurface_48h_scram_shortfall_ratio": 0.033333,
+    "deep_space_stoichiometric_co2_ceiling_pct": 83.095825,
+    "deep_space_molar_rq": 0.83095825,
+    "deep_space_radiator_flux_50k_w_m2": 340.595349,
+    "deep_space_radiator_flux_200k_w_m2": 263.779496,
+    "deep_space_radiator_flux_240k_w_m2": 180.986585,
+    "deep_space_carbon_cartridge_tare_kg_per_kg_c": 0.35,
 }
 
 PINNED_REGEN_ADAPTERS: list[dict[str, Any]] = [
@@ -336,6 +358,7 @@ def load_verified_anchors_from_bundle(
     fl = loaded["rural_fl"]
     dr = loaded["drone_r3"]
     o2 = loaded["deep_space_o2"]
+    tbus = loaded["transient_bus"]
     oce = loaded["oce_workshop"]
     womb = loaded["womb_audit"]
     bioprint = loaded["bioprint_exchange"]
@@ -382,6 +405,41 @@ def load_verified_anchors_from_bundle(
     if o2_ceiling_regime is None:
         raise ValueError("Missing regime_c2_co2_stoich_ceiling_83p10pct in deep-space O2 artifact")
     o2_co2_ceiling_pct = float(o2_ceiling_regime["o2_recovery_pct"])
+
+    o2_base = o2["baseline_inputs"]
+    o2_fluxes = o2_base["passive_290k_fluxes_w_per_m2"]
+    deep_space_stoichiometric_co2_ceiling_pct = float(o2_base["pure_chemical_co2_stoichiometric_ceiling_pct"])
+    deep_space_molar_rq = float(o2_base["molar_rq_8dp"])
+    deep_space_radiator_flux_50k = float(o2_fluxes["50K"])
+    deep_space_radiator_flux_200k = float(o2_fluxes["200K"])
+    deep_space_radiator_flux_240k = float(o2_fluxes["240K"])
+    deep_space_carbon_tare = float(o2["declared_assumptions"]["carbon_cartridge_hardware_tare_kg_per_kg_c"])
+
+    tbus_sites = {s["site_id"]: s for s in tbus["sites"]}
+    for req_site in ("moon-subsurface", "mars-subsurface"):
+        if req_site not in tbus_sites:
+            raise ValueError(f"Missing required site {req_site!r} in transient-bus-storage-study.json")
+
+    def _get_tbus_case(site_id: str, case_id: str) -> dict[str, Any]:
+        for c in tbus_sites[site_id]["cases"]:
+            if c["case_id"] == case_id:
+                return c
+        raise ValueError(f"Missing case {case_id!r} under {site_id!r} in transient-bus-storage-study.json")
+
+    moon_n1 = _get_tbus_case("moon-subsurface", "fission_43kwe_n_plus_1")
+    moon_scram48 = _get_tbus_case("moon-subsurface", "fission_43kwe_scram_48h_24h_batt")
+    mars_n1 = _get_tbus_case("mars-subsurface", "fission_43kwe_n_plus_1")
+    mars_scram48 = _get_tbus_case("mars-subsurface", "fission_43kwe_scram_48h_24h_batt")
+
+    moon_subsurface_fission_kwe = float(moon_n1["base_fission_kwe"])
+    moon_subsurface_24h_battery_kwh = float(moon_n1["storage_sizing"]["nameplate_capacity_kwh"])
+    moon_subsurface_horizon_hours = int(moon_n1["horizon_hours"])
+    moon_subsurface_48h_scram_shortfall = float(moon_scram48["dispatch_totals"]["shortfall_ratio"])
+
+    mars_subsurface_fission_kwe = float(mars_n1["base_fission_kwe"])
+    mars_subsurface_24h_battery_kwh = float(mars_n1["storage_sizing"]["nameplate_capacity_kwh"])
+    mars_subsurface_horizon_hours = int(mars_n1["horizon_hours"])
+    mars_subsurface_48h_scram_shortfall = float(mars_scram48["dispatch_totals"]["shortfall_ratio"])
 
     womb_agg = womb["evaluators"]["habitat_interface"]["aggregate"]
     womb_mean_service = round(float(womb_agg["mean_service_fraction"]), 6)
@@ -474,6 +532,20 @@ def load_verified_anchors_from_bundle(
         "fl_storm_day2_outage_hours": fl_storm_day2_hours,
         "regen_virtual_cell_adapter_count": regen_adapter_count,
         "bioprint_hypothesis_count": bioprint_hypothesis_count,
+        "moon_subsurface_fission_kwe": moon_subsurface_fission_kwe,
+        "moon_subsurface_24h_battery_kwh": moon_subsurface_24h_battery_kwh,
+        "moon_subsurface_horizon_hours": moon_subsurface_horizon_hours,
+        "moon_subsurface_48h_scram_shortfall_ratio": moon_subsurface_48h_scram_shortfall,
+        "mars_subsurface_fission_kwe": mars_subsurface_fission_kwe,
+        "mars_subsurface_24h_battery_kwh": mars_subsurface_24h_battery_kwh,
+        "mars_subsurface_horizon_hours": mars_subsurface_horizon_hours,
+        "mars_subsurface_48h_scram_shortfall_ratio": mars_subsurface_48h_scram_shortfall,
+        "deep_space_stoichiometric_co2_ceiling_pct": deep_space_stoichiometric_co2_ceiling_pct,
+        "deep_space_molar_rq": deep_space_molar_rq,
+        "deep_space_radiator_flux_50k_w_m2": deep_space_radiator_flux_50k,
+        "deep_space_radiator_flux_200k_w_m2": deep_space_radiator_flux_200k,
+        "deep_space_radiator_flux_240k_w_m2": deep_space_radiator_flux_240k,
+        "deep_space_carbon_cartridge_tare_kg_per_kg_c": deep_space_carbon_tare,
     }
     return anchors, sources, regen_adapters_list, storm_sequence_days
 
@@ -1323,6 +1395,208 @@ def build_weather_sequences(storm_days: list[dict[str, Any]]) -> list[dict[str, 
     ]
 
 
+def build_offworld_biomes(anchors: dict[str, Any]) -> list[dict[str, Any]]:
+    disclaimer = (
+        "AI-assisted personal hobby and learning habitat scenario anchored to settlement-007 "
+        "studies; physical_flight_ready=false, habitability_assessed=false, with zero flight, "
+        "life-support, structural, nuclear, or clinical certification claims."
+    )
+    return [
+        {
+            "id": "earth_underground_fl",
+            "title": "Earth Underground Bell Labs (FL)",
+            "short_label": "Earth FL (1.0g)",
+            "gravity_m_s2": 9.81,
+            "gravity_scale": 1.0,
+            "exterior_pressure_kpa": 101.3,
+            "pressurized_habitat": False,
+            "sink_temp_k": 295.0,
+            "radiator_flux_w_per_m2": 0.0,
+            "fission_nominal_kwe": 0.0,
+            "battery_buffer_kwh": round(float(anchors["fl_recommended_battery_kwh"]), 2),
+            "solar_multiplier": 1.0,
+            "dust_storm_possible": False,
+            "default_weather": "clear",
+            "sky_top_hex": "#3d73b8",
+            "sky_horizon_hex": "#adc4db",
+            "ground_hex": "#3f5938",
+            "fog_enabled": True,
+            "fog_color_hex": "#a6b8c7",
+            "fog_density": 0.0035,
+            "sun_color_hex": "#fff5e0",
+            "sun_energy": 1.35,
+            "surface_title": "CONCEALED FLORIDA SURFACE PARCEL",
+            "physical_flight_ready": False,
+            "habitability_assessed": False,
+            "provenance": "verified_settlement_007",
+            "disclaimer": disclaimer,
+        },
+        {
+            "id": "lunar_south_pole",
+            "title": "Lunar South Pole Subsurface Crater",
+            "short_label": "Lunar Pole (0.17g)",
+            "gravity_m_s2": 1.62,
+            "gravity_scale": 0.165,
+            "exterior_pressure_kpa": 0.0,
+            "pressurized_habitat": True,
+            "sink_temp_k": 200.0,
+            "radiator_flux_w_per_m2": float(anchors["deep_space_radiator_flux_200k_w_m2"]),
+            "fission_nominal_kwe": float(anchors["moon_subsurface_fission_kwe"]),
+            "battery_buffer_kwh": round(float(anchors["moon_subsurface_24h_battery_kwh"]), 2),
+            "solar_multiplier": 0.45,
+            "dust_storm_possible": False,
+            "default_weather": "clear",
+            "sky_top_hex": "#04060b",
+            "sky_horizon_hex": "#0b101a",
+            "ground_hex": "#696d73",
+            "fog_enabled": False,
+            "fog_color_hex": "#10141c",
+            "fog_density": 0.0,
+            "sun_color_hex": "#f5f8ff",
+            "sun_energy": 1.85,
+            "surface_title": "LUNAR SOUTH POLE PRESSURIZED AIRLOCK",
+            "physical_flight_ready": False,
+            "habitability_assessed": False,
+            "provenance": "verified_settlement_007",
+            "disclaimer": disclaimer,
+        },
+        {
+            "id": "martian_lava_tube",
+            "title": "Martian Subsurface Lava Tube",
+            "short_label": "Mars Tube (0.38g)",
+            "gravity_m_s2": 3.72,
+            "gravity_scale": 0.379,
+            "exterior_pressure_kpa": 0.65,
+            "pressurized_habitat": True,
+            "sink_temp_k": 240.0,
+            "radiator_flux_w_per_m2": float(anchors["deep_space_radiator_flux_240k_w_m2"]),
+            "fission_nominal_kwe": float(anchors["mars_subsurface_fission_kwe"]),
+            "battery_buffer_kwh": round(float(anchors["mars_subsurface_24h_battery_kwh"]), 2),
+            "solar_multiplier": 0.43,
+            "dust_storm_possible": True,
+            "default_weather": "clear",
+            "sky_top_hex": "#73422c",
+            "sky_horizon_hex": "#c4845a",
+            "ground_hex": "#8c4a30",
+            "fog_enabled": True,
+            "fog_color_hex": "#b87a52",
+            "fog_density": 0.008,
+            "sun_color_hex": "#ffd8b8",
+            "sun_energy": 1.15,
+            "surface_title": "MARTIAN LAVA TUBE PRESSURIZED AIRLOCK",
+            "physical_flight_ready": False,
+            "habitability_assessed": False,
+            "provenance": "verified_settlement_007",
+            "disclaimer": disclaimer,
+        },
+        {
+            "id": "orbital_spin_ring",
+            "title": "Deep-Space Orbital Spin-Ring Habitat",
+            "short_label": "Orbital Ring (0.65g)",
+            "gravity_m_s2": 6.38,
+            "gravity_scale": 0.65,
+            "exterior_pressure_kpa": 0.0,
+            "pressurized_habitat": True,
+            "sink_temp_k": 50.0,
+            "radiator_flux_w_per_m2": float(anchors["deep_space_radiator_flux_50k_w_m2"]),
+            "fission_nominal_kwe": float(anchors["moon_subsurface_fission_kwe"]),
+            "battery_buffer_kwh": round(float(anchors["moon_subsurface_24h_battery_kwh"]), 2),
+            "solar_multiplier": 1.25,
+            "dust_storm_possible": False,
+            "default_weather": "clear",
+            "sky_top_hex": "#02040a",
+            "sky_horizon_hex": "#0a1628",
+            "ground_hex": "#3b434d",
+            "fog_enabled": False,
+            "fog_color_hex": "#08101c",
+            "fog_density": 0.0,
+            "sun_color_hex": "#eef6ff",
+            "sun_energy": 1.65,
+            "surface_title": "ORBITAL SPIN-RING PRESSURIZED DECK",
+            "physical_flight_ready": False,
+            "habitability_assessed": False,
+            "provenance": "verified_settlement_007",
+            "disclaimer": disclaimer,
+        },
+    ]
+
+
+def build_eclss_architectures(anchors: dict[str, Any]) -> list[dict[str, Any]]:
+    disclaimer = (
+        "IUPAC stoichiometric O2 closure trade model imported read-only from settlement-007 "
+        "(habitat-resource-sandbox); physical_flight_ready=false, habitability_assessed=false, "
+        "hobby and learning simulation only with zero ECLSS flight or clinical qualification claims."
+    )
+    co2_ceiling_pct = float(anchors["deep_space_stoichiometric_co2_ceiling_pct"])
+    cartridge_tare = float(anchors["deep_space_carbon_cartridge_tare_kg_per_kg_c"])
+    return [
+        {
+            "id": "oga_sabatier_baseline",
+            "name": "OGA + Sabatier Baseline (50% O2)",
+            "min_o2_recovery_pct": 50.0,
+            "max_o2_recovery_pct": 50.0,
+            "max_alpha": 0.0,
+            "produces_solid_carbon": False,
+            "carbon_cartridge_tare_kg_per_kg_c": 0.0,
+            "fixed_reactor_dry_mass_kg": 0.0,
+            "oga_specific_energy_kwh_per_kg_o2": 7.0,
+            "reactor_specific_energy_kwh_per_kg": 0.0,
+            "physical_flight_ready": False,
+            "habitability_assessed": False,
+            "provenance": "verified_settlement_007",
+            "disclaimer": disclaimer,
+        },
+        {
+            "id": "sabatier_plus_ppa",
+            "name": "Sabatier + Plasma Pyrolysis Assembly (PPA)",
+            "min_o2_recovery_pct": 50.0,
+            "max_o2_recovery_pct": 80.0,
+            "max_alpha": 0.75,
+            "produces_solid_carbon": False,
+            "carbon_cartridge_tare_kg_per_kg_c": 0.0,
+            "fixed_reactor_dry_mass_kg": 120.0,
+            "oga_specific_energy_kwh_per_kg_o2": 7.0,
+            "reactor_specific_energy_kwh_per_kg": 12.0,
+            "physical_flight_ready": False,
+            "habitability_assessed": False,
+            "provenance": "verified_settlement_007",
+            "disclaimer": disclaimer,
+        },
+        {
+            "id": "sabatier_plus_ch4_pyrolysis_mode_a",
+            "name": "Mode A: Sabatier + CH4 Pyrolysis",
+            "min_o2_recovery_pct": 50.0,
+            "max_o2_recovery_pct": co2_ceiling_pct,
+            "max_alpha": 0.79657,
+            "produces_solid_carbon": True,
+            "carbon_cartridge_tare_kg_per_kg_c": cartridge_tare,
+            "fixed_reactor_dry_mass_kg": 160.0,
+            "oga_specific_energy_kwh_per_kg_o2": 7.0,
+            "reactor_specific_energy_kwh_per_kg": 8.0,
+            "physical_flight_ready": False,
+            "habitability_assessed": False,
+            "provenance": "verified_settlement_007",
+            "disclaimer": disclaimer,
+        },
+        {
+            "id": "standalone_bosch_mode_b",
+            "name": "Mode B: Standalone Bosch Reactor",
+            "min_o2_recovery_pct": 50.0,
+            "max_o2_recovery_pct": co2_ceiling_pct,
+            "max_alpha": 0.79657,
+            "produces_solid_carbon": True,
+            "carbon_cartridge_tare_kg_per_kg_c": cartridge_tare,
+            "fixed_reactor_dry_mass_kg": 180.0,
+            "oga_specific_energy_kwh_per_kg_o2": 7.0,
+            "reactor_specific_energy_kwh_per_kg": 3.5,
+            "physical_flight_ready": False,
+            "habitability_assessed": False,
+            "provenance": "verified_settlement_007",
+            "disclaimer": disclaimer,
+        },
+    ]
+
+
 def build_catalog(
     anchors: dict[str, Any],
     sources: list[dict[str, str]],
@@ -1349,6 +1623,8 @@ def build_catalog(
         "regen_adapters": regen_adapters,
         "diaper_machine_concepts": build_diaper_machine_concepts(),
         "weather_sequences": build_weather_sequences(storm_days),
+        "offworld_biomes": build_offworld_biomes(anchors),
+        "eclss_architectures": build_eclss_architectures(anchors),
     }
 
 
@@ -1648,6 +1924,22 @@ def validate_outputs(catalog_text: str, manifest_text: str, catalog: dict[str, A
             raise ValueError(f"Invalid provenance on weather_sequence {seq['id']}")
         if float(seq["duration_h"]) <= 0.0 or len(seq["days"]) != 3:
             raise ValueError(f"Invalid weather_sequence schedule on {seq['id']}")
+
+    for biome in catalog["offworld_biomes"]:
+        if biome["provenance"] not in VALID_PROVENANCE:
+            raise ValueError(f"Invalid provenance on offworld_biome {biome['id']}")
+        if biome.get("physical_flight_ready") is not False or biome.get("habitability_assessed") is not False:
+            raise ValueError(f"Non-flight/non-habitability boundary violated on offworld_biome {biome['id']}")
+        if not str(biome.get("disclaimer", "")).strip():
+            raise ValueError(f"Missing disclaimer on offworld_biome {biome['id']}")
+
+    for arch in catalog["eclss_architectures"]:
+        if arch["provenance"] not in VALID_PROVENANCE:
+            raise ValueError(f"Invalid provenance on eclss_architecture {arch['id']}")
+        if arch.get("physical_flight_ready") is not False or arch.get("habitability_assessed") is not False:
+            raise ValueError(f"Non-flight/non-habitability boundary violated on eclss_architecture {arch['id']}")
+        if not str(arch.get("disclaimer", "")).strip():
+            raise ValueError(f"Missing disclaimer on eclss_architecture {arch['id']}")
 
     assets = manifest["assets"]
     for item in catalog["buildables"]:

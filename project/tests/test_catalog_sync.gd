@@ -96,6 +96,20 @@ const REQUIRED_WEATHER_SEQUENCE_IDS := [
 	"heatwave_3d",
 ]
 
+const REQUIRED_OFFWORLD_BIOME_IDS := [
+	"earth_underground_fl",
+	"lunar_south_pole",
+	"martian_lava_tube",
+	"orbital_spin_ring",
+]
+
+const REQUIRED_ECLSS_ARCHITECTURE_IDS := [
+	"oga_sabatier_baseline",
+	"sabatier_plus_ppa",
+	"sabatier_plus_ch4_pyrolysis_mode_a",
+	"standalone_bosch_mode_b",
+]
+
 
 func run(t: TestHarness) -> void:
 	t.assert_eq(ProjectSettings.get_setting("physics/3d/physics_engine"), "Jolt Physics", "Jolt physics must be active")
@@ -138,11 +152,25 @@ func run(t: TestHarness) -> void:
 	t.assert_eq(int(anchors.get("fl_storm_day2_outage_hours", -1)), 7, "FL storm day 2 outage hours")
 	t.assert_eq(int(anchors.get("regen_virtual_cell_adapter_count", -1)), 11, "Regen virtual cell adapter count")
 	t.assert_eq(int(anchors.get("bioprint_hypothesis_count", -1)), 2, "Bioprint hypothesis count")
+	t.assert_near(float(anchors.get("moon_subsurface_fission_kwe", -1.0)), 43.0, 1e-4, "Moon subsurface fission kWe anchor")
+	t.assert_near(float(anchors.get("moon_subsurface_24h_battery_kwh", -1.0)), 1422.586212, 1e-4, "Moon subsurface 24h battery kWh anchor")
+	t.assert_eq(int(anchors.get("moon_subsurface_horizon_hours", -1)), 708, "Moon subsurface horizon hours anchor")
+	t.assert_near(float(anchors.get("moon_subsurface_48h_scram_shortfall_ratio", -1.0)), 0.033898, 1e-5, "Moon 48h scram shortfall ratio anchor")
+	t.assert_near(float(anchors.get("mars_subsurface_fission_kwe", -1.0)), 43.0, 1e-4, "Mars subsurface fission kWe anchor")
+	t.assert_near(float(anchors.get("mars_subsurface_24h_battery_kwh", -1.0)), 1422.326976, 1e-4, "Mars subsurface 24h battery kWh anchor")
+	t.assert_eq(int(anchors.get("mars_subsurface_horizon_hours", -1)), 720, "Mars subsurface horizon hours anchor")
+	t.assert_near(float(anchors.get("mars_subsurface_48h_scram_shortfall_ratio", -1.0)), 0.033333, 1e-5, "Mars 48h scram shortfall ratio anchor")
+	t.assert_near(float(anchors.get("deep_space_stoichiometric_co2_ceiling_pct", -1.0)), 83.095825, 1e-4, "Deep space CO2 stoich ceiling pct anchor")
+	t.assert_near(float(anchors.get("deep_space_molar_rq", -1.0)), 0.83095825, 1e-6, "Deep space molar RQ anchor")
+	t.assert_near(float(anchors.get("deep_space_radiator_flux_50k_w_m2", -1.0)), 340.595349, 1e-4, "Deep space 50K radiator flux anchor")
+	t.assert_near(float(anchors.get("deep_space_radiator_flux_200k_w_m2", -1.0)), 263.779496, 1e-4, "Deep space 200K radiator flux anchor")
+	t.assert_near(float(anchors.get("deep_space_radiator_flux_240k_w_m2", -1.0)), 180.986585, 1e-4, "Deep space 240K radiator flux anchor")
+	t.assert_near(float(anchors.get("deep_space_carbon_cartridge_tare_kg_per_kg_c", -1.0)), 0.35, 1e-4, "Deep space carbon cartridge tare anchor")
 
 	var source_ids: Array[String] = []
 	for src_entry in cat.get("sources", []):
 		source_ids.append(str(src_entry.get("id", "")))
-	for req_src in ["rural_fl", "drone_r3", "deep_space_o2", "oce_workshop", "womb_audit", "bioprint_exchange", "regen_adapters"]:
+	for req_src in ["rural_fl", "drone_r3", "deep_space_o2", "transient_bus", "oce_workshop", "womb_audit", "bioprint_exchange", "regen_adapters"]:
 		t.assert_contains(source_ids, req_src, "source present: " + req_src)
 
 	t.assert_true(cat["consumables"].size() >= 8, "vitamins/supplements/peptides/reagents/fuel/salts present")
@@ -260,6 +288,33 @@ func run(t: TestHarness) -> void:
 	for req_id in REQUIRED_WEATHER_SEQUENCE_IDS:
 		t.assert_contains(weather_seq_ids, req_id, "weather_sequence present: " + req_id)
 
+	# Milestone 4 additive off-world biomes & ECLSS architectures catalog sections
+	t.assert_true(cat.has("offworld_biomes") and cat["offworld_biomes"] is Array, "offworld_biomes array present")
+	var biome_ids: Array[String] = []
+	if cat.get("offworld_biomes", null) is Array:
+		for item in cat["offworld_biomes"]:
+			var bid := str(item.get("id", ""))
+			biome_ids.append(bid)
+			t.assert_true(item.get("provenance", "") in VALID_PROVENANCE, "offworld_biome provenance: " + bid)
+			t.assert_false(bool(item.get("physical_flight_ready", true)), "offworld_biome non-flight-ready: " + bid)
+			t.assert_false(bool(item.get("habitability_assessed", true)), "offworld_biome habitability_assessed=false: " + bid)
+			t.assert_true(not str(item.get("disclaimer", "")).is_empty(), "offworld_biome disclaimer: " + bid)
+	for req_id in REQUIRED_OFFWORLD_BIOME_IDS:
+		t.assert_contains(biome_ids, req_id, "offworld_biome present: " + req_id)
+
+	t.assert_true(cat.has("eclss_architectures") and cat["eclss_architectures"] is Array, "eclss_architectures array present")
+	var eclss_arch_ids: Array[String] = []
+	if cat.get("eclss_architectures", null) is Array:
+		for item in cat["eclss_architectures"]:
+			var aid := str(item.get("id", ""))
+			eclss_arch_ids.append(aid)
+			t.assert_true(item.get("provenance", "") in VALID_PROVENANCE, "eclss_architecture provenance: " + aid)
+			t.assert_false(bool(item.get("physical_flight_ready", true)), "eclss_architecture non-flight-ready: " + aid)
+			t.assert_false(bool(item.get("habitability_assessed", true)), "eclss_architecture habitability_assessed=false: " + aid)
+			t.assert_true(not str(item.get("disclaimer", "")).is_empty(), "eclss_architecture disclaimer: " + aid)
+	for req_id in REQUIRED_ECLSS_ARCHITECTURE_IDS:
+		t.assert_contains(eclss_arch_ids, req_id, "eclss_architecture present: " + req_id)
+
 	var forbidden_ws := "/" + "workspace/"
 	var forbidden_home := "/" + "home/" + "vscode/"
 	var forbidden_users := "/" + "Users/"
@@ -335,6 +390,7 @@ func run(t: TestHarness) -> void:
 		"docs/superpowers/plans/2026-12-03-milestone-1-vertical-slice.md",
 		"docs/superpowers/plans/2026-12-03-milestone-2-voice-labs-and-activities.md",
 		"docs/superpowers/plans/2026-12-03-milestone-3-pbr-assets-and-mujoco.md",
+		"docs/superpowers/plans/2026-12-04-milestone-4-voice-llm-and-offworld-biomes.md",
 	]:
 		var doc_path := repo_root.path_join(doc_rel)
 		var doc_text := FileAccess.get_file_as_string(doc_path)
