@@ -2104,14 +2104,14 @@ func _refresh_workshop_panel() -> void:
 	if _ws_covering_opt != null:
 		var cur_cov := sim.robots.get_robot_covering(_selected_workshop_robot)
 		var cov_idx := WS_COVERING_IDS.find(cur_cov)
-		if cov_idx >= 0 and cov_idx < _ws_covering_opt.item_count:
+		if cov_idx >= 0 and cov_idx < _ws_covering_opt.item_count and _ws_covering_opt.selected != cov_idx:
 			_ws_covering_opt.select(cov_idx)
 	if _ws_anthro_view_opt != null:
 		var cur_view := "all"
 		if main_ref != null and "anthro_view_mode" in main_ref:
 			cur_view = str(main_ref.get("anthro_view_mode"))
 		var view_idx := WS_ANTHRO_VIEW_IDS.find(cur_view)
-		if view_idx >= 0 and view_idx < _ws_anthro_view_opt.item_count:
+		if view_idx >= 0 and view_idx < _ws_anthro_view_opt.item_count and _ws_anthro_view_opt.selected != view_idx:
 			_ws_anthro_view_opt.select(view_idx)
 	_syncing_ui = prev_sync
 

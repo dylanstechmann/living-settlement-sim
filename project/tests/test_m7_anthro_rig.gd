@@ -85,6 +85,19 @@ func _test_golden_fk_and_51_couplings(t: TestHarness) -> void:
 	t.assert_true(max_ang_err <= 1e-3, "all 104 body_xquat match golden_fk <= 1e-3 rad (got %.8f)" % max_ang_err)
 	t.assert_true(max_site_err <= 1e-4, "all 20 sample_sites match golden_fk <= 1e-4 m (got %.8f)" % max_site_err)
 
+	# Verify compute_fk_mujoco(..., run_couplings=false) also accepts PackedFloat32Array cleanly
+	var stand_q64 := AnthroRig.get_standing_qpos()
+	var stand_q32 := PackedFloat32Array()
+	stand_q32.resize(stand_q64.size())
+	for qi in range(stand_q64.size()):
+		stand_q32[qi] = stand_q64[qi]
+	var fk64 := AnthroRig.compute_fk_mujoco(stand_q64, false)
+	var fk32 := AnthroRig.compute_fk_mujoco(stand_q32, false)
+	var max_f32_diff := 0.0
+	for bid in range(104):
+		max_f32_diff = maxf(max_f32_diff, (fk64["xpos"][bid] as Vector3).distance_to(fk32["xpos"][bid] as Vector3))
+	t.assert_true(max_f32_diff < 1e-5, "compute_fk_mujoco(PackedFloat32Array, false) matches PackedFloat64Array (diff=%.8f)" % max_f32_diff)
+
 	# Standing AABB grounded cleanly at y = 0.0 and facing Godot -Z forward (anatomical right +X)
 	rig.apply_qpos(AnthroRig.get_standing_qpos(), true)
 	var bb := rig.compute_local_bones_aabb()
@@ -110,15 +123,56 @@ func _test_multimesh_lods_webgl2_array_color_and_wrap_hook(t: TestHarness) -> vo
 	t.tree.root.add_child(rig)
 	rig.setup("low", "all")
 
-	# Verify WebGL 2 safety: both MultiMesh meshes carry explicit white ARRAY_COLOR on every vertex
+	# Verify WebGL 2 safety: both MultiMesh meshes carry explicit white ARRAY_COLOR and Godot CW outward winding
 	var mm_inst := rig.get_muscle_multimesh_instance()
 	var caps_inst := rig.get_joint_caps_multimesh_instance()
 	t.assert_true(mm_inst != null and mm_inst.multimesh != null, "AnthroMuscleTendonMM created")
 	t.assert_true(caps_inst != null and caps_inst.multimesh != null, "AnthroJointCapsMM created")
 	t.assert_true(_mesh_has_white_array_color(mm_inst.multimesh.mesh), "AnthroMuscleTendonMM mesh has explicit white ARRAY_COLOR")
 	t.assert_true(_mesh_has_white_array_color(caps_inst.multimesh.mesh), "AnthroJointCapsMM mesh has explicit white ARRAY_COLOR")
+	t.assert_true(_mesh_has_cw_outward_winding(mm_inst.multimesh.mesh), "AnthroMuscleTendonMM cylinder has 100% Godot CW outward triangle winding")
+	t.assert_true(_mesh_has_cw_outward_winding(caps_inst.multimesh.mesh), "AnthroJointCapsMM cylinder has 100% Godot CW outward triangle winding")
 	t.assert_true((mm_inst.material_override as StandardMaterial3D).vertex_color_use_as_albedo, "muscle material uses vertex_color_use_as_albedo")
 	t.assert_true((caps_inst.material_override as StandardMaterial3D).vertex_color_use_as_albedo, "joint caps material uses vertex_color_use_as_albedo")
+
+	# Direct MultiMesh.buffer readback check: positive right-handed determinant, exact endpoints, exact RGBA order
+	var probe_mm := MultiMesh.new()
+	probe_mm.transform_format = MultiMesh.TRANSFORM_3D
+	probe_mm.use_colors = true
+	probe_mm.instance_count = 1
+	var probe_buf := PackedFloat32Array()
+	probe_buf.resize(16)
+	var p0 := Vector3(0.12, 0.25, -0.34)
+	var p1 := Vector3(0.42, 0.85, 0.16)
+	var pcol := Color(0.92, 0.44, 0.18, 1.0)
+	t.assert_true(AnthroRig._write_segment_to_buffer(probe_buf, 0, p0, p1, 0.008, pcol), "_write_segment_to_buffer succeeds")
+	probe_mm.buffer = probe_buf
+	var rb := probe_mm.buffer
+	t.assert_eq(rb.size(), 16, "MultiMesh.buffer readback preserves 16 floats")
+	var rb_basis := Basis(
+		Vector3(rb[0], rb[4], rb[8]),
+		Vector3(rb[1], rb[5], rb[9]),
+		Vector3(rb[2], rb[6], rb[10])
+	)
+	var rb_origin := Vector3(rb[3], rb[7], rb[11])
+	var rb_xf := Transform3D(rb_basis, rb_origin)
+	var rb_col := Color(rb[12], rb[13], rb[14], rb[15])
+	t.assert_true(rb_basis.determinant() > 0.0, "MultiMesh segment basis has strictly positive right-handed determinant")
+	t.assert_near((rb_xf * Vector3(0.0, -0.5, 0.0)).distance_to(p0), 0.0, 1e-5, "MultiMesh segment bottom cap maps to p0")
+	t.assert_near((rb_xf * Vector3(0.0, 0.5, 0.0)).distance_to(p1), 0.0, 1e-5, "MultiMesh segment top cap maps to p1")
+	t.assert_near(rb_col.r, pcol.r, 1e-5, "MultiMesh RGBA R channel matches")
+	t.assert_near(rb_col.g, pcol.g, 1e-5, "MultiMesh RGBA G channel matches")
+	t.assert_near(rb_col.b, pcol.b, 1e-5, "MultiMesh RGBA B channel matches")
+	t.assert_near(rb_col.a, pcol.a, 1e-5, "MultiMesh RGBA A channel matches")
+	if DisplayServer.get_name() != "headless":
+		var api_xf := probe_mm.get_instance_transform(0)
+		var api_col := probe_mm.get_instance_color(0)
+		t.assert_true(api_xf.basis.determinant() > 0.0, "get_instance_transform(0) basis determinant > 0")
+		t.assert_near((api_xf * Vector3(0.0, -0.5, 0.0)).distance_to(p0), 0.0, 1e-5, "get_instance_transform(0) bottom matches p0")
+		t.assert_near((api_xf * Vector3(0.0, 0.5, 0.0)).distance_to(p1), 0.0, 1e-5, "get_instance_transform(0) top matches p1")
+		t.assert_near(api_col.r, pcol.r, 1e-5, "get_instance_color(0).r matches")
+		t.assert_near(api_col.g, pcol.g, 1e-5, "get_instance_color(0).g matches")
+		t.assert_near(api_col.b, pcol.b, 1e-5, "get_instance_color(0).b matches")
 
 	# Low tier: LOD2 bones, 64 largest muscles, 0 joint caps
 	t.assert_eq(rig.get_active_bone_lod(), 2, "low quality selects LOD2 bones")
@@ -150,7 +204,7 @@ func _test_multimesh_lods_webgl2_array_color_and_wrap_hook(t: TestHarness) -> vo
 	t.assert_true(rig.get_joint_cap_instance_count() > 20 and caps_inst.visible, "high quality displays joint bearing caps")
 	t.assert_true(_verify_multimesh_buffer_finite(mm_inst.multimesh, high_inst), "high quality muscle+tendon buffer finite")
 
-	# Task-5-ready exact tendon wrap polyline hook sets and clears cleanly
+	# Task-5-ready exact tendon wrap polyline hook sets and clears cleanly (for both muscles & ligaments)
 	t.assert_false(rig.is_exact_wrap_mode_active(), "exact wrap mode inactive by default")
 	rig.set_exact_tendon_wrap_points({
 		"Ps_L1_VB_r_tendon": [
@@ -158,15 +212,39 @@ func _test_multimesh_lods_webgl2_array_color_and_wrap_hook(t: TestHarness) -> vo
 			Vector3(-0.04, 0.14, 1.06),
 			Vector3(-0.03, 0.18, 1.12),
 			Vector3(-0.02, 0.20, 1.18),
-		]
+		],
+		"s_glenohum_ligament": [
+			Vector3(-0.20, 0.20, 1.40),
+			Vector3(-0.22, 0.21, 1.41),
+			Vector3(-0.24, 0.20, 1.39),
+		],
 	})
 	t.assert_true(rig.is_exact_wrap_mode_active(), "set_exact_tendon_wrap_points activates wrap mode")
 	var wrapped_inst := rig.get_muscle_tendon_instance_count()
-	t.assert_true(wrapped_inst >= high_inst, "extra wrap vertices produce >= segment instances")
+	t.assert_true(wrapped_inst > high_inst, "extra muscle + ligament wrap vertices produce > segment instances")
 	t.assert_true(_verify_multimesh_buffer_finite(mm_inst.multimesh, wrapped_inst), "wrapped MultiMesh buffer finite")
 	rig.set_exact_tendon_wrap_points(null)
 	t.assert_false(rig.is_exact_wrap_mode_active(), "clearing wrap points restores kinematic site mode")
 	t.assert_eq(rig.get_muscle_tendon_instance_count(), high_inst, "clearing wrap points restores exact kinematic instance count")
+
+	# Task-5-ready set_muscle_activations() immediately updates MultiMesh colors & null restores kinematic activations
+	rig.apply_qpos(AnthroRig.get_standing_qpos(), true)
+	var kin_buf := mm_inst.multimesh.buffer
+	var high_act := PackedFloat32Array()
+	high_act.resize(416)
+	high_act.fill(1.0)
+	rig.set_muscle_activations(high_act)
+	var hot_buf := mm_inst.multimesh.buffer
+	t.assert_true(_buffers_differ(kin_buf, hot_buf), "set_muscle_activations(1.0) immediately updates MultiMesh buffer colors/radii")
+	rig.set_muscle_activations(null)
+	var restored_buf := mm_inst.multimesh.buffer
+	t.assert_false(_buffers_differ(kin_buf, restored_buf), "set_muscle_activations(null) immediately restores kinematic activation buffer")
+
+	# Calling set_muscle_activations before setup() initializes safely without crashing
+	var uninit_rig := AnthroRig.new()
+	uninit_rig.set_muscle_activations(high_act)
+	uninit_rig.set_muscle_activations(null)
+	_free_node(uninit_rig)
 
 	_free_node(rig)
 
@@ -414,6 +492,26 @@ func _test_motion_clips_view_modes_hud_and_bridge(t: TestHarness) -> void:
 	t.assert_true(rig.get_belly_instance_count() > 400 and rig.get_tendon_instance_count() > 400, "all view renders both bellies and UHMWPE tendons")
 	t.assert_eq(rig.get_bone_titanium_material().transparency, BaseMaterial3D.TRANSPARENCY_DISABLED, "all view keeps bones opaque")
 
+	# 30 Hz MultiMesh throttle & hidden-tree visibility culling skip in step_kinematic
+	rig.refresh_muscles_now()
+	var ref_before := rig.get_muscle_refresh_count()
+	rig.step_kinematic(0.01, "moving", 1.5, false, "grow_room_tending")
+	rig.step_kinematic(0.01, "moving", 1.5, false, "grow_room_tending")
+	t.assert_eq(rig.get_muscle_refresh_count(), ref_before, "step_kinematic throttles MultiMesh rebuild below 1/30 s")
+	rig.step_kinematic(0.02, "moving", 1.5, false, "grow_room_tending")
+	t.assert_eq(rig.get_muscle_refresh_count(), ref_before + 1, "step_kinematic rebuilds MultiMesh once accumulated dt >= 1/30 s")
+
+	var ref_hidden := rig.get_muscle_refresh_count()
+	rig.visible = false
+	for _h in range(4):
+		rig.step_kinematic(0.05, "moving", 1.5, false, "grow_room_tending")
+	rig.set_anthro_view_mode("muscles")
+	rig.apply_quality_tier("medium")
+	t.assert_eq(rig.get_muscle_refresh_count(), ref_hidden, "hidden AnthroRig skips MultiMesh rebuilds completely")
+	rig.visible = true
+	rig.set_anthro_view_mode("all")
+	t.assert_eq(rig.get_muscle_refresh_count(), ref_hidden + 1, "re-showing AnthroRig refreshes dirty MultiMesh cleanly")
+
 	_free_node(rig)
 
 	# Full main.tscn HUD Workshop controls + JS bridge + save/5 covering restore
@@ -497,6 +595,42 @@ func _mesh_has_white_array_color(mesh: Mesh) -> bool:
 	return true
 
 
+func _mesh_has_cw_outward_winding(mesh: Mesh) -> bool:
+	if mesh == null or mesh.get_surface_count() == 0:
+		return false
+	var tri_count := 0
+	for s_idx in range(mesh.get_surface_count()):
+		var arrays := mesh.surface_get_arrays(s_idx)
+		if arrays.size() <= Mesh.ARRAY_NORMAL:
+			return false
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+		var indices_var: Variant = arrays[Mesh.ARRAY_INDEX] if arrays.size() > Mesh.ARRAY_INDEX else null
+		if indices_var is PackedInt32Array and (indices_var as PackedInt32Array).size() > 0:
+			var idx := indices_var as PackedInt32Array
+			if idx.size() % 3 != 0:
+				return false
+			for i in range(0, idx.size(), 3):
+				var v0 := verts[idx[i]]
+				var v1 := verts[idx[i + 1]]
+				var v2 := verts[idx[i + 2]]
+				var avg_n := (norms[idx[i]] + norms[idx[i + 1]] + norms[idx[i + 2]]).normalized()
+				var face_n := Plane(v0, v1, v2).normal
+				if face_n.dot(avg_n) <= 0.0:
+					return false
+				tri_count += 1
+		else:
+			if verts.size() % 3 != 0:
+				return false
+			for i in range(0, verts.size(), 3):
+				var avg_n := (norms[i] + norms[i + 1] + norms[i + 2]).normalized()
+				var face_n := Plane(verts[i], verts[i + 1], verts[i + 2]).normal
+				if face_n.dot(avg_n) <= 0.0:
+					return false
+				tri_count += 1
+	return tri_count > 0
+
+
 func _verify_multimesh_buffer_finite(mm: MultiMesh, expected_instances: int) -> bool:
 	if mm == null:
 		return false
@@ -505,6 +639,15 @@ func _verify_multimesh_buffer_finite(mm: MultiMesh, expected_instances: int) -> 
 		return false
 	for v in buf:
 		if not is_finite(v):
+			return false
+	for inst in range(expected_instances):
+		var o := inst * 16
+		var b := Basis(
+			Vector3(buf[o + 0], buf[o + 4], buf[o + 8]),
+			Vector3(buf[o + 1], buf[o + 5], buf[o + 9]),
+			Vector3(buf[o + 2], buf[o + 6], buf[o + 10])
+		)
+		if b.determinant() <= 0.0:
 			return false
 	return true
 

@@ -1107,7 +1107,7 @@ func load_save_json(raw_json: String) -> Dictionary:
 		if nav_manager != null:
 			var sync_bake := not nav_manager.should_use_async_bake(false)
 			nav_manager.bake_all_chunks(sync_bake)
-		reconcile_all_robots()
+		_ensure_robot_visuals()
 		for rid in robot_visuals.keys():
 			var rv := robot_visuals[rid] as RobotVisual3D
 			if rv != null and is_instance_valid(rv):
@@ -1116,6 +1116,7 @@ func load_save_json(raw_json: String) -> Dictionary:
 				if rv.covering != saved_cov:
 					rv.set_covering(saved_cov, shared_lib)
 				rv.set_visual_asset_tier(sim.visual_asset_tier, shared_lib, cur_q_tier)
+		reconcile_all_robots()
 		if voice_bridge != null:
 			voice_bridge.sync_from_sim()
 		if dialogue_bridge != null:

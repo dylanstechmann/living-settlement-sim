@@ -91,6 +91,7 @@ var _mm_buffer: PackedFloat32Array = PackedFloat32Array()
 var _caps_buffer: PackedFloat32Array = PackedFloat32Array()
 var _muscle_update_accum: float = 0.0
 var _muscle_dirty: bool = true
+var _muscle_refresh_count: int = 0
 var _last_active_muscle_count: int = 0
 var _last_muscle_instance_count: int = 0
 var _last_belly_instance_count: int = 0
@@ -186,7 +187,7 @@ static func _build_unit_cylinder_mesh(sides: int) -> ArrayMesh:
 	var half_h := 0.5
 	var step := TAU / float(sides)
 
-	# Smooth side wall quads (triangulated)
+	# Smooth side wall quads (Godot 4 CW front-face winding)
 	for i in range(sides):
 		var a0 := step * float(i)
 		var a1 := step * float((i + 1) % sides)
@@ -201,23 +202,23 @@ static func _build_unit_cylinder_mesh(sides: int) -> ArrayMesh:
 		st.set_normal(n0)
 		st.add_vertex(b0)
 		st.set_color(white)
-		st.set_normal(n0)
-		st.add_vertex(t0)
-		st.set_color(white)
 		st.set_normal(n1)
 		st.add_vertex(t1)
+		st.set_color(white)
+		st.set_normal(n0)
+		st.add_vertex(t0)
 
 		st.set_color(white)
 		st.set_normal(n0)
 		st.add_vertex(b0)
 		st.set_color(white)
 		st.set_normal(n1)
-		st.add_vertex(t1)
+		st.add_vertex(b1)
 		st.set_color(white)
 		st.set_normal(n1)
-		st.add_vertex(b1)
+		st.add_vertex(t1)
 
-	# Top and bottom flat caps
+	# Top and bottom flat caps (Godot 4 CW front-face winding)
 	var top_center := Vector3(0.0, half_h, 0.0)
 	var bot_center := Vector3(0.0, -half_h, 0.0)
 	for i in range(sides):
@@ -233,20 +234,20 @@ static func _build_unit_cylinder_mesh(sides: int) -> ArrayMesh:
 		st.add_vertex(top_center)
 		st.set_color(white)
 		st.set_normal(Vector3.UP)
-		st.add_vertex(t1)
+		st.add_vertex(t0)
 		st.set_color(white)
 		st.set_normal(Vector3.UP)
-		st.add_vertex(t0)
+		st.add_vertex(t1)
 
 		st.set_color(white)
 		st.set_normal(Vector3.DOWN)
 		st.add_vertex(bot_center)
 		st.set_color(white)
 		st.set_normal(Vector3.DOWN)
-		st.add_vertex(b0)
+		st.add_vertex(b1)
 		st.set_color(white)
 		st.set_normal(Vector3.DOWN)
-		st.add_vertex(b1)
+		st.add_vertex(b0)
 
 	return st.commit()
 
@@ -612,6 +613,10 @@ static func compute_fk_mujoco(qpos_in: Variant, run_couplings: bool = true) -> D
 			var s64 := qpos_in as PackedFloat64Array
 			for i in range(mini(s64.size(), _nq)):
 				qpos[i] = s64[i]
+		elif qpos_in is PackedFloat32Array:
+			var s32 := qpos_in as PackedFloat32Array
+			for i in range(mini(s32.size(), _nq)):
+				qpos[i] = float(s32[i])
 		elif qpos_in is Array:
 			var sa := qpos_in as Array
 			for i in range(mini(sa.size(), _nq)):
@@ -996,6 +1001,10 @@ func get_joint_cap_instance_count() -> int:
 	return _last_joint_cap_count
 
 
+func get_muscle_refresh_count() -> int:
+	return _muscle_refresh_count
+
+
 func get_current_qpos() -> PackedFloat64Array:
 	return _current_qpos.duplicate()
 
@@ -1046,6 +1055,11 @@ func compute_local_bones_aabb() -> AABB:
 	return combined
 
 
+func _maybe_refresh_muscles_if_visible() -> void:
+	if _is_built and not _last_body_xpos.is_empty() and ((not is_inside_tree()) or is_visible_in_tree()):
+		refresh_muscles_now()
+
+
 func apply_quality_tier(tier: String) -> int:
 	active_quality_tier = normalize_quality_tier(tier)
 	if active_quality_tier == "high":
@@ -1066,8 +1080,7 @@ func apply_quality_tier(tier: String) -> int:
 				updated += 1
 
 	_muscle_dirty = true
-	if _is_built and not _last_body_xpos.is_empty():
-		refresh_muscles_now()
+	_maybe_refresh_muscles_if_visible()
 	return updated
 
 
@@ -1075,8 +1088,7 @@ func set_anthro_view_mode(mode: String) -> String:
 	active_view_mode = normalize_view_mode(mode)
 	_apply_bone_view_mode_styling()
 	_muscle_dirty = true
-	if _is_built and not _last_body_xpos.is_empty():
-		refresh_muscles_now()
+	_maybe_refresh_muscles_if_visible()
 	return active_view_mode
 
 
@@ -1171,8 +1183,7 @@ func apply_installed_parts(parts: Dictionary) -> void:
 			tmat.emission_energy_multiplier = 0.85 if is_diag else 0.60
 
 	_muscle_dirty = true
-	if _is_built and not _last_body_xpos.is_empty():
-		refresh_muscles_now()
+	_maybe_refresh_muscles_if_visible()
 
 
 ## Task-5-ready hook: accept MuJoCo-frame wrap polylines per tendon from mujoco-worker.js,
@@ -1195,8 +1206,7 @@ func set_exact_tendon_wrap_points(wrap_points_by_tendon: Variant) -> void:
 			if pts_out.size() >= 2:
 				_exact_wrap_points_by_tendon[str(tname_var)] = pts_out
 	_muscle_dirty = true
-	if _is_built and not _last_body_xpos.is_empty():
-		refresh_muscles_now()
+	_maybe_refresh_muscles_if_visible()
 
 
 func is_exact_wrap_mode_active() -> bool:
@@ -1205,8 +1215,11 @@ func is_exact_wrap_mode_active() -> bool:
 
 ## Task-5-ready hook: override muscle activations from MuJoCo physics (or pass null for kinematic activation).
 func set_muscle_activations(activations: Variant) -> void:
+	ensure_static_data_loaded()
 	if activations == null:
 		_use_external_activations = false
+		_muscle_dirty = true
+		_maybe_refresh_muscles_if_visible()
 		return
 	var n_m := _muscles.size()
 	_external_activations.resize(n_m)
@@ -1223,13 +1236,19 @@ func set_muscle_activations(activations: Variant) -> void:
 	else:
 		_use_external_activations = false
 	_muscle_dirty = true
+	_maybe_refresh_muscles_if_visible()
 
 
 ## Applies a 129-element MuJoCo qpos directly to all 103 non-world body nodes via C = R_x(-90 deg).
-func apply_qpos(qpos_in: Variant, force_refresh_muscles: bool = true, dt_for_activation: float = 0.0) -> Dictionary:
+func apply_qpos(
+	qpos_in: Variant,
+	force_refresh_muscles: bool = true,
+	dt_for_activation: float = 0.0,
+	run_couplings: bool = true
+) -> Dictionary:
 	if not _is_built:
 		setup(active_quality_tier, active_view_mode)
-	var fk := compute_fk_mujoco(qpos_in, true)
+	var fk := compute_fk_mujoco(qpos_in, run_couplings)
 	_current_qpos = fk["qpos"] as PackedFloat64Array
 	_last_body_xpos = fk["xpos"] as Array[Vector3]
 	_last_body_xquat = fk["xquat"] as Array[Quaternion]
@@ -1245,8 +1264,7 @@ func apply_qpos(qpos_in: Variant, force_refresh_muscles: bool = true, dt_for_act
 
 	if force_refresh_muscles:
 		_muscle_dirty = true
-		if (not is_inside_tree()) or is_visible_in_tree():
-			refresh_muscles_now()
+		_maybe_refresh_muscles_if_visible()
 	return fk
 
 
@@ -1260,8 +1278,6 @@ func _update_site_cache_and_activations(dt: float) -> void:
 
 	var n_m := _muscles.size()
 	if _use_external_activations and _external_activations.size() == n_m:
-		for i in range(n_m):
-			_muscle_activations[i] = _external_activations[i]
 		return
 
 	var can_diff := _has_prev_lengths and dt > 1e-4 and is_finite(dt)
@@ -1288,6 +1304,7 @@ func refresh_muscles_now() -> void:
 		return
 	_muscle_dirty = false
 	_muscle_update_accum = 0.0
+	_muscle_refresh_count += 1
 	_rebuild_muscle_tendon_multimesh()
 	_rebuild_joint_caps_multimesh()
 
@@ -1342,7 +1359,8 @@ func _rebuild_muscle_tendon_multimesh() -> void:
 		var mi := indices[m_loop]
 		var m: Dictionary = _muscles[mi]
 		var tname: String = m["tendon"]
-		var act := clampf(_muscle_activations[mi], 0.0, 1.0)
+		var raw_act := _external_activations[mi] if (_use_external_activations and mi < _external_activations.size()) else _muscle_activations[mi]
+		var act := clampf(raw_act, 0.0, 1.0)
 		var base_r: float = float(m["base_radius"])
 		var is_arm: bool = bool(m["is_arm"])
 		var is_gripper: bool = bool(m["is_gripper"])
@@ -1451,13 +1469,20 @@ func _rebuild_muscle_tendon_multimesh() -> void:
 	# Add the 8 non-muscle UHMWPE shoulder stabilization ligaments on high quality or tendons view
 	if draw_tendons and (active_quality_tier == "high" or active_view_mode == "tendons"):
 		for lig in _ligament_tendons:
-			var sids: PackedInt32Array = lig["site_ids"]
-			for k in range(sids.size() - 1):
-				var p0 := mujoco_pos_to_glb(_site_world_cache_m[sids[k]])
-				var p1 := mujoco_pos_to_glb(_site_world_cache_m[sids[k + 1]])
+			var lig_tname: String = str(lig.get("tendon", ""))
+			var lig_pts: Array[Vector3] = []
+			if has_wraps and _exact_wrap_points_by_tendon.has(lig_tname):
+				var lwpts: Array = _exact_wrap_points_by_tendon[lig_tname]
+				for wp in lwpts:
+					lig_pts.append(mujoco_pos_to_glb(wp as Vector3))
+			else:
+				var sids: PackedInt32Array = lig["site_ids"]
+				for k in range(sids.size()):
+					lig_pts.append(mujoco_pos_to_glb(_site_world_cache_m[sids[k]]))
+			for k in range(lig_pts.size() - 1):
 				if (inst_idx + 1) * 16 > _mm_buffer.size():
 					_mm_buffer.resize((inst_idx + 64) * 16)
-				if _write_segment_to_buffer(_mm_buffer, inst_idx * 16, p0, p1, 0.0020, base_tendon_col):
+				if _write_segment_to_buffer(_mm_buffer, inst_idx * 16, lig_pts[k], lig_pts[k + 1], 0.0020, base_tendon_col):
 					inst_idx += 1
 					tendon_cnt += 1
 
@@ -1485,9 +1510,7 @@ func _rebuild_joint_caps_multimesh() -> void:
 		return
 
 	var count := _joint_cap_defs.size()
-	if _joint_caps_mm.instance_count != count:
-		_joint_caps_mm.instance_count = count
-	if _caps_buffer.size() != count * 16:
+	if _caps_buffer.size() < count * 16:
 		_caps_buffer.resize(count * 16)
 
 	var ceramic_col := Color(0.82, 0.80, 0.75, 1.0)
@@ -1508,9 +1531,11 @@ func _rebuild_joint_caps_multimesh() -> void:
 		if _write_segment_to_buffer(_caps_buffer, written * 16, p0, p1, float(cdef["radius"]), col):
 			written += 1
 
+	if _joint_caps_mm.instance_count != written:
+		_joint_caps_mm.instance_count = written
 	_joint_caps_mm_instance.visible = written > 0
 	if written > 0:
-		_joint_caps_mm.buffer = _caps_buffer.slice(0, written * 16) if written < count else _caps_buffer
+		_joint_caps_mm.buffer = _caps_buffer.slice(0, written * 16) if _caps_buffer.size() != written * 16 else _caps_buffer
 	_joint_caps_mm.visible_instance_count = written
 	_last_joint_cap_count = written
 
@@ -1622,8 +1647,8 @@ func step_kinematic(
 
 	var blended_q := _sample_blended_qpos()
 
-	# Update FK & body nodes immediately; throttle MultiMesh muscle upload at >= 30 Hz and skip when hidden!
-	apply_qpos(blended_q, false, safe_dt)
+	# Update FK & body nodes immediately; skip redundant couplings (already solved in _sample_blended_qpos)
+	apply_qpos(blended_q, false, safe_dt, false)
 
 	if is_inside_tree() and not is_visible_in_tree():
 		_muscle_dirty = true
@@ -1679,6 +1704,7 @@ func _sample_blended_qpos() -> PackedFloat64Array:
 			delta_accum[adr] = float(delta_accum.get(adr, 0.0)) + d_val * w
 
 	if quat_accum_w > 1e-6:
+		root_pos /= quat_accum_w
 		q_out[0] = root_pos.x
 		q_out[1] = root_pos.y
 		q_out[2] = root_pos.z
