@@ -35,6 +35,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
       tts_enabled: false,
       tts_rate: 1.0,
       provider_mode: "offline_deterministic",
+      llm_model: "local-instruct",
       local_endpoint_url: "http://127.0.0.1:11434"
     },
     lastTtsText: "",
@@ -45,6 +46,61 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     activitiesSummary: {},
     visualAssetTier: "tier1",
     tier1LoadedCount: 0,
+    biomeId: "earth_underground_fl",
+    biomeState: {
+      id: "earth_underground_fl",
+      title: "Earth Underground Bell Labs (FL)",
+      shortLabel: "Earth FL (1.0g)",
+      gravityMS2: 9.81,
+      gravityScale: 1.0,
+      exteriorPressureKpa: 101.3,
+      pressurizedHabitat: false,
+      sinkTempK: 295.0,
+      radiatorFluxWPerM2: 0.0,
+      fissionNominalKwe: 0.0,
+      batteryBufferKwh: 140.0,
+      solarMultiplier: 1.0,
+      offworldRigVisible: false
+    },
+    eclssState: {
+      biomeId: "earth_underground_fl",
+      pressurizedHabitat: false,
+      architectureId: "oga_sabatier_baseline",
+      targetO2RecoveryPct: 50.0,
+      effectiveO2RecoveryPct: 50.0,
+      alphaCh4H2Recovery: 0.0,
+      o2TankKg: 200.0,
+      o2EnduranceDays: 999.0,
+      solidCarbonKg: 0.0,
+      carbonCartridgeMassKg: 0.0,
+      cabinPressureKpa: 101.3,
+      cabinO2Pct: 20.9,
+      cabinCo2Ppm: 460.0,
+      co2ScrubberPowerKw: 1.6,
+      ventValveOpen: false,
+      fissionEnabled: false,
+      fissionTargetKwe: 0.0,
+      fissionOutputKwe: 0.0,
+      scramTestActive: false,
+      radiatorAreaM2: 95.0,
+      radiatorRequiredM2: 0.0,
+      radiatorMarginPct: 100.0
+    },
+    dialogueProviderState: {
+      providerMode: "offline_deterministic",
+      llmModel: "local-instruct",
+      localEndpointUrl: "http://127.0.0.1:11434",
+      workerStarted: false,
+      webgpuSupported: false,
+      browserAiSupported: false,
+      activeBackendLabel: "Offline Deterministic",
+      lastProviderUsed: "offline_deterministic",
+      requestInFlight: false,
+      totalRequests: 0,
+      fallbackCount: 0,
+      sttEnabled: false,
+      ttsEnabled: false
+    },
     softContactState: {
       workerStarted: false,
       backend: "analytical_soft_contact",
@@ -116,7 +172,11 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         activitiesSummary: this.activitiesSummary,
         visualAssetTier: this.visualAssetTier,
         tier1LoadedCount: this.tier1LoadedCount,
-        softContactState: this.softContactState
+        softContactState: this.softContactState,
+        biomeId: this.biomeId,
+        biomeState: this.biomeState,
+        eclssState: this.eclssState,
+        dialogueProviderState: this.dialogueProviderState
       };
     },
     openPanel: function(name) { return this._call("openPanel", [name]); },
@@ -168,7 +228,18 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         ? this._call("stepSoftContact", [steps])
         : this._call("stepSoftContact", []);
     },
-    resetSoftContactBench: function() { return this._call("resetSoftContactBench", []); }
+    resetSoftContactBench: function() { return this._call("resetSoftContactBench", []); },
+    setBiomeScenario: function(biomeId) { return this._call("setBiomeScenario", [biomeId]); },
+    setEclssArchitecture: function(archId) { return this._call("setEclssArchitecture", [archId]); },
+    setEclssControls: function(controlsObj) { return this._call("setEclssControls", [controlsObj]); },
+    setDialogueProvider: function(mode, endpointUrl) {
+      return arguments.length >= 2
+        ? this._call("setDialogueProvider", [mode, endpointUrl])
+        : this._call("setDialogueProvider", [mode]);
+    },
+    setLlmModel: function(modelName) { return this._call("setLlmModel", [modelName]); },
+    sendRobotDialogueAsync: function(robotId, text) { return this._call("sendRobotDialogueAsync", [robotId, text]); },
+    sendRobotChat: function(robotId, text) { return this._call("sendRobotChat", [robotId, text]); }
   };
 })();
 """
@@ -182,6 +253,7 @@ var dynamic_items_root: Node3D = null
 var robots_root: Node3D = null
 var activity_entities: ActivityEntities3D = null
 var voice_bridge: VoiceBridge = null
+var dialogue_bridge: DialogueBridge = null
 var mujoco_bridge: MuJoCoBridge = null
 var consequence_vfx: ConsequenceVfx = null
 var build_mode: BuildModeController = null
@@ -208,6 +280,7 @@ func _ready() -> void:
 	robots_root = get_node_or_null("Robots") as Node3D
 	activity_entities = get_node_or_null("ActivityEntities3D") as ActivityEntities3D
 	voice_bridge = get_node_or_null("VoiceBridge") as VoiceBridge
+	dialogue_bridge = get_node_or_null("DialogueBridge") as DialogueBridge
 	mujoco_bridge = get_node_or_null("MuJoCoBridge") as MuJoCoBridge
 	consequence_vfx = get_node_or_null("ConsequenceVfx") as ConsequenceVfx
 	build_mode = get_node_or_null("BuildModeController") as BuildModeController
@@ -222,6 +295,11 @@ func _ready() -> void:
 		voice_bridge = VoiceBridge.new()
 		voice_bridge.name = "VoiceBridge"
 		add_child(voice_bridge)
+
+	if dialogue_bridge == null:
+		dialogue_bridge = DialogueBridge.new()
+		dialogue_bridge.name = "DialogueBridge"
+		add_child(dialogue_bridge)
 
 	if mujoco_bridge == null:
 		mujoco_bridge = MuJoCoBridge.new()
@@ -240,10 +318,13 @@ func _ready() -> void:
 			world_builder.set_dynamic_buildables_root(dynamic_items_root)
 		world_builder.build_initial_campus(sim.layout)
 
-	# 2. Apply auto-detected quality tier
+	# 2. Apply auto-detected quality tier & initial biome visuals
 	if quality_manager != null:
 		var default_tier := quality_manager.detect_default_tier()
 		quality_manager.apply_tier(default_tier, world_builder)
+	if world_builder != null:
+		world_builder.apply_biome_visuals(sim.biome_id, sim.get_catalog())
+		world_builder.update_offworld_radiator_visual(sim.offworld_eclss.radiator_area_m2)
 
 	# 3. Initialize chunked Recast NavMesh
 	if nav_manager != null and world_builder != null:
@@ -252,16 +333,20 @@ func _ready() -> void:
 		var sync_bake := not nav_manager.should_use_async_bake(false)
 		nav_manager.bake_all_chunks(sync_bake)
 
-	# 4. Initialize PlayerController
+	# 4. Initialize PlayerController & initial biome gravity scaling
 	if player != null:
 		player.ensure_initialized()
+		var boot_biome := sim.get_biome_config()
+		player.set_gravity_scale(float(boot_biome.get("gravity_scale", 1.0)))
 
-	# 5. Spawn 3D articulated RobotVisual3D fleet & M2/M3 bridges (MuJoCoBridge stays strictly lazy at boot!)
+	# 5. Spawn 3D articulated RobotVisual3D fleet & M2/M3/M4 bridges (MuJoCoBridge & DialogueBridge stay strictly lazy at boot!)
 	_ensure_robot_visuals()
 	if activity_entities != null:
 		activity_entities.setup(sim, world_builder)
 	if voice_bridge != null:
 		voice_bridge.setup(sim)
+	if dialogue_bridge != null:
+		dialogue_bridge.setup(sim, voice_bridge)
 	if mujoco_bridge != null:
 		mujoco_bridge.setup(sim)
 
@@ -275,7 +360,7 @@ func _ready() -> void:
 
 	# 7. Wire HudController
 	if hud != null:
-		hud.setup(sim, player, build_mode, quality_manager, self, voice_bridge, activity_entities, mujoco_bridge)
+		hud.setup(sim, player, build_mode, quality_manager, self, voice_bridge, activity_entities, mujoco_bridge, dialogue_bridge)
 
 	# 8. Connect inter-subsystem signals
 	_connect_signals()
@@ -323,6 +408,12 @@ func _connect_signals() -> void:
 			voice_bridge.settings_changed.connect(_on_voice_settings_changed)
 		if not voice_bridge.tts_state_changed.is_connected(_on_voice_tts_state_changed):
 			voice_bridge.tts_state_changed.connect(_on_voice_tts_state_changed)
+
+	if dialogue_bridge != null:
+		if not dialogue_bridge.response_ready.is_connected(_on_dialogue_response_ready):
+			dialogue_bridge.response_ready.connect(_on_dialogue_response_ready)
+		if not dialogue_bridge.provider_state_changed.is_connected(_on_dialogue_provider_state_changed):
+			dialogue_bridge.provider_state_changed.connect(_on_dialogue_provider_state_changed)
 
 	if mujoco_bridge != null:
 		if not mujoco_bridge.snapshot_updated.is_connected(_on_mujoco_snapshot_updated):
@@ -685,6 +776,197 @@ func get_soft_contact_state() -> Dictionary:
 	return {}
 
 
+# ==============================================================================
+# Milestone 4: Off-World Biomes, ECLSS & Pluggable Voice / LLM Controls
+# ==============================================================================
+
+func _estimate_current_external_heat_kw() -> float:
+	if sim == null:
+		return 0.0
+	var hour_of_day := fposmod(sim.clock.sim_hours, 24.0)
+	var hydro_kw := sim.hydro.compute_electrical_load_kw(hour_of_day, 0.0)
+	var drone_kw := sim.drone_fab.compute_electrical_load_kw()
+	var econ_kw := sim.economy.compute_electrical_load_kw()
+	var bio_kw := sim.bio_labs.compute_electrical_load_kw()
+	var kitchen_kw := sim.kitchen.compute_electrical_load_kw()
+	var bonuses := sim.layout.compute_capacity_bonuses()
+	var aux_kw := float(bonuses.get("aux_power_kw", 0.0))
+	return SettlementSim.BASE_FACILITY_LOAD_KW + aux_kw + kitchen_kw + hydro_kw + drone_kw + econ_kw + bio_kw
+
+
+func _sync_biome_and_gravity_visuals() -> void:
+	if sim == null:
+		return
+	var biome_cfg := sim.get_biome_config()
+	if world_builder != null:
+		world_builder.apply_biome_visuals(sim.biome_id, sim.get_catalog())
+		if sim.offworld_eclss != null:
+			world_builder.update_offworld_radiator_visual(sim.offworld_eclss.radiator_area_m2)
+	if player != null:
+		player.set_gravity_scale(float(biome_cfg.get("gravity_scale", 1.0)))
+
+
+func set_biome_scenario(biome_id: String) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "error": "sim_unavailable"}
+	var res := sim.set_biome_scenario(biome_id)
+	if bool(res.get("ok", false)):
+		if sim.offworld_eclss != null and sim.offworld_eclss.pressurized_habitat:
+			sim.offworld_eclss.step_hours(
+				0.0,
+				_estimate_current_external_heat_kw(),
+				not sim.power_water.blackout_active,
+				sim.hazards,
+				sim.clock.sim_hours
+			)
+			sim.power_water.last_fission_kw = sim.offworld_eclss.fission_output_kwe
+		_sync_biome_and_gravity_visuals()
+		if consequence_vfx != null:
+			consequence_vfx.update_from_sim(0.016)
+		if hud != null:
+			hud.sync_biome_controls_from_sim(true)
+			hud.refresh_hud()
+		_push_js_bridge_state()
+		res["eclss"] = sim.offworld_eclss.get_state_summary() if sim.offworld_eclss != null else {}
+	return res
+
+
+func set_eclss_architecture(arch_id: String) -> Dictionary:
+	if sim == null or sim.offworld_eclss == null:
+		return {"ok": false, "error": "eclss_unavailable"}
+	if not sim.offworld_eclss.set_architecture(arch_id):
+		return {
+			"ok": false,
+			"error": "unknown_eclss_architecture",
+			"architecture_id": sim.offworld_eclss.architecture_id,
+		}
+	sim.offworld_eclss.step_hours(
+		0.0,
+		_estimate_current_external_heat_kw(),
+		not sim.power_water.blackout_active,
+		sim.hazards,
+		sim.clock.sim_hours
+	)
+	sim.power_water.last_fission_kw = sim.offworld_eclss.fission_output_kwe
+	if world_builder != null:
+		world_builder.update_offworld_radiator_visual(sim.offworld_eclss.radiator_area_m2)
+	if consequence_vfx != null:
+		consequence_vfx.update_from_sim(0.016)
+	if hud != null:
+		hud.sync_biome_controls_from_sim(false)
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return {
+		"ok": true,
+		"architecture_id": sim.offworld_eclss.architecture_id,
+		"state": sim.offworld_eclss.get_state_summary(),
+	}
+
+
+func set_eclss_controls(controls: Dictionary) -> Dictionary:
+	if sim == null or sim.offworld_eclss == null:
+		return {"ok": false, "error": "eclss_unavailable"}
+	var res := sim.offworld_eclss.set_controls(controls)
+	if bool(res.get("ok", false)):
+		sim.offworld_eclss.step_hours(
+			0.0,
+			_estimate_current_external_heat_kw(),
+			not sim.power_water.blackout_active,
+			sim.hazards,
+			sim.clock.sim_hours
+		)
+		sim.power_water.last_fission_kw = sim.offworld_eclss.fission_output_kwe
+		if world_builder != null:
+			world_builder.update_offworld_radiator_visual(sim.offworld_eclss.radiator_area_m2)
+		if consequence_vfx != null:
+			consequence_vfx.update_from_sim(0.016)
+		if hud != null:
+			hud.sync_biome_controls_from_sim(false)
+			hud.refresh_hud()
+		_push_js_bridge_state()
+		res["state"] = sim.offworld_eclss.get_state_summary()
+	return res
+
+
+func set_dialogue_provider(mode: String, endpoint_url: String = "") -> Dictionary:
+	var clean_mode := mode.strip_edges()
+	var clean_url := endpoint_url.strip_edges()
+	if dialogue_bridge != null:
+		if not VoiceBridge.VALID_PROVIDER_MODES.has(clean_mode):
+			return {
+				"ok": false,
+				"reason": "invalid_provider_mode",
+				"provider_mode": dialogue_bridge.provider_mode,
+				"local_endpoint_url": dialogue_bridge.local_endpoint_url,
+				"state": dialogue_bridge.get_state(),
+			}
+		if not clean_url.is_empty():
+			if not VoiceBridge.is_loopback_url(clean_url):
+				return {
+					"ok": false,
+					"reason": "loopback_only_enforced",
+					"provider_mode": dialogue_bridge.provider_mode,
+					"local_endpoint_url": dialogue_bridge.local_endpoint_url,
+					"state": dialogue_bridge.get_state(),
+				}
+			var url_res := dialogue_bridge.set_local_endpoint_url(clean_url)
+			if not bool(url_res.get("ok", false)):
+				return url_res
+		var res := dialogue_bridge.set_provider_mode(clean_mode)
+		if bool(res.get("ok", false)) and hud != null:
+			hud.sync_provider_controls_from_bridge(true)
+			hud.refresh_hud()
+		_push_js_bridge_state()
+		return res
+	if voice_bridge != null:
+		var vres := voice_bridge.set_provider_mode(clean_mode, clean_url)
+		if bool(vres.get("ok", false)) and hud != null:
+			hud.sync_provider_controls_from_bridge(true)
+			hud.refresh_hud()
+		_push_js_bridge_state()
+		return vres
+	return {"ok": false, "reason": "dialogue_bridge_unavailable"}
+
+
+func set_llm_model(model_name: String) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "dialogue_bridge_unavailable"}
+	if dialogue_bridge != null:
+		res = dialogue_bridge.set_llm_model(model_name)
+	elif voice_bridge != null:
+		res = voice_bridge.set_llm_model(model_name)
+	if bool(res.get("ok", false)) and hud != null:
+		hud.sync_provider_controls_from_bridge(true)
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func submit_robot_dialogue(robot_id: String, text: String, source: String = "keyboard") -> Dictionary:
+	var res: Dictionary = {"ok": false, "error": "sim_unavailable"}
+	if dialogue_bridge != null:
+		dialogue_bridge.set_active_robot(robot_id)
+		res = dialogue_bridge.submit_message(robot_id, text, source)
+	elif sim != null:
+		res = sim.send_robot_message(robot_id, text)
+		res["ok"] = true
+	if consequence_vfx != null:
+		consequence_vfx.update_from_sim(0.016)
+	_push_js_bridge_state()
+	return res
+
+
+func get_biome_state() -> Dictionary:
+	return _build_bridge_biome_state()
+
+
+func get_eclss_state() -> Dictionary:
+	return _build_bridge_eclss_state()
+
+
+func get_dialogue_provider_state() -> Dictionary:
+	return _build_bridge_dialogue_provider_state()
+
+
 func load_save_json(raw_json: String) -> Dictionary:
 	if sim == null:
 		return {"ok": false, "error": "Simulation not initialized"}
@@ -693,16 +975,21 @@ func load_save_json(raw_json: String) -> Dictionary:
 		if sim.soft_contact != null:
 			sim.soft_contact.running = false
 		_soft_contact_play_accum = 0.0
+		if sim.offworld_eclss != null:
+			sim.power_water.last_fission_kw = sim.offworld_eclss.fission_output_kwe
 		if world_builder != null:
 			world_builder.set_visual_asset_tier(sim.visual_asset_tier, sim.layout)
 			if sim.visual_asset_tier == "tier1" and quality_manager != null:
 				world_builder.apply_lod_quality_tier(quality_manager.current_tier)
+		_sync_biome_and_gravity_visuals()
 		if nav_manager != null:
 			var sync_bake := not nav_manager.should_use_async_bake(false)
 			nav_manager.bake_all_chunks(sync_bake)
 		reconcile_all_robots()
 		if voice_bridge != null:
 			voice_bridge.sync_from_sim()
+		if dialogue_bridge != null:
+			dialogue_bridge.sync_from_sim()
 		if mujoco_bridge != null:
 			mujoco_bridge.sync_from_sim()
 		if activity_entities != null:
@@ -864,6 +1151,20 @@ func _on_voice_tts_state_changed(_speaking: bool, _text: String) -> void:
 	_push_js_bridge_state()
 
 
+func _on_dialogue_response_ready(_robot_id: String, _result: Dictionary) -> void:
+	if consequence_vfx != null:
+		consequence_vfx.update_from_sim(0.016)
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_dialogue_provider_state_changed(_state: Dictionary) -> void:
+	_hud_dirty = true
+	_push_js_bridge_state()
+
+
 func _on_mujoco_snapshot_updated(_state: Dictionary) -> void:
 	if consequence_vfx != null:
 		consequence_vfx.update_from_sim(0.016)
@@ -918,6 +1219,131 @@ func _build_bridge_soft_contact_state() -> Dictionary:
 	out["sidecarUrl"] = str(raw.get("sidecar_url", SoftContactSolverAdapter.DEFAULT_SIDECAR_URL))
 	out["statusMessage"] = str(raw.get("status_message", ""))
 	return out
+
+
+func _build_bridge_biome_state() -> Dictionary:
+	var cfg := sim.get_biome_config() if sim != null else BiomeConfig.get_biome(BiomeConfig.DEFAULT_BIOME_ID)
+	var out := cfg.duplicate(true)
+	out["id"] = str(cfg.get("id", BiomeConfig.DEFAULT_BIOME_ID))
+	out["title"] = str(cfg.get("title", ""))
+	out["shortLabel"] = str(cfg.get("short_label", ""))
+	out["gravityMS2"] = float(cfg.get("gravity_m_s2", 9.81))
+	out["gravityScale"] = float(cfg.get("gravity_scale", 1.0))
+	out["exteriorPressureKpa"] = float(cfg.get("exterior_pressure_kpa", 101.3))
+	out["pressurizedHabitat"] = bool(cfg.get("pressurized_habitat", false))
+	out["sinkTempK"] = float(cfg.get("sink_temp_k", 295.0))
+	out["radiatorFluxWPerM2"] = float(cfg.get("radiator_flux_w_per_m2", 0.0))
+	out["fissionNominalKwe"] = float(cfg.get("fission_nominal_kwe", 0.0))
+	out["batteryBufferKwh"] = float(cfg.get("battery_buffer_kwh", 140.0))
+	out["solarMultiplier"] = float(cfg.get("solar_multiplier", 1.0))
+	out["surfaceTitle"] = str(cfg.get("surface_title", ""))
+	out["offworldRigVisible"] = (
+		world_builder != null
+		and world_builder.offworld_surface_rig != null
+		and world_builder.offworld_surface_rig.visible
+	)
+	return out
+
+
+func _build_bridge_eclss_state() -> Dictionary:
+	var raw := sim.offworld_eclss.get_state_summary() if (sim != null and sim.offworld_eclss != null) else {}
+	var out := raw.duplicate(true)
+	out["biomeId"] = str(raw.get("biome_id", BiomeConfig.DEFAULT_BIOME_ID))
+	out["pressurizedHabitat"] = bool(raw.get("pressurized_habitat", false))
+	out["exteriorPressureKpa"] = float(raw.get("exterior_pressure_kpa", 101.3))
+	out["sinkTempK"] = float(raw.get("sink_temp_k", 295.0))
+	out["radiatorFluxWPerM2"] = float(raw.get("radiator_flux_w_per_m2", 0.0))
+	out["architectureId"] = str(raw.get("architecture_id", "oga_sabatier_baseline"))
+	out["architectureMaxO2RecoveryPct"] = float(raw.get("architecture_max_o2_recovery_pct", 50.0))
+	out["crewCount"] = int(raw.get("crew_count", 2))
+	out["targetO2RecoveryPct"] = float(raw.get("target_o2_recovery_pct", 50.0))
+	out["alphaCh4H2Recovery"] = float(raw.get("alpha_ch4_h2_recovery", 0.0))
+	out["effectiveO2RecoveryPct"] = float(raw.get("effective_o2_recovery_pct", 50.0))
+	out["o2TankKg"] = float(raw.get("o2_tank_kg", 200.0))
+	out["o2TankCapacityKg"] = float(raw.get("o2_tank_capacity_kg", 200.0))
+	out["o2NetDrawdownKgDay"] = float(raw.get("o2_net_drawdown_kg_day", 0.0))
+	out["o2EnduranceDays"] = float(raw.get("o2_endurance_days", 999.0))
+	out["solidCarbonKg"] = float(raw.get("solid_carbon_kg", 0.0))
+	out["solidCarbonRateKgDay"] = float(raw.get("solid_carbon_rate_kg_day", 0.0))
+	out["carbonCartridgeMassKg"] = float(raw.get("carbon_cartridge_mass_kg", 0.0))
+	out["cabinPressureKpa"] = float(raw.get("cabin_pressure_kpa", 101.3))
+	out["cabinO2Pct"] = float(raw.get("cabin_o2_pct", 20.9))
+	out["cabinCo2Ppm"] = float(raw.get("cabin_co2_ppm", 460.0))
+	out["co2ScrubberPowerKw"] = float(raw.get("co2_scrubber_power_kw", 1.6))
+	out["ventValveOpen"] = bool(raw.get("vent_valve_open", false))
+	out["fissionEnabled"] = bool(raw.get("fission_enabled", false))
+	out["fissionTargetKwe"] = float(raw.get("fission_target_kwe", 0.0))
+	out["fissionOutputKwe"] = float(raw.get("fission_output_kwe", 0.0))
+	out["scramTestActive"] = bool(raw.get("scram_test_active", false))
+	out["radiatorAreaM2"] = float(raw.get("radiator_area_m2", 95.0))
+	out["radiatorRequiredM2"] = float(raw.get("radiator_required_m2", 0.0))
+	out["thermalLoadKw"] = float(raw.get("thermal_load_kw", 0.0))
+	out["radiatorMarginPct"] = float(raw.get("radiator_margin_pct", 100.0))
+	out["eclssPowerKw"] = float(raw.get("eclss_power_kw", 0.0))
+	return out
+
+
+func _build_bridge_dialogue_provider_state() -> Dictionary:
+	var raw: Dictionary = {}
+	if dialogue_bridge != null:
+		raw = dialogue_bridge.get_state()
+	elif voice_bridge != null:
+		raw = voice_bridge.get_settings()
+	var out := raw.duplicate(true)
+	out["providerMode"] = str(raw.get("provider_mode", DialogueBridge.DEFAULT_PROVIDER_MODE))
+	out["llmModel"] = str(raw.get("llm_model", DialogueBridge.DEFAULT_LLM_MODEL))
+	out["localEndpointUrl"] = str(raw.get("local_endpoint_url", VoiceBridge.DEFAULT_LOCAL_ENDPOINT_URL))
+	out["workerStarted"] = bool(raw.get("worker_started", false))
+	out["webgpuSupported"] = bool(raw.get("webgpu_supported", false))
+	out["browserAiSupported"] = bool(raw.get("browser_ai_supported", false))
+	out["webWorkerFailed"] = bool(raw.get("web_worker_failed", false))
+	out["activeBackendLabel"] = str(raw.get("active_backend_label", "Offline Deterministic"))
+	out["lastProviderUsed"] = str(raw.get("last_provider_used", DialogueBridge.DEFAULT_PROVIDER_MODE))
+	out["lastLatencyMs"] = float(raw.get("last_latency_ms", 0.0))
+	out["requestInFlight"] = bool(raw.get("request_in_flight", false))
+	out["totalRequests"] = int(raw.get("total_requests", 0))
+	out["fallbackCount"] = int(raw.get("fallback_count", 0))
+	out["activeRobotId"] = str(raw.get("active_robot_id", DialogueBridge.DEFAULT_ROBOT_ID))
+	out["autoSubmitStt"] = bool(raw.get("auto_submit_stt", true))
+	out["sttEnabled"] = bool(raw.get("stt_enabled", voice_bridge.stt_enabled if voice_bridge != null else false))
+	out["ttsEnabled"] = bool(raw.get("tts_enabled", voice_bridge.tts_enabled if voice_bridge != null else false))
+	return out
+
+
+func _normalize_eclss_controls_payload(raw: Variant) -> Dictionary:
+	var src: Dictionary = {}
+	if raw is Dictionary:
+		src = raw as Dictionary
+	elif typeof(raw) == TYPE_STRING:
+		var txt := str(raw).strip_edges()
+		if not txt.is_empty():
+			var parsed: Variant = JSON.parse_string(txt)
+			if parsed is Dictionary:
+				src = parsed as Dictionary
+			else:
+				return {"ok": false, "error": "invalid_controls_json"}
+		else:
+			return {"ok": false, "error": "empty_controls_payload"}
+	else:
+		return {"ok": false, "error": "controls payload must be a Dictionary or JSON String"}
+
+	var key_map := {
+		"architectureId": "architecture_id",
+		"targetO2RecoveryPct": "target_o2_recovery_pct",
+		"fissionTargetKwe": "fission_target_kwe",
+		"fissionEnabled": "fission_enabled",
+		"radiatorAreaM2": "radiator_area_m2",
+		"co2ScrubberPowerKw": "co2_scrubber_power_kw",
+		"scramTestActive": "scram_test_active",
+		"ventValveOpen": "vent_valve_open",
+		"crewCount": "crew_count",
+	}
+	var out: Dictionary = {}
+	for k in src.keys():
+		var ks := str(k)
+		var canonical := str(key_map.get(ks, ks))
+		out[canonical] = src[k]
+	return {"ok": true, "controls": out}
 
 
 # ==============================================================================
@@ -1021,6 +1447,10 @@ func get_bridge_state() -> Dictionary:
 		"visualAssetTier": sim.visual_asset_tier if sim != null else "tier1",
 		"tier1LoadedCount": world_builder.tier1_visual_instance_count if world_builder != null else 0,
 		"softContactState": _build_bridge_soft_contact_state(),
+		"biomeId": sim.biome_id if sim != null else BiomeConfig.DEFAULT_BIOME_ID,
+		"biomeState": _build_bridge_biome_state(),
+		"eclssState": _build_bridge_eclss_state(),
+		"dialogueProviderState": _build_bridge_dialogue_provider_state(),
 	}
 
 
@@ -1088,15 +1518,21 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				hud.close_all_panels()
 			result = true
 
-		"sendRobotCommand":
+		"sendRobotCommand", "sendRobotChat":
 			var rid := _arg_str(args, 0, "atlas-01")
 			var cmd := _arg_str(args, 1, "status")
 			if hud != null:
-				result = hud.submit_chat_message(rid, cmd)
-			elif sim != null:
-				result = sim.send_robot_message(rid, cmd)
+				result = hud.submit_chat_message(rid, cmd, "bridge")
 			else:
-				result = {"ok": false}
+				result = submit_robot_dialogue(rid, cmd, "bridge")
+
+		"sendRobotDialogueAsync":
+			var rid_a := _arg_str(args, 0, "atlas-01")
+			var cmd_a := _arg_str(args, 1, "status")
+			if hud != null:
+				result = hud.submit_chat_message(rid_a, cmd_a, "bridge")
+			else:
+				result = submit_robot_dialogue(rid_a, cmd_a, "bridge")
 
 		"setGrowTemp":
 			var temp_c := _arg_float(args, 0, 22.0)
@@ -1355,6 +1791,31 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 
 		"resetSoftContactBench":
 			result = reset_soft_contact_bench()
+
+		"setBiomeScenario":
+			var b_id := _arg_str(args, 0, "")
+			result = set_biome_scenario(b_id)
+
+		"setEclssArchitecture":
+			var a_id := _arg_str(args, 0, "")
+			result = set_eclss_architecture(a_id)
+
+		"setEclssControls":
+			var raw_ctrl: Variant = args[0] if args.size() > 0 else {}
+			var norm_ctrl := _normalize_eclss_controls_payload(raw_ctrl)
+			if bool(norm_ctrl.get("ok", false)):
+				result = set_eclss_controls(norm_ctrl["controls"] as Dictionary)
+			else:
+				result = norm_ctrl
+
+		"setDialogueProvider":
+			var p_mode := _arg_str(args, 0, "")
+			var p_url := _arg_str(args, 1, "")
+			result = set_dialogue_provider(p_mode, p_url)
+
+		"setLlmModel":
+			var m_name := _arg_str(args, 0, "")
+			result = set_llm_model(m_name)
 
 		_:
 			result = {"ok": false, "error": "Unknown bridge method: %s" % method_name}

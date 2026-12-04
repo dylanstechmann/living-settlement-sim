@@ -868,7 +868,7 @@ func _test_final_review_polish_regressions(t: TestHarness) -> void:
 		prov_btn.pressed.emit()
 		t.assert_eq(vb.provider_mode, "local_loopback_llm", "Apply commits local_loopback_llm")
 		t.assert_contains(prov_lbl.text, "http://127.0.0.1:8088/v1", "ProviderStatusLabel includes saved loopback URL")
-		t.assert_contains(prov_lbl.text.to_lower(), "deterministic routing active in m2", "ProviderStatusLabel clarifies deterministic routing remains active in M2")
+		t.assert_contains(prov_lbl.text.to_lower(), "offline deterministic fallback", "ProviderStatusLabel clarifies local loopback HTTP with offline deterministic fallback")
 		_assert_pure_ascii_text(t, prov_lbl.text, "ProviderStatusLabel(loopback apply)")
 
 		var loopback_save := sm.sim.serialize_save_json()
@@ -885,7 +885,7 @@ func _test_final_review_polish_regressions(t: TestHarness) -> void:
 		t.assert_eq(prov_opt.selected, 1, "load_save_json selects Local Loopback LLM option")
 		t.assert_eq(url_in.text, "http://127.0.0.1:8088/v1", "load_save_json restores custom loopback URL")
 		t.assert_contains(prov_lbl.text, "http://127.0.0.1:8088/v1", "ProviderStatusLabel refreshed with restored loopback URL after load_save_json")
-		t.assert_contains(prov_lbl.text.to_lower(), "deterministic routing active in m2", "ProviderStatusLabel refreshed with M2 deterministic status after load_save_json")
+		t.assert_contains(prov_lbl.text.to_lower(), "offline deterministic fallback", "ProviderStatusLabel refreshed with loopback fallback status after load_save_json")
 		_assert_pure_ascii_text(t, prov_lbl.text, "ProviderStatusLabel(loopback restore)")
 
 		# Restore default offline_deterministic save -> ProviderStatusLabel resets cleanly

@@ -1,4 +1,4 @@
-[gd_scene load_steps=12 format=3]
+[gd_scene load_steps=13 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/quality_manager.gd" id="2_quality"]
@@ -11,6 +11,7 @@
 [ext_resource type="Script" path="res://scripts/voice_bridge.gd" id="9_voice"]
 [ext_resource type="Script" path="res://scripts/activity_entities_3d.gd" id="10_activities"]
 [ext_resource type="Script" path="res://scripts/mujoco_bridge.gd" id="11_mujoco"]
+[ext_resource type="Script" path="res://scripts/dialogue_bridge.gd" id="12_dialogue"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -38,6 +39,9 @@ script = ExtResource("10_activities")
 
 [node name="VoiceBridge" type="Node" parent="."]
 script = ExtResource("9_voice")
+
+[node name="DialogueBridge" type="Node" parent="."]
+script = ExtResource("12_dialogue")
 
 [node name="MuJoCoBridge" type="Node" parent="."]
 script = ExtResource("11_mujoco")

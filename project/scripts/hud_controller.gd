@@ -17,6 +17,7 @@ const MODAL_PANELS: Array[String] = [
 	"kitchen",
 	"activities",
 	"soft_contact",
+	"biome",
 ]
 
 const PANEL_ALIASES := {
@@ -64,6 +65,10 @@ const PANEL_ALIASES := {
 	"soft_bench": "soft_contact",
 	"bench": "soft_contact",
 	"focus_bench": "soft_contact",
+	"eclss": "biome",
+	"offworld": "biome",
+	"offworld_biome": "biome",
+	"biomes": "biome",
 }
 
 const WEATHER_OPTION_ITEMS: Array[Dictionary] = [
@@ -98,6 +103,7 @@ var main_ref: Node = null
 var voice_bridge: VoiceBridge = null
 var activity_entities: ActivityEntities3D = null
 var mujoco_bridge: MuJoCoBridge = null
+var dialogue_bridge: DialogueBridge = null
 
 var active_panel: String = ""
 var chat_log: Array[Dictionary] = []
@@ -183,6 +189,9 @@ var _grow_reset_breaker_btn: Button = null
 
 # Chat drawer controls
 var _chat_robot_buttons: Dictionary = {}
+var _chat_provider_buttons: Dictionary = {}
+var _chat_provider_pill: PanelContainer = null
+var _chat_provider_status_label: Label = null
 var _chat_telemetry_label: Label = null
 var _chat_transcript: RichTextLabel = null
 var _chat_input: LineEdit = null
@@ -205,6 +214,7 @@ var _settings_voice_rate_opt: OptionButton = null
 var _settings_voice_status_label: Label = null
 var _provider_mode_opt: OptionButton = null
 var _provider_url_input: LineEdit = null
+var _provider_model_input: LineEdit = null
 var _provider_status_label: Label = null
 
 # BioLabsPanel controls
@@ -340,6 +350,39 @@ var _sc_indent_bar: ProgressBar = null
 var _sc_telemetry_label: Label = null
 var _sc_qpos_label: Label = null
 
+# Off-World Biome & ECLSS Console controls (M4)
+var _biome_buttons: Dictionary = {}
+var _biome_badge_label: Label = null
+var _biome_weather_buttons: Dictionary = {}
+var _biome_weather_status_label: Label = null
+var _eclss_arch_buttons: Dictionary = {}
+var _eclss_arch_info_label: Label = null
+var _eclss_o2_slider: HSlider = null
+var _eclss_o2_spin: SpinBox = null
+var _eclss_fission_slider: HSlider = null
+var _eclss_fission_spin: SpinBox = null
+var _eclss_radiator_slider: HSlider = null
+var _eclss_radiator_spin: SpinBox = null
+var _eclss_scrubber_slider: HSlider = null
+var _eclss_scrubber_spin: SpinBox = null
+var _eclss_scram_btn: Button = null
+var _eclss_vent_btn: Button = null
+var _eclss_hazard_banner: PanelContainer = null
+var _eclss_hazard_label: Label = null
+var _eclss_o2_rec_label: Label = null
+var _eclss_o2_rec_bar: ProgressBar = null
+var _eclss_o2_tank_label: Label = null
+var _eclss_o2_tank_bar: ProgressBar = null
+var _eclss_pressure_label: Label = null
+var _eclss_pressure_bar: ProgressBar = null
+var _eclss_co2_label: Label = null
+var _eclss_co2_bar: ProgressBar = null
+var _eclss_fission_label: Label = null
+var _eclss_fission_bar: ProgressBar = null
+var _eclss_radiator_label: Label = null
+var _eclss_radiator_bar: ProgressBar = null
+var _eclss_details_label: Label = null
+
 
 func _ready() -> void:
 	layer = 10
@@ -355,7 +398,8 @@ func setup(
 	p_main: Node = null,
 	p_voice_bridge: VoiceBridge = null,
 	p_activity_entities: ActivityEntities3D = null,
-	p_mujoco_bridge: MuJoCoBridge = null
+	p_mujoco_bridge: MuJoCoBridge = null,
+	p_dialogue_bridge: DialogueBridge = null
 ) -> void:
 	sim = p_sim
 	player = p_player
@@ -377,15 +421,36 @@ func setup(
 		var mm: Variant = main_ref.get("mujoco_bridge")
 		if mm is MuJoCoBridge:
 			mujoco_bridge = mm as MuJoCoBridge
+	var resolved_db := p_dialogue_bridge
+	if resolved_db == null and main_ref != null:
+		var md: Variant = main_ref.get("dialogue_bridge")
+		if md is DialogueBridge:
+			resolved_db = md as DialogueBridge
 
 	_ensure_ui_built()
 	_connect_viewport_resize()
 	_connect_voice_bridge_signals()
+	bind_dialogue_bridge(resolved_db)
 	_populate_catalog_driven_panels()
 	sync_controls_from_sim()
 	_detect_mobile_controls()
 	apply_responsive_mobile_layout()
 	refresh_hud()
+
+
+func bind_dialogue_bridge(p_dialogue_bridge: DialogueBridge) -> void:
+	if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
+		if dialogue_bridge.response_ready.is_connected(_on_dialogue_response_ready):
+			dialogue_bridge.response_ready.disconnect(_on_dialogue_response_ready)
+		if dialogue_bridge.provider_state_changed.is_connected(_on_dialogue_provider_state_changed):
+			dialogue_bridge.provider_state_changed.disconnect(_on_dialogue_provider_state_changed)
+	dialogue_bridge = p_dialogue_bridge
+	if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
+		dialogue_bridge.set_active_robot(_selected_chat_robot)
+		if not dialogue_bridge.response_ready.is_connected(_on_dialogue_response_ready):
+			dialogue_bridge.response_ready.connect(_on_dialogue_response_ready)
+		if not dialogue_bridge.provider_state_changed.is_connected(_on_dialogue_provider_state_changed):
+			dialogue_bridge.provider_state_changed.connect(_on_dialogue_provider_state_changed)
 
 
 func _connect_voice_bridge_signals() -> void:
@@ -596,9 +661,10 @@ func sync_controls_from_sim() -> void:
 	_sync_kitchen_controls_from_sim()
 	_sync_activities_controls_from_sim()
 	sync_voice_controls_from_bridge()
-	_sync_provider_controls_from_bridge()
+	sync_provider_controls_from_bridge(true)
 	sync_soft_contact_controls_from_sim(true)
 	_sync_sidecar_controls_from_sim(true)
+	sync_biome_controls_from_sim(true)
 	refresh_hud()
 
 
@@ -607,6 +673,8 @@ func select_chat_robot(robot_id: String) -> void:
 		_selected_chat_robot = robot_id
 	elif not robot_id.is_empty():
 		_selected_chat_robot = robot_id
+	if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
+		dialogue_bridge.set_active_robot(_selected_chat_robot)
 	_refresh_chat_drawer()
 
 
@@ -679,11 +747,14 @@ func open_panel(panel_name: String) -> bool:
 		elif mujoco_bridge != null:
 			mujoco_bridge.activate_bench("")
 		sync_soft_contact_controls_from_sim(true)
+	elif key == "biome":
+		sync_biome_controls_from_sim(true)
 	elif key == "chat":
 		sync_voice_controls_from_bridge()
+		_refresh_chat_provider_controls()
 	elif key == "settings":
 		sync_voice_controls_from_bridge()
-		_sync_provider_controls_from_bridge()
+		sync_provider_controls_from_bridge(true)
 		_sync_sidecar_controls_from_sim()
 		if _save_json_text != null and _save_json_text.text.strip_edges().is_empty() and sim != null:
 			_save_json_text.text = sim.serialize_save_json()
@@ -763,6 +834,8 @@ func close_all_panels() -> void:
 		_save_json_text.release_focus()
 	if _provider_url_input != null and _provider_url_input.has_focus():
 		_provider_url_input.release_focus()
+	if _provider_model_input != null and _provider_model_input.has_focus():
+		_provider_model_input.release_focus()
 	if _sc_sidecar_url_input != null and _sc_sidecar_url_input.has_focus():
 		_sc_sidecar_url_input.release_focus()
 	if is_inside_tree():
@@ -833,7 +906,7 @@ func replant_grow_racks() -> void:
 	refresh_hud()
 
 
-func submit_chat_message(robot_id: String, text: String) -> Dictionary:
+func submit_chat_message(robot_id: String, text: String, source: String = "keyboard") -> Dictionary:
 	if sim == null:
 		return {"reply": "Simulation not ready.", "tool_called": "get_status", "tool_result": {"ok": false}}
 	var rid := robot_id.strip_edges()
@@ -847,6 +920,20 @@ func submit_chat_message(robot_id: String, text: String) -> Dictionary:
 	if clean_text.is_empty():
 		clean_text = "status"
 
+	# M4 single-owner DialogueBridge path: DialogueBridge owns tool routing, TTS dispatch,
+	# and emits response_ready -> _on_dialogue_response_ready updates chat_log & transcript once!
+	if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
+		dialogue_bridge.set_active_robot(rid)
+		var res: Dictionary
+		if main_ref != null and main_ref.has_method("submit_robot_dialogue"):
+			res = main_ref.call("submit_robot_dialogue", rid, clean_text, source)
+		else:
+			res = dialogue_bridge.submit_message(rid, clean_text, source)
+		if bool(res.get("async_pending", false)):
+			_refresh_chat_provider_controls()
+		return res
+
+	# Legacy standalone fallback when HudController is instantiated without DialogueBridge
 	var now_h := sim.clock.sim_hours
 	var r_name := str(sim.robots.get_robot(rid).get("name", rid))
 	chat_log.append({
@@ -854,16 +941,18 @@ func submit_chat_message(robot_id: String, text: String) -> Dictionary:
 		"sender": "You -> %s" % r_name,
 		"text": clean_text,
 		"tool_called": "",
+		"provider_used": "",
 		"timestamp_h": now_h,
 	})
 
-	var res := sim.send_robot_message(rid, clean_text)
-	var reply_text := str(res.get("reply", ""))
+	var fallback_res := sim.send_robot_message(rid, clean_text)
+	var reply_text := str(fallback_res.get("reply", ""))
 	chat_log.append({
 		"robot_id": rid,
 		"sender": r_name,
 		"text": reply_text,
-		"tool_called": str(res.get("tool_called", "")),
+		"tool_called": str(fallback_res.get("tool_called", "")),
+		"provider_used": "offline_deterministic",
 		"timestamp_h": sim.clock.sim_hours,
 	})
 	if chat_log.size() > 80:
@@ -876,7 +965,7 @@ func submit_chat_message(robot_id: String, text: String) -> Dictionary:
 	_refresh_chat_drawer()
 	state_mutated.emit()
 	refresh_hud()
-	return res
+	return fallback_res
 
 
 # ==============================================================================
@@ -921,27 +1010,123 @@ func sync_voice_controls_from_bridge() -> void:
 	_syncing_ui = prev_sync
 
 
+func _get_active_provider_mode() -> String:
+	if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
+		return dialogue_bridge.provider_mode
+	if voice_bridge != null:
+		return voice_bridge.provider_mode
+	if sim != null and sim.voice_settings is Dictionary:
+		return str(sim.voice_settings.get("provider_mode", DialogueBridge.DEFAULT_PROVIDER_MODE))
+	return DialogueBridge.DEFAULT_PROVIDER_MODE
+
+
+func _get_active_llm_model() -> String:
+	if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
+		return dialogue_bridge.llm_model
+	if voice_bridge != null:
+		return voice_bridge.llm_model
+	if sim != null and sim.voice_settings is Dictionary:
+		return str(sim.voice_settings.get("llm_model", VoiceBridge.DEFAULT_LLM_MODEL))
+	return VoiceBridge.DEFAULT_LLM_MODEL
+
+
+func _get_active_local_endpoint_url() -> String:
+	if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
+		return dialogue_bridge.local_endpoint_url
+	if voice_bridge != null:
+		return voice_bridge.local_endpoint_url
+	if sim != null and sim.voice_settings is Dictionary:
+		return str(sim.voice_settings.get("local_endpoint_url", VoiceBridge.DEFAULT_LOCAL_ENDPOINT_URL))
+	return VoiceBridge.DEFAULT_LOCAL_ENDPOINT_URL
+
+
+static func _provider_mode_to_option_index(mode_id: String) -> int:
+	match mode_id:
+		"local_loopback_llm":
+			return 1
+		"browser_webgpu_llm":
+			return 2
+		_:
+			return 0
+
+
+static func _option_index_to_provider_mode(idx: int) -> String:
+	match idx:
+		1:
+			return "local_loopback_llm"
+		2:
+			return "browser_webgpu_llm"
+		_:
+			return "offline_deterministic"
+
+
+func _format_provider_pill_text() -> String:
+	var mode := _get_active_provider_mode()
+	var model := _get_active_llm_model()
+	var thinking := " [Thinking...]" if (dialogue_bridge != null and is_instance_valid(dialogue_bridge) and dialogue_bridge.request_in_flight) else ""
+	match mode:
+		"browser_webgpu_llm":
+			var detail := "Worker Active" if (dialogue_bridge != null and dialogue_bridge.worker_started) else "Lazy Worker Idle"
+			return "Backend: Browser WebGPU AI (%s)%s" % [detail, thinking]
+		"local_loopback_llm":
+			return "Backend: Local Loopback LLM (%s)%s" % [model, thinking]
+		_:
+			return "Backend: Offline Deterministic%s" % thinking
+
+
 func _format_provider_status_text() -> String:
-	if voice_bridge != null and voice_bridge.provider_mode == "local_loopback_llm":
-		return "Loopback seam saved (%s) - deterministic routing active in M2 (persisted for M4 live LLM transport)." % voice_bridge.local_endpoint_url
-	return "Provider: Offline Deterministic (zero remote calls; loopback-only enforced)."
+	var mode := _get_active_provider_mode()
+	var model := _get_active_llm_model()
+	var url := _get_active_local_endpoint_url()
+	match mode:
+		"local_loopback_llm":
+			return "Local Loopback LLM (%s, model: %s) - desktop loopback HTTP with offline deterministic fallback." % [url, model]
+		"browser_webgpu_llm":
+			return "Browser WebGPU AI (model: %s) - lazy local worker with offline deterministic fallback." % model
+		_:
+			return "Provider: Offline Deterministic (zero remote calls; loopback-only enforced)."
+
+
+func _refresh_chat_provider_controls() -> void:
+	var mode := _get_active_provider_mode()
+	for pid in _chat_provider_buttons.keys():
+		var pbtn := _chat_provider_buttons[pid] as Button
+		if pbtn != null:
+			var sel := (str(pid) == mode)
+			var accent := COL_EMERALD if str(pid) == "offline_deterministic" else (COL_CYAN if str(pid) == "browser_webgpu_llm" else COL_AMBER)
+			_style_chip_button(pbtn, accent if sel else COL_BORDER, sel)
+	if _chat_provider_status_label != null:
+		_chat_provider_status_label.text = _format_provider_pill_text()
+		var pcol := COL_EMERALD if mode == "offline_deterministic" else (COL_CYAN if mode == "browser_webgpu_llm" else COL_AMBER)
+		_chat_provider_status_label.add_theme_color_override("font_color", pcol)
+		if _chat_provider_pill != null:
+			_chat_provider_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.12, 0.17, 0.96), pcol, 6, 1, 8, 3))
+
+
+func sync_provider_controls_from_bridge(force_overwrite: bool = false) -> void:
+	_refresh_chat_provider_controls()
+	var mode := _get_active_provider_mode()
+	var url := _get_active_local_endpoint_url()
+	var model := _get_active_llm_model()
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	if _provider_mode_opt != null and force_overwrite:
+		var pm_idx := _provider_mode_to_option_index(mode)
+		if pm_idx >= 0 and pm_idx < _provider_mode_opt.item_count:
+			_provider_mode_opt.select(pm_idx)
+	if _provider_url_input != null and (force_overwrite or not _provider_url_input.has_focus()):
+		_provider_url_input.text = url
+	if _provider_model_input != null and (force_overwrite or not _provider_model_input.has_focus()):
+		_provider_model_input.text = model
+	if _provider_status_label != null:
+		_provider_status_label.text = _format_provider_status_text()
+		var col := COL_MUTED if mode == "offline_deterministic" else COL_CYAN
+		_provider_status_label.add_theme_color_override("font_color", col)
+	_syncing_ui = prev_sync
 
 
 func _sync_provider_controls_from_bridge() -> void:
-	if voice_bridge == null:
-		return
-	var prev_sync := _syncing_ui
-	_syncing_ui = true
-	if _provider_mode_opt != null:
-		var pm_idx := 1 if voice_bridge.provider_mode == "local_loopback_llm" else 0
-		_provider_mode_opt.select(pm_idx)
-	if _provider_url_input != null:
-		_provider_url_input.text = voice_bridge.local_endpoint_url
-	if _provider_status_label != null:
-		_provider_status_label.text = _format_provider_status_text()
-		var is_loopback := voice_bridge.provider_mode == "local_loopback_llm"
-		_provider_status_label.add_theme_color_override("font_color", COL_CYAN if is_loopback else COL_MUTED)
-	_syncing_ui = prev_sync
+	sync_provider_controls_from_bridge(true)
 
 
 static func _nearest_tts_rate_index(rate_val: float) -> int:
@@ -1561,6 +1746,8 @@ func refresh_hud() -> void:
 			_refresh_activities_panel()
 		"soft_contact":
 			_refresh_soft_contact_panel()
+		"biome":
+			_refresh_biome_panel()
 	_syncing_ui = false
 
 
@@ -1747,6 +1934,7 @@ func _refresh_grow_console_readouts() -> void:
 func _refresh_chat_drawer() -> void:
 	if sim == null:
 		return
+	_refresh_chat_provider_controls()
 	for rid in _chat_robot_buttons.keys():
 		var btn := _chat_robot_buttons[rid] as Button
 		if btn != null:
@@ -1771,14 +1959,17 @@ func _refresh_chat_drawer() -> void:
 	if _chat_transcript != null and _rendered_chat_version != _chat_log_version:
 		var lines: PackedStringArray = []
 		if chat_log.is_empty():
-			lines.append("[color=#9eb0c4]Type a command or tap a chip below (e.g. 'follow me', 'report your progress on drone fabrication', 'tend grow room').[/color]")
+			lines.append("[color=#9eb0c4]Type a command or tap a chip below (e.g. 'follow me', 'report your progress on drone fabrication', 'eclss status').[/color]")
 		else:
 			for entry in chat_log:
 				var sender := _escape_bbcode(str(entry.get("sender", "")))
 				var body := _escape_bbcode(str(entry.get("text", "")))
 				var tool := _escape_bbcode(str(entry.get("tool_called", "")))
+				var prov := _escape_bbcode(str(entry.get("provider_used", "")))
 				if tool.is_empty():
 					lines.append("[color=#38bdf8][b]%s:[/b][/color] %s" % [sender, body])
+				elif not prov.is_empty():
+					lines.append("[color=#22c55e][b]%s[/b][/color] [color=#9eb0c4](%s | %s)[/color]: %s" % [sender, prov, tool, body])
 				else:
 					lines.append("[color=#22c55e][b]%s[/b][/color] [color=#9eb0c4](%s)[/color]: %s" % [sender, tool, body])
 		_chat_transcript.text = "\n".join(lines)
@@ -2154,6 +2345,178 @@ func _refresh_soft_contact_panel() -> void:
 			for qi in range(limit_q):
 				q_parts.append("%.3f" % float((q_arr as Array)[qi]))
 		_sc_qpos_label.text = "qpos: [%s]" % ", ".join(q_parts)
+
+
+func _refresh_biome_panel() -> void:
+	if sim == null or sim.offworld_eclss == null:
+		return
+	var biome := sim.get_biome_config()
+	var bid := sim.biome_id
+	var ec := sim.offworld_eclss
+	var is_offworld := ec.pressurized_habitat
+
+	# Scenario switcher button highlight
+	for key in _biome_buttons.keys():
+		var bbtn := _biome_buttons[key] as Button
+		if bbtn != null:
+			var sel := (str(key) == bid)
+			_style_chip_button(bbtn, COL_CYAN if sel else COL_BORDER, sel)
+
+	# Live biome badge
+	if _biome_badge_label != null:
+		var press_tag := "PRESSURIZED HABITAT" if is_offworld else "OPEN EARTH ATMOSPHERE"
+		_biome_badge_label.text = (
+			"%s [%s] | Gravity: %.2f m/s2 (%.2fg) | Exterior: %.2f kPa | Sink: %.0f K (%.1f W/m2) | Nom Fission: %.0f kWe | Batt Buffer: %.0f kWh\n"
+			+ "Note: Personal hobby simulation anchored to settlement-007 references (not flight-ready; no habitability certification)."
+		) % [
+			str(biome.get("title", bid)),
+			press_tag,
+			float(biome.get("gravity_m_s2", 9.81)),
+			float(biome.get("gravity_scale", 1.0)),
+			float(biome.get("exterior_pressure_kpa", 101.3)),
+			float(biome.get("sink_temp_k", 295.0)),
+			float(biome.get("radiator_flux_w_per_m2", 0.0)),
+			float(biome.get("fission_nominal_kwe", 0.0)),
+			float(biome.get("battery_buffer_kwh", 140.0)),
+		]
+		_biome_badge_label.add_theme_color_override("font_color", COL_CYAN if is_offworld else COL_EMERALD)
+
+	# Off-world weather status & buttons
+	var cur_seq := sim.weather.active_sequence_id
+	for wkey in _biome_weather_buttons.keys():
+		var wbtn := _biome_weather_buttons[wkey] as Button
+		if wbtn != null:
+			var active_w := (str(wkey) == "clear" and cur_seq.is_empty() and sim.weather.regime == "clear") or (str(wkey) == cur_seq)
+			_style_chip_button(wbtn, COL_AMBER if (active_w and str(wkey) != "clear") else (COL_EMERALD if active_w else COL_BORDER), active_w)
+	if _biome_weather_status_label != null:
+		var w_label := cur_seq if not cur_seq.is_empty() else sim.weather.regime
+		_biome_weather_status_label.text = "Weather: %s (solar %.0f%%, wind %.0f kph)" % [
+			w_label,
+			sim.weather.regime_solar_factor() * 100.0,
+			sim.weather.wind_kph(),
+		]
+
+	# O2 Closure Architecture buttons & info
+	for aid in _eclss_arch_buttons.keys():
+		var abtn := _eclss_arch_buttons[aid] as Button
+		if abtn != null:
+			var sel_a := (str(aid) == ec.architecture_id)
+			_style_chip_button(abtn, COL_EMERALD if sel_a else COL_BORDER, sel_a)
+	if _eclss_arch_info_label != null:
+		var max_rec := OffWorldEclssSim.get_architecture_max_recovery_pct(ec.architecture_id)
+		_eclss_arch_info_label.text = "Architecture: %s | Max O2 Recovery Ceiling: %.1f%% (CO2 stoichiometric RQ ceiling 83.1%%)" % [
+			ec.architecture_id,
+			max_rec,
+		]
+
+	# Engineering toggle buttons
+	if _eclss_scram_btn != null:
+		_eclss_scram_btn.text = "Reactor SCRAM: ACTIVE (Clear)" if ec.scram_test_active else "Toggle Reactor SCRAM"
+		_style_chip_button(_eclss_scram_btn, COL_RED if ec.scram_test_active else COL_BORDER, ec.scram_test_active)
+	if _eclss_vent_btn != null:
+		_eclss_vent_btn.text = "Manual Vent Valve: OPEN (Close)" if ec.vent_valve_open else "Toggle Manual Vent Valve"
+		_style_chip_button(_eclss_vent_btn, COL_RED if ec.vent_valve_open else COL_BORDER, ec.vent_valve_open)
+
+	# Progress bars & live readouts
+	var o2_rec_col := COL_EMERALD if ec.effective_o2_recovery_pct >= 75.0 else COL_CYAN
+	if _eclss_o2_rec_label != null:
+		_eclss_o2_rec_label.text = "O2 Recovery: %.1f%% (alpha %.3f)" % [ec.effective_o2_recovery_pct, ec.alpha_ch4_h2_recovery]
+		_eclss_o2_rec_label.add_theme_color_override("font_color", o2_rec_col)
+	if _eclss_o2_rec_bar != null:
+		_eclss_o2_rec_bar.value = clampf(ec.effective_o2_recovery_pct, 0.0, _eclss_o2_rec_bar.max_value)
+		_eclss_o2_rec_bar.add_theme_stylebox_override("fill", _make_panel_style(o2_rec_col, o2_rec_col, 3, 0))
+
+	var tank_pct := clampf((ec.o2_tank_kg / maxf(1.0, ec.o2_tank_capacity_kg)) * 100.0, 0.0, 100.0)
+	var tank_col := COL_RED if tank_pct < 10.0 else (COL_AMBER if tank_pct < 25.0 else COL_EMERALD)
+	if _eclss_o2_tank_label != null:
+		var days_str := "inf" if not is_offworld else ("%.1f d" % minf(ec.o2_endurance_days, 9999.0))
+		_eclss_o2_tank_label.text = "O2 Reserve: %.1f / %.0f kg (%s)" % [ec.o2_tank_kg, ec.o2_tank_capacity_kg, days_str]
+		_eclss_o2_tank_label.add_theme_color_override("font_color", tank_col)
+	if _eclss_o2_tank_bar != null:
+		_eclss_o2_tank_bar.value = tank_pct
+		_eclss_o2_tank_bar.add_theme_stylebox_override("fill", _make_panel_style(tank_col, tank_col, 3, 0))
+
+	var pres_col := COL_RED if ec.cabin_pressure_kpa < 72.0 else (COL_AMBER if ec.cabin_pressure_kpa < 88.0 else COL_EMERALD)
+	if _eclss_pressure_label != null:
+		_eclss_pressure_label.text = "Cabin Pressure: %.1f kPa (O2 %.1f%%)" % [ec.cabin_pressure_kpa, ec.cabin_o2_pct]
+		_eclss_pressure_label.add_theme_color_override("font_color", pres_col)
+	if _eclss_pressure_bar != null:
+		_eclss_pressure_bar.value = clampf(ec.cabin_pressure_kpa, 0.0, _eclss_pressure_bar.max_value)
+		_eclss_pressure_bar.add_theme_stylebox_override("fill", _make_panel_style(pres_col, pres_col, 3, 0))
+
+	var co2_col := COL_RED if ec.cabin_co2_ppm > 5000.0 else (COL_AMBER if ec.cabin_co2_ppm > 2000.0 else COL_EMERALD)
+	if _eclss_co2_label != null:
+		_eclss_co2_label.text = "Cabin CO2: %.0f ppm (Scrubber %.1f kW)" % [ec.cabin_co2_ppm, ec.co2_scrubber_power_kw]
+		_eclss_co2_label.add_theme_color_override("font_color", co2_col)
+	if _eclss_co2_bar != null:
+		_eclss_co2_bar.value = clampf(ec.cabin_co2_ppm, 0.0, _eclss_co2_bar.max_value)
+		_eclss_co2_bar.add_theme_stylebox_override("fill", _make_panel_style(co2_col, co2_col, 3, 0))
+
+	var fiss_col := COL_RED if (is_offworld and ec.scram_test_active) else (COL_CYAN if ec.fission_output_kwe > 0.0 else COL_MUTED)
+	if _eclss_fission_label != null:
+		var scram_tag := " [SCRAM]" if ec.scram_test_active else ""
+		_eclss_fission_label.text = "Fission Output: %.1f / %.1f kWe%s" % [ec.fission_output_kwe, ec.fission_target_kwe, scram_tag]
+		_eclss_fission_label.add_theme_color_override("font_color", fiss_col)
+	if _eclss_fission_bar != null:
+		_eclss_fission_bar.value = clampf(ec.fission_output_kwe, 0.0, _eclss_fission_bar.max_value)
+		_eclss_fission_bar.add_theme_stylebox_override("fill", _make_panel_style(fiss_col, fiss_col, 3, 0))
+
+	var rad_ratio := 1.0 if (not is_offworld or ec.radiator_required_m2 <= 1e-4) else (ec.radiator_area_m2 / ec.radiator_required_m2)
+	var rad_col := COL_RED if (is_offworld and rad_ratio < 0.90) else (COL_AMBER if (is_offworld and rad_ratio < 1.0) else COL_EMERALD)
+	if _eclss_radiator_label != null:
+		_eclss_radiator_label.text = "Radiator: %.1f / %.1f m2 at %.0f K (%+.1f%%)" % [
+			ec.radiator_area_m2,
+			ec.radiator_required_m2,
+			ec.sink_temp_k,
+			ec.radiator_margin_pct,
+		]
+		_eclss_radiator_label.add_theme_color_override("font_color", rad_col)
+	if _eclss_radiator_bar != null:
+		_eclss_radiator_bar.value = clampf(rad_ratio * 100.0, 0.0, 100.0)
+		_eclss_radiator_bar.add_theme_stylebox_override("fill", _make_panel_style(rad_col, rad_col, 3, 0))
+
+	if _eclss_details_label != null:
+		_eclss_details_label.text = (
+			"Solid Carbon: %.3f kg (%.3f kg/d) | Carbon Cartridge Mass: %.3f kg | O2 Drawdown: %.3f kg/d\n"
+			+ "Thermal Load: %.2f kW | ECLSS Power: %.2f kW | Vent: %s | SCRAM: %s"
+		) % [
+			ec.solid_carbon_kg,
+			ec.solid_carbon_rate_kg_day,
+			ec.carbon_cartridge_mass_kg,
+			ec.o2_net_drawdown_kg_day,
+			ec.thermal_load_kw,
+			ec.eclss_power_kw,
+			"OPEN" if ec.vent_valve_open else "CLOSED",
+			"ACTIVE" if ec.scram_test_active else "OFF",
+		]
+
+	# Amber / Red ECLSS Hazard Warning Banner
+	if _eclss_hazard_banner != null and _eclss_hazard_label != null:
+		var red_msgs: PackedStringArray = []
+		var amber_msgs: PackedStringArray = []
+		for hz in sim.hazards.list_active():
+			var hid := str(hz.get("id", ""))
+			if hid.begins_with("eclss_") or hid == "mars_dust_storm":
+				var msg := str(hz.get("message", hid))
+				if str(hz.get("severity", "amber")) == "red":
+					red_msgs.append(msg)
+				else:
+					amber_msgs.append(msg)
+		if not red_msgs.is_empty():
+			_eclss_hazard_banner.visible = true
+			_eclss_hazard_banner.add_theme_stylebox_override("panel", _make_panel_style(Color(0.24, 0.06, 0.08, 0.96), COL_RED, 6, 2, 10, 6))
+			_eclss_hazard_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.84))
+			var all_red := red_msgs.duplicate()
+			all_red.append_array(amber_msgs)
+			_eclss_hazard_label.text = "RED HAZARD: %s" % " | ".join(all_red)
+		elif not amber_msgs.is_empty():
+			_eclss_hazard_banner.visible = true
+			_eclss_hazard_banner.add_theme_stylebox_override("panel", _make_panel_style(Color(0.22, 0.15, 0.04, 0.95), COL_AMBER, 6, 2, 10, 6))
+			_eclss_hazard_label.add_theme_color_override("font_color", Color(1.0, 0.92, 0.72))
+			_eclss_hazard_label.text = "AMBER WARNING: %s" % " | ".join(amber_msgs)
+		else:
+			_eclss_hazard_banner.visible = false
+			_eclss_hazard_label.text = ""
 
 
 func _refresh_bio_labs_panel() -> void:
@@ -2755,6 +3118,7 @@ func _build_top_telemetry_bar() -> void:
 		{"id": "kitchen", "label": "Kitchen"},
 		{"id": "activities", "label": "Yard"},
 		{"id": "soft_contact", "label": "Bench"},
+		{"id": "biome", "label": "Biome"},
 	]:
 		var pid := str(pspec["id"])
 		var pb := Button.new()
@@ -2762,6 +3126,8 @@ func _build_top_telemetry_bar() -> void:
 		pb.text = str(pspec["label"])
 		if pid == "soft_contact":
 			pb.tooltip_text = "Soft-Contact Focus Bench (MuJoCo 4.1.0)"
+		elif pid == "biome":
+			pb.tooltip_text = "Off-World Biomes, Gravity & ECLSS Console"
 		pb.add_theme_font_size_override("font_size", 10)
 		_configure_non_modal_button(pb)
 		_style_top_chip_button(pb, COL_BORDER, false)
@@ -3197,6 +3563,7 @@ func _build_modal_layer() -> void:
 	_build_kitchen_modal()
 	_build_activities_modal()
 	_build_soft_contact_modal()
+	_build_offworld_biome_modal()
 
 
 func _create_modal_shell(node_name: String, panel_key: String, title_text: String, accent: Color, width_px: float, height_px: float) -> VBoxContainer:
@@ -3495,10 +3862,55 @@ func _build_voice_control_strip(parent_box: VBoxContainer, is_settings_mirror: b
 
 
 func _build_robot_chat_modal() -> void:
-	var outer := _create_modal_shell("RobotChatDrawer", "chat", "HUMANOID ROBOT DIALOGUE & TASK ROUTER", COL_CYAN, 780.0, 540.0)
+	var outer := _create_modal_shell("RobotChatDrawer", "chat", "HUMANOID ROBOT DIALOGUE & TASK ROUTER", COL_CYAN, 780.0, 550.0)
 
 	# Voice / Keyboard Toggle Strip (defaults strictly to Keyboard Only)
 	_build_voice_control_strip(outer, false)
+
+	# Pluggable Dialogue AI Provider Strip (Offline Deterministic / Browser WebGPU AI / Local Loopback LLM)
+	var prov_strip := PanelContainer.new()
+	prov_strip.name = "DialogueProviderStrip"
+	prov_strip.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 8, 4))
+	outer.add_child(prov_strip)
+
+	var prov_row := HFlowContainer.new()
+	prov_row.name = "ChatProviderRow"
+	prov_row.add_theme_constant_override("h_separation", 6)
+	prov_row.add_theme_constant_override("v_separation", 4)
+	prov_strip.add_child(prov_row)
+
+	var prov_lbl := Label.new()
+	prov_lbl.text = "AI Provider:"
+	prov_lbl.add_theme_font_size_override("font_size", 12)
+	prov_lbl.add_theme_color_override("font_color", COL_MUTED)
+	prov_row.add_child(prov_lbl)
+
+	for pspec in [
+		{"id": "offline_deterministic", "label": "Offline Deterministic"},
+		{"id": "browser_webgpu_llm", "label": "Browser WebGPU AI"},
+		{"id": "local_loopback_llm", "label": "Local Loopback LLM"},
+	]:
+		var pid := str(pspec["id"])
+		var pbtn := Button.new()
+		pbtn.name = "ChatProviderBtn_%s" % pid
+		pbtn.text = str(pspec["label"])
+		pbtn.add_theme_font_size_override("font_size", 11)
+		_style_chip_button(pbtn, COL_EMERALD if pid == "offline_deterministic" else COL_BORDER, pid == "offline_deterministic")
+		pbtn.pressed.connect(_on_chat_provider_selected.bind(pid))
+		prov_row.add_child(pbtn)
+		_chat_provider_buttons[pid] = pbtn
+
+	_chat_provider_pill = PanelContainer.new()
+	_chat_provider_pill.name = "DialogueProviderPill"
+	_chat_provider_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.12, 0.17, 0.96), COL_EMERALD, 6, 1, 8, 3))
+	prov_row.add_child(_chat_provider_pill)
+
+	_chat_provider_status_label = Label.new()
+	_chat_provider_status_label.name = "DialogueProviderStatusLabel"
+	_chat_provider_status_label.text = "Backend: Offline Deterministic"
+	_chat_provider_status_label.add_theme_font_size_override("font_size", 11)
+	_chat_provider_status_label.add_theme_color_override("font_color", COL_EMERALD)
+	_chat_provider_pill.add_child(_chat_provider_status_label)
 
 	# Robot selector row
 	var sel_row := HBoxContainer.new()
@@ -3544,6 +3956,7 @@ func _build_robot_chat_modal() -> void:
 		{"label": "Bioprint status", "cmd": "bioprint status"},
 		{"label": "Kitchen status", "cmd": "kitchen status"},
 		{"label": "Weather status", "cmd": "weather status"},
+		{"label": "ECLSS status", "cmd": "eclss status"},
 		{"label": "Status", "cmd": "status"},
 	]:
 		var cmd_text := str(chip["cmd"])
@@ -3848,6 +4261,7 @@ func _build_settings_save_modal() -> void:
 	_provider_mode_opt.name = "ProviderModeOption"
 	_provider_mode_opt.add_item("Offline Deterministic")
 	_provider_mode_opt.add_item("Local Loopback LLM")
+	_provider_mode_opt.add_item("Browser WebGPU AI")
 	_provider_mode_opt.select(0)
 	prov_row.add_child(_provider_mode_opt)
 
@@ -3864,6 +4278,29 @@ func _build_settings_save_modal() -> void:
 	_style_chip_button(prov_apply, COL_CYAN, false)
 	prov_apply.pressed.connect(_on_apply_provider_pressed)
 	prov_row.add_child(prov_apply)
+
+	var model_row := HBoxContainer.new()
+	model_row.name = "LlmModelRow"
+	model_row.add_theme_constant_override("separation", 6)
+	prov_vbox.add_child(model_row)
+
+	var model_lbl := Label.new()
+	model_lbl.text = "LLM Model:"
+	model_row.add_child(model_lbl)
+
+	_provider_model_input = LineEdit.new()
+	_provider_model_input.name = "LlmModelInput"
+	_provider_model_input.text = VoiceBridge.DEFAULT_LLM_MODEL
+	_provider_model_input.placeholder_text = "local-instruct (Ollama / WebGPU model id)"
+	_provider_model_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	model_row.add_child(_provider_model_input)
+
+	var model_apply := Button.new()
+	model_apply.name = "ApplyLlmModelButton"
+	model_apply.text = "Apply Model"
+	_style_chip_button(model_apply, COL_CYAN, false)
+	model_apply.pressed.connect(_on_apply_llm_model_pressed)
+	model_row.add_child(model_apply)
 
 	_provider_status_label = Label.new()
 	_provider_status_label.name = "ProviderStatusLabel"
@@ -4019,7 +4456,7 @@ func _build_settings_save_modal() -> void:
 	_save_json_text.name = "SaveJsonText"
 	_save_json_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_save_json_text.custom_minimum_size = Vector2(0.0, 140.0)
-	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a living-settlement-sim/save/3 JSON payload here..."
+	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a living-settlement-sim/save/4 JSON payload here..."
 	body.add_child(_save_json_text)
 
 	# Controls & Disclaimers card
@@ -5071,6 +5508,409 @@ func _add_soft_contact_slider_spin_row(
 	return {"slider": sl, "spin": sp}
 
 
+func _build_offworld_biome_modal() -> void:
+	var outer := _create_modal_shell(
+		"OffWorldBiomePanel",
+		"biome",
+		"OFF-WORLD BIOME, GRAVITY & ECLSS CONSOLE (NO SAFETY LOCKOUTS)",
+		COL_CYAN,
+		860.0,
+		560.0
+	)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer.add_child(scroll)
+
+	var body := VBoxContainer.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 8)
+	scroll.add_child(body)
+
+	# Row 1: Biome Scenario Switcher
+	var scen_row := HFlowContainer.new()
+	scen_row.name = "BiomeScenarioRow"
+	scen_row.add_theme_constant_override("h_separation", 8)
+	scen_row.add_theme_constant_override("v_separation", 4)
+	body.add_child(scen_row)
+
+	var scen_lbl := Label.new()
+	scen_lbl.text = "Scenario:"
+	scen_row.add_child(scen_lbl)
+
+	for bspec in [
+		{"id": "earth_underground_fl", "label": "Earth FL (1.0g)"},
+		{"id": "lunar_south_pole", "label": "Lunar Pole (0.17g)"},
+		{"id": "martian_lava_tube", "label": "Mars Tube (0.38g)"},
+		{"id": "orbital_spin_ring", "label": "Orbital Ring (0.65g)"},
+	]:
+		var bid := str(bspec["id"])
+		var bbtn := Button.new()
+		bbtn.name = "BiomeBtn_%s" % bid
+		bbtn.text = str(bspec["label"])
+		_style_chip_button(bbtn, COL_CYAN if bid == BiomeConfig.DEFAULT_BIOME_ID else COL_BORDER, bid == BiomeConfig.DEFAULT_BIOME_ID)
+		bbtn.pressed.connect(_on_biome_selected.bind(bid))
+		scen_row.add_child(bbtn)
+		_biome_buttons[bid] = bbtn
+
+	# Live Biome Summary Card
+	var badge_card := PanelContainer.new()
+	badge_card.name = "BiomeSummaryCard"
+	badge_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	body.add_child(badge_card)
+
+	_biome_badge_label = Label.new()
+	_biome_badge_label.name = "BiomeBadgeLabel"
+	_biome_badge_label.text = "Earth Underground Bell Labs (FL) [OPEN EARTH ATMOSPHERE] | Gravity: 9.81 m/s2 (1.00g) | Exterior: 101.30 kPa"
+	_biome_badge_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_biome_badge_label.add_theme_font_size_override("font_size", 12)
+	_biome_badge_label.add_theme_color_override("font_color", COL_EMERALD)
+	badge_card.add_child(_biome_badge_label)
+
+	# Off-World Weather Sequence Row
+	var w_row := HFlowContainer.new()
+	w_row.name = "BiomeWeatherRow"
+	w_row.add_theme_constant_override("h_separation", 8)
+	w_row.add_theme_constant_override("v_separation", 4)
+	body.add_child(w_row)
+
+	var w_lbl := Label.new()
+	w_lbl.text = "Off-World Weather:"
+	w_row.add_child(w_lbl)
+
+	for wspec in [
+		{"id": "clear", "label": "Clear Sky"},
+		{"id": "mars_dust_72h", "label": "Mars Dust 72h"},
+		{"id": "lunar_eclipse_24h", "label": "Lunar Eclipse 24h"},
+	]:
+		var wid := str(wspec["id"])
+		var wbtn := Button.new()
+		wbtn.name = "BiomeWeatherBtn_%s" % wid
+		wbtn.text = str(wspec["label"])
+		_style_chip_button(wbtn, COL_EMERALD if wid == "clear" else COL_BORDER, wid == "clear")
+		wbtn.pressed.connect(_on_biome_weather_pressed.bind(wid))
+		w_row.add_child(wbtn)
+		_biome_weather_buttons[wid] = wbtn
+
+	_biome_weather_status_label = Label.new()
+	_biome_weather_status_label.name = "BiomeWeatherStatusLabel"
+	_biome_weather_status_label.text = "Weather: clear (solar 100%, wind 8 kph)"
+	_biome_weather_status_label.add_theme_font_size_override("font_size", 12)
+	_biome_weather_status_label.add_theme_color_override("font_color", COL_MUTED)
+	w_row.add_child(_biome_weather_status_label)
+
+	# Row 2: O2 Closure Architecture Selector
+	var arch_row := HFlowContainer.new()
+	arch_row.name = "EclssArchRow"
+	arch_row.add_theme_constant_override("h_separation", 8)
+	arch_row.add_theme_constant_override("v_separation", 4)
+	body.add_child(arch_row)
+
+	var arch_lbl := Label.new()
+	arch_lbl.text = "O2 Closure:"
+	arch_row.add_child(arch_lbl)
+
+	for aspec in [
+		{"id": "oga_sabatier_baseline", "label": "Sabatier 50%"},
+		{"id": "sabatier_plus_ppa", "label": "Sabatier + PPA"},
+		{"id": "sabatier_plus_ch4_pyrolysis_mode_a", "label": "CH4 Pyrolysis A"},
+		{"id": "standalone_bosch_mode_b", "label": "Bosch Mode B"},
+	]:
+		var aid := str(aspec["id"])
+		var abtn := Button.new()
+		abtn.name = "EclssArchBtn_%s" % aid
+		abtn.text = str(aspec["label"])
+		_style_chip_button(abtn, COL_EMERALD if aid == "oga_sabatier_baseline" else COL_BORDER, aid == "oga_sabatier_baseline")
+		abtn.pressed.connect(_on_eclss_arch_selected.bind(aid))
+		arch_row.add_child(abtn)
+		_eclss_arch_buttons[aid] = abtn
+
+	_eclss_arch_info_label = Label.new()
+	_eclss_arch_info_label.name = "EclssArchInfoLabel"
+	_eclss_arch_info_label.text = "Architecture: oga_sabatier_baseline | Max O2 Recovery Ceiling: 50.0% (CO2 stoichiometric RQ ceiling 83.1%)"
+	_eclss_arch_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_eclss_arch_info_label.add_theme_font_size_override("font_size", 12)
+	_eclss_arch_info_label.add_theme_color_override("font_color", COL_MUTED)
+	body.add_child(_eclss_arch_info_label)
+
+	# Row 3: Zero-Lockout Engineering Sliders & SpinBoxes
+	var ctrl_card := PanelContainer.new()
+	ctrl_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	body.add_child(ctrl_card)
+
+	var ctrl_grid := GridContainer.new()
+	ctrl_grid.columns = 3
+	ctrl_grid.add_theme_constant_override("h_separation", 10)
+	ctrl_grid.add_theme_constant_override("v_separation", 6)
+	ctrl_card.add_child(ctrl_grid)
+
+	var o2_pair := _add_eclss_slider_spin_row(
+		ctrl_grid,
+		"Target O2 Recovery (%) [50..83.1]",
+		50.0,
+		83.1,
+		0.5,
+		50.0,
+		"EclssO2RecoverySlider",
+		"EclssO2RecoverySpin"
+	)
+	_eclss_o2_slider = o2_pair["slider"]
+	_eclss_o2_spin = o2_pair["spin"]
+
+	var fiss_pair := _add_eclss_slider_spin_row(
+		ctrl_grid,
+		"Fission Target (kWe) [0..60]",
+		OffWorldEclssSim.MIN_FISSION_KWE,
+		OffWorldEclssSim.MAX_FISSION_KWE,
+		1.0,
+		0.0,
+		"EclssFissionSlider",
+		"EclssFissionSpin"
+	)
+	_eclss_fission_slider = fiss_pair["slider"]
+	_eclss_fission_spin = fiss_pair["spin"]
+
+	var rad_pair := _add_eclss_slider_spin_row(
+		ctrl_grid,
+		"Radiator Area (m2) [10..200]",
+		10.0,
+		200.0,
+		5.0,
+		95.0,
+		"EclssRadiatorSlider",
+		"EclssRadiatorSpin"
+	)
+	_eclss_radiator_slider = rad_pair["slider"]
+	_eclss_radiator_spin = rad_pair["spin"]
+
+	var scrub_pair := _add_eclss_slider_spin_row(
+		ctrl_grid,
+		"CO2 Scrubber Power (kW) [0..4]",
+		OffWorldEclssSim.MIN_SCRUBBER_KW,
+		OffWorldEclssSim.MAX_SCRUBBER_KW,
+		0.1,
+		1.6,
+		"EclssScrubberSlider",
+		"EclssScrubberSpin"
+	)
+	_eclss_scrubber_slider = scrub_pair["slider"]
+	_eclss_scrubber_spin = scrub_pair["spin"]
+
+	# Row 4: Engineering Actions (zero safety lockouts)
+	var act_row := HFlowContainer.new()
+	act_row.name = "EclssActionRow"
+	act_row.add_theme_constant_override("h_separation", 8)
+	act_row.add_theme_constant_override("v_separation", 4)
+	body.add_child(act_row)
+
+	var apply_btn := Button.new()
+	apply_btn.name = "EclssApplyButton"
+	apply_btn.text = "Apply ECLSS"
+	_style_chip_button(apply_btn, COL_EMERALD, true)
+	apply_btn.pressed.connect(_on_eclss_apply_pressed)
+	act_row.add_child(apply_btn)
+
+	_eclss_scram_btn = Button.new()
+	_eclss_scram_btn.name = "EclssScramButton"
+	_eclss_scram_btn.text = "Toggle Reactor SCRAM"
+	_style_chip_button(_eclss_scram_btn, COL_BORDER, false)
+	_eclss_scram_btn.pressed.connect(_on_eclss_scram_pressed)
+	act_row.add_child(_eclss_scram_btn)
+
+	_eclss_vent_btn = Button.new()
+	_eclss_vent_btn.name = "EclssVentButton"
+	_eclss_vent_btn.text = "Toggle Manual Vent Valve"
+	_style_chip_button(_eclss_vent_btn, COL_BORDER, false)
+	_eclss_vent_btn.pressed.connect(_on_eclss_vent_pressed)
+	act_row.add_child(_eclss_vent_btn)
+
+	var step_btn := Button.new()
+	step_btn.name = "EclssStep1hButton"
+	step_btn.text = "Step +1h ECLSS"
+	_style_chip_button(step_btn, COL_CYAN, false)
+	step_btn.pressed.connect(_on_eclss_step_1h_pressed)
+	act_row.add_child(step_btn)
+
+	# Row 5: Amber / Red ECLSS Hazard Warning Banner
+	_eclss_hazard_banner = PanelContainer.new()
+	_eclss_hazard_banner.name = "EclssHazardBanner"
+	_eclss_hazard_banner.visible = false
+	_eclss_hazard_banner.add_theme_stylebox_override("panel", _make_panel_style(Color(0.24, 0.06, 0.08, 0.96), COL_RED, 6, 2, 10, 6))
+	body.add_child(_eclss_hazard_banner)
+
+	_eclss_hazard_label = Label.new()
+	_eclss_hazard_label.name = "EclssHazardLabel"
+	_eclss_hazard_label.text = ""
+	_eclss_hazard_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_eclss_hazard_label.add_theme_font_size_override("font_size", 12)
+	_eclss_hazard_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.84))
+	_eclss_hazard_banner.add_child(_eclss_hazard_label)
+
+	# Row 6: Live ECLSS Telemetry ProgressBars
+	var bars_card := PanelContainer.new()
+	bars_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	body.add_child(bars_card)
+
+	var b_grid := GridContainer.new()
+	b_grid.columns = 2
+	b_grid.add_theme_constant_override("h_separation", 12)
+	b_grid.add_theme_constant_override("v_separation", 6)
+	bars_card.add_child(b_grid)
+
+	_eclss_o2_rec_label = Label.new()
+	_eclss_o2_rec_label.name = "EclssO2RecoveryLabel"
+	_eclss_o2_rec_label.text = "O2 Recovery: 50.0% (alpha 0.000)"
+	_eclss_o2_rec_label.custom_minimum_size = Vector2(320.0, 0.0)
+	b_grid.add_child(_eclss_o2_rec_label)
+	_eclss_o2_rec_bar = ProgressBar.new()
+	_eclss_o2_rec_bar.name = "EclssO2RecoveryBar"
+	_eclss_o2_rec_bar.max_value = 83.1
+	_eclss_o2_rec_bar.value = 50.0
+	_eclss_o2_rec_bar.show_percentage = false
+	_eclss_o2_rec_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_eclss_o2_rec_bar.custom_minimum_size = Vector2(0.0, 16.0)
+	b_grid.add_child(_eclss_o2_rec_bar)
+
+	_eclss_o2_tank_label = Label.new()
+	_eclss_o2_tank_label.name = "EclssO2TankLabel"
+	_eclss_o2_tank_label.text = "O2 Reserve: 200.0 / 200 kg (inf)"
+	_eclss_o2_tank_label.custom_minimum_size = Vector2(320.0, 0.0)
+	b_grid.add_child(_eclss_o2_tank_label)
+	_eclss_o2_tank_bar = ProgressBar.new()
+	_eclss_o2_tank_bar.name = "EclssO2TankBar"
+	_eclss_o2_tank_bar.max_value = 100.0
+	_eclss_o2_tank_bar.value = 100.0
+	_eclss_o2_tank_bar.show_percentage = false
+	_eclss_o2_tank_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_eclss_o2_tank_bar.custom_minimum_size = Vector2(0.0, 16.0)
+	b_grid.add_child(_eclss_o2_tank_bar)
+
+	_eclss_pressure_label = Label.new()
+	_eclss_pressure_label.name = "EclssPressureLabel"
+	_eclss_pressure_label.text = "Cabin Pressure: 101.3 kPa (O2 20.9%)"
+	_eclss_pressure_label.custom_minimum_size = Vector2(320.0, 0.0)
+	b_grid.add_child(_eclss_pressure_label)
+	_eclss_pressure_bar = ProgressBar.new()
+	_eclss_pressure_bar.name = "EclssPressureBar"
+	_eclss_pressure_bar.max_value = 101.3
+	_eclss_pressure_bar.value = 101.3
+	_eclss_pressure_bar.show_percentage = false
+	_eclss_pressure_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_eclss_pressure_bar.custom_minimum_size = Vector2(0.0, 16.0)
+	b_grid.add_child(_eclss_pressure_bar)
+
+	_eclss_co2_label = Label.new()
+	_eclss_co2_label.name = "EclssCo2Label"
+	_eclss_co2_label.text = "Cabin CO2: 460 ppm (Scrubber 1.6 kW)"
+	_eclss_co2_label.custom_minimum_size = Vector2(320.0, 0.0)
+	b_grid.add_child(_eclss_co2_label)
+	_eclss_co2_bar = ProgressBar.new()
+	_eclss_co2_bar.name = "EclssCo2Bar"
+	_eclss_co2_bar.max_value = 6000.0
+	_eclss_co2_bar.value = 460.0
+	_eclss_co2_bar.show_percentage = false
+	_eclss_co2_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_eclss_co2_bar.custom_minimum_size = Vector2(0.0, 16.0)
+	b_grid.add_child(_eclss_co2_bar)
+
+	_eclss_fission_label = Label.new()
+	_eclss_fission_label.name = "EclssFissionLabel"
+	_eclss_fission_label.text = "Fission Output: 0.0 / 0.0 kWe"
+	_eclss_fission_label.custom_minimum_size = Vector2(320.0, 0.0)
+	b_grid.add_child(_eclss_fission_label)
+	_eclss_fission_bar = ProgressBar.new()
+	_eclss_fission_bar.name = "EclssFissionBar"
+	_eclss_fission_bar.max_value = 60.0
+	_eclss_fission_bar.value = 0.0
+	_eclss_fission_bar.show_percentage = false
+	_eclss_fission_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_eclss_fission_bar.custom_minimum_size = Vector2(0.0, 16.0)
+	b_grid.add_child(_eclss_fission_bar)
+
+	_eclss_radiator_label = Label.new()
+	_eclss_radiator_label.name = "EclssRadiatorLabel"
+	_eclss_radiator_label.text = "Radiator: 95.0 / 0.0 m2 at 295 K (+100.0%)"
+	_eclss_radiator_label.custom_minimum_size = Vector2(320.0, 0.0)
+	b_grid.add_child(_eclss_radiator_label)
+	_eclss_radiator_bar = ProgressBar.new()
+	_eclss_radiator_bar.name = "EclssRadiatorBar"
+	_eclss_radiator_bar.max_value = 100.0
+	_eclss_radiator_bar.value = 100.0
+	_eclss_radiator_bar.show_percentage = false
+	_eclss_radiator_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_eclss_radiator_bar.custom_minimum_size = Vector2(0.0, 16.0)
+	b_grid.add_child(_eclss_radiator_bar)
+
+	# Row 7: Solid Carbon & Thermal Summary
+	var det_card := PanelContainer.new()
+	det_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_INPUT, COL_BORDER, 6, 1, 10, 6))
+	body.add_child(det_card)
+
+	_eclss_details_label = Label.new()
+	_eclss_details_label.name = "EclssDetailsLabel"
+	_eclss_details_label.text = "Solid Carbon: 0.000 kg (0.000 kg/d) | Carbon Cartridge Mass: 0.000 kg | O2 Drawdown: 0.000 kg/d\nThermal Load: 0.00 kW | ECLSS Power: 0.00 kW | Vent: CLOSED | SCRAM: OFF"
+	_eclss_details_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_eclss_details_label.add_theme_font_size_override("font_size", 12)
+	_eclss_details_label.add_theme_color_override("font_color", COL_CYAN)
+	det_card.add_child(_eclss_details_label)
+
+
+func _add_eclss_slider_spin_row(
+	grid: GridContainer,
+	label_text: String,
+	min_v: float,
+	max_v: float,
+	step_v: float,
+	init_v: float,
+	slider_name: String,
+	spin_name: String
+) -> Dictionary:
+	var lbl := Label.new()
+	lbl.text = label_text
+	grid.add_child(lbl)
+
+	var sl := HSlider.new()
+	sl.name = slider_name
+	sl.min_value = min_v
+	sl.max_value = max_v
+	sl.step = step_v
+	sl.value = init_v
+	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sl.custom_minimum_size = Vector2(240.0, 20.0)
+	grid.add_child(sl)
+
+	var sp := SpinBox.new()
+	sp.name = spin_name
+	sp.min_value = min_v
+	sp.max_value = max_v
+	sp.step = step_v
+	sp.value = init_v
+	sp.custom_minimum_size = Vector2(96.0, 24.0)
+	grid.add_child(sp)
+
+	sl.value_changed.connect(func(v: float) -> void:
+		if _syncing_ui:
+			return
+		var prev_s := _syncing_ui
+		_syncing_ui = true
+		if not is_equal_approx(sp.value, v):
+			_set_spinbox_value_and_text(sp, v)
+		_syncing_ui = prev_s
+		_commit_eclss_controls_from_widgets(false)
+	)
+	sp.value_changed.connect(func(v: float) -> void:
+		if _syncing_ui:
+			return
+		var prev_s := _syncing_ui
+		_syncing_ui = true
+		if not is_equal_approx(sl.value, v):
+			sl.value = v
+		_syncing_ui = prev_s
+		_commit_eclss_controls_from_widgets(false)
+	)
+	return {"slider": sl, "spin": sp}
+
+
 # ==============================================================================
 # Catalog-Driven Population Helpers
 # ==============================================================================
@@ -5582,6 +6422,61 @@ func _commit_soft_contact_command_from_widgets(apply_spinboxes: bool) -> Diction
 	return sim.soft_contact.set_command(force_n, speed_v, comp_v)
 
 
+func sync_biome_controls_from_sim(force_overwrite: bool = false) -> void:
+	if sim == null or sim.offworld_eclss == null:
+		return
+	var ec := sim.offworld_eclss
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	if _eclss_o2_spin != null and (force_overwrite or not _is_spinbox_focused(_eclss_o2_spin)):
+		_set_spinbox_value_and_text(_eclss_o2_spin, ec.target_o2_recovery_pct)
+		if _eclss_o2_slider != null:
+			_eclss_o2_slider.value = ec.target_o2_recovery_pct
+	if _eclss_fission_spin != null and (force_overwrite or not _is_spinbox_focused(_eclss_fission_spin)):
+		_set_spinbox_value_and_text(_eclss_fission_spin, ec.fission_target_kwe)
+		if _eclss_fission_slider != null:
+			_eclss_fission_slider.value = ec.fission_target_kwe
+	if _eclss_radiator_spin != null and (force_overwrite or not _is_spinbox_focused(_eclss_radiator_spin)):
+		_set_spinbox_value_and_text(_eclss_radiator_spin, ec.radiator_area_m2)
+		if _eclss_radiator_slider != null:
+			_eclss_radiator_slider.value = ec.radiator_area_m2
+	if _eclss_scrubber_spin != null and (force_overwrite or not _is_spinbox_focused(_eclss_scrubber_spin)):
+		_set_spinbox_value_and_text(_eclss_scrubber_spin, ec.co2_scrubber_power_kw)
+		if _eclss_scrubber_slider != null:
+			_eclss_scrubber_slider.value = ec.co2_scrubber_power_kw
+	_syncing_ui = prev_sync
+
+
+func _commit_eclss_controls_from_widgets(apply_spinboxes: bool) -> Dictionary:
+	if sim == null or sim.offworld_eclss == null:
+		return {"ok": false, "error": "eclss_unavailable"}
+	if apply_spinboxes:
+		var prev_sync := _syncing_ui
+		_syncing_ui = true
+		for sb in [_eclss_o2_spin, _eclss_fission_spin, _eclss_radiator_spin, _eclss_scrubber_spin]:
+			if sb != null:
+				(sb as SpinBox).apply()
+		if _eclss_o2_slider != null and _eclss_o2_spin != null:
+			_eclss_o2_slider.value = _eclss_o2_spin.value
+		if _eclss_fission_slider != null and _eclss_fission_spin != null:
+			_eclss_fission_slider.value = _eclss_fission_spin.value
+		if _eclss_radiator_slider != null and _eclss_radiator_spin != null:
+			_eclss_radiator_slider.value = _eclss_radiator_spin.value
+		if _eclss_scrubber_slider != null and _eclss_scrubber_spin != null:
+			_eclss_scrubber_slider.value = _eclss_scrubber_spin.value
+		_syncing_ui = prev_sync
+
+	var payload := {
+		"target_o2_recovery_pct": _eclss_o2_spin.value if _eclss_o2_spin != null else sim.offworld_eclss.target_o2_recovery_pct,
+		"fission_target_kwe": _eclss_fission_spin.value if _eclss_fission_spin != null else sim.offworld_eclss.fission_target_kwe,
+		"radiator_area_m2": _eclss_radiator_spin.value if _eclss_radiator_spin != null else sim.offworld_eclss.radiator_area_m2,
+		"co2_scrubber_power_kw": _eclss_scrubber_spin.value if _eclss_scrubber_spin != null else sim.offworld_eclss.co2_scrubber_power_kw,
+	}
+	if main_ref != null and main_ref.has_method("set_eclss_controls"):
+		return main_ref.call("set_eclss_controls", payload)
+	return sim.offworld_eclss.set_controls(payload)
+
+
 func _detect_mobile_controls() -> void:
 	var is_touch := (
 		OS.has_feature("mobile")
@@ -5712,14 +6607,53 @@ func _on_voice_rate_selected(index: int) -> void:
 	state_mutated.emit()
 
 
-func _on_apply_provider_pressed() -> void:
-	if voice_bridge == null or _provider_mode_opt == null or _provider_url_input == null:
-		return
-	var mode_id := "local_loopback_llm" if _provider_mode_opt.selected == 1 else "offline_deterministic"
-	var url_txt := _provider_url_input.text.strip_edges()
-	var res := voice_bridge.set_provider_mode(mode_id, url_txt if mode_id == "local_loopback_llm" else "")
+func _on_chat_provider_selected(mode_id: String) -> void:
+	var res: Dictionary = {"ok": false, "reason": "dialogue_bridge_unavailable"}
+	if main_ref != null and main_ref.has_method("set_dialogue_provider"):
+		res = main_ref.call("set_dialogue_provider", mode_id)
+	elif dialogue_bridge != null:
+		res = dialogue_bridge.set_provider_mode(mode_id)
+	elif voice_bridge != null:
+		res = voice_bridge.set_provider_mode(mode_id)
+
 	if bool(res.get("ok", false)):
-		_sync_provider_controls_from_bridge()
+		sync_provider_controls_from_bridge(true)
+		show_toast(_format_provider_pill_text(), false)
+		state_mutated.emit()
+	else:
+		show_toast("Provider switch failed: %s." % str(res.get("reason", "error")), true)
+	refresh_hud()
+
+
+func _on_apply_provider_pressed() -> void:
+	if _provider_mode_opt == null or _provider_url_input == null:
+		return
+	var mode_id := _option_index_to_provider_mode(_provider_mode_opt.selected)
+	var url_txt := _provider_url_input.text.strip_edges()
+	var res: Dictionary = {"ok": false, "reason": "dialogue_bridge_unavailable"}
+	if main_ref != null and main_ref.has_method("set_dialogue_provider"):
+		res = main_ref.call("set_dialogue_provider", mode_id, url_txt if mode_id == "local_loopback_llm" else "")
+	elif dialogue_bridge != null:
+		if mode_id == "local_loopback_llm" and not VoiceBridge.is_loopback_url(url_txt):
+			res = {"ok": false, "reason": "loopback_only_enforced"}
+		else:
+			if mode_id == "local_loopback_llm":
+				dialogue_bridge.set_local_endpoint_url(url_txt)
+			res = dialogue_bridge.set_provider_mode(mode_id)
+	elif voice_bridge != null:
+		res = voice_bridge.set_provider_mode(mode_id, url_txt if mode_id == "local_loopback_llm" else "")
+
+	if bool(res.get("ok", false)):
+		if _provider_model_input != null:
+			var model_txt := _provider_model_input.text.strip_edges()
+			if not model_txt.is_empty() and model_txt != _get_active_llm_model():
+				if main_ref != null and main_ref.has_method("set_llm_model"):
+					main_ref.call("set_llm_model", model_txt)
+				elif dialogue_bridge != null:
+					dialogue_bridge.set_llm_model(model_txt)
+				elif voice_bridge != null:
+					voice_bridge.set_llm_model(model_txt)
+		sync_provider_controls_from_bridge(true)
 		var ok_msg := _format_provider_status_text()
 		if _provider_status_label != null:
 			_provider_status_label.text = ok_msg
@@ -5732,6 +6666,80 @@ func _on_apply_provider_pressed() -> void:
 			_provider_status_label.text = err_msg
 			_provider_status_label.add_theme_color_override("font_color", COL_RED)
 		show_toast(err_msg, true)
+
+
+func _on_apply_llm_model_pressed() -> void:
+	if _provider_model_input == null:
+		return
+	var model_txt := _provider_model_input.text.strip_edges()
+	var res: Dictionary = {"ok": false, "reason": "dialogue_bridge_unavailable"}
+	if main_ref != null and main_ref.has_method("set_llm_model"):
+		res = main_ref.call("set_llm_model", model_txt)
+	elif dialogue_bridge != null:
+		res = dialogue_bridge.set_llm_model(model_txt)
+	elif voice_bridge != null:
+		res = voice_bridge.set_llm_model(model_txt)
+
+	if bool(res.get("ok", false)):
+		sync_provider_controls_from_bridge(true)
+		var ok_msg := "LLM model set to %s." % _get_active_llm_model()
+		if _provider_status_label != null:
+			_provider_status_label.text = _format_provider_status_text()
+			_provider_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		show_toast(ok_msg, false)
+		state_mutated.emit()
+	else:
+		var err_msg := "Rejected (%s): LLM model name must contain printable ASCII." % str(res.get("reason", "invalid_llm_model"))
+		if _provider_status_label != null:
+			_provider_status_label.text = err_msg
+			_provider_status_label.add_theme_color_override("font_color", COL_RED)
+		show_toast(err_msg, true)
+
+
+func _on_dialogue_response_ready(robot_id: String, result: Dictionary) -> void:
+	if sim == null or bool(result.get("ignored", false)):
+		return
+	var rid := robot_id.strip_edges()
+	if rid.is_empty():
+		rid = _selected_chat_robot
+	var r := sim.robots.get_robot(rid)
+	var r_name := str(r.get("name", rid)) if not r.is_empty() else rid
+	var user_text := str(result.get("user_text", "")).strip_edges()
+	var source := str(result.get("source", "keyboard"))
+	var reply_text := str(result.get("reply", ""))
+	var tool_called := str(result.get("tool_called", ""))
+	var provider_used := str(result.get("provider_used", ""))
+
+	if not user_text.is_empty():
+		var sender_prefix := "You (Voice) -> %s" % r_name if source == "stt" else "You -> %s" % r_name
+		chat_log.append({
+			"robot_id": rid,
+			"sender": sender_prefix,
+			"text": user_text,
+			"tool_called": "",
+			"provider_used": "",
+			"timestamp_h": sim.clock.sim_hours,
+		})
+
+	chat_log.append({
+		"robot_id": rid,
+		"sender": r_name,
+		"text": reply_text,
+		"tool_called": tool_called,
+		"provider_used": provider_used,
+		"timestamp_h": sim.clock.sim_hours,
+	})
+	if chat_log.size() > 80:
+		chat_log = chat_log.slice(chat_log.size() - 80)
+	_chat_log_version += 1
+
+	_refresh_chat_drawer()
+	sync_voice_controls_from_bridge()
+	state_mutated.emit()
+
+
+func _on_dialogue_provider_state_changed(_state: Dictionary) -> void:
+	_refresh_chat_provider_controls()
 
 
 func _on_voice_settings_changed(_settings: Dictionary) -> void:
@@ -5751,10 +6759,15 @@ func _on_voice_stt_interim_received(text: String) -> void:
 
 
 func _on_voice_stt_final_received(transcript: String) -> void:
+	# Single-owner guard: when DialogueBridge is bound, DialogueBridge owns stt_final_received
+	# and emits response_ready -> _on_dialogue_response_ready (preventing double-submission & double-TTS!).
+	if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
+		sync_voice_controls_from_bridge()
+		return
 	var clean := transcript.strip_edges()
 	if clean.is_empty():
 		return
-	submit_chat_message(_selected_chat_robot, clean)
+	submit_chat_message(_selected_chat_robot, clean, "stt")
 	sync_voice_controls_from_bridge()
 
 
@@ -5980,6 +6993,113 @@ func _on_sc_reset_pressed() -> void:
 	elif sim != null and sim.soft_contact != null:
 		sim.soft_contact.reset_bench(sim.hazards)
 	show_toast("Soft-contact bench reset (telemetry & bench hazard cleared).", false)
+	state_mutated.emit()
+	refresh_hud()
+
+
+# --- M4 Off-World Biome & ECLSS Console Handlers ---
+
+func _on_biome_selected(biome_id: String) -> void:
+	var res: Dictionary = {"ok": false}
+	if main_ref != null and main_ref.has_method("set_biome_scenario"):
+		res = main_ref.call("set_biome_scenario", biome_id)
+	elif sim != null:
+		res = sim.set_biome_scenario(biome_id)
+	if bool(res.get("ok", false)):
+		sync_biome_controls_from_sim(true)
+		var cfg := sim.get_biome_config() if sim != null else BiomeConfig.get_biome(biome_id)
+		show_toast("Biome switched to %s (%.2fg)." % [
+			str(cfg.get("short_label", biome_id)),
+			float(cfg.get("gravity_scale", 1.0)),
+		], false)
+		state_mutated.emit()
+	else:
+		show_toast("Unable to switch biome: %s." % biome_id, true)
+	refresh_hud()
+
+
+func _on_biome_weather_pressed(weather_id: String) -> void:
+	if sim == null:
+		return
+	if weather_id == "clear":
+		if main_ref != null and main_ref.has_method("set_weather_regime"):
+			main_ref.call("set_weather_regime", "clear")
+		else:
+			sim.weather.clear_sequence()
+			sim.weather.set_regime("clear")
+		show_toast("Weather reset to Clear Sky.", false)
+	else:
+		var ok := false
+		if main_ref != null and main_ref.has_method("start_weather_sequence"):
+			ok = bool(main_ref.call("start_weather_sequence", weather_id))
+		else:
+			ok = sim.weather.start_sequence(weather_id, sim.clock.sim_hours)
+		if ok:
+			show_toast("Started off-world weather sequence: %s." % weather_id, false)
+		else:
+			show_toast("Weather sequence unavailable: %s." % weather_id, true)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func _on_eclss_arch_selected(arch_id: String) -> void:
+	var res: Dictionary = {"ok": false}
+	if main_ref != null and main_ref.has_method("set_eclss_architecture"):
+		res = main_ref.call("set_eclss_architecture", arch_id)
+	elif sim != null and sim.offworld_eclss != null:
+		res = {"ok": sim.offworld_eclss.set_architecture(arch_id)}
+	if bool(res.get("ok", false)):
+		sync_biome_controls_from_sim(false)
+		show_toast("O2 Closure architecture set to %s." % arch_id, false)
+		state_mutated.emit()
+	else:
+		show_toast("Unable to set O2 architecture: %s." % arch_id, true)
+	refresh_hud()
+
+
+func _on_eclss_apply_pressed() -> void:
+	var res := _commit_eclss_controls_from_widgets(true)
+	if bool(res.get("ok", false)):
+		show_toast("ECLSS controls applied (zero safety lockouts).", false)
+		state_mutated.emit()
+	else:
+		show_toast("ECLSS apply failed: %s." % str(res.get("error", "error")), true)
+	refresh_hud()
+
+
+func _on_eclss_scram_pressed() -> void:
+	if sim == null or sim.offworld_eclss == null:
+		return
+	var next_scram := not sim.offworld_eclss.scram_test_active
+	if main_ref != null and main_ref.has_method("set_eclss_controls"):
+		main_ref.call("set_eclss_controls", {"scram_test_active": next_scram})
+	else:
+		sim.offworld_eclss.set_controls({"scram_test_active": next_scram})
+	show_toast("Reactor SCRAM %s." % ("ACTIVATED (0.0 kWe)" if next_scram else "CLEARED"), next_scram)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func _on_eclss_vent_pressed() -> void:
+	if sim == null or sim.offworld_eclss == null:
+		return
+	var next_vent := not sim.offworld_eclss.vent_valve_open
+	if main_ref != null and main_ref.has_method("set_eclss_controls"):
+		main_ref.call("set_eclss_controls", {"vent_valve_open": next_vent})
+	else:
+		sim.offworld_eclss.set_controls({"vent_valve_open": next_vent})
+	show_toast("Manual cabin vent valve %s." % ("OPENED (depressurization risk)" if next_vent else "CLOSED"), next_vent)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func _on_eclss_step_1h_pressed() -> void:
+	_commit_eclss_controls_from_widgets(true)
+	if main_ref != null and main_ref.has_method("advance_sim_hours"):
+		main_ref.call("advance_sim_hours", 1.0)
+	elif sim != null:
+		sim.step_hours(1.0)
+	show_toast("Stepped ECLSS & settlement +1.0h.", false)
 	state_mutated.emit()
 	refresh_hud()
 
