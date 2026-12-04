@@ -247,18 +247,20 @@ func _test_voice_bridge_loopback_only_enforcement(t: TestHarness) -> void:
 		"http://127.0.0.1:11434",
 		"http://127.0.0.1:11434/api/chat",
 		"http://localhost:8080/v1",
-		"https://localhost:8443/v1?mode=fast",
+		"https://localhost:8443/v1",
 		"http://localhost",
 		"http://[::1]:11434",
 		"http://[::1]/v1",
 	]:
 		t.assert_true(vb.is_loopback_url(good_url), "valid loopback URL accepted: %s" % good_url)
 
-	# Review Focus #3: Remote & spoofed URLs MUST be rejected
+	# Review Focus #3: Remote & spoofed URLs (including query/fragment) MUST be rejected
 	for bad_url in [
 		"",
 		"https://api.example.com/v1",
 		"http://api.openai.com/v1/chat/completions",
+		"https://localhost:8443/v1?mode=fast",
+		"http://127.0.0.1:11434#frag",
 		"http://127.0.0.1@evil.com",
 		"http://localhost@evil.com:11434",
 		"http://localhost.evil.com:11434",

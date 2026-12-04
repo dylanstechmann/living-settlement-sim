@@ -9,8 +9,11 @@ signal tts_state_changed(speaking: bool, text: String)
 
 const VALID_PROVIDER_MODES: Array[String] = [
 	"offline_deterministic",
+	"browser_webgpu_llm",
 	"local_loopback_llm",
 ]
+const DEFAULT_LLM_MODEL := "local-instruct"
+const MAX_LLM_MODEL_LEN := 80
 const DEFAULT_LOCAL_ENDPOINT_URL := "http://127.0.0.1:11434"
 const MIN_TTS_RATE := 0.6
 const MAX_TTS_RATE := 1.8
@@ -24,6 +27,7 @@ var stt_enabled: bool = false
 var tts_enabled: bool = false
 var tts_rate: float = 1.0
 var provider_mode: String = "offline_deterministic"
+var llm_model: String = DEFAULT_LLM_MODEL
 var local_endpoint_url: String = DEFAULT_LOCAL_ENDPOINT_URL
 
 var is_listening: bool = false
@@ -48,6 +52,16 @@ func _exit_tree() -> void:
 		stop_listening()
 	if is_speaking:
 		stop_speaking()
+	if _js_voice_wired and OS.has_feature("web"):
+		var voice_obj: Variant = _get_web_voice_interface()
+		if voice_obj != null:
+			voice_obj._onSttInterim = null
+			voice_obj._onSttFinal = null
+			voice_obj._onSttState = null
+			voice_obj._onSttError = null
+			voice_obj._onTtsState = null
+	_js_callbacks.clear()
+	_js_voice_wired = false
 
 
 ## Wires VoiceBridge to SettlementSim and restores saved voice_settings WITHOUT
@@ -81,6 +95,10 @@ func sync_from_sim() -> void:
 	if not VALID_PROVIDER_MODES.has(next_mode):
 		next_mode = "offline_deterministic"
 
+	var next_model := sanitize_llm_model(str(vs.get("llm_model", DEFAULT_LLM_MODEL)))
+	if next_model.is_empty():
+		next_model = DEFAULT_LLM_MODEL
+
 	var next_url := str(vs.get("local_endpoint_url", DEFAULT_LOCAL_ENDPOINT_URL)).strip_edges()
 	if not is_loopback_url(next_url):
 		next_url = DEFAULT_LOCAL_ENDPOINT_URL
@@ -91,6 +109,7 @@ func sync_from_sim() -> void:
 	tts_enabled = next_tts
 	tts_rate = next_rate
 	provider_mode = next_mode
+	llm_model = next_model
 	local_endpoint_url = next_url
 
 	if is_listening:
@@ -193,9 +212,46 @@ func set_tts_rate(rate: float) -> void:
 	settings_changed.emit(get_settings())
 
 
-## Strict loopback-only URL parser (Review Focus #3).
+## Sanitizes an LLM model identifier to printable ASCII (<= MAX_LLM_MODEL_LEN chars).
+static func sanitize_llm_model(raw: String) -> String:
+	var out := ""
+	var prev_space := false
+	var scan_limit := mini(raw.length(), 256)
+	for i in range(scan_limit):
+		var code := raw.unicode_at(i)
+		if code == 9 or code == 10 or code == 13 or code == 32:
+			if not prev_space and not out.is_empty():
+				out += " "
+				prev_space = true
+		elif code > 32 and code <= 126:
+			out += char(code)
+			prev_space = false
+		if out.length() >= MAX_LLM_MODEL_LEN:
+			break
+	return out.strip_edges()
+
+
+func set_llm_model(model: String) -> Dictionary:
+	var clean_model := sanitize_llm_model(model)
+	if clean_model.is_empty():
+		return {
+			"ok": false,
+			"reason": "invalid_llm_model",
+			"llm_model": llm_model,
+		}
+	llm_model = clean_model
+	_sync_to_sim()
+	settings_changed.emit(get_settings())
+	return {
+		"ok": true,
+		"reason": "",
+		"llm_model": llm_model,
+	}
+
+
+## Strict loopback-only URL parser (Review Focus #2/#3).
 ## Allows ONLY http:// or https:// targeting exact hosts 127.0.0.1, localhost, or [::1].
-## Rejects remote hosts, userinfo @ tricks, backslash authority tricks, and subdomains.
+## Rejects remote hosts, userinfo @ tricks, query/fragment (?/#), backslash tricks, and subdomains.
 static func is_loopback_url(url: String) -> bool:
 	var trimmed := url.strip_edges()
 	if trimmed.is_empty():
@@ -206,6 +262,8 @@ static func is_loopback_url(url: String) -> bool:
 		var code := trimmed.unicode_at(i)
 		if code <= 32 or code >= 127 or code == 92: # 92 == '\'
 			return false
+	if trimmed.contains("?") or trimmed.contains("#"):
+		return false
 
 	var lower := trimmed.to_lower()
 	var rest := ""
@@ -313,6 +371,26 @@ func set_provider_mode(mode: String, endpoint_url: String = "") -> Dictionary:
 	}
 
 
+func set_local_endpoint_url(url: String) -> Dictionary:
+	var clean_url := url.strip_edges()
+	if not is_loopback_url(clean_url):
+		return {
+			"ok": false,
+			"reason": "loopback_only_enforced",
+			"provider_mode": provider_mode,
+			"local_endpoint_url": local_endpoint_url,
+		}
+	local_endpoint_url = clean_url
+	_sync_to_sim()
+	settings_changed.emit(get_settings())
+	return {
+		"ok": true,
+		"reason": "",
+		"provider_mode": provider_mode,
+		"local_endpoint_url": local_endpoint_url,
+	}
+
+
 ## Starts browser push-to-talk STT when stt_enabled == true.
 ## Gracefully degrades to keyboard-only fallback when STT is unavailable or denied.
 func start_listening() -> Dictionary:
@@ -394,6 +472,11 @@ func stop_listening() -> void:
 
 
 ## Speaks a robot reply when tts_enabled == true; strict no-op returning false when disabled.
+func speak(text: String) -> bool:
+	return speak_reply(text)
+
+
+## Speaks a robot reply when tts_enabled == true; strict no-op returning false when disabled.
 func speak_reply(text: String) -> bool:
 	if not tts_enabled:
 		return false
@@ -472,6 +555,7 @@ func get_settings() -> Dictionary:
 		"tts_enabled": tts_enabled,
 		"tts_rate": tts_rate,
 		"provider_mode": provider_mode,
+		"llm_model": llm_model,
 		"local_endpoint_url": local_endpoint_url,
 	}
 
@@ -482,6 +566,7 @@ func get_status_snapshot() -> Dictionary:
 		"tts_enabled": tts_enabled,
 		"tts_rate": tts_rate,
 		"provider_mode": provider_mode,
+		"llm_model": llm_model,
 		"local_endpoint_url": local_endpoint_url,
 		"is_listening": is_listening,
 		"is_speaking": is_speaking,
@@ -506,6 +591,7 @@ func _sync_to_sim() -> void:
 	sim.voice_settings["tts_enabled"] = tts_enabled
 	sim.voice_settings["tts_rate"] = tts_rate
 	sim.voice_settings["provider_mode"] = provider_mode
+	sim.voice_settings["llm_model"] = llm_model
 	sim.voice_settings["local_endpoint_url"] = local_endpoint_url
 
 
