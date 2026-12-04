@@ -1,11 +1,13 @@
 class_name SettlementSim
 extends RefCounted
 
-const SAVE_SCHEMA := "living-settlement-sim/save/2"
+const SAVE_SCHEMA := "living-settlement-sim/save/3"
 const SAVE_SCHEMA_V1 := "living-settlement-sim/save/1"
+const SAVE_SCHEMA_V2 := "living-settlement-sim/save/2"
 const SUPPORTED_SAVE_SCHEMAS: Array[String] = [
 	"living-settlement-sim/save/1",
 	"living-settlement-sim/save/2",
+	"living-settlement-sim/save/3",
 ]
 const BASE_FACILITY_LOAD_KW := 0.8
 const DOMESTIC_WATER_L_PER_H := 0.5
@@ -32,7 +34,12 @@ const REQUIRED_SAVE_V2_SECTIONS: Array[String] = [
 	"telemetry_cache",
 ]
 
+const REQUIRED_SAVE_V3_SECTIONS: Array[String] = [
+	"soft_contact",
+]
+
 const VALID_HYDRO_TINTS: Array[String] = ["healthy", "stressed", "wilted", "burned"]
+const VALID_VISUAL_ASSET_TIERS: Array[String] = ["tier1", "tier0"]
 const VALID_VOICE_PROVIDER_MODES: Array[String] = [
 	"offline_deterministic",
 	"local_loopback_llm",
@@ -51,6 +58,8 @@ var layout: CampusLayoutModel
 var bio_labs: BioLabsSim
 var kitchen: KitchenSim
 var recreation: RecreationAndAnimalsSim
+var soft_contact: SoftContactSolverAdapter
+var visual_asset_tier: String = "tier1"
 var voice_settings: Dictionary = {}
 
 var last_power_self_frac: float = 1.0
@@ -88,10 +97,21 @@ func _init() -> void:
 	bio_labs = BioLabsSim.new()
 	kitchen = KitchenSim.new()
 	recreation = RecreationAndAnimalsSim.new()
+	soft_contact = SoftContactSolverAdapter.new()
+	visual_asset_tier = "tier1"
 	voice_settings = _default_voice_settings()
 
 	_applied_bonuses = layout.compute_capacity_bonuses()
 	layout.layout_changed.connect(_on_layout_changed)
+
+
+func set_visual_asset_tier(tier: String) -> String:
+	var clean := tier.strip_edges().to_lower()
+	if clean == "tier0" or clean == "0" or clean == "blockout":
+		visual_asset_tier = "tier0"
+	else:
+		visual_asset_tier = "tier1"
+	return visual_asset_tier
 
 
 func _on_layout_changed(_dirty_chunks: Array) -> void:
@@ -437,6 +457,10 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 # ==============================================================================
 
 func serialize_save_json() -> String:
+	return JSON.stringify(to_save_dict(), "  ", true)
+
+
+func to_save_dict() -> Dictionary:
 	var saved_hazards: Dictionary = {}
 	var h_keys: Array[String] = []
 	for hk in hazards.active_hazards.keys():
@@ -600,6 +624,8 @@ func serialize_save_json() -> String:
 		"bio_labs": bio_labs.to_save_dict(),
 		"kitchen": kitchen.to_save_dict(),
 		"recreation": recreation.to_save_dict(),
+		"soft_contact": soft_contact.to_save_dict(),
+		"visual_asset_tier": str(visual_asset_tier),
 		"voice_settings": _serialize_voice_settings(),
 		"telemetry_cache": {
 			"last_power_self_frac": float(last_power_self_frac),
@@ -608,7 +634,7 @@ func serialize_save_json() -> String:
 		},
 	}
 
-	return JSON.stringify(payload, "  ", true)
+	return payload
 
 
 func _serialize_voice_settings() -> Dictionary:
@@ -803,25 +829,53 @@ func load_save_json(raw_json: String) -> Dictionary:
 	if not (parser.data is Dictionary):
 		return {"ok": false, "error": "Save JSON root must be an object"}
 
-	var root: Dictionary = parser.data
+	return load_save_dict(parser.data as Dictionary)
+
+
+func from_save_dict(d: Dictionary) -> bool:
+	if not (d is Dictionary):
+		return false
+	return bool(load_save_dict(d).get("ok", false))
+
+
+## Strictly validates a decoded save Dictionary (save/1, save/2, or save/3) BEFORE mutating live state.
+## Returns {ok: bool, error: String}.
+func load_save_dict(root: Dictionary) -> Dictionary:
+	if not (root is Dictionary):
+		return {"ok": false, "error": "Save payload root must be a Dictionary"}
 	if not root.has("schema") or typeof(root["schema"]) != TYPE_STRING:
 		return {"ok": false, "error": "Missing or invalid 'schema' field"}
 	var schema_str := str(root["schema"])
 	if not SUPPORTED_SAVE_SCHEMAS.has(schema_str):
 		return {
 			"ok": false,
-			"error": "Unsupported save schema '%s' (expected '%s' or '%s')" % [schema_str, SAVE_SCHEMA_V1, SAVE_SCHEMA],
+			"error": "Unsupported save schema '%s' (expected '%s', '%s', or '%s')" % [
+				schema_str,
+				SAVE_SCHEMA_V1,
+				SAVE_SCHEMA_V2,
+				SAVE_SCHEMA,
+			],
 		}
-	var is_v2 := (schema_str == SAVE_SCHEMA)
+	var is_v2_or_newer := (schema_str == SAVE_SCHEMA_V2 or schema_str == SAVE_SCHEMA)
+	var is_v3 := (schema_str == SAVE_SCHEMA)
 
 	for sec in REQUIRED_SAVE_SECTIONS:
 		if not root.has(sec) or not (root[sec] is Dictionary):
 			return {"ok": false, "error": "Missing or invalid required section '%s'" % sec}
 
-	if is_v2:
+	if is_v2_or_newer:
 		for sec_v2 in REQUIRED_SAVE_V2_SECTIONS:
 			if not root.has(sec_v2) or not (root[sec_v2] is Dictionary):
 				return {"ok": false, "error": "Missing or invalid required save/2 section '%s'" % sec_v2}
+
+	if is_v3:
+		for sec_v3 in REQUIRED_SAVE_V3_SECTIONS:
+			if not root.has(sec_v3) or not (root[sec_v3] is Dictionary):
+				return {"ok": false, "error": "Missing or invalid required save/3 section '%s'" % sec_v3}
+		if not root.has("visual_asset_tier") or typeof(root["visual_asset_tier"]) != TYPE_STRING:
+			return {"ok": false, "error": "Missing or invalid save/3 field 'visual_asset_tier'"}
+		if not VALID_VISUAL_ASSET_TIERS.has(str(root["visual_asset_tier"])):
+			return {"ok": false, "error": "visual_asset_tier must be one of %s" % str(VALID_VISUAL_ASSET_TIERS)}
 
 	# --- 1. Validate clock ---
 	var d_clock: Dictionary = root["clock"]
@@ -1122,7 +1176,7 @@ func load_save_json(raw_json: String) -> Dictionary:
 	if not bool(layout_val.get("ok", false)):
 		return {"ok": false, "error": str(layout_val.get("error", "invalid layout section"))}
 
-	# --- 10-15. Validate M2 sections (save/2) or prepare safe defaults (save/1 migration) ---
+	# --- 10-15. Validate M2 sections (save/2 & save/3) or prepare safe defaults (save/1 migration) ---
 	var staged_weather_dict: Dictionary = {}
 	var staged_bio_dict: Dictionary = {}
 	var staged_kitchen_dict: Dictionary = {}
@@ -1136,7 +1190,7 @@ func load_save_json(raw_json: String) -> Dictionary:
 		1.0
 	)
 
-	if is_v2:
+	if is_v2_or_newer:
 		# 10. Validate weather_sequence
 		var d_wseq: Dictionary = root["weather_sequence"]
 		var ws_id := _req_str(d_wseq, "active_sequence_id", "weather_sequence")
@@ -1218,6 +1272,19 @@ func load_save_json(raw_json: String) -> Dictionary:
 		staged_bio_dict = BioLabsSim.new().to_save_dict()
 		staged_kitchen_dict = KitchenSim.new().to_save_dict()
 		staged_rec_dict = RecreationAndAnimalsSim.new().to_save_dict()
+
+	# --- 16-17. Validate M3 sections (save/3) or prepare safe defaults (save/1 & save/2 migration) ---
+	var staged_soft_contact_dict: Dictionary = {}
+	var staged_visual_asset_tier := "tier1"
+	if is_v3:
+		var staged_soft := SoftContactSolverAdapter.new()
+		if not staged_soft.from_save_dict(root["soft_contact"]):
+			return {"ok": false, "error": "soft_contact section failed SoftContactSolverAdapter validation"}
+		staged_soft_contact_dict = staged_soft.to_save_dict()
+		staged_visual_asset_tier = str(root["visual_asset_tier"])
+	else:
+		staged_soft_contact_dict = SoftContactSolverAdapter.new().to_save_dict()
+		staged_visual_asset_tier = "tier1"
 
 	# ==========================================================================
 	# ALL SECTIONS VALIDATED — ATOMIC COMMIT BEGINS HERE
@@ -1312,10 +1379,12 @@ func load_save_json(raw_json: String) -> Dictionary:
 
 	robots.from_save_dict(robots_val["raw_dict"])
 
-	# Commit M2 subsystems in place to preserve external object references
+	# Commit M2 & M3 subsystems in place to preserve external object references
 	bio_labs.from_save_dict(staged_bio_dict)
 	kitchen.from_save_dict(staged_kitchen_dict)
 	recreation.from_save_dict(staged_rec_dict)
+	soft_contact.from_save_dict(staged_soft_contact_dict)
+	visual_asset_tier = staged_visual_asset_tier
 	voice_settings.clear()
 	for vk in staged_voice.keys():
 		voice_settings[vk] = staged_voice[vk]

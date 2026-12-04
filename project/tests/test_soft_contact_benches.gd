@@ -1,0 +1,502 @@
+extends RefCounted
+
+
+func run(t: TestHarness) -> void:
+	_test_bench_catalog_and_mjcf_loading(t)
+	_test_bioprint_nominal_and_overload_hazards(t)
+	_test_diaper_and_drone_benches_nominal_and_overload(t)
+	_test_loopback_sidecar_security(t)
+	_test_apply_external_snapshot_and_mujoco_bridge_lazy_init(t)
+	_test_save_v1_and_v2_migration_to_v3_and_atomic_rollback(t)
+
+
+func _assert_ascii_only(t: TestHarness, text: String, label: String) -> void:
+	for i in range(text.length()):
+		var code := text.unicode_at(i)
+		if code < 32 or code > 126:
+			t.fail("non-ASCII character (code %d) in %s: %s" % [code, label, text])
+			return
+	t.assert_true(not text.is_empty(), "%s is non-empty ASCII" % label)
+
+
+func _test_bench_catalog_and_mjcf_loading(t: TestHarness) -> void:
+	var adapter := SoftContactSolverAdapter.new()
+	var ids := adapter.get_bench_ids()
+	t.assert_eq(ids.size(), 3, "soft-contact-benches.json provides 3 benches")
+	t.assert_contains(ids, "bioprint_gripper_bench", "bioprint_gripper_bench present")
+	t.assert_contains(ids, "diaper_soft_actuator_bench", "diaper_soft_actuator_bench present")
+	t.assert_contains(ids, "drone_fixture_assembly_bench", "drone_fixture_assembly_bench present")
+
+	t.assert_eq(adapter.active_bench_id, "bioprint_gripper_bench", "default bench is bioprint_gripper_bench")
+	t.assert_eq(adapter.backend_mode, "analytical_soft_contact", "default backend is analytical_soft_contact")
+	t.assert_eq(adapter.sidecar_url, "http://127.0.0.1:8765", "default sidecar_url is loopback")
+	t.assert_false(adapter.running, "default running == false")
+	t.assert_near(adapter.target_force_n, 6.0, 1e-4, "default target_force_n == 6.0 N")
+	t.assert_near(adapter.actuator_speed, 0.5, 1e-4, "default actuator_speed == 0.5")
+	t.assert_near(adapter.pad_compliance, 1.0, 1e-4, "default pad_compliance == 1.0")
+	t.assert_false(adapter.worker_started, "default worker_started == false")
+	t.assert_eq(adapter.mujoco_version, "4.1.0", "mujoco_version == 4.1.0")
+
+	for bid in ids:
+		var spec := adapter.get_bench_spec(bid)
+		t.assert_eq(str(spec.get("id", "")), bid, "%s spec id matches" % bid)
+		t.assert_gt(float(spec.get("effective_stiffness_n_per_m", 0.0)), 100.0, "%s has positive stiffness" % bid)
+		t.assert_gt(float(spec.get("effective_damping_ns_per_m", 0.0)), 1.0, "%s has positive damping" % bid)
+		t.assert_gt(float(spec.get("contact_area_m2", 0.0)), 0.0, "%s has positive contact_area_m2" % bid)
+		t.assert_gt(float(spec.get("hazard_threshold_n", 0.0)), 0.0, "%s has positive hazard_threshold_n" % bid)
+		var xml := adapter.get_bench_mjcf_xml(bid)
+		t.assert_true(xml.begins_with("<mujoco "), "%s MJCF XML starts with <mujoco" % bid)
+		t.assert_contains(xml, "</mujoco>", "%s MJCF XML has closing </mujoco>" % bid)
+		t.assert_contains(xml, "<worldbody>", "%s MJCF XML contains <worldbody>" % bid)
+		t.assert_contains(xml, "<actuator>", "%s MJCF XML contains <actuator>" % bid)
+		t.assert_contains(xml, "<sensor>", "%s MJCF XML contains <sensor>" % bid)
+
+	t.assert_false(adapter.select_bench("unknown_bench_xyz"), "unknown bench id rejected")
+	t.assert_eq(adapter.active_bench_id, "bioprint_gripper_bench", "failed select_bench preserves active_bench_id")
+	t.assert_eq(adapter.get_bench_mjcf_xml("unknown_bench_xyz"), "", "unknown bench XML returns empty string")
+
+
+func _test_bioprint_nominal_and_overload_hazards(t: TestHarness) -> void:
+	var adapter := SoftContactSolverAdapter.new()
+	var hazards := HazardEngine.new()
+
+	# Nominal 6.0 N grasp: positive contacts, peak force under 12.0 N threshold, zero fault
+	var cmd_nom := adapter.set_command(6.0, 0.5, 1.0)
+	t.assert_true(bool(cmd_nom.get("ok", false)), "nominal 6.0 N command accepted")
+	t.assert_near(adapter.target_force_n, 6.0, 1e-4, "target_force_n == 6.0 N")
+
+	var nom_res := adapter.step_analytical(10, hazards, 1.0)
+	t.assert_true(adapter.ncon >= 1, "nominal bioprint grasp produces ncon >= 1")
+	t.assert_gt(adapter.contact_force_n, 0.5, "nominal bioprint contact_force_n > 0.5 N")
+	t.assert_gt(adapter.peak_force_n, 0.5, "nominal bioprint peak_force_n > 0.5 N")
+	t.assert_true(adapter.peak_force_n < 12.0, "nominal bioprint peak_force_n stays below 12.0 N rupture threshold")
+	t.assert_gt(adapter.indentation_mm, 0.0, "nominal bioprint indentation_mm > 0")
+	t.assert_gt(adapter.contact_pressure_kpa, 0.0, "nominal bioprint contact_pressure_kpa > 0")
+	t.assert_eq(adapter.qpos.size(), 3, "bioprint bench qpos has 3 joints")
+	for qv in adapter.qpos:
+		t.assert_true(is_finite(qv), "bioprint qpos value is finite")
+	t.assert_false(adapter.fault_active, "nominal bioprint grasp triggers zero fault")
+	t.assert_eq(adapter.passed_trials, 1, "nominal bioprint grasp increments passed_trials once")
+	t.assert_eq(adapter.faulted_trials, 0, "nominal bioprint grasp has 0 faulted_trials")
+	t.assert_false(hazards.has_hazard("mujoco_bioprint_crush"), "nominal grasp does not raise mujoco_bioprint_crush")
+	t.assert_eq(int(nom_res.get("ncon", 0)), adapter.ncon, "returned summary ncon matches adapter")
+
+	# Review Focus #2: extreme 90.0 N force MUST NOT be clamped away -> rupture & red HazardEngine alert
+	var cmd_over := adapter.set_command(90.0, 0.8, 1.0)
+	t.assert_true(bool(cmd_over.get("ok", false)), "extreme 90.0 N command accepted without lockout")
+	t.assert_near(adapter.target_force_n, 90.0, 1e-4, "90.0 N stored verbatim without safety clamping")
+
+	adapter.step_analytical(10, hazards, 1.5)
+	t.assert_gt(adapter.peak_force_n, 12.0, "90.0 N bioprint peak_force_n exceeds 12.0 N rupture threshold")
+	t.assert_true(adapter.fault_active, "90.0 N bioprint sets fault_active == true")
+	_assert_ascii_only(t, adapter.fault_reason, "bioprint fault_reason")
+	t.assert_eq(adapter.faulted_trials, 1, "fresh overload increments faulted_trials to 1")
+	t.assert_true(hazards.has_hazard("mujoco_bioprint_crush"), "90.0 N overload raises mujoco_bioprint_crush")
+	if hazards.has_hazard("mujoco_bioprint_crush"):
+		var h: Dictionary = hazards.active_hazards["mujoco_bioprint_crush"]
+		t.assert_eq(str(h.get("severity", "")), "red", "mujoco_bioprint_crush severity is red")
+		t.assert_eq(str(h.get("zone", "")), "bioprinting_lab", "mujoco_bioprint_crush zone is bioprinting_lab")
+
+	# Repeated step while already faulted must not double-count faulted_trials
+	adapter.step_analytical(10, hazards, 1.6)
+	t.assert_eq(adapter.faulted_trials, 1, "repeated step in same faulted trial does not double-count faulted_trials")
+
+	# Unclamped 200 N ceiling + NaN/Inf sanitization
+	adapter.set_command(200.0, 2.5, 0.25)
+	t.assert_near(adapter.target_force_n, 200.0, 1e-4, "200.0 N unclamped upper ceiling accepted")
+	adapter.step_analytical(15, hazards, 1.7)
+	t.assert_true(is_finite(adapter.peak_force_n) and is_finite(adapter.indentation_mm), "200 N stiff slam stays finite")
+
+	var bad_nan := adapter.set_command(NAN, INF, -INF)
+	t.assert_false(bool(bad_nan.get("ok", true)), "NaN/Inf command rejected")
+	t.assert_near(adapter.target_force_n, 200.0, 1e-4, "NaN command leaves target_force_n untouched")
+
+	# Reset clears live telemetry and active bench hazard
+	adapter.reset_bench(hazards)
+	t.assert_false(adapter.fault_active, "reset_bench clears fault_active")
+	t.assert_eq(adapter.ncon, 0, "reset_bench clears ncon")
+	t.assert_near(adapter.peak_force_n, 0.0, 1e-6, "reset_bench clears peak_force_n")
+	t.assert_near(adapter.sim_time_s, 0.0, 1e-6, "reset_bench clears sim_time_s")
+	t.assert_eq(adapter.step_count, 0, "reset_bench clears step_count")
+	t.assert_false(hazards.has_hazard("mujoco_bioprint_crush"), "reset_bench clears mujoco_bioprint_crush in HazardEngine")
+
+	# Zero force stays cleanly at rest
+	adapter.set_command(0.0)
+	adapter.step_analytical(10, hazards, 2.0)
+	t.assert_eq(adapter.ncon, 0, "0 N command keeps ncon == 0")
+	t.assert_near(adapter.contact_force_n, 0.0, 1e-6, "0 N command keeps contact_force_n == 0")
+	t.assert_near(adapter.indentation_mm, 0.0, 1e-6, "0 N command keeps indentation_mm == 0")
+
+
+func _test_diaper_and_drone_benches_nominal_and_overload(t: TestHarness) -> void:
+	var adapter := SoftContactSolverAdapter.new()
+	var hazards := HazardEngine.new()
+
+	# 1. Diaper M01 Soft-Actuator Bench (threshold 35.0 N -> mujoco_diaper_pinch)
+	t.assert_true(adapter.select_bench("diaper_soft_actuator_bench"), "select diaper_soft_actuator_bench succeeds")
+	t.assert_near(adapter.target_force_n, 12.0, 1e-4, "diaper bench nominal default == 12.0 N")
+	adapter.set_command(12.0, 0.5, 1.0, 45.0)
+	adapter.step_analytical(10, hazards, 3.0)
+	t.assert_true(adapter.ncon >= 1, "nominal diaper press has ncon >= 1")
+	t.assert_gt(adapter.peak_force_n, 1.0, "nominal diaper peak_force_n > 1.0 N")
+	t.assert_true(adapter.peak_force_n < 35.0, "nominal diaper peak_force_n < 35.0 N threshold")
+	t.assert_eq(adapter.qpos.size(), 3, "diaper bench qpos has 3 joints")
+	t.assert_near(adapter.qpos[0], 0.045, 1e-3, "diaper gantry_x_slide tracks 45 mm command_position_mm")
+	t.assert_false(adapter.fault_active, "nominal diaper press has no fault")
+	t.assert_false(hazards.has_hazard("mujoco_diaper_pinch"), "nominal diaper press raises no pinch hazard")
+
+	# Compliance sensitivity: softer pad yields larger indentation at same force
+	var indent_base := adapter.indentation_mm
+	adapter.reset_bench(hazards)
+	adapter.set_command(12.0, 0.5, 2.0, 0.0)
+	adapter.step_analytical(20, hazards, 3.1)
+	t.assert_gt(adapter.indentation_mm, indent_base * 1.25, "higher pad_compliance increases soft-contact indentation")
+
+	# Overload 120.0 N -> red mujoco_diaper_pinch
+	adapter.reset_bench(hazards)
+	adapter.set_command(120.0, 0.8, 1.0)
+	t.assert_near(adapter.target_force_n, 120.0, 1e-4, "diaper 120.0 N stored unclamped")
+	adapter.step_analytical(10, hazards, 3.5)
+	t.assert_gt(adapter.peak_force_n, 35.0, "diaper 120.0 N exceeds 35.0 N pinch threshold")
+	t.assert_true(adapter.fault_active, "diaper 120.0 N sets fault_active == true")
+	t.assert_true(hazards.has_hazard("mujoco_diaper_pinch"), "diaper 120.0 N raises mujoco_diaper_pinch")
+	if hazards.has_hazard("mujoco_diaper_pinch"):
+		var dh: Dictionary = hazards.active_hazards["mujoco_diaper_pinch"]
+		t.assert_eq(str(dh.get("severity", "")), "red", "mujoco_diaper_pinch severity is red")
+		t.assert_eq(str(dh.get("zone", "")), "bio_wing", "mujoco_diaper_pinch zone is bio_wing")
+	adapter.reset_bench(hazards)
+	t.assert_false(hazards.has_hazard("mujoco_diaper_pinch"), "reset_bench clears mujoco_diaper_pinch")
+
+	# 2. Drone R2 Fixture Assembly Bench (threshold 40.0 N -> mujoco_fixture_jam)
+	t.assert_true(adapter.select_bench("drone_fixture_assembly_bench"), "select drone_fixture_assembly_bench succeeds")
+	t.assert_near(adapter.target_force_n, 10.0, 1e-4, "drone bench nominal default == 10.0 N")
+	adapter.step_analytical(10, hazards, 4.0)
+	t.assert_true(adapter.ncon >= 1, "nominal drone seating has ncon >= 1")
+	t.assert_gt(adapter.peak_force_n, 1.0, "nominal drone peak_force_n > 1.0 N")
+	t.assert_true(adapter.peak_force_n < 40.0, "nominal drone peak_force_n < 40.0 N threshold")
+	t.assert_eq(adapter.qpos.size(), 4, "drone bench qpos has 4 joints")
+	t.assert_false(adapter.fault_active, "nominal drone seating has no fault")
+	t.assert_false(hazards.has_hazard("mujoco_fixture_jam"), "nominal drone seating raises no jam hazard")
+
+	# Overload 100.0 N -> red mujoco_fixture_jam
+	adapter.set_command(100.0, 0.8, 1.0)
+	t.assert_near(adapter.target_force_n, 100.0, 1e-4, "drone 100.0 N stored unclamped")
+	adapter.step_analytical(10, hazards, 4.5)
+	t.assert_gt(adapter.peak_force_n, 40.0, "drone 100.0 N exceeds 40.0 N jam threshold")
+	t.assert_true(adapter.fault_active, "drone 100.0 N sets fault_active == true")
+	t.assert_true(hazards.has_hazard("mujoco_fixture_jam"), "drone 100.0 N raises mujoco_fixture_jam")
+	if hazards.has_hazard("mujoco_fixture_jam"):
+		var fh: Dictionary = hazards.active_hazards["mujoco_fixture_jam"]
+		t.assert_eq(str(fh.get("severity", "")), "red", "mujoco_fixture_jam severity is red")
+		t.assert_eq(str(fh.get("zone", "")), "drone_lab", "mujoco_fixture_jam zone is drone_lab")
+	adapter.reset_bench(hazards)
+	t.assert_false(hazards.has_hazard("mujoco_fixture_jam"), "reset_bench clears mujoco_fixture_jam")
+
+
+func _test_loopback_sidecar_security(t: TestHarness) -> void:
+	var adapter := SoftContactSolverAdapter.new()
+
+	for bad_url in [
+		"",
+		"https://evil.example.com",
+		"https://evil.example.com:8765/step",
+		"http://127.0.0.1@evil.com:8765",
+		"http://localhost.evil.com:8765",
+		"http://127.0.0.1\\@evil.com:8765",
+		"http://0.0.0.0:8765",
+		"http://192.168.1.25:8765",
+		"ftp://127.0.0.1:8765",
+		"javascript:alert(1)",
+		"http://127.0.0.1:99999",
+		"http://[::1]evil.com",
+	]:
+		var res := adapter.set_sidecar_url(bad_url)
+		t.assert_false(bool(res.get("ok", true)), "rejects non-loopback sidecar URL: %s" % bad_url)
+		t.assert_eq(str(res.get("error", "")), "loopback_only_enforced", "error is loopback_only_enforced for: %s" % bad_url)
+		t.assert_eq(adapter.sidecar_url, "http://127.0.0.1:8765", "sidecar_url unchanged after rejecting: %s" % bad_url)
+
+	for good_url in [
+		"http://127.0.0.1:8765",
+		"http://localhost:8765",
+		"http://[::1]:8765",
+		"https://127.0.0.1:8765/api",
+	]:
+		var res := adapter.set_sidecar_url(good_url)
+		t.assert_true(bool(res.get("ok", false)), "accepts valid loopback sidecar URL: %s" % good_url)
+		t.assert_eq(adapter.sidecar_url, good_url, "sidecar_url updated to: %s" % good_url)
+
+
+func _test_apply_external_snapshot_and_mujoco_bridge_lazy_init(t: TestHarness) -> void:
+	var sim := SettlementSim.new()
+	var bridge := MuJoCoBridge.new()
+	if t.tree != null:
+		t.tree.root.add_child(bridge)
+	bridge.setup(sim)
+
+	# Review Focus #3: Worker MUST remain lazy/unstarted at initial boot!
+	t.assert_false(bridge.worker_started, "MuJoCoBridge.worker_started == false at initial boot")
+	t.assert_false(sim.soft_contact.worker_started, "adapter.worker_started == false at initial boot")
+	t.assert_eq(sim.soft_contact.backend_mode, "analytical_soft_contact", "initial backend is analytical_soft_contact")
+
+	var sig_counts := {
+		"snapshots": 0,
+		"backends": [],
+		"last_state": {},
+	}
+	bridge.snapshot_updated.connect(func(st: Dictionary) -> void:
+		sig_counts["snapshots"] = int(sig_counts["snapshots"]) + 1
+		sig_counts["last_state"] = st
+	)
+	bridge.backend_changed.connect(func(mode: String) -> void:
+		(sig_counts["backends"] as Array).append(mode)
+	)
+
+	# Headless activate & step falls back cleanly to analytical_soft_contact
+	var act_res := bridge.activate_bench("bioprint_gripper_bench")
+	t.assert_true(bool(act_res.get("ok", false)), "activate_bench succeeds headless")
+	t.assert_false(bridge.worker_started, "headless activate_bench does not falsely claim WASM worker started")
+
+	bridge.set_command(6.0, 0.5, 1.0)
+	var step_nom := bridge.step_bench(25)
+	t.assert_true(bool(step_nom.get("ok", false)), "bridge.step_bench succeeds nominally")
+	t.assert_true(int(step_nom.get("ncon", 0)) >= 1, "bridge nominal step produces ncon >= 1")
+	t.assert_true(float(step_nom.get("peak_force_n", 99.0)) < 12.0, "bridge nominal peak_force_n < 12.0 N")
+	t.assert_gt(int(sig_counts["snapshots"]), 0, "snapshot_updated signal emitted")
+
+	# External MuJoCo 4.1.0 WASM snapshot ingestion (nominal + overload)
+	var wasm_nom := {
+		"backend": "mujoco_wasm_worker",
+		"mujoco_version": "4.1.0",
+		"bench_id": "bioprint_gripper_bench",
+		"sim_time_s": 0.15,
+		"steps_run": 25,
+		"ncon": 8,
+		"contact_force_n": 4.02,
+		"peak_force_n": 6.07,
+		"compression_mm": 1.21,
+		"contact_pressure_kpa": 5.03,
+		"qpos": [0.00146, 0.00146, 0.0],
+		"all_finite": true,
+	}
+	var ing_nom := bridge.ingest_external_snapshot(wasm_nom)
+	t.assert_true(bool(ing_nom.get("ok", false)), "valid external WASM snapshot ingested")
+	t.assert_eq(sim.soft_contact.backend_mode, "mujoco_wasm_worker", "backend_mode upgraded to mujoco_wasm_worker")
+	t.assert_true(bridge.worker_started, "worker_started becomes true after WASM snapshot")
+	t.assert_contains(sig_counts["backends"], "mujoco_wasm_worker", "backend_changed emitted mujoco_wasm_worker")
+	t.assert_eq(sim.soft_contact.ncon, 8, "WASM ncon == 8 ingested")
+	t.assert_near(sim.soft_contact.peak_force_n, 6.07, 1e-3, "WASM peak_force_n ingested")
+	t.assert_near(sim.soft_contact.indentation_mm, 1.21, 1e-3, "WASM compression_mm alias mapped to indentation_mm")
+	t.assert_false(sim.soft_contact.fault_active, "nominal WASM snapshot has no fault")
+
+	# External overload snapshot raises red hazard
+	var wasm_over := {
+		"backend": "mujoco_wasm_worker",
+		"mujoco_version": "4.1.0",
+		"bench_id": "bioprint_gripper_bench",
+		"sim_time_s": 0.25,
+		"steps_run": 50,
+		"ncon": 8,
+		"contact_force_n": 63.3,
+		"peak_force_n": 94.75,
+		"indentation_mm": 11.01,
+		"contact_pressure_kpa": 79.14,
+		"qpos": [0.01125, 0.01125, 0.0],
+		"hazard_triggered": true,
+		"all_finite": true,
+	}
+	var ing_over := bridge.ingest_external_snapshot(wasm_over)
+	t.assert_true(bool(ing_over.get("ok", false)), "overload external WASM snapshot ingested")
+	t.assert_true(sim.soft_contact.fault_active, "overload WASM snapshot triggers fault_active")
+	t.assert_true(sim.hazards.has_hazard("mujoco_bioprint_crush"), "overload WASM snapshot raises mujoco_bioprint_crush")
+
+	# Non-finite external snapshot rejected atomically without corrupting live state
+	var bad_snap := {
+		"backend": "mujoco_wasm_worker",
+		"bench_id": "bioprint_gripper_bench",
+		"peak_force_n": NAN,
+		"ncon": 4,
+		"all_finite": false,
+	}
+	var ing_bad := bridge.ingest_external_snapshot(bad_snap)
+	t.assert_false(bool(ing_bad.get("ok", true)), "non-finite external snapshot rejected")
+	t.assert_near(sim.soft_contact.peak_force_n, 94.75, 1e-3, "failed snapshot preserves previous peak_force_n")
+
+	# External reset snapshot clears fault and HazardEngine alert cleanly
+	var wasm_reset := {
+		"backend": "mujoco_wasm_worker",
+		"mujoco_version": "4.1.0",
+		"bench_id": "bioprint_gripper_bench",
+		"sim_time_s": 0.0,
+		"ncon": 0,
+		"contact_force_n": 0.0,
+		"peak_force_n": 0.0,
+		"compression_mm": 0.0,
+		"contact_pressure_kpa": 0.0,
+		"qpos": [0.0, 0.0, 0.0],
+		"hazard_triggered": false,
+		"all_finite": true,
+	}
+	var ing_reset := bridge.ingest_external_snapshot(wasm_reset)
+	t.assert_true(bool(ing_reset.get("ok", false)), "external reset snapshot ingested cleanly")
+	t.assert_false(sim.soft_contact.fault_active, "external reset snapshot clears fault_active")
+	t.assert_eq(sim.soft_contact.step_count, 0, "external reset snapshot resets step_count to 0")
+	t.assert_false(sim.hazards.has_hazard("mujoco_bioprint_crush"), "external reset snapshot clears mujoco_bioprint_crush")
+
+	# Re-trigger and verify bridge.reset_bench() clears hazard too
+	bridge.ingest_external_snapshot(wasm_over)
+	t.assert_true(sim.hazards.has_hazard("mujoco_bioprint_crush"), "re-ingested overload raises mujoco_bioprint_crush")
+	bridge.reset_bench()
+	t.assert_false(sim.soft_contact.fault_active, "bridge.reset_bench clears fault_active")
+	t.assert_false(sim.hazards.has_hazard("mujoco_bioprint_crush"), "bridge.reset_bench clears mujoco_bioprint_crush")
+
+	if bridge.get_parent() != null:
+		bridge.get_parent().remove_child(bridge)
+	bridge.free()
+
+
+func _test_save_v1_and_v2_migration_to_v3_and_atomic_rollback(t: TestHarness) -> void:
+	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/3", "SettlementSim.SAVE_SCHEMA == living-settlement-sim/save/3")
+
+	var src := SettlementSim.new()
+	t.assert_true(src.soft_contact is SoftContactSolverAdapter, "SettlementSim owns SoftContactSolverAdapter")
+	t.assert_eq(src.visual_asset_tier, "tier1", "SettlementSim defaults visual_asset_tier == tier1")
+
+	src.clock.sim_hours = 51.5
+	src.clock.set_speed(10.0)
+	src.weather.set_regime("cloudy")
+	src.economy.cash_usd = 8888.25
+	src.economy.research_points = 142.5
+	src.power_water.battery_soc_kwh = 92.0
+	src.bio_labs.bioprinting["completed_constructs"] = 3
+	src.kitchen.raw_food_kg = 11.5
+	src.recreation.set_barbell_load_kg(175.0)
+	src.voice_settings["tts_enabled"] = true
+	src.last_power_self_frac = 0.71
+	src.last_water_self_frac = 0.82
+	src.last_food_self_frac = 0.64
+
+	var full_v3_dict: Dictionary = JSON.parse_string(src.serialize_save_json())
+	t.assert_eq(str(full_v3_dict.get("schema", "")), "living-settlement-sim/save/3", "serialized schema is living-settlement-sim/save/3")
+	t.assert_true(full_v3_dict.has("soft_contact"), "save/3 includes soft_contact section")
+	t.assert_eq(str(full_v3_dict.get("visual_asset_tier", "")), "tier1", "save/3 includes visual_asset_tier")
+
+	# 1. Genuine M1 save/1 -> save/3 migration
+	var v1_dict := {"schema": "living-settlement-sim/save/1"}
+	for m1_sec in SettlementSim.REQUIRED_SAVE_SECTIONS:
+		v1_dict[m1_sec] = full_v3_dict[m1_sec]
+	var v1_json := JSON.stringify(v1_dict, "  ", true)
+
+	var target_v1 := SettlementSim.new()
+	var sc_ref_v1 := target_v1.soft_contact
+	target_v1.set_visual_asset_tier("tier0")
+	target_v1.soft_contact.select_bench("diaper_soft_actuator_bench")
+	target_v1.soft_contact.set_command(120.0)
+	target_v1.soft_contact.step_analytical(10, target_v1.hazards, 1.0)
+	var v1_res := target_v1.load_save_json(v1_json)
+	t.assert_true(bool(v1_res.get("ok", false)), "genuine save/1 migrates cleanly into save/3")
+	t.assert_true(target_v1.soft_contact == sc_ref_v1, "save/1 load preserves soft_contact object reference")
+	t.assert_near(target_v1.economy.cash_usd, 8888.25, 1e-4, "save/1 cash_usd preserved")
+	t.assert_eq(target_v1.soft_contact.active_bench_id, "bioprint_gripper_bench", "save/1 resets soft_contact bench to default")
+	t.assert_near(target_v1.soft_contact.target_force_n, 6.0, 1e-4, "save/1 resets soft_contact force to 6.0 N default")
+	t.assert_eq(target_v1.soft_contact.faulted_trials, 0, "save/1 resets soft_contact faulted_trials to 0")
+	t.assert_eq(target_v1.visual_asset_tier, "tier1", "save/1 sets visual_asset_tier to tier1 default")
+
+	# 2. Genuine M2 save/2 -> save/3 migration (all M1 + M2 keys, NO M3 keys!)
+	var v2_dict := {"schema": "living-settlement-sim/save/2"}
+	for m1_sec in SettlementSim.REQUIRED_SAVE_SECTIONS:
+		v2_dict[m1_sec] = full_v3_dict[m1_sec]
+	for m2_sec in SettlementSim.REQUIRED_SAVE_V2_SECTIONS:
+		v2_dict[m2_sec] = full_v3_dict[m2_sec]
+	var v2_json := JSON.stringify(v2_dict, "  ", true)
+
+	var target_v2 := SettlementSim.new()
+	var sc_ref_v2 := target_v2.soft_contact
+	target_v2.set_visual_asset_tier("tier0")
+	target_v2.soft_contact.select_bench("drone_fixture_assembly_bench")
+	target_v2.soft_contact.set_command(100.0)
+	target_v2.soft_contact.step_analytical(10, target_v2.hazards, 2.0)
+	var v2_res := target_v2.load_save_json(v2_json)
+	t.assert_true(bool(v2_res.get("ok", false)), "genuine save/2 migrates cleanly into save/3")
+	t.assert_true(target_v2.soft_contact == sc_ref_v2, "save/2 load preserves soft_contact object reference")
+	t.assert_near(target_v2.economy.cash_usd, 8888.25, 1e-4, "save/2 cash_usd preserved")
+	t.assert_eq(int(target_v2.bio_labs.bioprinting["completed_constructs"]), 3, "save/2 bio_labs preserved")
+	t.assert_near(target_v2.kitchen.raw_food_kg, 11.5, 1e-4, "save/2 kitchen preserved")
+	t.assert_near(float(target_v2.recreation.gym["barbell_load_kg"]), 175.0, 1e-4, "save/2 recreation preserved")
+	t.assert_true(bool(target_v2.voice_settings["tts_enabled"]), "save/2 voice_settings preserved")
+	t.assert_near(target_v2.last_power_self_frac, 0.71, 1e-4, "save/2 telemetry_cache preserved")
+	t.assert_eq(target_v2.soft_contact.active_bench_id, "bioprint_gripper_bench", "save/2 initializes default soft_contact bench")
+	t.assert_eq(target_v2.soft_contact.faulted_trials, 0, "save/2 initializes default soft_contact faulted_trials")
+	t.assert_eq(target_v2.visual_asset_tier, "tier1", "save/2 initializes visual_asset_tier == tier1")
+
+	# 3. Full save/3 round-trip with mutated soft_contact + visual_asset_tier = "tier0"
+	src.set_visual_asset_tier("tier0")
+	src.soft_contact.select_bench("drone_fixture_assembly_bench")
+	src.soft_contact.set_sidecar_url("http://localhost:8765")
+	src.soft_contact.set_command(100.0, 1.4, 0.75, 25.0)
+	src.soft_contact.step_analytical(15, src.hazards, 51.5)
+	var raw_v3 := src.serialize_save_json()
+
+	var loaded_v3 := SettlementSim.new()
+	var sc_ref_v3 := loaded_v3.soft_contact
+	var v3_res := loaded_v3.load_save_json(raw_v3)
+	t.assert_true(bool(v3_res.get("ok", false)), "valid save/3 loads cleanly")
+	t.assert_true(loaded_v3.soft_contact == sc_ref_v3, "save/3 preserves soft_contact object reference")
+	t.assert_eq(loaded_v3.visual_asset_tier, "tier0", "save/3 preserves visual_asset_tier == tier0")
+	t.assert_eq(loaded_v3.soft_contact.active_bench_id, "drone_fixture_assembly_bench", "save/3 preserves active_bench_id")
+	t.assert_eq(loaded_v3.soft_contact.sidecar_url, "http://localhost:8765", "save/3 preserves sidecar_url")
+	t.assert_near(loaded_v3.soft_contact.target_force_n, 100.0, 1e-4, "save/3 preserves target_force_n")
+	t.assert_near(loaded_v3.soft_contact.actuator_speed, 1.4, 1e-4, "save/3 preserves actuator_speed")
+	t.assert_near(loaded_v3.soft_contact.pad_compliance, 0.75, 1e-4, "save/3 preserves pad_compliance")
+	t.assert_true(loaded_v3.soft_contact.fault_active, "save/3 preserves fault_active")
+	t.assert_eq(loaded_v3.soft_contact.faulted_trials, 1, "save/3 preserves faulted_trials")
+	t.assert_eq(loaded_v3.serialize_save_json(), raw_v3, "save/3 round-trip is byte-for-byte deterministic")
+
+	# Direct from_save_dict API works cleanly too
+	var loaded_dict_sim := SettlementSim.new()
+	t.assert_true(loaded_dict_sim.from_save_dict(v2_dict), "SettlementSim.from_save_dict accepts genuine save/2 dict")
+	t.assert_eq(loaded_dict_sim.visual_asset_tier, "tier1", "from_save_dict(save/2) defaults visual_asset_tier == tier1")
+
+	# 4. Review Focus #4: Corrupt save/3 payloads fail atomically leaving live state 100% untouched
+	var pre_snapshot := loaded_v3.serialize_save_json()
+	var corrupt_cases: Array[Dictionary] = []
+
+	var c_missing_sc: Dictionary = JSON.parse_string(raw_v3)
+	(c_missing_sc["economy"] as Dictionary)["cash_usd"] = 1.0
+	c_missing_sc.erase("soft_contact")
+	corrupt_cases.append({"name": "missing_soft_contact", "payload": c_missing_sc})
+
+	var c_bad_bench: Dictionary = JSON.parse_string(raw_v3)
+	(c_bad_bench["economy"] as Dictionary)["cash_usd"] = 2.0
+	(c_bad_bench["soft_contact"] as Dictionary)["active_bench_id"] = "bogus_bench"
+	corrupt_cases.append({"name": "unknown_soft_contact_bench", "payload": c_bad_bench})
+
+	var c_remote_sidecar: Dictionary = JSON.parse_string(raw_v3)
+	(c_remote_sidecar["economy"] as Dictionary)["cash_usd"] = 3.0
+	(c_remote_sidecar["soft_contact"] as Dictionary)["sidecar_url"] = "https://evil.example.com"
+	corrupt_cases.append({"name": "remote_soft_contact_sidecar_url", "payload": c_remote_sidecar})
+
+	var c_bad_force: Dictionary = JSON.parse_string(raw_v3)
+	(c_bad_force["soft_contact"] as Dictionary)["target_force_n"] = -50.0
+	corrupt_cases.append({"name": "negative_soft_contact_force", "payload": c_bad_force})
+
+	var c_bad_qpos: Dictionary = JSON.parse_string(raw_v3)
+	(c_bad_qpos["soft_contact"] as Dictionary)["qpos"] = ["not_a_number"]
+	corrupt_cases.append({"name": "non_numeric_soft_contact_qpos", "payload": c_bad_qpos})
+
+	var c_missing_tier: Dictionary = JSON.parse_string(raw_v3)
+	(c_missing_tier["economy"] as Dictionary)["cash_usd"] = 4.0
+	c_missing_tier.erase("visual_asset_tier")
+	corrupt_cases.append({"name": "missing_visual_asset_tier", "payload": c_missing_tier})
+
+	var c_bad_tier: Dictionary = JSON.parse_string(raw_v3)
+	(c_bad_tier["economy"] as Dictionary)["cash_usd"] = 5.0
+	c_bad_tier["visual_asset_tier"] = "tier9_ultra"
+	corrupt_cases.append({"name": "invalid_visual_asset_tier", "payload": c_bad_tier})
+
+	for cc in corrupt_cases:
+		var cname := str(cc["name"])
+		var cres := loaded_v3.load_save_json(JSON.stringify(cc["payload"]))
+		t.assert_false(bool(cres.get("ok", true)), "corrupt save/3 rejected: " + cname)
+		t.assert_true(not str(cres.get("error", "")).is_empty(), "corrupt save/3 returns error: " + cname)
+		t.assert_false(loaded_v3.from_save_dict(cc["payload"]), "from_save_dict rejects corrupt save/3: " + cname)
+		t.assert_eq(loaded_v3.serialize_save_json(), pre_snapshot, "atomic rollback leaves live state 100% unchanged after: " + cname)
