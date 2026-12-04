@@ -1,0 +1,31 @@
+{
+  "files": {
+    "project/data/anthro/build-manifest.json": {
+      "bytes": 42020,
+      "sha256": "a4a55f0be6aa8f83b0cb3b266c98d0ee615d0479753631ec215e8bbf8a68c739"
+    },
+    "project/data/anthro/policies/smoke_untrained.json": {
+      "bytes": 733231,
+      "sha256": "66cad5ed52782dcd1825ad441858b29aadaf37fbef066302b9060c6c01299713"
+    },
+    "project/data/anthro/policies/smoke_untrained_parity_fixture.json": {
+      "bytes": 96977,
+      "sha256": "c74af0e5d265c415af12c19b3f24c47c77e21bf90b8459e5725030c12e3fbd93"
+    },
+    "project/data/anthro/profile.json": {
+      "bytes": 2783,
+      "sha256": "a274d843e0219cba349a1acf02a01680371256fe7d04d730c25be4dbe659e1f2"
+    },
+    "project/data/anthro/rig-manifest.json": {
+      "bytes": 579288,
+      "sha256": "b239c481f4e08511269e6e83647477cdebd713bbf1e3bfdc520f64e9b569e24e"
+    },
+    "web/anthro/anthro01_physics.xml": {
+      "bytes": 691815,
+      "sha256": "ee020a295d4e8046a3173a2e2f12200437309c7b7fd0540876f457b6613cee05"
+    }
+  },
+  "schema": "living-settlement-sim/anthro-model-pin/1",
+  "source_commit_sha": "ca6ea1c1e88f14402a7a0c978e15dfbda8333679",
+  "source_repo": "humanoid-robotics"
+}

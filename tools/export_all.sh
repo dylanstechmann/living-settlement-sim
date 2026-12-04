@@ -21,8 +21,8 @@ and export presets in project/export_presets.cfg.
 Targets:
   web       Export dual WebAssembly bundles: Web_ST (dist/web/st/) + Web_MT (dist/web/mt/),
             install & bundle pinned @mujoco/mujoco 4.1.0 WASM (dist/web/vendor/mujoco/) +
-            web/mujoco-worker.js + web/llm-worker.js, copy web/index.html +
-            web/coi-serviceworker.js, and write .nojekyll & build-manifest.json.
+            web/mujoco-worker.js + web/llm-worker.js + web/anthro/anthro01_physics.xml,
+            copy web/index.html + web/coi-serviceworker.js, and write .nojekyll & build-manifest.json.
   linux     Export Linux x86_64 native build to dist/linux/.
   windows   Export Windows x86_64 native build to dist/windows/.
   macos     Export macOS universal build archive to dist/macos/.
@@ -86,6 +86,8 @@ CACHE_BASE="$(python3 -B -c 'import os, sys; print(os.path.abspath(sys.argv[1]))
 
 echo "[export_all] Checking synced portfolio data..."
 python3 -B "${SCRIPT_DIR}/sync_portfolio_data.py" --check
+echo "[export_all] Checking vendored Anthro-01 humanoid model artifacts..."
+python3 -B "${SCRIPT_DIR}/sync_humanoid_model.py" --check
 
 echo "[export_all] Verifying pinned Godot 4.7.2-stable binary and export templates..."
 GODOT_BIN="${GODOT_BIN:-$("${SCRIPT_DIR}/install_godot.sh" --check --cache-dir "${CACHE_BASE}")}"
@@ -104,12 +106,13 @@ export_web() {
   local st_dir="${web_dir}/st"
   local mt_dir="${web_dir}/mt"
   local mj_vendor_dir="${web_dir}/vendor/mujoco"
+  local anthro_dir="${web_dir}/anthro"
 
   echo "[export_all] Verifying self-hosted @mujoco/mujoco 4.1.0 WASM runtime..."
   bash "${SCRIPT_DIR}/install_mujoco_wasm.sh" >/dev/null
 
   rm -rf "${web_dir}"
-  mkdir -p "${st_dir}" "${mt_dir}" "${mj_vendor_dir}"
+  mkdir -p "${st_dir}" "${mt_dir}" "${mj_vendor_dir}" "${anthro_dir}"
 
   echo "[export_all] Exporting Web_ST (single-threaded WASM-SIMD) -> ${st_dir}/index.html..."
   "${GODOT_BIN}" --headless --path "${PROJECT_DIR}" --export-release "Web_ST" "${st_dir}/index.html"
@@ -121,6 +124,7 @@ export_web() {
   cp "${WEB_SRC_DIR}/coi-serviceworker.js" "${web_dir}/coi-serviceworker.js"
   cp "${WEB_SRC_DIR}/mujoco-worker.js" "${web_dir}/mujoco-worker.js"
   cp "${WEB_SRC_DIR}/llm-worker.js" "${web_dir}/llm-worker.js"
+  cp "${WEB_SRC_DIR}/anthro/anthro01_physics.xml" "${anthro_dir}/anthro01_physics.xml"
   cp "${WEB_SRC_DIR}/vendor/mujoco/mujoco.js" "${mj_vendor_dir}/mujoco.js"
   cp "${WEB_SRC_DIR}/vendor/mujoco/mujoco.wasm" "${mj_vendor_dir}/mujoco.wasm"
   if [[ -f "${WEB_SRC_DIR}/vendor/mujoco/LICENSE" ]]; then
@@ -133,6 +137,7 @@ export_web() {
     "coi-serviceworker.js" \
     "mujoco-worker.js" \
     "llm-worker.js" \
+    "anthro/anthro01_physics.xml" \
     "vendor/mujoco/mujoco.js" \
     "vendor/mujoco/mujoco.wasm" \
     "st/index.html" \
@@ -172,7 +177,7 @@ with open(os.path.join(web_dir, "build-manifest.json"), "w", encoding="utf-8") a
 PY
 
   echo "[export_all] OK: Dual WebAssembly bundle ready at ${web_dir}"
-  ls -lh "${web_dir}" "${st_dir}" "${mt_dir}" "${mj_vendor_dir}"
+  ls -lh "${web_dir}" "${st_dir}" "${mt_dir}" "${mj_vendor_dir}" "${anthro_dir}"
 }
 
 export_linux() {
