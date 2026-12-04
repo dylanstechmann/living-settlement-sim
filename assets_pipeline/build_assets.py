@@ -40,10 +40,10 @@ DEFAULT_MANIFEST = REPO_ROOT / "project" / "data" / "assets-manifest.json"
 DEFAULT_OUT_DIR = REPO_ROOT / "project" / "assets" / "tier1"
 DEFAULT_REPORT_OUT = REPO_ROOT / "project" / "data" / "tier1-build-report.json"
 
-MAX_TOTAL_PACK_BYTES = int(3.5 * 1024 * 1024)
+MAX_TOTAL_PACK_BYTES = int(5.5 * 1024 * 1024)
 LOD_DISTANCES_M = [0.0, 14.0, 28.0]
 
-# Ordered list of all 20 Milestone 3 Tier-1 PBR assets.
+# Ordered list of all 29 Milestone 3 + Milestone 5 Tier-1 PBR assets.
 TIER1_ASSET_IDS: list[str] = [
     "bioprinting_bench",
     "regen_incubator_bench",
@@ -65,6 +65,15 @@ TIER1_ASSET_IDS: list[str] = [
     "weightlifting_rack",
     "animal_pen_shelter",
     "drone_part_tag_enclosure",
+    "researcher_avatar",
+    "robot_atlas_01",
+    "robot_pocketpal_02",
+    "animal_rover_01",
+    "animal_clover_02",
+    "offworld_fission_pod",
+    "offworld_airlock_collar",
+    "surface_hatch_house",
+    "florida_pine_tree",
 ]
 
 DEFAULT_SIZE_M: dict[str, list[float]] = {
@@ -88,6 +97,15 @@ DEFAULT_SIZE_M: dict[str, list[float]] = {
     "weightlifting_rack": [1.6, 2.2, 1.3],
     "animal_pen_shelter": [4.2, 2.2, 3.0],
     "drone_part_tag_enclosure": [0.051, 0.016, 0.091],
+    "researcher_avatar": [0.58, 1.75, 0.34],
+    "robot_atlas_01": [0.68, 1.65, 0.38],
+    "robot_pocketpal_02": [0.58, 1.44, 0.36],
+    "animal_rover_01": [0.36, 0.78, 0.94],
+    "animal_clover_02": [0.38, 0.85, 0.88],
+    "offworld_fission_pod": [2.4, 3.3, 2.4],
+    "offworld_airlock_collar": [4.8, 3.6, 4.8],
+    "surface_hatch_house": [4.2, 3.2, 4.2],
+    "florida_pine_tree": [3.2, 6.2, 3.2],
 }
 
 # Material palette: (hex_srgb, metallic, roughness, emission_hex_or_None, emission_strength, alpha)
@@ -123,6 +141,37 @@ MATERIAL_SPECS: dict[str, tuple[str, float, float, str | None, float, float]] = 
     "rubber_black": ("#1e2329", 0.05, 0.58, None, 0.0, 1.0),
     "induction_glass": ("#192026", 0.08, 0.16, None, 0.0, 1.0),
     "concrete_curb": ("#7b8288", 0.0, 0.84, None, 0.0, 1.0),
+    # Milestone 5 sculpted character, robot, animal & off-world PBR palette
+    "skin_warm": ("#d9ad8e", 0.0, 0.58, None, 0.0, 1.0),
+    "hair_dark": ("#2b231e", 0.02, 0.62, None, 0.0, 1.0),
+    "ar_visor_glass": ("#1c242b", 0.40, 0.15, None, 0.0, 1.0),
+    "jacket_teal": ("#46646e", 0.04, 0.64, None, 0.0, 1.0),
+    "shirt_charcoal": ("#2a3036", 0.02, 0.72, None, 0.0, 1.0),
+    "backpack_rust": ("#b85b2c", 0.04, 0.66, None, 0.0, 1.0),
+    "trousers_slate": ("#363c42", 0.02, 0.70, None, 0.0, 1.0),
+    "boot_olive": ("#4a483a", 0.04, 0.68, None, 0.0, 1.0),
+    "titanium_brushed": ("#9ea6b0", 0.72, 0.32, None, 0.0, 1.0),
+    "armor_cobalt": ("#2d4d7c", 0.36, 0.34, None, 0.0, 1.0),
+    "servo_charcoal": ("#30353b", 0.62, 0.40, None, 0.0, 1.0),
+    "visor_dark_gloss": ("#151e26", 0.25, 0.12, None, 0.0, 1.0),
+    "robot_visor_emissive": ("#2ce8ff", 0.05, 0.16, "#3cf2ff", 1.85, 1.0),
+    "polymer_pearl": ("#e4e8ec", 0.08, 0.30, None, 0.0, 1.0),
+    "polymer_teal": ("#4b858d", 0.12, 0.36, None, 0.0, 1.0),
+    "coat_collie_black": ("#1e2329", 0.0, 0.68, None, 0.0, 1.0),
+    "coat_collie_white": ("#eef1f5", 0.0, 0.74, None, 0.0, 1.0),
+    "collar_teal": ("#2b7f82", 0.04, 0.52, None, 0.0, 1.0),
+    "nose_dark": ("#14171a", 0.04, 0.28, None, 0.0, 1.0),
+    "coat_goat_cream": ("#e8dfd1", 0.0, 0.76, None, 0.0, 1.0),
+    "coat_goat_tan": ("#c5965f", 0.0, 0.76, None, 0.0, 1.0),
+    "goat_horn": ("#6e6254", 0.06, 0.52, None, 0.0, 1.0),
+    "ear_pink": ("#d99890", 0.0, 0.68, None, 0.0, 1.0),
+    "hoof_dark": ("#3a322a", 0.06, 0.48, None, 0.0, 1.0),
+    "kapton_gold": ("#d4a22a", 0.82, 0.28, None, 0.0, 1.0),
+    "titanium_vessel": ("#a2aab4", 0.78, 0.34, None, 0.0, 1.0),
+    "fission_beacon_emissive": ("#38e8ff", 0.05, 0.18, "#45f0ff", 1.75, 1.0),
+    "pine_bark": ("#5a4230", 0.0, 0.88, None, 0.0, 1.0),
+    "pine_needles_dark": ("#2e5430", 0.0, 0.76, None, 0.0, 1.0),
+    "pine_needles_mid": ("#3d683b", 0.0, 0.76, None, 0.0, 1.0),
 }
 
 # Precomputed deterministic 16-ray Fibonacci hemisphere directions (normal = +Z).
@@ -322,6 +371,408 @@ class MeshBuilder:
             self.bm.faces.new((v2, v3, v7, v6)),
             self.bm.faces.new((v3, v0, v4, v7)),
         ]
+        self._assign_mat(faces, mat_idx)
+
+    def _set_smooth(self, faces: list[bmesh.types.BMFace], smooth: bool) -> None:
+        for f in faces:
+            if f.is_valid:
+                f.smooth = smooth
+
+    def add_ellipsoid(
+        self,
+        center: tuple[float, float, float],
+        radii: tuple[float, float, float],
+        spec_key: str,
+        segs: int = 14,
+        rings: int = 8,
+        rot_euler: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        smooth: bool = True,
+        deform_fn: Callable[[Vector], Vector] | None = None,
+    ) -> None:
+        rx, ry, rz = radii
+        if rx <= 1e-6 or ry <= 1e-6 or rz <= 1e-6:
+            return
+        mat_idx = self.mat(spec_key)
+        ret = bmesh.ops.create_uvsphere(
+            self.bm,
+            u_segments=max(6, segs),
+            v_segments=max(4, rings),
+            radius=1.0,
+        )
+        verts = ret["verts"]
+        for v in verts:
+            p = Vector((v.co.x * rx, v.co.y * ry, v.co.z * rz))
+            if deform_fn is not None:
+                p = deform_fn(p)
+            v.co = p
+        faces = list({f for v in verts for f in v.link_faces})
+        rot_m = Euler(rot_euler, "XYZ").to_matrix().to_4x4()
+        trans_m = Matrix.Translation(Vector(center))
+        bmesh.ops.transform(self.bm, matrix=trans_m @ rot_m, verts=verts)
+        self._set_smooth(faces, smooth)
+        self._assign_mat(faces, mat_idx)
+
+    def add_loft(
+        self,
+        rings_spec: list[tuple[tuple[float, float, float], float, float, tuple[float, float, float], Callable[[float, Vector], Vector] | None]],
+        spec_key: str,
+        segs: int = 14,
+        cap_start: bool | float = True,
+        cap_end: bool | float = True,
+        smooth: bool = True,
+    ) -> None:
+        """Build a closed smooth-shaded sculpted lofted shell through arbitrary elliptical/shaped rings."""
+        if len(rings_spec) < 2:
+            return
+        n_seg = max(5, segs)
+        mat_idx = self.mat(spec_key)
+        ring_verts: list[list[bmesh.types.BMVert]] = []
+        centers: list[Vector] = []
+        for center, rx, ry, rot_euler, shape_fn in rings_spec:
+            cvec = Vector(center)
+            centers.append(cvec)
+            rot_m = Euler(rot_euler, "XYZ").to_matrix()
+            rv: list[bmesh.types.BMVert] = []
+            for i in range(n_seg):
+                theta = (2.0 * math.pi * i) / n_seg
+                p = Vector((math.cos(theta) * max(rx, 1e-5), math.sin(theta) * max(ry, 1e-5), 0.0))
+                if shape_fn is not None:
+                    p = shape_fn(theta, p)
+                rv.append(self.bm.verts.new(cvec + (rot_m @ p)))
+            ring_verts.append(rv)
+
+        faces: list[bmesh.types.BMFace] = []
+        cap_faces: list[bmesh.types.BMFace] = []
+        for r_idx in range(len(ring_verts) - 1):
+            r0 = ring_verts[r_idx]
+            r1 = ring_verts[r_idx + 1]
+            for i in range(n_seg):
+                j = (i + 1) % n_seg
+                try:
+                    f = self.bm.faces.new((r0[i], r0[j], r1[j], r1[i]))
+                    faces.append(f)
+                except ValueError:
+                    pass
+
+        if cap_start is not False:
+            t_start = (centers[0] - centers[1])
+            dome = float(cap_start) if isinstance(cap_start, (int, float)) and not isinstance(cap_start, bool) else 0.0
+            apex_co = centers[0] + (t_start.normalized() * dome if dome > 1e-6 and t_start.length > 1e-6 else Vector((0.0, 0.0, 0.0)))
+            apex = self.bm.verts.new(apex_co)
+            r0 = ring_verts[0]
+            for i in range(n_seg):
+                j = (i + 1) % n_seg
+                try:
+                    f = self.bm.faces.new((apex, r0[j], r0[i]))
+                    (faces if dome > 1e-6 else cap_faces).append(f)
+                except ValueError:
+                    pass
+
+        if cap_end is not False:
+            t_end = (centers[-1] - centers[-2])
+            dome = float(cap_end) if isinstance(cap_end, (int, float)) and not isinstance(cap_end, bool) else 0.0
+            apex_co = centers[-1] + (t_end.normalized() * dome if dome > 1e-6 and t_end.length > 1e-6 else Vector((0.0, 0.0, 0.0)))
+            apex = self.bm.verts.new(apex_co)
+            rn = ring_verts[-1]
+            for i in range(n_seg):
+                j = (i + 1) % n_seg
+                try:
+                    f = self.bm.faces.new((apex, rn[i], rn[j]))
+                    (faces if dome > 1e-6 else cap_faces).append(f)
+                except ValueError:
+                    pass
+
+        self._set_smooth(faces, smooth)
+        self._set_smooth(cap_faces, False)
+        self._assign_mat(faces + cap_faces, mat_idx)
+
+    def add_capsule(
+        self,
+        p0: tuple[float, float, float],
+        p1: tuple[float, float, float],
+        r0: float,
+        r1: float,
+        spec_key: str,
+        segs: int = 12,
+        cap_rings: int = 2,
+        smooth: bool = True,
+        scale_xy: tuple[float, float] = (1.0, 1.0),
+    ) -> None:
+        """Build a smooth tapered elliptical capsule from hemisphere center p0 to p1."""
+        v0 = Vector(p0)
+        v1 = Vector(p1)
+        delta = v1 - v0
+        length = delta.length
+        if r0 <= 1e-6 or r1 <= 1e-6:
+            return
+        if length < 1e-6:
+            self.add_ellipsoid(p0, (r0 * scale_xy[0], r0 * scale_xy[1], r0), spec_key, segs=segs, rings=max(4, cap_rings * 2), smooth=smooth)
+            return
+        n_seg = max(5, segs)
+        c_rings = max(1, cap_rings)
+        mat_idx = self.mat(spec_key)
+        d_axis = delta / length
+        ref = Vector((0.0, 1.0, 0.0)) if abs(d_axis.y) < 0.90 else Vector((1.0, 0.0, 0.0))
+        u_axis = ref.cross(d_axis).normalized()
+        v_axis = d_axis.cross(u_axis).normalized()
+        sx, sy = scale_xy
+
+        # Profile rings as (along_d_offset, radius)
+        profile: list[tuple[float, float]] = []
+        for k in range(1, c_rings + 1):
+            phi = -math.pi * 0.5 + (math.pi * 0.5) * (k / float(c_rings))
+            profile.append((r0 * math.sin(phi), max(1e-5, r0 * math.cos(phi))))
+        profile.append((length * 0.5, 0.5 * (r0 + r1)))
+        for k in range(0, c_rings):
+            phi = (math.pi * 0.5) * (k / float(c_rings))
+            profile.append((length + r1 * math.sin(phi), max(1e-5, r1 * math.cos(phi))))
+
+        s_pole = self.bm.verts.new(v0 - d_axis * r0)
+        e_pole = self.bm.verts.new(v1 + d_axis * r1)
+        ring_verts: list[list[bmesh.types.BMVert]] = []
+        for z_off, rad in profile:
+            center = v0 + d_axis * z_off
+            rv: list[bmesh.types.BMVert] = []
+            for i in range(n_seg):
+                theta = (2.0 * math.pi * i) / n_seg
+                pos = center + u_axis * (math.cos(theta) * rad * sx) + v_axis * (math.sin(theta) * rad * sy)
+                rv.append(self.bm.verts.new(pos))
+            ring_verts.append(rv)
+
+        faces: list[bmesh.types.BMFace] = []
+        first_r = ring_verts[0]
+        last_r = ring_verts[-1]
+        for i in range(n_seg):
+            j = (i + 1) % n_seg
+            try:
+                faces.append(self.bm.faces.new((s_pole, first_r[j], first_r[i])))
+            except ValueError:
+                pass
+            try:
+                faces.append(self.bm.faces.new((e_pole, last_r[i], last_r[j])))
+            except ValueError:
+                pass
+        for r_idx in range(len(ring_verts) - 1):
+            ra = ring_verts[r_idx]
+            rb = ring_verts[r_idx + 1]
+            for i in range(n_seg):
+                j = (i + 1) % n_seg
+                try:
+                    faces.append(self.bm.faces.new((ra[i], ra[j], rb[j], rb[i])))
+                except ValueError:
+                    pass
+        self._set_smooth(faces, smooth)
+        self._assign_mat(faces, mat_idx)
+
+    def add_smooth_box(
+        self,
+        center: tuple[float, float, float],
+        size: tuple[float, float, float],
+        spec_key: str,
+        bevel: float = 0.015,
+        segments: int = 2,
+        rot_euler: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        smooth: bool = False,
+    ) -> None:
+        sx, sy, sz = size
+        if sx <= 1e-6 or sy <= 1e-6 or sz <= 1e-6:
+            return
+        mat_idx = self.mat(spec_key)
+        ret = bmesh.ops.create_cube(self.bm, size=1.0)
+        verts = ret["verts"]
+        bmesh.ops.transform(self.bm, matrix=Matrix.Diagonal((sx, sy, sz, 1.0)), verts=verts)
+        faces_set = {f for v in verts for f in v.link_faces}
+        edges_set = {e for v in verts for e in v.link_edges}
+        all_verts = list(verts)
+        if bevel > 1e-5:
+            bw = min(bevel, min(sx, sy, sz) * 0.38)
+            if bw > 1e-5:
+                bev = bmesh.ops.bevel(
+                    self.bm,
+                    geom=list(edges_set),
+                    offset=bw,
+                    offset_type="OFFSET",
+                    segments=max(1, segments),
+                    profile=0.5,
+                    affect="EDGES",
+                    clamp_overlap=True,
+                )
+                for f in bev.get("faces", []):
+                    faces_set.add(f)
+                for v in bev.get("verts", []):
+                    all_verts.append(v)
+        rot_m = Euler(rot_euler, "XYZ").to_matrix().to_4x4()
+        trans_m = Matrix.Translation(Vector(center))
+        valid_verts = [v for v in set(all_verts) if v.is_valid]
+        valid_faces = list({f for v in valid_verts for f in v.link_faces if f.is_valid})
+        bmesh.ops.transform(self.bm, matrix=trans_m @ rot_m, verts=valid_verts)
+        self._set_smooth(valid_faces, smooth)
+        self._assign_mat(valid_faces, mat_idx)
+
+    def add_smooth_cylinder(
+        self,
+        center: tuple[float, float, float],
+        radius: float,
+        height: float,
+        segs: int,
+        spec_key: str,
+        axis: str = "Z",
+        r_top: float | None = None,
+        bevel_cap: float = 0.0,
+        rot_euler: tuple[float, float, float] | None = None,
+        smooth_sides: bool = True,
+    ) -> None:
+        if radius <= 1e-6 or height <= 1e-6:
+            return
+        mat_idx = self.mat(spec_key)
+        r2 = radius if r_top is None else r_top
+        ret = bmesh.ops.create_cone(
+            self.bm,
+            cap_ends=True,
+            cap_tris=False,
+            segments=max(5, segs),
+            radius1=radius,
+            radius2=r2,
+            depth=height,
+        )
+        verts = ret["verts"]
+        faces_set = {f for v in verts for f in v.link_faces}
+        all_verts = list(verts)
+        half_h = height * 0.5
+        cap_faces = [f for f in faces_set if all(abs(abs(v.co.z) - half_h) < 1e-4 for v in f.verts)]
+        side_faces = [f for f in faces_set if f not in cap_faces]
+
+        if bevel_cap > 1e-5:
+            rim_edges = [
+                e for e in {e for f in cap_faces for e in f.edges}
+                if len(e.link_faces) == 2
+            ]
+            bw = min(bevel_cap, min(radius, r2, height) * 0.28)
+            if bw > 1e-5 and rim_edges:
+                bev = bmesh.ops.bevel(
+                    self.bm,
+                    geom=rim_edges,
+                    offset=bw,
+                    offset_type="OFFSET",
+                    segments=1,
+                    profile=0.5,
+                    affect="EDGES",
+                    clamp_overlap=True,
+                )
+                for f in bev.get("faces", []):
+                    side_faces.append(f)
+                    faces_set.add(f)
+                for v in bev.get("verts", []):
+                    all_verts.append(v)
+
+        if rot_euler is not None:
+            rot_m = Euler(rot_euler, "XYZ").to_matrix().to_4x4()
+        elif axis == "X":
+            rot_m = Matrix.Rotation(math.pi * 0.5, 4, "Y")
+        elif axis == "Y":
+            rot_m = Matrix.Rotation(math.pi * 0.5, 4, "X")
+        else:
+            rot_m = Matrix.Identity(4)
+        trans_m = Matrix.Translation(Vector(center))
+        valid_verts = [v for v in set(all_verts) if v.is_valid]
+        valid_side = [f for f in set(side_faces) if f.is_valid]
+        valid_cap = [f for f in set(cap_faces) if f.is_valid]
+        bmesh.ops.transform(self.bm, matrix=trans_m @ rot_m, verts=valid_verts)
+        self._set_smooth(valid_side, smooth_sides)
+        self._set_smooth(valid_cap, False)
+        self._assign_mat(valid_side + valid_cap, mat_idx)
+
+    def add_curved_strip(
+        self,
+        center: tuple[float, float, float],
+        radius: float,
+        arc_rad: float,
+        height: float,
+        thickness: float,
+        segs: int,
+        spec_key: str,
+        rot_euler: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        smooth: bool = True,
+    ) -> None:
+        """Build a watertight curved arc band facing +Y (Godot -Z) around local Z."""
+        n_seg = max(3, segs)
+        r_out = max(radius, 1e-4)
+        r_in = max(1e-4, r_out - max(thickness, 1e-4))
+        hz = height * 0.5
+        mat_idx = self.mat(spec_key)
+        rot_m = Euler(rot_euler, "XYZ").to_matrix()
+        cvec = Vector(center)
+
+        slices: list[tuple[bmesh.types.BMVert, bmesh.types.BMVert, bmesh.types.BMVert, bmesh.types.BMVert]] = []
+        for i in range(n_seg + 1):
+            a = -arc_rad * 0.5 + arc_rad * (i / float(n_seg))
+            sa, ca = math.sin(a), math.cos(a)
+            pts = (
+                Vector((sa * r_in, ca * r_in, -hz)),
+                Vector((sa * r_out, ca * r_out, -hz)),
+                Vector((sa * r_out, ca * r_out, hz)),
+                Vector((sa * r_in, ca * r_in, hz)),
+            )
+            slices.append(tuple(self.bm.verts.new(cvec + (rot_m @ p)) for p in pts))  # type: ignore[arg-type]
+
+        curved_faces: list[bmesh.types.BMFace] = []
+        flat_faces: list[bmesh.types.BMFace] = []
+        for i in range(n_seg):
+            a0, a1, a2, a3 = slices[i]
+            b0, b1, b2, b3 = slices[i + 1]
+            curved_faces.append(self.bm.faces.new((a1, b1, b2, a2)))  # outer
+            curved_faces.append(self.bm.faces.new((b0, a0, a3, b3)))  # inner
+            flat_faces.append(self.bm.faces.new((a2, b2, b3, a3)))    # top
+            flat_faces.append(self.bm.faces.new((b1, a1, a0, b0)))    # bottom
+        # End caps
+        s0 = slices[0]
+        s1 = slices[-1]
+        flat_faces.append(self.bm.faces.new((s0[0], s0[1], s0[2], s0[3])))
+        flat_faces.append(self.bm.faces.new((s1[1], s1[0], s1[3], s1[2])))
+        self._set_smooth(curved_faces, smooth)
+        self._set_smooth(flat_faces, False)
+        self._assign_mat(curved_faces + flat_faces, mat_idx)
+
+    def add_organic_cluster(
+        self,
+        center: tuple[float, float, float],
+        radii: tuple[float, float, float],
+        spec_key: str,
+        subdiv: int = 2,
+        seed: float = 0.0,
+        droop: float = 0.14,
+        flat_bottom: float = 0.38,
+        smooth: bool = True,
+    ) -> None:
+        """Build a deterministic smooth-shaded organic foliage bough cluster (non-conical)."""
+        rx, ry, rz = radii
+        if rx <= 1e-6 or ry <= 1e-6 or rz <= 1e-6:
+            return
+        mat_idx = self.mat(spec_key)
+        ret = bmesh.ops.create_icosphere(self.bm, subdivisions=max(1, subdiv), radius=1.0)
+        verts = ret["verts"]
+        for v in verts:
+            u = v.co.normalized()
+            theta = math.atan2(u.y, u.x)
+            phi = math.asin(max(-1.0, min(1.0, u.z)))
+            # Deterministic multi-harmonic pine needle bough modulation
+            mod = (
+                1.0
+                + 0.14 * math.sin(3.0 * theta + seed) * math.cos(phi)
+                + 0.09 * math.cos(5.0 * theta - seed * 1.7) * (math.cos(phi) ** 2)
+                + 0.07 * math.sin(2.0 * theta + 3.0 * phi + seed * 0.9)
+            )
+            px = u.x * rx * mod
+            py = u.y * ry * mod
+            pz = u.z * rz * (0.94 + 0.08 * math.cos(4.0 * theta + seed))
+            # Flatten underside gently & droop outer pine needle tips
+            if pz < 0.0:
+                pz *= (1.0 - flat_bottom)
+            r_horiz = math.sqrt((u.x * u.x) + (u.y * u.y))
+            pz -= droop * rz * (r_horiz ** 2) * (0.6 + 0.4 * math.sin(4.0 * theta + seed))
+            v.co = Vector((px, py, pz)) + Vector(center)
+        faces = list({f for v in verts for f in v.link_faces})
+        self._set_smooth(faces, smooth)
         self._assign_mat(faces, mat_idx)
 
     def to_object(self, obj_name: str) -> bpy.types.Object:
@@ -1615,6 +2066,1134 @@ def build_drone_part_tag_enclosure(size_m: list[float], sibling_root: Path):
     )
 
 
+# ---------------------------------------------------------------------------
+# Milestone 5 Sculpted Smooth-Shaded Character, Robot, Animal & Hero Prop Builders
+# (All face Blender +Y -> Godot -Z, bottom-center normalized, 3-tier LODs)
+# ---------------------------------------------------------------------------
+
+
+# 21. researcher_avatar ([0.58, 1.75, 0.34])
+def build_researcher_avatar(size_m: list[float], _sibling_root: Path):
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"researcher_avatar_{lname}")
+        seg_hi = (14, 9, 6)[detail]
+        seg_md = (10, 6, 5)[detail]
+        rings_hd = (10, 7, 5)[detail]
+        cap_r = (2, 1, 1)[detail]
+        bev_seg = 1
+        bev_k = 1.0 if detail == 0 else 0.0
+
+        # 1) Sculpted olive-brown hiking boots with snug contoured dark rubber lug soles (z=0.00..0.14)
+        for side in (-1.0, 1.0):
+            bx = side * 0.105
+            # Contoured rounded rubber sole tucked snugly under boot upper (flush at z=0.0)
+            mb.add_loft(
+                [
+                    ((bx, 0.022, 0.000), 0.047, 0.106, (0.0, 0.0, 0.0), None),
+                    ((bx, 0.022, 0.028), 0.049, 0.108, (0.0, 0.0, 0.0), None),
+                ],
+                "rubber_black",
+                segs=seg_md,
+                cap_start=True,
+                cap_end=True,
+                smooth=True,
+            )
+            # Sculpted olive boot upper + rounded toe dome
+            mb.add_loft(
+                [
+                    ((bx, 0.020, 0.026), 0.046, 0.100, (0.0, 0.0, 0.0), None),
+                    ((bx, 0.015, 0.068), 0.044, 0.088, (0.0, 0.0, 0.0), None),
+                    ((bx, -0.008, 0.112), 0.043, 0.056, (0.0, 0.0, 0.0), None),
+                    ((bx, -0.010, 0.145), 0.046, 0.052, (0.0, 0.0, 0.0), None),
+                ],
+                "boot_olive",
+                segs=seg_md,
+                cap_start=0.006,
+                cap_end=0.008,
+            )
+            mb.add_ellipsoid((bx, 0.082, 0.048), (0.043, 0.048, 0.030), "boot_olive", segs=seg_md, rings=max(4, rings_hd - 3))
+            if detail == 0:
+                mb.add_smooth_box((bx, 0.044, 0.090), (0.042, 0.032, 0.048), "rubber_black", bevel=0.006, segments=1, rot_euler=(math.radians(-22.0), 0.0, 0.0))
+
+        # 2) Tailored dark slate trousers (sculpted lofted legs + pelvis + belt)
+        for side in (-1.0, 1.0):
+            lx = side * 0.102
+            mb.add_loft(
+                [
+                    ((lx, -0.008, 0.130), 0.054, 0.060, (0.0, 0.0, 0.0), None),
+                    ((lx, -0.012, 0.310), 0.060, 0.066, (0.0, 0.0, 0.0), None),
+                    ((lx, 0.004, 0.495), 0.064, 0.070, (0.0, 0.0, 0.0), None),
+                    ((lx * 0.96, -0.002, 0.700), 0.078, 0.086, (0.0, 0.0, 0.0), None),
+                    ((lx * 0.88, -0.005, 0.880), 0.084, 0.094, (0.0, 0.0, 0.0), None),
+                ],
+                "trousers_slate",
+                segs=seg_hi,
+                cap_start=0.008,
+                cap_end=0.014,
+            )
+        mb.add_loft(
+            [
+                ((0.0, -0.006, 0.790), 0.168, 0.102, (0.0, 0.0, 0.0), None),
+                ((0.0, -0.004, 0.890), 0.174, 0.108, (0.0, 0.0, 0.0), None),
+                ((0.0, -0.002, 0.975), 0.158, 0.098, (0.0, 0.0, 0.0), None),
+            ],
+            "trousers_slate",
+            segs=seg_hi,
+            cap_start=0.018,
+            cap_end=0.010,
+        )
+        if detail <= 1:
+            mb.add_loft(
+                [
+                    ((0.0, -0.002, 0.945), 0.162, 0.101, (0.0, 0.0, 0.0), None),
+                    ((0.0, -0.002, 0.980), 0.162, 0.101, (0.0, 0.0, 0.0), None),
+                ],
+                "rubber_black",
+                segs=seg_md,
+                cap_start=False,
+                cap_end=False,
+            )
+            mb.add_smooth_box((0.0, 0.103, 0.962), (0.044, 0.014, 0.034), "stainless_steel", bevel=0.004, segments=1)
+
+        # 3) Dark charcoal inner shirt torso (visible down open center V of lab jacket)
+        mb.add_loft(
+            [
+                ((0.0, -0.004, 0.940), 0.138, 0.092, (0.0, 0.0, 0.0), None),
+                ((0.0, 0.002, 1.120), 0.146, 0.100, (0.0, 0.0, 0.0), None),
+                ((0.0, 0.006, 1.300), 0.158, 0.102, (0.0, 0.0, 0.0), None),
+                ((0.0, 0.000, 1.435), 0.132, 0.084, (0.0, 0.0, 0.0), None),
+            ],
+            "shirt_charcoal",
+            segs=seg_hi,
+            cap_start=0.010,
+            cap_end=0.014,
+        )
+
+        # 4) Tailored slate-teal lab utility jacket (#46646e) wrapping back, sides & proud front panels
+        def _jacket_back_shape(theta: float, p: Vector) -> Vector:
+            if p.y > 0.0 and abs(p.x) < 0.068:
+                t = 1.0 - (abs(p.x) / 0.068)
+                p = Vector((p.x, p.y - 0.026 * t, p.z))
+            return p
+
+        mb.add_loft(
+            [
+                ((0.0, -0.008, 0.835), 0.184, 0.114, (0.0, 0.0, 0.0), _jacket_back_shape),
+                ((0.0, -0.006, 1.030), 0.172, 0.110, (0.0, 0.0, 0.0), _jacket_back_shape),
+                ((0.0, -0.002, 1.240), 0.194, 0.118, (0.0, 0.0, 0.0), _jacket_back_shape),
+                ((0.0, -0.004, 1.385), 0.212, 0.112, (0.0, 0.0, 0.0), _jacket_back_shape),
+                ((0.0, -0.006, 1.455), 0.154, 0.088, (0.0, 0.0, 0.0), None),
+            ],
+            "jacket_teal",
+            segs=seg_hi,
+            cap_start=0.010,
+            cap_end=0.012,
+        )
+        # Left & right sculpted jacket front panels & lapels cleanly proud of the shirt reveal
+        for side in (-1.0, 1.0):
+            mb.add_smooth_box(
+                (side * 0.116, 0.086, 1.125),
+                (0.110, 0.056, 0.560),
+                "jacket_teal",
+                bevel=0.014 * bev_k,
+                segments=bev_seg,
+                rot_euler=(0.0, 0.0, side * math.radians(-10.0)),
+            )
+            mb.add_smooth_box(
+                (side * 0.086, 0.092, 1.375),
+                (0.056, 0.036, 0.145),
+                "jacket_teal",
+                bevel=0.009 * bev_k,
+                segments=1,
+                rot_euler=(math.radians(-8.0), side * math.radians(16.0), side * math.radians(-18.0)),
+            )
+            if detail <= 1:
+                mb.add_smooth_box(
+                    (side * 0.118, 0.112, 0.945),
+                    (0.082, 0.018, 0.108),
+                    "jacket_teal",
+                    bevel=0.006 * bev_k,
+                    segments=1,
+                    rot_euler=(0.0, 0.0, side * math.radians(-10.0)),
+                )
+        mb.add_curved_strip(
+            (0.0, -0.004, 1.452),
+            0.082,
+            math.radians(210.0),
+            0.048,
+            0.018,
+            seg_md,
+            "jacket_teal",
+            rot_euler=(0.0, 0.0, math.pi),
+        )
+        if detail == 0:
+            mb.add_smooth_box((-0.108, 0.114, 1.255), (0.062, 0.016, 0.076), "jacket_teal", bevel=0.005, segments=1, rot_euler=(0.0, 0.0, math.radians(8.0)))
+            for bz in (1.03, 1.14, 1.25):
+                mb.add_ellipsoid((0.064, 0.118, bz), (0.009, 0.006, 0.009), "dark_steel", segs=8, rings=4)
+
+        # 5) Sculpted tapered arms, elbows & hands in clean athletic stance (span X = +-0.29 m)
+        for side in (-1.0, 1.0):
+            mb.add_ellipsoid((side * 0.198, -0.004, 1.385), (0.060, 0.058, 0.062), "jacket_teal", segs=seg_md, rings=max(5, rings_hd - 2))
+            mb.add_capsule((side * 0.204, -0.004, 1.365), (side * 0.240, -0.014, 1.135), 0.053, 0.044, "jacket_teal", segs=seg_md, cap_rings=cap_r)
+            mb.add_capsule((side * 0.240, -0.014, 1.135), (side * 0.255, 0.032, 0.905), 0.043, 0.035, "jacket_teal", segs=seg_md, cap_rings=cap_r)
+            mb.add_ellipsoid(
+                (side * 0.260, 0.046, 0.835),
+                (0.028, 0.042, 0.055),
+                "skin_warm",
+                segs=seg_md,
+                rings=max(4, rings_hd - 3),
+                rot_euler=(math.radians(10.0), side * math.radians(-8.0), 0.0),
+            )
+            if detail <= 1:
+                mb.add_capsule((side * 0.246, 0.072, 0.855), (side * 0.240, 0.088, 0.818), 0.012, 0.010, "skin_warm", segs=max(5, seg_md - 3), cap_rings=1)
+
+        # 6) Burnt-orange rounded field instrument backpack (#b85b2c) on -Y back (Godot +Z)
+        mb.add_smooth_box((0.0, -0.158, 1.225), (0.275, 0.120, 0.370), "backpack_rust", bevel=0.028 * bev_k, segments=bev_seg)
+        mb.add_capsule((-0.105, -0.152, 1.425), (0.105, -0.152, 1.425), 0.048, 0.048, "backpack_rust", segs=seg_md, cap_rings=cap_r)
+        if detail <= 1:
+            for side in (-1.0, 1.0):
+                mb.add_smooth_box((side * 0.152, -0.154, 1.135), (0.048, 0.086, 0.165), "backpack_rust", bevel=0.012, segments=1)
+                # Routed shoulder straps clearly proud over shoulders & down the front jacket chest
+                mb.add_capsule(
+                    (side * 0.122, -0.105, 1.430),
+                    (side * 0.138, 0.055, 1.448),
+                    0.020,
+                    0.020,
+                    "backpack_rust",
+                    segs=max(6, seg_md - 2),
+                    cap_rings=1,
+                    scale_xy=(1.25, 0.55),
+                )
+                mb.add_capsule(
+                    (side * 0.138, 0.055, 1.448),
+                    (side * 0.148, 0.118, 1.340),
+                    0.020,
+                    0.020,
+                    "backpack_rust",
+                    segs=max(6, seg_md - 2),
+                    cap_rings=1,
+                    scale_xy=(1.25, 0.55),
+                )
+                mb.add_capsule(
+                    (side * 0.148, 0.118, 1.340),
+                    (side * 0.156, 0.116, 1.155),
+                    0.020,
+                    0.018,
+                    "backpack_rust",
+                    segs=max(6, seg_md - 2),
+                    cap_rings=1,
+                    scale_xy=(1.25, 0.55),
+                )
+                if detail == 0:
+                    mb.add_smooth_box((side * 0.148, 0.128, 1.325), (0.036, 0.012, 0.024), "stainless_steel", bevel=0.003, segments=1)
+                    mb.add_smooth_box((side * 0.072, -0.217, 1.260), (0.024, 0.012, 0.340), "timber_dark", bevel=0.004, segments=1)
+
+        # 7) Neck, sculpted oval head, dark hair crown & curved glossy AR visor glasses (z=1.43..1.75)
+        mb.add_capsule((0.0, 0.0, 1.435), (0.0, 0.006, 1.525), 0.052, 0.046, "skin_warm", segs=seg_md, cap_rings=1)
+
+        def _head_sculpt(p: Vector) -> Vector:
+            if p.z < 0.0:
+                t = min(1.0, abs(p.z) / 0.112)
+                p = Vector((p.x * (1.0 - 0.24 * t), p.y * (1.0 - 0.10 * t), p.z))
+            if p.y > 0.04 and abs(p.z) < 0.04:
+                p = Vector((p.x * 0.96, p.y, p.z))
+            return p
+
+        mb.add_ellipsoid((0.0, 0.012, 1.615), (0.088, 0.102, 0.112), "skin_warm", segs=seg_hi, rings=rings_hd, deform_fn=_head_sculpt)
+        if detail <= 1:
+            mb.add_ellipsoid((0.0, 0.106, 1.608), (0.014, 0.020, 0.022), "skin_warm", segs=8, rings=5)
+            for side in (-1.0, 1.0):
+                mb.add_ellipsoid((side * 0.088, 0.004, 1.612), (0.014, 0.022, 0.028), "skin_warm", segs=8, rings=5)
+
+        def _hair_sculpt(p: Vector) -> Vector:
+            if p.z < -0.02 and p.y > 0.02:
+                p = Vector((p.x, p.y - 0.032, p.z))
+            if p.z > 0.02 and p.y > 0.0:
+                p = Vector((p.x, p.y + 0.010, p.z + 0.010 * math.cos(p.x * 12.0)))
+            return p
+
+        mb.add_ellipsoid((0.0, -0.004, 1.662), (0.095, 0.108, 0.082), "hair_dark", segs=seg_hi, rings=max(5, rings_hd - 2), deform_fn=_hair_sculpt)
+        mb.add_curved_strip((0.0, 0.026, 1.632), 0.096, math.radians(118.0), 0.044, 0.014, seg_md, "ar_visor_glass", smooth=True)
+        if detail <= 1:
+            for side in (-1.0, 1.0):
+                mb.add_capsule((side * 0.084, 0.072, 1.635), (side * 0.088, 0.004, 1.632), 0.007, 0.006, "ar_visor_glass", segs=6, cap_rings=1)
+
+        lods.append(mb.to_object(lname))
+    return lods, "blender_bpy_pbr", ["assets_pipeline/build_assets.py"]
+
+
+# 22. robot_atlas_01 ([0.68, 1.65, 0.38])
+def build_robot_atlas_01(size_m: list[float], _sibling_root: Path):
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"robot_atlas_01_{lname}")
+        seg_hi = (14, 9, 6)[detail]
+        seg_md = (10, 6, 5)[detail]
+        rings_hd = (10, 7, 5)[detail]
+        cap_r = (2, 1, 1)[detail]
+        bev_seg = 1
+        bev_k = 1.0 if detail == 0 else 0.0
+
+        # 1) Sculpted articulated titanium & charcoal metal feet (snug athletic sole, z=0.00..0.115)
+        for side in (-1.0, 1.0):
+            fx = side * 0.122
+            mb.add_smooth_box((fx, 0.024, 0.014), (0.096, 0.212, 0.028), "servo_charcoal", bevel=0.008 * bev_k, segments=bev_seg)
+            mb.add_smooth_box((fx, 0.028, 0.046), (0.090, 0.188, 0.040), "titanium_brushed", bevel=0.012 * bev_k, segments=bev_seg)
+            mb.add_smooth_cylinder((fx, -0.008, 0.096), 0.036, 0.072, seg_md, "servo_charcoal", axis="X", bevel_cap=0.004 if detail == 0 else 0.0)
+
+        # 2) Sculpted legs: titanium cores + cobalt shin/thigh armor + charcoal knee servo drums
+        for side in (-1.0, 1.0):
+            lx = side * 0.122
+            mb.add_loft(
+                [
+                    ((lx, -0.008, 0.112), 0.044, 0.052, (0.0, 0.0, 0.0), None),
+                    ((lx, -0.006, 0.280), 0.054, 0.062, (0.0, 0.0, 0.0), None),
+                    ((lx, -0.002, 0.445), 0.056, 0.064, (0.0, 0.0, 0.0), None),
+                ],
+                "titanium_brushed",
+                segs=seg_md,
+                cap_start=0.008,
+                cap_end=0.010,
+            )
+            mb.add_curved_strip((lx, -0.006, 0.285), 0.072, math.radians(125.0), 0.290, 0.018, seg_md, "armor_cobalt", smooth=True)
+            mb.add_smooth_cylinder((lx, 0.0, 0.478), 0.055, 0.100, seg_md, "servo_charcoal", axis="X", bevel_cap=0.005 if detail == 0 else 0.0)
+            if detail <= 1:
+                mb.add_smooth_box((lx, 0.052, 0.482), (0.068, 0.032, 0.084), "servo_charcoal", bevel=0.010, segments=bev_seg)
+
+            mb.add_loft(
+                [
+                    ((lx, 0.0, 0.515), 0.058, 0.068, (0.0, 0.0, 0.0), None),
+                    ((lx, -0.004, 0.670), 0.070, 0.080, (0.0, 0.0, 0.0), None),
+                    ((lx * 0.94, -0.006, 0.825), 0.072, 0.082, (0.0, 0.0, 0.0), None),
+                ],
+                "titanium_brushed",
+                segs=seg_hi,
+                cap_start=0.010,
+                cap_end=0.014,
+            )
+            mb.add_curved_strip(
+                (lx, -0.004, 0.680),
+                0.084,
+                math.radians(135.0),
+                0.275,
+                0.018,
+                seg_md,
+                "armor_cobalt",
+                rot_euler=(0.0, 0.0, side * math.radians(-22.0)),
+                smooth=True,
+            )
+
+        # 3) Pelvis chassis & ribbed mechanical waist core (z=0.79..1.11)
+        mb.add_loft(
+            [
+                ((0.0, -0.005, 0.785), 0.125, 0.092, (0.0, 0.0, 0.0), None),
+                ((0.0, -0.005, 0.875), 0.165, 0.108, (0.0, 0.0, 0.0), None),
+                ((0.0, -0.004, 0.930), 0.142, 0.098, (0.0, 0.0, 0.0), None),
+            ],
+            "titanium_brushed",
+            segs=seg_hi,
+            cap_start=0.012,
+            cap_end=0.010,
+        )
+        mb.add_smooth_box((0.0, 0.088, 0.835), (0.094, 0.044, 0.116), "armor_cobalt", bevel=0.012 * bev_k, segments=bev_seg)
+        mb.add_loft(
+            [
+                ((0.0, -0.006, 0.915), 0.108, 0.086, (0.0, 0.0, 0.0), None),
+                ((0.0, -0.004, 1.015), 0.116, 0.092, (0.0, 0.0, 0.0), None),
+                ((0.0, -0.002, 1.110), 0.132, 0.102, (0.0, 0.0, 0.0), None),
+            ],
+            "servo_charcoal",
+            segs=seg_md,
+            cap_start=0.008,
+            cap_end=0.010,
+        )
+        if detail <= 1:
+            for rz in (0.955, 1.010, 1.065):
+                mb.add_smooth_box((0.0, 0.072, rz), (0.126, 0.042, 0.032), "titanium_brushed", bevel=0.007, segments=1)
+
+        # 4) Chamfered brushed-titanium chest cuirass & rear aerospace power pack (depth = 0.37 m)
+        def _cuirass_shape(theta: float, p: Vector) -> Vector:
+            if p.y > 0.0:
+                p = Vector((p.x, p.y * (1.06 - 0.12 * abs(math.cos(theta))), p.z))
+            return p
+
+        mb.add_loft(
+            [
+                ((0.0, -0.004, 1.085), 0.155, 0.112, (0.0, 0.0, 0.0), _cuirass_shape),
+                ((0.0, 0.004, 1.215), 0.192, 0.134, (0.0, 0.0, 0.0), _cuirass_shape),
+                ((0.0, 0.002, 1.335), 0.205, 0.128, (0.0, 0.0, 0.0), _cuirass_shape),
+                ((0.0, -0.006, 1.398), 0.142, 0.096, (0.0, 0.0, 0.0), None),
+            ],
+            "titanium_brushed",
+            segs=seg_hi,
+            cap_start=0.012,
+            cap_end=0.014,
+        )
+        mb.add_smooth_box((0.0, -0.158, 1.225), (0.215, 0.105, 0.295), "servo_charcoal", bevel=0.018 * bev_k, segments=bev_seg)
+        mb.add_smooth_box((0.0, -0.185, 1.245), (0.160, 0.052, 0.220), "titanium_brushed", bevel=0.012 * bev_k, segments=1)
+        if detail == 0:
+            for side in (-1.0, 1.0):
+                mb.add_smooth_box(
+                    (side * 0.112, 0.104, 1.145),
+                    (0.048, 0.018, 0.038),
+                    "servo_charcoal",
+                    bevel=0.004,
+                    segments=1,
+                    rot_euler=(math.radians(12.0), 0.0, side * math.radians(-26.0)),
+                )
+
+        # 5) Shoulder servo drums, cobalt pauldrons, arms & dual two-prong precision grippers (X = +-0.34 m)
+        for side in (-1.0, 1.0):
+            mb.add_smooth_cylinder((side * 0.224, 0.0, 1.320), 0.052, 0.086, seg_md, "servo_charcoal", axis="Y", bevel_cap=0.005 if detail == 0 else 0.0)
+            mb.add_ellipsoid(
+                (side * 0.236, 0.0, 1.352),
+                (0.066, 0.070, 0.050),
+                "armor_cobalt",
+                segs=seg_md,
+                rings=max(5, rings_hd - 3),
+                rot_euler=(0.0, side * math.radians(24.0), 0.0),
+            )
+            mb.add_capsule((side * 0.240, 0.0, 1.300), (side * 0.270, -0.008, 1.065), 0.045, 0.041, "titanium_brushed", segs=seg_md, cap_rings=cap_r)
+            mb.add_smooth_cylinder((side * 0.272, -0.008, 1.050), 0.045, 0.076, seg_md, "servo_charcoal", axis="X", bevel_cap=0.004 if detail == 0 else 0.0)
+            mb.add_capsule((side * 0.272, -0.008, 1.030), (side * 0.292, 0.032, 0.830), 0.041, 0.033, "titanium_brushed", segs=seg_md, cap_rings=cap_r)
+            mb.add_curved_strip(
+                (side * 0.284, 0.012, 0.930),
+                0.049,
+                math.radians(150.0),
+                0.170,
+                0.014,
+                max(5, seg_md - 2),
+                "armor_cobalt",
+                rot_euler=(math.radians(-10.0), side * math.radians(6.0), side * math.radians(-85.0)),
+                smooth=True,
+            )
+            mb.add_smooth_box((side * 0.294, 0.038, 0.805), (0.048, 0.046, 0.048), "titanium_brushed", bevel=0.008, segments=1)
+            if detail <= 1:
+                for prong in (-1.0, 1.0):
+                    px_mid = side * (0.294 + prong * 0.026)
+                    px_tip = side * (0.294 + prong * 0.014)
+                    mb.add_capsule((side * 0.294, 0.038, 0.785), (px_mid, 0.052, 0.742), 0.011, 0.010, "servo_charcoal", segs=6 if detail == 0 else 5, cap_rings=1)
+                    mb.add_capsule((px_mid, 0.052, 0.742), (px_tip, 0.064, 0.698), 0.010, 0.008, "servo_charcoal", segs=6 if detail == 0 else 5, cap_rings=1)
+            else:
+                mb.add_box((side * 0.294, 0.048, 0.742), (0.056, 0.038, 0.095), "servo_charcoal")
+
+        # 6) Neck & rounded titanium helmet with cobalt crown/cheek armor & glowing cyan visor (z=1.38..1.65)
+        mb.add_smooth_cylinder((0.0, 0.0, 1.422), 0.044, 0.090, seg_md, "servo_charcoal")
+        if detail == 0:
+            for side in (-1.0, 1.0):
+                mb.add_capsule((side * 0.052, 0.010, 1.390), (side * 0.042, 0.014, 1.460), 0.010, 0.009, "titanium_brushed", segs=6, cap_rings=1)
+
+        def _helmet_sculpt(p: Vector) -> Vector:
+            if p.z < 0.0:
+                t = min(1.0, abs(p.z) / 0.110)
+                p = Vector((p.x * (1.0 - 0.18 * t), p.y * (1.0 - 0.08 * t), p.z))
+            return p
+
+        mb.add_ellipsoid((0.0, 0.010, 1.540), (0.100, 0.118, 0.106), "titanium_brushed", segs=seg_hi, rings=rings_hd, deform_fn=_helmet_sculpt)
+        mb.add_ellipsoid((0.0, 0.006, 1.608), (0.064, 0.098, 0.042), "armor_cobalt", segs=seg_md, rings=max(4, rings_hd - 4))
+        for side in (-1.0, 1.0):
+            mb.add_ellipsoid((side * 0.082, 0.022, 1.495), (0.028, 0.054, 0.042), "armor_cobalt", segs=max(5, seg_md - 2), rings=4)
+        mb.add_curved_strip((0.0, 0.018, 1.552), 0.116, math.radians(82.0), 0.044, 0.016, seg_md, "visor_dark_gloss", smooth=True)
+        mb.add_curved_strip((0.0, 0.024, 1.552), 0.118, math.radians(68.0), 0.020, 0.010, seg_md, "robot_visor_emissive", smooth=True)
+
+        lods.append(mb.to_object(lname))
+    return lods, "blender_bpy_pbr", ["assets_pipeline/build_assets.py"]
+
+
+# 23. robot_pocketpal_02 ([0.58, 1.44, 0.36])
+def build_robot_pocketpal_02(size_m: list[float], _sibling_root: Path):
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"robot_pocketpal_02_{lname}")
+        seg_hi = (14, 9, 6)[detail]
+        seg_md = (10, 6, 5)[detail]
+        rings_hd = (10, 7, 5)[detail]
+        cap_r = (2, 1, 1)[detail]
+
+        # 1) Sturdy cushioned rounded feet (snug oval sole matching rounded pearl shell, z=0.00..0.10)
+        for side in (-1.0, 1.0):
+            fx = side * 0.110
+            mb.add_loft(
+                [
+                    ((fx, 0.022, 0.000), 0.056, 0.102, (0.0, 0.0, 0.0), None),
+                    ((fx, 0.022, 0.026), 0.058, 0.104, (0.0, 0.0, 0.0), None),
+                ],
+                "servo_charcoal",
+                segs=seg_md,
+                cap_start=True,
+                cap_end=True,
+                smooth=True,
+            )
+            mb.add_ellipsoid((fx, 0.024, 0.048), (0.056, 0.100, 0.036), "polymer_pearl", segs=seg_md, rings=max(4, rings_hd - 4))
+            mb.add_curved_strip((fx, 0.015, 0.072), 0.057, math.radians(200.0), 0.030, 0.013, seg_md, "polymer_teal", smooth=True)
+
+        # 2) Curved pearl-white thigh & shin pods with muted-teal accents & dark knee servos (z=0.08..0.72)
+        for side in (-1.0, 1.0):
+            lx = side * 0.110
+            mb.add_loft(
+                [
+                    ((lx, 0.0, 0.095), 0.046, 0.052, (0.0, 0.0, 0.0), None),
+                    ((lx, 0.004, 0.220), 0.064, 0.072, (0.0, 0.0, 0.0), None),
+                    ((lx, 0.006, 0.345), 0.068, 0.074, (0.0, 0.0, 0.0), None),
+                    ((lx, 0.002, 0.388), 0.052, 0.058, (0.0, 0.0, 0.0), None),
+                ],
+                "polymer_pearl",
+                segs=seg_md,
+                cap_start=0.008,
+                cap_end=0.010,
+            )
+            mb.add_smooth_cylinder((lx, -0.004, 0.405), 0.049, 0.092, seg_md, "servo_charcoal", axis="X")
+            mb.add_ellipsoid((lx, 0.046, 0.410), (0.045, 0.033, 0.050), "polymer_pearl", segs=seg_md, rings=max(4, rings_hd - 4))
+            mb.add_capsule((lx * 0.96, 0.0, 0.440), (lx * 0.90, 0.0, 0.680), 0.056, 0.064, "polymer_teal", segs=seg_md, cap_rings=1)
+            mb.add_ellipsoid(
+                (lx * 1.12, 0.008, 0.580),
+                (0.066, 0.086, 0.145),
+                "polymer_pearl",
+                segs=seg_hi,
+                rings=max(5, rings_hd - 2),
+                rot_euler=(0.0, side * math.radians(-8.0), 0.0),
+            )
+
+        # 3) Compact rounded pelvis, muted-teal ribbed abdomen & smooth pearl-white chest shell (z=0.65..1.11)
+        mb.add_ellipsoid((0.0, 0.0, 0.725), (0.144, 0.105, 0.082), "polymer_pearl", segs=seg_hi, rings=max(5, rings_hd - 3))
+        mb.add_loft(
+            [
+                ((0.0, -0.002, 0.765), 0.106, 0.088, (0.0, 0.0, 0.0), None),
+                ((0.0, 0.004, 0.835), 0.118, 0.098, (0.0, 0.0, 0.0), None),
+                ((0.0, 0.004, 0.905), 0.134, 0.106, (0.0, 0.0, 0.0), None),
+            ],
+            "polymer_teal",
+            segs=seg_md,
+            cap_start=0.008,
+            cap_end=0.010,
+        )
+        mb.add_loft(
+            [
+                ((0.0, 0.002, 0.885), 0.148, 0.118, (0.0, 0.0, 0.0), None),
+                ((0.0, 0.010, 0.985), 0.170, 0.136, (0.0, 0.0, 0.0), None),
+                ((0.0, 0.004, 1.070), 0.158, 0.122, (0.0, 0.0, 0.0), None),
+                ((0.0, 0.0, 1.115), 0.110, 0.092, (0.0, 0.0, 0.0), None),
+            ],
+            "polymer_pearl",
+            segs=seg_hi,
+            cap_start=0.014,
+            cap_end=0.014,
+        )
+        for side in (-1.0, 1.0):
+            mb.add_ellipsoid((side * 0.154, 0.004, 0.990), (0.028, 0.072, 0.078), "polymer_teal", segs=seg_md, rings=5)
+        mb.add_ellipsoid((0.0, -0.112, 0.990), (0.125, 0.068, 0.115), "polymer_pearl", segs=seg_md, rings=5)
+
+        # 4) Compact rounded shoulder caps, teal upper arms, pearl forearm pods & utility hands (X = +-0.29 m)
+        for side in (-1.0, 1.0):
+            mb.add_ellipsoid((side * 0.206, 0.0, 1.040), (0.064, 0.066, 0.062), "polymer_pearl", segs=seg_md, rings=max(5, rings_hd - 3))
+            mb.add_capsule((side * 0.214, 0.0, 0.995), (side * 0.236, -0.004, 0.840), 0.045, 0.039, "polymer_teal", segs=seg_md, cap_rings=cap_r)
+            mb.add_smooth_cylinder((side * 0.238, -0.004, 0.822), 0.041, 0.070, seg_md, "servo_charcoal", axis="X")
+            mb.add_capsule((side * 0.240, -0.002, 0.798), (side * 0.258, 0.028, 0.635), 0.046, 0.037, "polymer_pearl", segs=seg_md, cap_rings=cap_r)
+            if detail <= 1:
+                mb.add_smooth_cylinder((side * 0.258, 0.028, 0.625), 0.037, 0.022, seg_md, "polymer_teal")
+            mb.add_ellipsoid((side * 0.260, 0.038, 0.580), (0.028, 0.038, 0.042), "polymer_pearl", segs=seg_md, rings=4)
+            if detail <= 1:
+                mb.add_capsule((side * 0.258, 0.048, 0.555), (side * 0.250, 0.060, 0.525), 0.015, 0.013, "polymer_teal", segs=5, cap_rings=1)
+                mb.add_capsule((side * 0.242, 0.064, 0.585), (side * 0.236, 0.078, 0.556), 0.011, 0.009, "polymer_teal", segs=5, cap_rings=1)
+
+        # 5) Oversized curved glossy dark face visor dome head + glowing cyan status bar (z=1.10..1.44)
+        mb.add_smooth_cylinder((0.0, 0.0, 1.132), 0.052, 0.072, seg_md, "servo_charcoal")
+        mb.add_ellipsoid((0.0, -0.008, 1.288), (0.152, 0.156, 0.152), "polymer_pearl", segs=seg_hi, rings=rings_hd)
+        for side in (-1.0, 1.0):
+            mb.add_smooth_cylinder((side * 0.152, -0.004, 1.288), 0.056, 0.026, seg_md, "polymer_pearl", axis="X", bevel_cap=0.005 if detail == 0 else 0.0)
+            if detail <= 1:
+                mb.add_smooth_cylinder((side * 0.162, -0.004, 1.288), 0.034, 0.014, seg_md, "polymer_teal", axis="X")
+        # Clean non-grazing glossy dark visor dome bulging forward (+Y to +0.180 m)
+        mb.add_ellipsoid((0.0, 0.052, 1.286), (0.126, 0.128, 0.118), "visor_dark_gloss", segs=seg_hi, rings=rings_hd)
+        mb.add_curved_strip((0.0, 0.050, 1.292), 0.132, math.radians(66.0), 0.024, 0.012, seg_md, "robot_visor_emissive", smooth=True)
+
+        lods.append(mb.to_object(lname))
+    return lods, "blender_bpy_pbr", ["assets_pipeline/build_assets.py"]
+
+
+# 24. animal_rover_01 ([0.36, 0.78, 0.94], facing +Y Blender -> -Z Godot)
+def build_animal_rover_01(size_m: list[float], _sibling_root: Path):
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"animal_rover_01_{lname}")
+        seg_hi = (14, 9, 6)[detail]
+        seg_md = (10, 6, 5)[detail]
+        rings_hd = (10, 7, 5)[detail]
+        cap_r = (2, 1, 1)[detail]
+        rx90 = (math.pi * 0.5, 0.0, 0.0)
+
+        # 1) Sculpted organic Border Collie torso loft + smooth muscular haunches
+        mb.add_loft(
+            [
+                ((0.0, -0.270, 0.445), 0.092, 0.086, rx90, None),
+                ((0.0, -0.190, 0.468), 0.128, 0.122, rx90, None),
+                ((0.0, -0.065, 0.460), 0.112, 0.104, rx90, None),
+                ((0.0, 0.065, 0.448), 0.136, 0.142, rx90, None),
+                ((0.0, 0.175, 0.468), 0.138, 0.136, rx90, None),
+                ((0.0, 0.232, 0.505), 0.098, 0.098, rx90, None),
+            ],
+            "coat_collie_black",
+            segs=seg_hi,
+            cap_start=0.045,
+            cap_end=0.032,
+        )
+        # Blend muscular rear haunches seamlessly into rump
+        for side in (-1.0, 1.0):
+            mb.add_ellipsoid((side * 0.088, -0.185, 0.422), (0.056, 0.088, 0.092), "coat_collie_black", segs=seg_md, rings=5)
+
+        # Fluffy white chest ruff & lower chest coat (#eef1f5)
+        mb.add_ellipsoid((0.0, 0.188, 0.435), (0.134, 0.126, 0.132), "coat_collie_white", segs=seg_hi, rings=max(5, rings_hd - 2), rot_euler=(math.radians(-18.0), 0.0, 0.0))
+        mb.add_ellipsoid((0.0, 0.045, 0.365), (0.094, 0.152, 0.060), "coat_collie_white", segs=seg_md, rings=5)
+
+        # 2) Curved neck + clearly visible matte teal smart telemetry collar (#2b7f82) + silver ID tag
+        mb.add_capsule((0.0, 0.170, 0.515), (0.0, 0.265, 0.625), 0.080, 0.068, "coat_collie_black", segs=seg_md, cap_rings=cap_r)
+        mb.add_ellipsoid((0.0, 0.222, 0.525), (0.088, 0.078, 0.076), "coat_collie_white", segs=seg_md, rings=max(4, rings_hd - 3), rot_euler=(math.radians(-30.0), 0.0, 0.0))
+        # Proud matte-teal telemetry collar clearly wrapping neck above white ruff
+        mb.add_loft(
+            [
+                ((0.0, 0.222, 0.556), 0.104, 0.100, (math.radians(34.0), 0.0, 0.0), None),
+                ((0.0, 0.244, 0.588), 0.100, 0.096, (math.radians(34.0), 0.0, 0.0), None),
+            ],
+            "collar_teal",
+            segs=seg_hi,
+            cap_start=False,
+            cap_end=False,
+        )
+        if detail <= 1:
+            mb.add_smooth_cylinder((0.0, 0.312, 0.526), 0.020, 0.009, max(8, seg_md), "stainless_steel", axis="Y")
+
+        # 3) Sculpted Border Collie head, continuous white blaze, graceful snout, nose & folded ears
+        def _dog_head_sculpt(p: Vector) -> Vector:
+            if p.y > 0.0:
+                t = min(1.0, p.y / 0.115)
+                p = Vector((p.x * (1.0 - 0.18 * t), p.y, p.z * (1.0 - 0.10 * t)))
+            return p
+
+        mb.add_ellipsoid((0.0, 0.295, 0.655), (0.092, 0.114, 0.088), "coat_collie_black", segs=seg_hi, rings=rings_hd, deform_fn=_dog_head_sculpt)
+        # Continuous proud white facial blaze running cleanly from forehead down nose bridge
+        mb.add_capsule((0.0, 0.348, 0.734), (0.0, 0.398, 0.688), 0.020, 0.022, "coat_collie_white", segs=seg_md, cap_rings=1, scale_xy=(0.95, 0.55))
+        mb.add_capsule((0.0, 0.398, 0.688), (0.0, 0.415, 0.648), 0.022, 0.026, "coat_collie_white", segs=seg_md, cap_rings=1, scale_xy=(0.95, 0.55))
+        # Tapered graceful white snout extending forward (+Y)
+        mb.add_loft(
+            [
+                ((0.0, 0.362, 0.630), 0.052, 0.046, rx90, None),
+                ((0.0, 0.422, 0.625), 0.040, 0.036, rx90, None),
+                ((0.0, 0.458, 0.624), 0.029, 0.027, rx90, None),
+            ],
+            "coat_collie_white",
+            segs=seg_md,
+            cap_start=0.012,
+            cap_end=0.010,
+        )
+        # Glossy dark nose tip (reaching Y = +0.472 m) & naturally seated dark eyes
+        mb.add_ellipsoid((0.0, 0.462, 0.634), (0.021, 0.015, 0.015), "nose_dark", segs=8, rings=5)
+        if detail <= 1:
+            for side in (-1.0, 1.0):
+                mb.add_ellipsoid((side * 0.048, 0.368, 0.678), (0.011, 0.011, 0.011), "nose_dark", segs=8, rings=4)
+
+        # Softer, wider perky semi-folded Border Collie ears (W ~ 0.35 m, H = 0.78 m)
+        for side in (-1.0, 1.0):
+            mb.add_capsule(
+                (side * 0.064, 0.275, 0.710),
+                (side * 0.122, 0.285, 0.768),
+                0.034,
+                0.026,
+                "coat_collie_black",
+                segs=max(6, seg_md - 2),
+                cap_rings=1,
+                scale_xy=(0.55, 1.30),
+            )
+            mb.add_capsule(
+                (side * 0.122, 0.285, 0.768),
+                (side * 0.168, 0.318, 0.740),
+                0.026,
+                0.014,
+                "coat_collie_black",
+                segs=max(6, seg_md - 2),
+                cap_rings=1,
+                scale_xy=(0.50, 1.25),
+            )
+
+        # 4) 4 Sculpted anatomically tapered legs with white socks & paws (z=0.00..0.44)
+        for side in (-1.0, 1.0):
+            fx = side * 0.095
+            mb.add_capsule((fx, 0.162, 0.435), (fx, 0.155, 0.285), 0.052, 0.038, "coat_collie_black", segs=seg_md, cap_rings=1)
+            mb.add_capsule((fx, 0.155, 0.280), (fx, 0.168, 0.038), 0.036, 0.026, "coat_collie_white", segs=seg_md, cap_rings=cap_r)
+            mb.add_ellipsoid((fx, 0.188, 0.024), (0.032, 0.044, 0.024), "coat_collie_white", segs=seg_md, rings=4)
+
+            rx = side * 0.100
+            mb.add_capsule((rx, -0.175, 0.440), (rx, -0.142, 0.285), 0.060, 0.043, "coat_collie_black", segs=seg_md, cap_rings=1)
+            mb.add_capsule((rx, -0.142, 0.285), (rx, -0.228, 0.175), 0.042, 0.030, "coat_collie_black", segs=seg_md, cap_rings=1)
+            mb.add_capsule((rx, -0.228, 0.172), (rx, -0.205, 0.038), 0.030, 0.025, "coat_collie_white", segs=seg_md, cap_rings=cap_r)
+            mb.add_ellipsoid((rx, -0.182, 0.024), (0.031, 0.044, 0.024), "coat_collie_white", segs=seg_md, rings=4)
+
+        # 5) Curved feathered black-and-white Border Collie tail extending backward (-Y to -0.468 m)
+        mb.add_loft(
+            [
+                ((0.0, -0.255, 0.445), 0.044, 0.044, (math.radians(52.0), 0.0, 0.0), None),
+                ((0.0, -0.325, 0.390), 0.042, 0.048, (math.radians(48.0), 0.0, 0.0), None),
+                ((0.0, -0.388, 0.322), 0.038, 0.046, (math.radians(65.0), 0.0, 0.0), None),
+                ((0.0, -0.422, 0.298), 0.032, 0.038, (math.radians(95.0), 0.0, 0.0), None),
+            ],
+            "coat_collie_black",
+            segs=seg_md,
+            cap_start=0.015,
+            cap_end=0.012,
+        )
+        mb.add_capsule((0.0, -0.415, 0.298), (0.0, -0.456, 0.312), 0.032, 0.016, "coat_collie_white", segs=seg_md, cap_rings=cap_r)
+
+        lods.append(mb.to_object(lname))
+    return lods, "blender_bpy_pbr", ["assets_pipeline/build_assets.py"]
+
+
+# 25. animal_clover_02 ([0.38, 0.85, 0.88], facing +Y Blender -> -Z Godot)
+def build_animal_clover_02(size_m: list[float], _sibling_root: Path):
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"animal_clover_02_{lname}")
+        seg_hi = (14, 9, 6)[detail]
+        seg_md = (10, 6, 5)[detail]
+        rings_hd = (10, 7, 5)[detail]
+        cap_r = (2, 1, 1)[detail]
+        rx90 = (math.pi * 0.5, 0.0, 0.0)
+
+        # 1) Sculpted warm-cream Nigerian Dwarf dairy goat barrel torso (#e8dfd1)
+        mb.add_loft(
+            [
+                ((0.0, -0.295, 0.490), 0.098, 0.095, rx90, None),
+                ((0.0, -0.195, 0.492), 0.138, 0.142, rx90, None),
+                ((0.0, -0.045, 0.468), 0.148, 0.156, rx90, None),
+                ((0.0, 0.095, 0.478), 0.136, 0.144, rx90, None),
+                ((0.0, 0.195, 0.502), 0.120, 0.126, rx90, None),
+            ],
+            "coat_goat_cream",
+            segs=seg_hi,
+            cap_start=0.046,
+            cap_end=0.038,
+        )
+        # Smooth conformal golden-tan coat patches (#c5965f)
+        for side in (-1.0, 1.0):
+            mb.add_ellipsoid((side * 0.086, 0.105, 0.485), (0.068, 0.115, 0.112), "coat_goat_tan", segs=seg_md, rings=max(5, rings_hd - 3))
+            mb.add_ellipsoid((side * 0.086, -0.175, 0.508), (0.066, 0.110, 0.095), "coat_goat_tan", segs=seg_md, rings=max(4, rings_hd - 4))
+        if detail <= 1:
+            mb.add_ellipsoid((0.0, -0.135, 0.335), (0.056, 0.064, 0.048), "ear_pink", segs=seg_md, rings=4)
+
+        # 2) Upright tapered neck (smoothly blended into chest) & gentle triangular goat head
+        mb.add_capsule((0.0, 0.165, 0.520), (0.0, 0.258, 0.675), 0.092, 0.066, "coat_goat_tan", segs=seg_md, cap_rings=cap_r)
+        mb.add_capsule((0.0, 0.195, 0.495), (0.0, 0.278, 0.640), 0.072, 0.048, "coat_goat_cream", segs=seg_md, cap_rings=1)
+
+        def _goat_head_sculpt(p: Vector) -> Vector:
+            if p.y > 0.0:
+                t = min(1.0, p.y / 0.120)
+                p = Vector((p.x * (1.0 - 0.34 * t), p.y, p.z * (1.0 - 0.22 * t) - 0.025 * t))
+            return p
+
+        mb.add_ellipsoid((0.0, 0.305, 0.695), (0.086, 0.112, 0.084), "coat_goat_tan", segs=seg_hi, rings=rings_hd, deform_fn=_goat_head_sculpt)
+        mb.add_capsule((0.0, 0.340, 0.745), (0.0, 0.415, 0.640), 0.036, 0.032, "coat_goat_cream", segs=seg_md, cap_rings=cap_r, scale_xy=(0.95, 0.80))
+        mb.add_ellipsoid((0.0, 0.422, 0.642), (0.026, 0.022, 0.020), "ear_pink", segs=8, rings=4)
+        mb.add_capsule((0.0, 0.378, 0.618), (0.0, 0.386, 0.562), 0.020, 0.008, "coat_goat_tan", segs=max(5, seg_md - 2), cap_rings=1)
+        if detail <= 1:
+            for side in (-1.0, 1.0):
+                mb.add_ellipsoid((side * 0.054, 0.348, 0.712), (0.012, 0.013, 0.012), "nose_dark", segs=8, rings=4)
+
+        # Gentle leaf-shaped flared pink-lined goat ears (spanning X = +-0.190 m -> W = 0.38 m!)
+        for side in (-1.0, 1.0):
+            mb.add_ellipsoid(
+                (side * 0.122, 0.268, 0.752),
+                (0.068, 0.018, 0.032),
+                "coat_goat_cream",
+                segs=seg_md,
+                rings=max(4, rings_hd - 4),
+                rot_euler=(math.radians(14.0), side * math.radians(-22.0), side * math.radians(-12.0)),
+            )
+            if detail <= 1:
+                mb.add_ellipsoid(
+                    (side * 0.124, 0.278, 0.750),
+                    (0.052, 0.012, 0.021),
+                    "ear_pink",
+                    segs=max(6, seg_md - 2),
+                    rings=4,
+                    rot_euler=(math.radians(14.0), side * math.radians(-22.0), side * math.radians(-12.0)),
+                )
+
+        # Twin smoothly curved ribbed brown-gray horns (#6e6254) sweeping up & back to z=0.85 m
+        horn_segs = max(5, seg_md - 1)
+        for side in (-1.0, 1.0):
+            horn_pts = [
+                ((side * 0.034, 0.285, 0.752), 0.022, (math.radians(-18.0), side * math.radians(10.0), 0.0)),
+                ((side * 0.044, 0.268, 0.790), 0.019, (math.radians(-35.0), side * math.radians(14.0), 0.0)),
+                ((side * 0.054, 0.240, 0.822), 0.017, (math.radians(-58.0), side * math.radians(16.0), 0.0)),
+                ((side * 0.064, 0.205, 0.842), 0.014, (math.radians(-82.0), side * math.radians(18.0), 0.0)),
+                ((side * 0.072, 0.168, 0.844), 0.011, (math.radians(-105.0), side * math.radians(18.0), 0.0)),
+                ((side * 0.078, 0.132, 0.828), 0.006, (math.radians(-122.0), side * math.radians(16.0), 0.0)),
+            ]
+            rings_horn = []
+            for h_i, (h_pos, h_r, h_rot) in enumerate(horn_pts):
+                rib_mult = (1.07 if h_i % 2 == 1 else 0.96) if detail == 0 else 1.0
+                rings_horn.append((h_pos, h_r * rib_mult, h_r * rib_mult, h_rot, None))
+            mb.add_loft(rings_horn, "goat_horn", segs=horn_segs, cap_start=0.008, cap_end=0.012)
+
+        # 3) 4 Slender tapered legs with dark split hooves (z=0.00..0.45)
+        for side in (-1.0, 1.0):
+            fx = side * 0.095
+            mb.add_capsule((fx, 0.135, 0.445), (fx, 0.142, 0.225), 0.042, 0.028, "coat_goat_cream", segs=seg_md, cap_rings=1)
+            mb.add_capsule((fx, 0.142, 0.225), (fx, 0.146, 0.046), 0.027, 0.022, "coat_goat_cream", segs=seg_md, cap_rings=1)
+            if detail == 0:
+                mb.add_ellipsoid((fx, 0.155, 0.225), (0.026, 0.022, 0.032), "coat_goat_tan", segs=8, rings=4)
+            mb.add_smooth_cylinder((fx, 0.152, 0.024), 0.028, 0.048, max(5, seg_md - 2), "hoof_dark", r_top=0.023)
+
+            rx = side * 0.100
+            mb.add_capsule((rx, -0.190, 0.455), (rx, -0.165, 0.285), 0.052, 0.036, "coat_goat_cream", segs=seg_md, cap_rings=1)
+            mb.add_capsule((rx, -0.165, 0.285), (rx, -0.238, 0.185), 0.034, 0.026, "coat_goat_tan", segs=seg_md, cap_rings=1)
+            mb.add_capsule((rx, -0.238, 0.185), (rx, -0.212, 0.046), 0.026, 0.022, "coat_goat_cream", segs=seg_md, cap_rings=1)
+            mb.add_smooth_cylinder((rx, -0.205, 0.024), 0.028, 0.048, max(5, seg_md - 2), "hoof_dark", r_top=0.023)
+
+        # 4) Cute jaunty upturned stub tail extending backward (-Y to -0.438 m)
+        mb.add_capsule((0.0, -0.305, 0.525), (0.0, -0.422, 0.625), 0.034, 0.016, "coat_goat_cream", segs=seg_md, cap_rings=cap_r)
+
+        lods.append(mb.to_object(lname))
+    return lods, "blender_bpy_pbr", ["assets_pipeline/build_assets.py"]
+
+
+# 26. offworld_fission_pod ([2.4, 3.3, 2.4])
+def build_offworld_fission_pod(size_m: list[float], _sibling_root: Path):
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"offworld_fission_pod_{lname}")
+        seg_cyl = (22, 14, 10)[detail]
+        n_feet = 8 if detail <= 1 else 4
+        n_fins = (24, 12, 8)[detail]
+        bev_seg = 1
+
+        # 1) Heavy octagonal titanium mounting base + 8 radial leveling footpads (diameter = 2.40 m)
+        mb.add_smooth_cylinder((0.0, 0.0, 0.22), 0.96, 0.22, 8, "titanium_vessel", r_top=0.92, bevel_cap=0.022 if detail <= 1 else 0.0, smooth_sides=False)
+        mb.add_smooth_cylinder((0.0, 0.0, 0.14), 0.72, 0.14, max(8, seg_cyl // 2), "dark_steel")
+        for i in range(n_feet):
+            ang = (2.0 * math.pi * i) / n_feet
+            ca, sa = math.cos(ang), math.sin(ang)
+            fx, fy = ca * 1.08, sa * 1.08
+            mb.add_smooth_box((fx, fy, 0.016), (0.23, 0.23, 0.032), "rubber_black", bevel=0.008 if detail == 0 else 0.0, segments=1, rot_euler=(0.0, 0.0, ang))
+            mb.add_smooth_box((fx, fy, 0.056), (0.21, 0.21, 0.052), "titanium_vessel", bevel=0.012 if detail <= 1 else 0.0, segments=bev_seg, rot_euler=(0.0, 0.0, ang))
+            mb.add_smooth_cylinder((ca * 1.00, sa * 1.00, 0.22), 0.048, 0.28, 8 if detail == 0 else 6, "anodized_aluminum")
+
+        # 2) Crinkled faceted gold Kapton MLI thermal shield base collar (#d4a22a, metallic=0.82, roughness=0.28)
+        kap_rings = 6 if detail == 0 else (4 if detail == 1 else 2)
+        kap_segs = (24, 14, 10)[detail]
+        rings_kap = []
+        for rk in range(kap_rings):
+            t = rk / float(max(1, kap_rings - 1))
+            kz = 0.28 + t * 0.62
+            bulge = 1.02 + 0.038 * math.sin(t * math.pi)
+
+            def _make_crinkle(t_val: float):
+                def _crinkle(theta: float, p: Vector) -> Vector:
+                    if detail == 2:
+                        return p
+                    amp = 0.032 if detail == 0 else 0.020
+                    c = (
+                        math.sin(7.0 * theta + t_val * 5.8) * 0.50
+                        + math.cos(13.0 * theta - t_val * 9.3) * 0.35
+                        + math.sin(5.0 * theta + t_val * 12.1) * 0.15
+                    )
+                    scale = 1.0 + amp * c
+                    return Vector((p.x * scale, p.y * scale, p.z + (amp * 0.50 * math.cos(11.0 * theta + t_val * 7.0))))
+                return _crinkle
+
+            rings_kap.append(((0.0, 0.0, kz), bulge, bulge, (0.0, 0.0, 0.0), _make_crinkle(t)))
+        # Crisp faceted foil crinkles catch bright metallic Kapton highlights!
+        mb.add_loft(rings_kap, "kapton_gold", segs=kap_segs, cap_start=True, cap_end=True, smooth=False)
+
+        # 3) Ribbed brushed-titanium cylindrical pressure vessel (#a2aab4, z=0.86..2.28)
+        mb.add_smooth_cylinder((0.0, 0.0, 1.56), 0.88, 1.40, seg_cyl, "titanium_vessel", bevel_cap=0.018 if detail <= 1 else 0.0)
+        ring_zs = (0.94, 1.56, 2.18) if detail <= 1 else (0.96, 2.16)
+        for rz in ring_zs:
+            mb.add_smooth_cylinder((0.0, 0.0, rz), 0.915, 0.068, seg_cyl, "titanium_vessel")
+        if detail <= 1:
+            for i in range(8):
+                ang = (2.0 * math.pi * i) / 8.0
+                rx, ry = math.cos(ang) * 0.895, math.sin(ang) * 0.895
+                mb.add_box((rx, ry, 1.56), (0.065, 0.070, 1.24), "titanium_vessel", rot_euler=(0.0, 0.0, ang))
+        mb.add_smooth_cylinder((0.0, 0.0, 2.30), 0.91, 0.12, seg_cyl, "titanium_vessel", r_top=0.89)
+
+        # 4) Radial crown of 24 razor-crisp machined aluminum heat-exchanger cooling fins (z=2.34..2.98)
+        mb.add_smooth_cylinder((0.0, 0.0, 2.66), 0.50, 0.66, seg_cyl, "titanium_vessel")
+        for i in range(n_fins):
+            ang = (2.0 * math.pi * i) / n_fins
+            r_mid = 0.695
+            fx, fy = math.cos(ang) * r_mid, math.sin(ang) * r_mid
+            mb.add_box(
+                (fx, fy, 2.66),
+                (0.45, 0.032 if detail == 0 else 0.044, 0.62),
+                "anodized_aluminum",
+                rot_euler=(0.0, 0.0, ang),
+            )
+
+        # 5) Stepped machined beacon bezel + central top glowing cyan status dome (PBR_fission_beacon_emissive)
+        mb.add_smooth_cylinder((0.0, 0.0, 3.01), 0.44, 0.07, max(12, seg_cyl), "titanium_vessel", r_top=0.39)
+        mb.add_ellipsoid(
+            (0.0, 0.0, 3.02),
+            (0.31, 0.31, 0.28),
+            "fission_beacon_emissive",
+            segs=max(10, seg_cyl - 4),
+            rings=8 if detail == 0 else (6 if detail == 1 else 4),
+        )
+
+        lods.append(mb.to_object(lname))
+    return lods, "blender_bpy_pbr", ["assets_pipeline/build_assets.py"]
+
+
+# 27. offworld_airlock_collar ([4.8, 3.6, 4.8], open interior >= [3.8 x 3.2 x 3.8] + open +Y North portal!)
+def build_offworld_airlock_collar(size_m: list[float], _sibling_root: Path):
+    w, h, d = size_m
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"offworld_airlock_collar_{lname}")
+        bev = 0.024 if detail == 0 else 0.0
+
+        # Open interior cavity: X in [-1.92, +1.92] (3.84 m), Z in [0, 3.22] (3.22 m), Y in [-1.92, +2.40] (open North +Y!)
+        # 1) U-shaped heavy dark-steel base anchor frame (West, East, South — open across North +Y doorway)
+        mb.add_smooth_box((-2.16, 0.0, 0.12), (0.44, 4.72, 0.24), "dark_steel", bevel=bev * 0.5, segments=1)
+        mb.add_smooth_box((2.16, 0.0, 0.12), (0.44, 4.72, 0.24), "dark_steel", bevel=bev * 0.5, segments=1)
+        mb.add_smooth_box((0.0, -2.16, 0.12), (4.72, 0.44, 0.24), "dark_steel", bevel=bev * 0.5, segments=1)
+
+        # Bold amber & black hazard bumper trim proudly mounted outside base & North portal jambs
+        if detail <= 1:
+            b_haz = 0.006 if detail == 0 else 0.0
+            for side in (-1.0, 1.0):
+                for seg_i in range(4 if detail == 0 else 2):
+                    by = -1.60 + seg_i * (3.20 / (3.0 if detail == 0 else 1.0))
+                    mat_k = "safety_amber" if seg_i % 2 == 0 else "rubber_black"
+                    mb.add_smooth_box((side * 2.38, by, 0.15), (0.04, 0.72, 0.20), mat_k, bevel=b_haz, segments=1)
+                mb.add_smooth_box((side * 2.16, 2.38, 0.40), (0.40, 0.04, 0.26), "safety_amber", bevel=b_haz, segments=1)
+                mb.add_smooth_box((side * 2.16, 2.38, 0.68), (0.40, 0.04, 0.26), "rubber_black", bevel=b_haz, segments=1)
+                mb.add_smooth_box((side * 2.16, 2.38, 0.96), (0.40, 0.04, 0.26), "safety_amber", bevel=b_haz, segments=1)
+        else:
+            for side in (-1.0, 1.0):
+                mb.add_box((side * 2.38, 0.0, 0.15), (0.04, 4.40, 0.20), "safety_amber")
+                mb.add_box((side * 2.16, 2.38, 0.68), (0.40, 0.04, 0.80), "safety_amber")
+
+        # 2) 4 Chamfered aerospace titanium corner bulkhead pylons (stopping cleanly at z=3.24 under header -> zero coplanar overlap!)
+        for sx in (-2.16, 2.16):
+            for sy in (-2.16, 2.16):
+                mb.add_smooth_box((sx, sy, 1.62), (0.44, 0.44, 3.24), "titanium_vessel", bevel=bev, segments=1)
+
+        # 3) West, East & South ribbed pressurized collar bulkheads (inner faces at +-1.94 -> 3.88 m clear)
+        for side in (-1.0, 1.0):
+            mb.add_smooth_box((side * 2.12, 0.0, 1.68), (0.30, 3.92, 3.08), "titanium_brushed", bevel=bev * 0.4, segments=1)
+            mb.add_smooth_box((side * 2.31, 0.0, 1.66), (0.10, 3.92, 0.22), "titanium_vessel", bevel=bev * 0.4, segments=1)
+        mb.add_smooth_box((0.0, -2.12, 1.68), (3.92, 0.30, 3.08), "titanium_brushed", bevel=bev * 0.4, segments=1)
+        mb.add_smooth_box((0.0, -2.31, 1.66), (3.92, 0.10, 0.22), "titanium_vessel", bevel=bev * 0.4, segments=1)
+
+        if detail <= 1:
+            b_rib = 0.010 if detail == 0 else 0.0
+            rib_pos = (-1.10, 0.0, 1.10) if detail == 0 else (0.0,)
+            for rp in rib_pos:
+                for side in (-1.0, 1.0):
+                    mb.add_smooth_box((side * 2.30, rp, 1.68), (0.12, 0.18, 2.96), "titanium_vessel", bevel=b_rib, segments=1)
+                mb.add_smooth_box((rp, -2.30, 1.68), (0.18, 0.12, 2.96), "titanium_vessel", bevel=b_rib, segments=1)
+            strut_segs = 10 if detail == 0 else 6
+            for side in (-1.0, 1.0):
+                for sy_end in (-1.55, 1.55):
+                    mb.add_capsule((side * 2.34, sy_end * 0.72, 2.86), (side * 2.34, sy_end, 0.32), 0.048, 0.048, "anodized_aluminum", segs=strut_segs, cap_rings=1)
+            for sx_end in (-1.55, 1.55):
+                mb.add_capsule((sx_end * 0.72, -2.34, 2.86), (sx_end, -2.34, 0.32), 0.048, 0.048, "anodized_aluminum", segs=strut_segs, cap_rings=1)
+
+        # 4) Black rubber pressure gaskets lining the open North (+Y) portal arch (X=+-1.93, Z=3.24)
+        b_gask = 0.010 if detail == 0 else 0.0
+        for side in (-1.0, 1.0):
+            mb.add_smooth_box((side * 1.93, 2.16, 1.61), (0.06, 0.32, 3.22), "rubber_black", bevel=b_gask, segments=1)
+        mb.add_smooth_box((0.0, 2.16, 3.23), (3.92, 0.32, 0.06), "rubber_black", bevel=b_gask, segments=1)
+
+        # 5) Overhead chamfered pressurized airlock header collar & crown ring (Z=3.24..3.60, open center!)
+        mb.add_smooth_box((0.0, 2.16, 3.39), (4.76, 0.44, 0.30), "titanium_vessel", bevel=bev, segments=1)
+        mb.add_smooth_box((0.0, -2.16, 3.39), (4.76, 0.44, 0.30), "titanium_vessel", bevel=bev, segments=1)
+        mb.add_smooth_box((-2.16, 0.0, 3.39), (0.44, 3.92, 0.30), "titanium_vessel", bevel=bev, segments=1)
+        mb.add_smooth_box((2.16, 0.0, 3.39), (0.44, 3.92, 0.30), "titanium_vessel", bevel=bev, segments=1)
+        # Raised chamfered top pressure collar ring reaching exact Z=3.60 m
+        mb.add_smooth_box((0.0, 1.92, 3.55), (4.16, 0.24, 0.10), "dark_steel", bevel=b_gask, segments=1)
+        mb.add_smooth_box((0.0, -1.92, 3.55), (4.16, 0.24, 0.10), "dark_steel", bevel=b_gask, segments=1)
+        mb.add_smooth_box((-1.92, 0.0, 3.55), (0.24, 3.60, 0.10), "dark_steel", bevel=b_gask, segments=1)
+        mb.add_smooth_box((1.92, 0.0, 3.55), (0.24, 3.60, 0.10), "dark_steel", bevel=b_gask, segments=1)
+
+        # North portal pressure telemetry strip + bolted flange details
+        mb.add_box((0.0, 2.388, 3.39), (2.60, 0.016, 0.075), "screen_teal_emissive")
+        if detail == 0:
+            for side in (-1.0, 1.0):
+                for bz in (1.35, 1.95, 2.55, 3.05):
+                    mb.add_smooth_cylinder((side * 2.16, 2.385, bz), 0.032, 0.022, 6, "dark_steel", axis="Y")
+
+        lods.append(mb.to_object(lname))
+    return lods, "blender_bpy_pbr", ["assets_pipeline/build_assets.py"]
+
+
+# 28. surface_hatch_house ([4.2, 3.2, 4.2], open +Y North entryway matching HatchHouse doorway!)
+def build_surface_hatch_house(size_m: list[float], _sibling_root: Path):
+    w, h, d = size_m
+    lods: list[bpy.types.Object] = []
+    roof_slope = math.radians(3.4)
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"surface_hatch_house_{lname}")
+        bev = 0.016 if detail == 0 else 0.0
+
+        # 1) U-shaped reinforced concrete foundation curb (open across North +Y threshold!)
+        mb.add_smooth_box((-1.94, -0.04, 0.11), (0.24, 3.92, 0.22), "concrete_curb", bevel=bev * 0.4, segments=1)
+        mb.add_smooth_box((1.94, -0.04, 0.11), (0.24, 3.92, 0.22), "concrete_curb", bevel=bev * 0.4, segments=1)
+        mb.add_smooth_box((0.0, -1.94, 0.11), (3.92, 0.24, 0.22), "concrete_curb", bevel=bev * 0.4, segments=1)
+
+        # 2) Concrete-and-steel chamfered corner pilasters (4 corners, exact height matched to sloped roof!)
+        for sx in (-1.92, 1.92):
+            for sy, top_z in ((-1.92, 2.86), (1.92, 3.06)):
+                mb.add_smooth_box((sx, sy, 0.34), (0.34, 0.34, 0.68), "concrete_curb", bevel=bev * 0.6, segments=1)
+                steel_h = top_z - 0.68
+                mb.add_smooth_box((sx, sy, 0.68 + steel_h * 0.5), (0.30, 0.30, steel_h), "dark_steel", bevel=bev, segments=1)
+
+        # 3) Armored camouflaged olive walls (West, East, South; North +Y doorway wide open: X in [-1.62, +1.62], Z in [0, 2.58])
+        mb.add_smooth_box((-1.94, 0.0, 1.54), (0.20, 3.54, 2.66), "powder_olive", bevel=bev * 0.4, segments=1)
+        mb.add_smooth_box((1.94, 0.0, 1.54), (0.20, 3.54, 2.66), "powder_olive", bevel=bev * 0.4, segments=1)
+        mb.add_smooth_box((0.0, -1.94, 1.52), (3.54, 0.20, 2.62), "powder_olive", bevel=bev * 0.4, segments=1)
+        # Sloped upper side-wall eave infill sealing 100% flush into sloped roof underside (slightly inset to avoid coplanar overlap!)
+        for side in (-1.0, 1.0):
+            mb.add_box((side * 1.94, 0.0, 2.84), (0.188, 3.54, 0.34), "powder_olive", rot_euler=(roof_slope, 0.0, 0.0))
+
+        # North portal steel jamb returns & overhead header lintel (recessed cleanly inside corner pilasters -> zero z-fighting!)
+        for side in (-1.0, 1.0):
+            mb.add_smooth_box((side * 1.70, 1.90, 1.50), (0.14, 0.22, 3.00), "dark_steel", bevel=bev * 0.5, segments=1)
+        mb.add_smooth_box((0.0, 1.90, 2.84), (3.50, 0.22, 0.50), "dark_steel", bevel=bev * 0.5, segments=1)
+        mb.add_box((0.0, 2.02, 2.74), (1.35, 0.025, 0.065), "screen_teal_emissive")
+
+        # Architectural wall reveal bands & recessed louvered HVAC vent panels
+        b_trim = 0.008 if detail == 0 else 0.0
+        if detail <= 1:
+            for rz in (0.95, 2.25):
+                mb.add_box((-2.045, 0.0, rz), (0.025, 3.50, 0.07), "roof_slate")
+                mb.add_box((2.045, 0.0, rz), (0.025, 3.50, 0.07), "roof_slate")
+                mb.add_box((0.0, -2.045, rz), (3.50, 0.025, 0.07), "roof_slate")
+            for side in (-1.0, 1.0):
+                mb.add_smooth_box((side * 2.04, -0.15, 1.68), (0.09, 1.12, 0.72), "dark_steel", bevel=b_trim, segments=1)
+                mb.add_box((side * 2.075, -0.15, 1.68), (0.02, 0.98, 0.58), "galvanized_steel")
+                n_louv = 6 if detail == 0 else 3
+                for li in range(n_louv):
+                    lz = 1.44 + li * (0.48 / max(1, n_louv - 1))
+                    mb.add_box((side * 2.085, -0.15, lz), (0.032, 0.94, 0.036), "dark_steel", rot_euler=(0.0, side * math.radians(24.0), 0.0))
+            mb.add_smooth_box((0.0, -2.04, 1.72), (1.28, 0.09, 0.64), "dark_steel", bevel=b_trim, segments=1)
+            if detail == 0:
+                for li in range(5):
+                    lz = 1.48 + li * 0.12
+                    mb.add_box((0.0, -2.085, lz), (1.10, 0.032, 0.036), "galvanized_steel", rot_euler=(math.radians(24.0), 0.0, 0.0))
+
+        # 4) Sloped corrugated architectural roof & weather-sealed fascia (exact Z <= 3.20 m, X/Y = 4.20 x 4.20 m)
+        roof_z = 2.98
+        mb.add_smooth_box((0.0, 0.0, roof_z), (4.16, 4.16, 0.14), "roof_slate", bevel=bev * 0.5, segments=1, rot_euler=(roof_slope, 0.0, 0.0))
+        mb.add_box((0.0, 0.0, roof_z - 0.075), (4.04, 4.04, 0.03), "galvanized_steel", rot_euler=(roof_slope, 0.0, 0.0))
+        # Wrap-around weather-sealed fascia trim (flush with roof slope, zero overhang gaps!)
+        mb.add_smooth_box((0.0, 2.06, roof_z + 2.06 * math.sin(roof_slope)), (4.20, 0.08, 0.18), "dark_steel", bevel=b_trim, segments=1)
+        mb.add_smooth_box((0.0, -2.06, roof_z - 2.06 * math.sin(roof_slope)), (4.20, 0.08, 0.18), "dark_steel", bevel=b_trim, segments=1)
+        for side in (-1.0, 1.0):
+            mb.add_smooth_box((side * 2.06, 0.0, roof_z), (0.08, 4.20, 0.18), "dark_steel", bevel=b_trim, segments=1, rot_euler=(roof_slope, 0.0, 0.0))
+
+        if detail <= 1:
+            n_ribs = 9 if detail == 0 else 5
+            for ri in range(n_ribs):
+                rx = -1.88 + ri * (3.76 / (n_ribs - 1))
+                mb.add_box((rx, 0.0, roof_z + 0.090), (0.055, 4.06, 0.040), "galvanized_steel", rot_euler=(roof_slope, 0.0, 0.0))
+
+        lods.append(mb.to_object(lname))
+    return lods, "blender_bpy_pbr", ["assets_pipeline/build_assets.py"]
+
+
+# 29. florida_pine_tree ([3.2, 6.2, 3.2])
+def build_florida_pine_tree(size_m: list[float], _sibling_root: Path):
+    lods: list[bpy.types.Object] = []
+    for detail, lname in enumerate(("LOD0_High", "LOD1_Medium", "LOD2_Low")):
+        mb = MeshBuilder(f"florida_pine_tree_{lname}")
+        trunk_segs = (12, 9, 6)[detail]
+        main_subdiv = (3, 2, 2)[detail]
+        lobe_subdiv = (2, 1, 1)[detail]
+
+        # 1) Gently tapered, subtly S-curved furrowed bark trunk (#5a4230, z=0.00..5.45 m)
+        trunk_nodes = [
+            ((0.00, 0.00, 0.00), 0.30, True),
+            ((0.01, -0.01, 0.45), 0.21, False),
+            ((0.05, -0.02, 1.35), 0.18, False),
+            ((0.08, -0.04, 2.35), 0.155, False),
+            ((0.06, -0.02, 3.35), 0.130, False),
+            ((0.02, 0.01, 4.35), 0.098, False),
+            ((0.00, 0.00, 5.45), 0.055, False),
+        ]
+        rings_trunk = []
+        for t_i, (t_pos, t_r, is_root) in enumerate(trunk_nodes):
+            def _make_bark_fn(idx: int, root_flare: bool):
+                def _bark(theta: float, p: Vector) -> Vector:
+                    if root_flare:
+                        flute = 1.0 + 0.14 * math.cos(5.0 * theta + 0.4)
+                        return Vector((p.x * flute, p.y * flute, p.z))
+                    if detail == 0:
+                        furrow = 1.0 + 0.045 * math.sin(6.0 * theta + idx * 1.1)
+                        return Vector((p.x * furrow, p.y * furrow, p.z))
+                    return p
+                return _bark
+
+            rings_trunk.append((t_pos, t_r, t_r, (0.0, 0.0, 0.0), _make_bark_fn(t_i, is_root)))
+        mb.add_loft(rings_trunk, "pine_bark", segs=trunk_segs, cap_start=True, cap_end=0.04, smooth=True)
+
+        # 2) Exposed lower branch stubs (iconic Florida slash pine silhouette) & upper bough limbs
+        if detail <= 1:
+            stubs = [
+                ((0.06, -0.03, 1.65), (0.58, 0.22, 1.92), 0.052, 0.022),
+                ((0.07, -0.03, 2.15), (-0.52, -0.26, 2.44), 0.050, 0.020),
+                ((0.07, -0.03, 2.62), (0.18, -0.58, 2.90), 0.048, 0.020),
+            ]
+            use_stubs = stubs if detail == 0 else stubs[:2]
+            for sp0, sp1, sr0, sr1 in use_stubs:
+                mb.add_capsule(sp0, sp1, sr0, sr1, "pine_bark", segs=max(5, trunk_segs - 4), cap_rings=1)
+        if detail == 0:
+            for b_ang, bz0, bz1, b_rad in (
+                (0.3, 3.05, 3.25, 0.92),
+                (2.4, 3.25, 3.45, 0.88),
+                (4.5, 3.95, 4.18, 0.78),
+            ):
+                mb.add_capsule(
+                    (0.05, -0.02, bz0),
+                    (math.cos(b_ang) * b_rad, math.sin(b_ang) * b_rad, bz1),
+                    0.052,
+                    0.022,
+                    "pine_bark",
+                    segs=6,
+                    cap_rings=1,
+                )
+
+        # 3) 4 Layered organic irregular needle clusters (#2e5430 / #3d683b) — NO primitive cones!
+        # Tier 1: Broad lower slash-pine umbrella canopy (outer diameter ~3.20 x 3.20 m)
+        mb.add_organic_cluster((0.04, -0.02, 3.22), (1.36, 1.36, 0.66), "pine_needles_dark", subdiv=main_subdiv, seed=1.1, droop=0.16, flat_bottom=0.42)
+        if detail <= 1:
+            t1_lobes = [
+                ((0.88, 0.34, 3.16), (0.64, 0.60, 0.38), "pine_needles_mid", 2.3),
+                ((-0.84, 0.46, 3.26), (0.66, 0.58, 0.40), "pine_needles_dark", 3.7),
+                ((-0.10, -0.92, 3.12), (0.64, 0.62, 0.38), "pine_needles_mid", 5.1),
+                ((0.12, 0.94, 3.20), (0.62, 0.62, 0.38), "pine_needles_mid", 6.2),
+            ]
+            for lc, lr, lmat, lseed in (t1_lobes if detail == 0 else t1_lobes[:3]):
+                mb.add_organic_cluster(lc, lr, lmat, subdiv=lobe_subdiv, seed=lseed, droop=0.14, flat_bottom=0.38)
+
+        # Tier 2: Mid-lower sunlit canopy tier
+        mb.add_organic_cluster((-0.08, 0.06, 4.12), (1.16, 1.14, 0.60), "pine_needles_mid", subdiv=main_subdiv, seed=4.2, droop=0.14, flat_bottom=0.36)
+        if detail == 0:
+            mb.add_organic_cluster((0.68, -0.44, 4.06), (0.56, 0.54, 0.34), "pine_needles_dark", subdiv=lobe_subdiv, seed=6.4, droop=0.12, flat_bottom=0.35)
+            mb.add_organic_cluster((-0.62, -0.48, 4.18), (0.52, 0.50, 0.32), "pine_needles_mid", subdiv=lobe_subdiv, seed=7.8, droop=0.12, flat_bottom=0.35)
+
+        # Tier 3: Upper canopy tier
+        mb.add_organic_cluster((0.06, -0.04, 4.98), (0.88, 0.86, 0.54), "pine_needles_dark", subdiv=main_subdiv, seed=8.5, droop=0.12, flat_bottom=0.32)
+        if detail == 0:
+            mb.add_organic_cluster((-0.34, 0.38, 5.05), (0.44, 0.42, 0.30), "pine_needles_mid", subdiv=lobe_subdiv, seed=9.9, droop=0.10, flat_bottom=0.30)
+
+        # Tier 4: Sunlit coastal crown spire tuft reaching exact z=6.20 m
+        mb.add_organic_cluster((0.0, 0.0, 5.72), (0.56, 0.54, 0.50), "pine_needles_mid", subdiv=main_subdiv, seed=11.3, droop=0.08, flat_bottom=0.26)
+
+        lods.append(mb.to_object(lname))
+    return lods, "blender_bpy_pbr", ["assets_pipeline/build_assets.py"]
+
+
 BUILDERS: dict[str, Callable[[list[float], Path], tuple[list[bpy.types.Object], str, list[str]]]] = {
     "bioprinting_bench": build_bioprinting_bench,
     "regen_incubator_bench": build_regen_incubator_bench,
@@ -1636,6 +3215,15 @@ BUILDERS: dict[str, Callable[[list[float], Path], tuple[list[bpy.types.Object], 
     "weightlifting_rack": build_weightlifting_rack,
     "animal_pen_shelter": build_animal_pen_shelter,
     "drone_part_tag_enclosure": build_drone_part_tag_enclosure,
+    "researcher_avatar": build_researcher_avatar,
+    "robot_atlas_01": build_robot_atlas_01,
+    "robot_pocketpal_02": build_robot_pocketpal_02,
+    "animal_rover_01": build_animal_rover_01,
+    "animal_clover_02": build_animal_clover_02,
+    "offworld_fission_pod": build_offworld_fission_pod,
+    "offworld_airlock_collar": build_offworld_airlock_collar,
+    "surface_hatch_house": build_surface_hatch_house,
+    "florida_pine_tree": build_florida_pine_tree,
 }
 
 

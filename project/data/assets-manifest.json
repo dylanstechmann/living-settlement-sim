@@ -1,6 +1,6 @@
 {
   "schema": "living-settlement-sim/assets-manifest/1",
-  "description": "Tier-0 metric procedural asset registry and Milestone 3 Tier-1 Blender/CAD PBR .glb drop-in manifest with deterministic SHA-256 checksums, baked vertex AO, and 3-tier LOD metadata.",
+  "description": "Tier-0 metric procedural asset registry and Milestone 3/5 Tier-1 Blender/CAD PBR .glb drop-in manifest with deterministic SHA-256 checksums, baked vertex AO, and 3-tier LOD metadata.",
   "assets": {
     "hydro_rack_4tier": {
       "tier0_procedural": {
@@ -905,6 +905,249 @@
         "lod2": 260
       },
       "source_provenance": "sibling_cad_import"
+    },
+    "researcher_avatar": {
+      "tier0_procedural": {
+        "size_m": [
+          0.58,
+          1.75,
+          0.34
+        ],
+        "albedo_hex": "#46646e",
+        "roughness": 0.62,
+        "ao_strength": 0.36,
+        "category": "character"
+      },
+      "tier1_glb": "res://assets/tier1/researcher_avatar.glb",
+      "tier1_sha256": "d10187018b2f0c2571b0e8f254e657f499f4aae79929b434db4c5dd09327e416",
+      "tier1_bytes": 261784,
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 4340,
+        "lod1": 2048,
+        "lod2": 1048
+      },
+      "source_provenance": "blender_bpy_pbr"
+    },
+    "robot_atlas_01": {
+      "tier0_procedural": {
+        "size_m": [
+          0.68,
+          1.65,
+          0.38
+        ],
+        "albedo_hex": "#9ea6b0",
+        "roughness": 0.34,
+        "ao_strength": 0.38,
+        "category": "character"
+      },
+      "tier1_glb": "res://assets/tier1/robot_atlas_01.glb",
+      "tier1_sha256": "6147eff7d63d0d8d73a63fd5be03f0fa36d36844c6633d0e17b2d7abbfc2802f",
+      "tier1_bytes": 317576,
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 4300,
+        "lod1": 2010,
+        "lod2": 1310
+      },
+      "source_provenance": "blender_bpy_pbr"
+    },
+    "robot_pocketpal_02": {
+      "tier0_procedural": {
+        "size_m": [
+          0.58,
+          1.44,
+          0.36
+        ],
+        "albedo_hex": "#e4e8ec",
+        "roughness": 0.32,
+        "ao_strength": 0.36,
+        "category": "character"
+      },
+      "tier1_glb": "res://assets/tier1/robot_pocketpal_02.glb",
+      "tier1_sha256": "67087666dda51c335faa23f5f8441f805231d51bdb95d3186898985bd304368f",
+      "tier1_bytes": 219884,
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 3924,
+        "lod1": 1852,
+        "lod2": 1318
+      },
+      "source_provenance": "blender_bpy_pbr"
+    },
+    "animal_rover_01": {
+      "tier0_procedural": {
+        "size_m": [
+          0.36,
+          0.78,
+          0.94
+        ],
+        "albedo_hex": "#1e2329",
+        "roughness": 0.68,
+        "ao_strength": 0.36,
+        "category": "animal"
+      },
+      "tier1_glb": "res://assets/tier1/animal_rover_01.glb",
+      "tier1_sha256": "0efb7ba6e4ae4ea347da548e7b0857ebd685ac948180513f0def23f1cb74ba99",
+      "tier1_bytes": 145020,
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 2852,
+        "lod1": 1550,
+        "lod2": 1202
+      },
+      "source_provenance": "blender_bpy_pbr"
+    },
+    "animal_clover_02": {
+      "tier0_procedural": {
+        "size_m": [
+          0.38,
+          0.85,
+          0.88
+        ],
+        "albedo_hex": "#e8dfd1",
+        "roughness": 0.76,
+        "ao_strength": 0.36,
+        "category": "animal"
+      },
+      "tier1_glb": "res://assets/tier1/animal_clover_02.glb",
+      "tier1_sha256": "a8bc65cde97e5bbf13207c6b78f7e9a04c8b61b355a3eb7455b3f947fa8ad740",
+      "tier1_bytes": 143236,
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 2764,
+        "lod1": 1408,
+        "lod2": 1030
+      },
+      "source_provenance": "blender_bpy_pbr"
+    },
+    "offworld_fission_pod": {
+      "tier0_procedural": {
+        "size_m": [
+          2.4,
+          3.3,
+          2.4
+        ],
+        "albedo_hex": "#a2aab4",
+        "roughness": 0.34,
+        "ao_strength": 0.4,
+        "category": "offworld_prop"
+      },
+      "tier1_glb": "res://assets/tier1/offworld_fission_pod.glb",
+      "tier1_sha256": "72534c26345b17b66d1e783dbd7d2afe8b7a8507005d229ea3da39a6c99d6093",
+      "tier1_bytes": 337796,
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 2748,
+        "lod1": 1656,
+        "lod2": 652
+      },
+      "source_provenance": "blender_bpy_pbr"
+    },
+    "offworld_airlock_collar": {
+      "tier0_procedural": {
+        "size_m": [
+          4.8,
+          3.6,
+          4.8
+        ],
+        "albedo_hex": "#8f9aa6",
+        "roughness": 0.38,
+        "ao_strength": 0.42,
+        "category": "offworld_prop"
+      },
+      "tier1_glb": "res://assets/tier1/offworld_airlock_collar.glb",
+      "tier1_sha256": "21d450a26d445daba8ec1969c12ef621780a97b72c971d873e7417556951bc26",
+      "tier1_bytes": 252264,
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 2600,
+        "lod1": 672,
+        "lod2": 348
+      },
+      "source_provenance": "blender_bpy_pbr"
+    },
+    "surface_hatch_house": {
+      "tier0_procedural": {
+        "size_m": [
+          4.2,
+          3.2,
+          4.2
+        ],
+        "albedo_hex": "#566750",
+        "roughness": 0.72,
+        "ao_strength": 0.42,
+        "category": "surface_prop"
+      },
+      "tier1_glb": "res://assets/tier1/surface_hatch_house.glb",
+      "tier1_sha256": "219b50edb5daa68609226f9c2f8e7366d23d7466548320dfc9511c825516e276",
+      "tier1_bytes": 191208,
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 1556,
+        "lod1": 576,
+        "lod2": 312
+      },
+      "source_provenance": "blender_bpy_pbr"
+    },
+    "florida_pine_tree": {
+      "tier0_procedural": {
+        "size_m": [
+          3.2,
+          6.2,
+          3.2
+        ],
+        "albedo_hex": "#3d683b",
+        "roughness": 0.78,
+        "ao_strength": 0.42,
+        "category": "surface_prop"
+      },
+      "tier1_glb": "res://assets/tier1/florida_pine_tree.glb",
+      "tier1_sha256": "3263e22c7a2af3f0c31a6a95affd3642fbe0f14d29c265fa57d9fb27b3bdc1aa",
+      "tier1_bytes": 80656,
+      "lod_distances_m": [
+        0.0,
+        14.0,
+        28.0
+      ],
+      "lod_tris": {
+        "lod0": 2260,
+        "lod1": 566,
+        "lod2": 404
+      },
+      "source_provenance": "blender_bpy_pbr"
     }
   }
 }

@@ -26,7 +26,7 @@ CATALOG_OUT = REPO_ROOT / "project" / "data" / "catalog.json"
 MANIFEST_OUT = REPO_ROOT / "project" / "data" / "assets-manifest.json"
 TIER1_DIR = REPO_ROOT / "project" / "assets" / "tier1"
 TIER1_REPORT_PATH = REPO_ROOT / "project" / "data" / "tier1-build-report.json"
-MAX_TIER1_PACK_BYTES = int(3.5 * 1024 * 1024)
+MAX_TIER1_PACK_BYTES = int(5.5 * 1024 * 1024)
 VALID_TIER1_PROVENANCE = {"sibling_cad_import", "blender_bpy_pbr"}
 
 VALID_PROVENANCE = {
@@ -1701,7 +1701,7 @@ def load_tier1_build_report() -> dict[str, dict[str, Any]]:
         )
 
     if total_bytes > MAX_TIER1_PACK_BYTES:
-        raise ValueError(f"Total Tier-1 GLB bytes ({total_bytes}) exceeds 3.5 MiB budget ({MAX_TIER1_PACK_BYTES})")
+        raise ValueError(f"Total Tier-1 GLB bytes ({total_bytes}) exceeds 5.5 MiB budget ({MAX_TIER1_PACK_BYTES})")
 
     return verified
 
@@ -1776,6 +1776,27 @@ def build_assets_manifest(
 
     fabricated_parts: dict[str, tuple[list[float], str, float, float]] = {
         "drone_part_tag_enclosure": ([0.051, 0.016, 0.091], "#1f4bb8", 0.45, 0.34),
+    }
+
+    characters: dict[str, tuple[list[float], str, float, float]] = {
+        "researcher_avatar": ([0.58, 1.75, 0.34], "#46646e", 0.62, 0.36),
+        "robot_atlas_01": ([0.68, 1.65, 0.38], "#9ea6b0", 0.34, 0.38),
+        "robot_pocketpal_02": ([0.58, 1.44, 0.36], "#e4e8ec", 0.32, 0.36),
+    }
+
+    animals: dict[str, tuple[list[float], str, float, float]] = {
+        "animal_rover_01": ([0.36, 0.78, 0.94], "#1e2329", 0.68, 0.36),
+        "animal_clover_02": ([0.38, 0.85, 0.88], "#e8dfd1", 0.76, 0.36),
+    }
+
+    offworld_props: dict[str, tuple[list[float], str, float, float]] = {
+        "offworld_fission_pod": ([2.4, 3.3, 2.4], "#a2aab4", 0.34, 0.40),
+        "offworld_airlock_collar": ([4.8, 3.6, 4.8], "#8f9aa6", 0.38, 0.42),
+    }
+
+    surface_props: dict[str, tuple[list[float], str, float, float]] = {
+        "surface_hatch_house": ([4.2, 3.2, 4.2], "#566750", 0.72, 0.42),
+        "florida_pine_tree": ([3.2, 6.2, 3.2], "#3d683b", 0.78, 0.42),
     }
 
     assets: dict[str, dict[str, Any]] = {}
@@ -1870,6 +1891,54 @@ def build_assets_manifest(
             "tier1_glb": None,
         }
 
+    for char_id, (size_m, hex_col, rough, ao) in characters.items():
+        assets[char_id] = {
+            "tier0_procedural": {
+                "size_m": size_m,
+                "albedo_hex": hex_col,
+                "roughness": rough,
+                "ao_strength": ao,
+                "category": "character",
+            },
+            "tier1_glb": None,
+        }
+
+    for anim_id, (size_m, hex_col, rough, ao) in animals.items():
+        assets[anim_id] = {
+            "tier0_procedural": {
+                "size_m": size_m,
+                "albedo_hex": hex_col,
+                "roughness": rough,
+                "ao_strength": ao,
+                "category": "animal",
+            },
+            "tier1_glb": None,
+        }
+
+    for ow_id, (size_m, hex_col, rough, ao) in offworld_props.items():
+        assets[ow_id] = {
+            "tier0_procedural": {
+                "size_m": size_m,
+                "albedo_hex": hex_col,
+                "roughness": rough,
+                "ao_strength": ao,
+                "category": "offworld_prop",
+            },
+            "tier1_glb": None,
+        }
+
+    for surf_id, (size_m, hex_col, rough, ao) in surface_props.items():
+        assets[surf_id] = {
+            "tier0_procedural": {
+                "size_m": size_m,
+                "albedo_hex": hex_col,
+                "roughness": rough,
+                "ao_strength": ao,
+                "category": "surface_prop",
+            },
+            "tier1_glb": None,
+        }
+
     for aid, t1_meta in tier1_map.items():
         if aid not in assets:
             raise ValueError(f"tier1-build-report references unknown manifest asset_id: {aid}")
@@ -1878,7 +1947,7 @@ def build_assets_manifest(
     return {
         "schema": "living-settlement-sim/assets-manifest/1",
         "description": (
-            "Tier-0 metric procedural asset registry and Milestone 3 Tier-1 Blender/CAD PBR .glb "
+            "Tier-0 metric procedural asset registry and Milestone 3/5 Tier-1 Blender/CAD PBR .glb "
             "drop-in manifest with deterministic SHA-256 checksums, baked vertex AO, and 3-tier LOD metadata."
         ),
         "assets": assets,

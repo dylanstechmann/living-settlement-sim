@@ -2,7 +2,7 @@ extends RefCounted
 
 const MANIFEST_PATH := "res://data/assets-manifest.json"
 const REPORT_PATH := "res://data/tier1-build-report.json"
-const MAX_TOTAL_PACK_BYTES := 3670016  # 3.5 MiB
+const MAX_TOTAL_PACK_BYTES := 5767168  # 5.5 MiB
 
 const REQUIRED_TIER1_IDS := [
 	"bioprinting_bench",
@@ -25,6 +25,15 @@ const REQUIRED_TIER1_IDS := [
 	"weightlifting_rack",
 	"animal_pen_shelter",
 	"drone_part_tag_enclosure",
+	"researcher_avatar",
+	"robot_atlas_01",
+	"robot_pocketpal_02",
+	"animal_rover_01",
+	"animal_clover_02",
+	"offworld_fission_pod",
+	"offworld_airlock_collar",
+	"surface_hatch_house",
+	"florida_pine_tree",
 ]
 
 const VALID_SOURCE_PROVENANCE := [
@@ -106,7 +115,7 @@ func run(t: TestHarness) -> void:
 			var t1 := int(lt.get("lod1", 0))
 			var t2 := int(lt.get("lod2", 0))
 			t.assert_gt(float(t2), 0.0, "lod_tris.lod2 > 0 on " + asset_id)
-			t.assert_true(t0 >= t1 and t1 >= t2, "lod0 >= lod1 >= lod2 on " + asset_id)
+			t.assert_true(t0 > t1 and t1 > t2, "lod0 > lod1 > lod2 on " + asset_id)
 
 		var src_prov := str(entry.get("source_provenance", ""))
 		t.assert_true(src_prov in VALID_SOURCE_PROVENANCE, "valid source_provenance on " + asset_id)
@@ -161,8 +170,8 @@ func run(t: TestHarness) -> void:
 
 					if mesh_tris.size() == 3:
 						t.assert_true(
-							mesh_tris[0] >= mesh_tris[1] and mesh_tris[1] >= mesh_tris[2] and mesh_tris[2] > 0,
-							"imported Godot mesh tris monotonic (lod0=%d >= lod1=%d >= lod2=%d > 0) on %s" % [
+							mesh_tris[0] > mesh_tris[1] and mesh_tris[1] > mesh_tris[2] and mesh_tris[2] > 0,
+							"imported Godot mesh tris strictly monotonic (lod0=%d > lod1=%d > lod2=%d > 0) on %s" % [
 								mesh_tris[0], mesh_tris[1], mesh_tris[2], asset_id
 							]
 						)
@@ -209,13 +218,13 @@ func run(t: TestHarness) -> void:
 				if inst != null:
 					inst.free()
 
-	t.assert_true(populated_ids.size() >= 20, "assets-manifest must have >= 20 populated tier1_glb entries (got %d)" % populated_ids.size())
+	t.assert_true(populated_ids.size() >= 29, "assets-manifest must have >= 29 populated tier1_glb entries (got %d)" % populated_ids.size())
 	for req_id in REQUIRED_TIER1_IDS:
 		t.assert_contains(populated_ids, req_id, "required Tier-1 asset populated: " + req_id)
 
 	t.assert_true(
 		total_glb_bytes > 0 and total_glb_bytes <= MAX_TOTAL_PACK_BYTES,
-		"total Tier-1 GLB pack size (%d bytes) must be in (0, %d] (<= 3.5 MiB)" % [total_glb_bytes, MAX_TOTAL_PACK_BYTES]
+		"total Tier-1 GLB pack size (%d bytes) must be in (0, %d] (<= 5.5 MiB)" % [total_glb_bytes, MAX_TOTAL_PACK_BYTES]
 	)
 
 	# Build report & path hygiene checks
@@ -230,7 +239,7 @@ func run(t: TestHarness) -> void:
 		t.assert_true(parsed_report is Dictionary, "tier1-build-report.json parses as Dictionary")
 		if parsed_report is Dictionary:
 			var rep_assets: Variant = (parsed_report as Dictionary).get("assets", null)
-			t.assert_true(rep_assets is Dictionary and (rep_assets as Dictionary).size() >= 20, "tier1-build-report covers >= 20 assets")
+			t.assert_true(rep_assets is Dictionary and (rep_assets as Dictionary).size() >= 29, "tier1-build-report covers >= 29 assets")
 
 	var repo_root := ProjectSettings.globalize_path("res://..").simplify_path()
 	for rel_file in [

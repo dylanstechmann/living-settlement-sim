@@ -10,7 +10,7 @@ if [[ ! -x "${BLENDER_BIN}" ]]; then
   exit 1
 fi
 
-echo "==> Building 20 Tier-1 PBR .glb assets via ${BLENDER_BIN}..."
+echo "==> Building 29 Tier-1 PBR .glb assets via ${BLENDER_BIN}..."
 # Prefer system /usr/bin on PATH so system Blender finds its matching system Python/numpy
 PATH="/usr/bin:/bin:${PATH}" "${BLENDER_BIN}" \
   --background \
