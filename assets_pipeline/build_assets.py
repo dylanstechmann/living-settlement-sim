@@ -2952,7 +2952,7 @@ def build_offworld_airlock_collar(size_m: list[float], _sibling_root: Path):
         bev = 0.024 if detail == 0 else 0.0
 
         # Open interior cavity: X in [-1.92, +1.92] (3.84 m), Z in [0, 3.22] (3.22 m), Y in [-1.92, +2.40] (open North +Y!)
-        # 1) U-shaped heavy dark-steel base anchor frame (West, East, South — open across North +Y doorway)
+        # 1) U-shaped heavy dark-steel base anchor frame (West, East, South -- open across North +Y doorway)
         mb.add_smooth_box((-2.16, 0.0, 0.12), (0.44, 4.72, 0.24), "dark_steel", bevel=bev * 0.5, segments=1)
         mb.add_smooth_box((2.16, 0.0, 0.12), (0.44, 4.72, 0.24), "dark_steel", bevel=bev * 0.5, segments=1)
         mb.add_smooth_box((0.0, -2.16, 0.12), (4.72, 0.44, 0.24), "dark_steel", bevel=bev * 0.5, segments=1)
@@ -3163,7 +3163,7 @@ def build_florida_pine_tree(size_m: list[float], _sibling_root: Path):
                     cap_rings=1,
                 )
 
-        # 3) 4 Layered organic irregular needle clusters (#2e5430 / #3d683b) — NO primitive cones!
+        # 3) 4 Layered organic irregular needle clusters (#2e5430 / #3d683b) -- NO primitive cones!
         # Tier 1: Broad lower slash-pine umbrella canopy (outer diameter ~3.20 x 3.20 m)
         mb.add_organic_cluster((0.04, -0.02, 3.22), (1.36, 1.36, 0.66), "pine_needles_dark", subdiv=main_subdiv, seed=1.1, droop=0.16, flat_bottom=0.42)
         if detail <= 1:

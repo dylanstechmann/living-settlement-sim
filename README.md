@@ -132,14 +132,15 @@ GODOT_BIN="$(bash tools/install_godot.sh --check)"
 "$GODOT_BIN" --headless --path ./project --script res://tests/run_tests.gd
 ```
 
-The test runner discovers all **26** `project/tests/test_*.gd` suites (`11,832` assertions covering Milestone 1-2 physics/labs/voice/activities, Milestone 3 Tier-1 PBR `.glb` loading, baked vertex AO, 3-tier LODs, `SoftContactSolverAdapter` & `MuJoCoBridge`, Milestone 4 `BiomeConfig`, `OffWorldEclssSim`, 3D off-world surface rigs & gravity scaling, `DialogueBridge` pluggable WebGPU/loopback LLM pipeline, Off-World Biome & ECLSS HUD panel, backward-compatible `save/1`, `save/2`, & `save/3` -> `save/4`, and Milestone 5 `1024x1024` WebP PBR surface textures, sculpted characters/robots/animals/hero GLBs, and lighting polish), exits `0` when every assertion passes, and exits `1` on any failure.
+The test runner discovers all **26** `project/tests/test_*.gd` suites (`11,901` assertions covering Milestone 1-2 physics/labs/voice/activities, Milestone 3 Tier-1 PBR `.glb` loading, baked vertex AO, 3-tier LODs, `SoftContactSolverAdapter` & `MuJoCoBridge`, Milestone 4 `BiomeConfig`, `OffWorldEclssSim`, 3D off-world surface rigs & gravity scaling, `DialogueBridge` pluggable WebGPU/loopback LLM pipeline, Off-World Biome & ECLSS HUD panel, backward-compatible `save/1`, `save/2`, & `save/3` -> `save/4`, and Milestone 5 `1024x1024` WebP PBR surface textures, sculpted characters/robots/animals/hero GLBs, and lighting polish), exits `0` when every assertion passes, and exits `1` on any failure.
 
 To re-emit `project/data/catalog.json` and `project/data/assets-manifest.json` from a local sibling `portfolio-settlement-007-2026-12-02` bundle, rebuild the 29 Tier-1 `.glb` assets with Blender `4.0.2`, regenerate the 7 WebP PBR texture sets, or test the Track B local AI-3D pipeline:
 
 ```bash
 python3 -B tools/sync_portfolio_data.py emit
 bash tools/build_tier1_assets.sh
-uv run assets_pipeline/build_pbr_textures.py emit
+# Use --procedural-fallback on fresh clones where assets_pipeline/raw_textures/ is empty
+uv run assets_pipeline/build_pbr_textures.py emit --procedural-fallback
 uv run soft_contact/verify_mjcf.py emit
 
 # Track B zero-paid-compute host-GPU AI-3D workflow & synthetic round-trip test

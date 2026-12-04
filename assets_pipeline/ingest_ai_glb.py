@@ -374,16 +374,23 @@ def verify_exported_glb(
     accessors = gltf.get("accessors", [])
     world_mats = _compute_world_matrices(gltf)
 
+    mesh_node_count = 0
     lod_nodes: dict[str, tuple[int, int]] = {}
     for n_idx, node in enumerate(nodes):
         if "mesh" not in node:
             continue
+        mesh_node_count += 1
         name = str(node.get("name", ""))
         m_idx = int(node["mesh"])
         m_name = str(meshes[m_idx].get("name", ""))
         for target_lod in ("LOD0_High", "LOD1_Medium", "LOD2_Low"):
             if name == target_lod or m_name == target_lod:
                 lod_nodes[target_lod] = (n_idx, m_idx)
+
+    if mesh_node_count != 3:
+        raise ValueError(
+            f"{glb_path.name}: expected exactly 3 mesh nodes (LOD0_High, LOD1_Medium, LOD2_Low), found {mesh_node_count}"
+        )
 
     for req_lod in ("LOD0_High", "LOD1_Medium", "LOD2_Low"):
         if req_lod not in lod_nodes:
@@ -436,9 +443,10 @@ def verify_exported_glb(
         raise ValueError(f"{glb_path.name}: LOD0_High center_x={center_x:.4f} exceeds 0.02 m tolerance")
     if abs(center_z) > 0.02:
         raise ValueError(f"{glb_path.name}: LOD0_High center_z={center_z:.4f} exceeds 0.02 m tolerance")
-    if abs(height - expected_height_m) > 0.05:
+    height_tol = min(0.05, max(0.005, expected_height_m * 0.08))
+    if abs(height - expected_height_m) > height_tol:
         raise ValueError(
-            f"{glb_path.name}: LOD0_High height={height:.4f} m deviates > 0.05 m from expected {expected_height_m:.4f} m"
+            f"{glb_path.name}: LOD0_High height={height:.4f} m deviates > {height_tol:.4f} m from expected {expected_height_m:.4f} m"
         )
 
     # Verify all embedded image dimensions <= max_tex_size
@@ -1283,9 +1291,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def resolve_path(p: Path) -> Path:
+def resolve_path(p: Path, *, prefer_cwd_file: bool = False) -> Path:
     if p.is_absolute():
         return p.resolve()
+    if prefer_cwd_file:
+        cwd_candidate = (Path.cwd() / p).resolve()
+        if cwd_candidate.is_file():
+            return cwd_candidate
     return (REPO_ROOT / p).resolve()
 
 
@@ -1316,7 +1328,7 @@ def main() -> int:
 
     jobs: list[tuple[str, Path]] = []
     if args.input is not None:
-        in_file = resolve_path(args.input)
+        in_file = resolve_path(args.input, prefer_cwd_file=True)
         if not in_file.is_file():
             print(f"ERROR: Input GLB/GLTF file not found: {in_file.name}", file=sys.stderr)
             return 1

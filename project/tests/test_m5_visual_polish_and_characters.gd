@@ -383,18 +383,45 @@ func _test_robot_visual_3d_sculpted_atlas_pocketpal_and_slots(t: TestHarness) ->
 	var pp_visor_mat := _find_surface_mat_by_base_name(_find_lod_mesh(pp.get_tier1_visual(), "LOD1_Medium"), "PBR_robot_visor_emissive")
 	t.assert_true(pp_visor_mat != null and pp_visor_mat != visor_mat and pp_visor_mat.emission.b > 0.5, "PocketPal-02 visor material isolated from Atlas-01 overheat")
 
-	# Repeated tier1 <-> tier0 toggles: zero node leaks
+	# Repeated tier1 <-> tier0 toggles: zero node leaks & exact StatusLedMesh position restoration
 	var atlas_nodes := _count_all_nodes(atlas)
+	var pp_nodes := _count_all_nodes(pp)
 	var lib := AssetLibrary.new()
+	var atlas_tier0_led := Vector3(0.0, 1.32, -0.155)
+	var atlas_tier1_led := Vector3(0.0, 1.32, -0.146)
+	var pp_tier0_led := Vector3(0.0, 1.32 * 0.87, -0.155 * 0.87)
+	var pp_tier1_led := Vector3(0.0, 1.025, -0.140)
 	for cycle in range(3):
 		t.assert_false(atlas.set_visual_asset_tier("tier0", lib, "medium"), "cycle %d: atlas tier0 returns false" % cycle)
 		t.assert_false(atlas.has_tier1_visual(), "cycle %d: atlas has_tier1_visual == false" % cycle)
 		t.assert_true((atlas.find_child("ChassisMesh", true, false) as Node3D).visible, "cycle %d: Tier-0 ChassisMesh restored" % cycle)
+		t.assert_true(
+			atlas.status_led_mesh.position.distance_to(atlas_tier0_led) < 0.005,
+			"cycle %d: atlas tier0 restores StatusLedMesh to Vector3(0, 1.32, -0.155)" % cycle
+		)
 		t.assert_true(atlas.set_visual_asset_tier("tier1", lib, "medium"), "cycle %d: atlas tier1 returns true" % cycle)
 		t.assert_true(atlas.has_tier1_visual(), "cycle %d: atlas has_tier1_visual == true" % cycle)
+		t.assert_true(
+			atlas.status_led_mesh.position.distance_to(atlas_tier1_led) < 0.005,
+			"cycle %d: atlas tier1 restores flush chest cuirass StatusLedMesh" % cycle
+		)
 		t.assert_eq(_count_all_nodes(atlas), atlas_nodes, "cycle %d: zero leaked nodes on RobotVisual3D" % cycle)
 		var restored_visor := _find_surface_mat_by_base_name(_find_lod_mesh(atlas.get_tier1_visual(), "LOD1_Medium"), "PBR_robot_visor_emissive")
 		t.assert_true(restored_visor != null and restored_visor.emission_enabled and restored_visor.emission.r > 0.85, "cycle %d: hot visor glow restores immediately on tier0 -> tier1" % cycle)
+
+		t.assert_false(pp.set_visual_asset_tier("tier0", lib, "medium"), "cycle %d: pp tier0 returns false" % cycle)
+		t.assert_false(pp.has_tier1_visual(), "cycle %d: pp has_tier1_visual == false" % cycle)
+		t.assert_true(
+			pp.status_led_mesh.position.distance_to(pp_tier0_led) < 0.005,
+			"cycle %d: pp tier0 restores StatusLedMesh to Vector3(0, 1.32*0.87, -0.155*0.87)" % cycle
+		)
+		t.assert_true(pp.set_visual_asset_tier("tier1", lib, "medium"), "cycle %d: pp tier1 returns true" % cycle)
+		t.assert_true(pp.has_tier1_visual(), "cycle %d: pp has_tier1_visual == true" % cycle)
+		t.assert_true(
+			pp.status_led_mesh.position.distance_to(pp_tier1_led) < 0.005,
+			"cycle %d: pp tier1 restores flush sculpted chest StatusLedMesh" % cycle
+		)
+		t.assert_eq(_count_all_nodes(pp), pp_nodes, "cycle %d: zero leaked nodes on PocketPal-02 RobotVisual3D" % cycle)
 
 	_free_node(pp)
 	_free_node(atlas)

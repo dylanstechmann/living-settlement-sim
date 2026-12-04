@@ -895,7 +895,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     // 2a. Grow Room 3D visual check (unobstructed front close-up of sculpted PocketPal-02 + StatusLedMesh + PBR textures + hydro racks)
     const ppCamOn = await page.evaluate(() => window.__LIVING_SETTLEMENT__.toggleCamera());
     assert(ppCamOn === 'first_person', `Pass C: expected first_person for PocketPal-02 shot, got ${ppCamOn}`);
-    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(-16.0, -7.9, -2.1, 180.0));
+    const ppPoseRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setPlayerPose(-16.0, -7.9, -2.1, 180.0)
+    );
+    assert(
+      ppPoseRes && ppPoseRes.ok === true,
+      `Pass C: setPlayerPose for Grow Room PocketPal-02 failed: ${JSON.stringify(ppPoseRes)}`
+    );
     await waitFrames(page, 350);
     const growRoomPocketPalShot = await captureAndVerify(
       page,
@@ -904,7 +910,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     );
     const ppCamOff = await page.evaluate(() => window.__LIVING_SETTLEMENT__.toggleCamera());
     assert(ppCamOff === 'third_person', `Pass C: expected third_person restored after PocketPal-02 shot, got ${ppCamOff}`);
-    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, -7.9, 2.0, 0.0));
+    const ppReturnPoseRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, -7.9, 2.0, 0.0)
+    );
+    assert(
+      ppReturnPoseRes && ppReturnPoseRes.ok === true,
+      `Pass C: setPlayerPose return to atrium after PocketPal-02 failed: ${JSON.stringify(ppReturnPoseRes)}`
+    );
     await waitFrames(page, 200);
 
     // 2b. Workshop modal visual verification (zero missing-glyph tofu boxes on Close & dMass/dPwr labels)
@@ -1167,14 +1179,26 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       !thirdPersonShot.buf.equals(activitiesYardShot.buf),
       'Pass C: outdoor Florida activities yard screenshot must visually differ from underground atrium'
     );
-    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, 0.05, -0.5, 180.0));
+    const hatchPoseRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, 0.05, -0.5, 180.0)
+    );
+    assert(
+      hatchPoseRes && hatchPoseRes.ok === true,
+      `Pass C: setPlayerPose for Florida Hatch House failed: ${JSON.stringify(hatchPoseRes)}`
+    );
     await waitFrames(page, 350);
     const hatchHouseShot = await captureAndVerify(
       page,
       opts.shotsDir,
       'passC-08b-florida-hatch-house.png'
     );
-    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, -7.9, 2.0, 0.0));
+    const yardReturnPoseRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, -7.9, 2.0, 0.0)
+    );
+    assert(
+      yardReturnPoseRes && yardReturnPoseRes.ok === true,
+      `Pass C: setPlayerPose return to atrium after Florida yard failed: ${JSON.stringify(yardReturnPoseRes)}`
+    );
     await waitFrames(page, 200);
 
     const stormRes = await page.evaluate(() =>
@@ -1616,7 +1640,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         tier1LoadedCount: marsState.tier1LoadedCount,
       })}`
     );
-    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, 0.05, -1.5, 180.0));
+    const marsAirlockPoseRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, 0.05, -1.5, 180.0)
+    );
+    assert(
+      marsAirlockPoseRes && marsAirlockPoseRes.ok === true,
+      `Pass C: setPlayerPose for Mars Airlock Collar failed: ${JSON.stringify(marsAirlockPoseRes)}`
+    );
     await waitFrames(page, 350);
     const marsAirlockShot = await captureAndVerify(
       page,
@@ -1649,7 +1679,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const earthReturnRes = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.setBiomeScenario('earth_underground_fl')
     );
-    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, -7.9, 2.0, 0.0));
+    const earthReturnPoseRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, -7.9, 2.0, 0.0)
+    );
+    assert(
+      earthReturnPoseRes && earthReturnPoseRes.ok === true,
+      `Pass C: setPlayerPose return to underground spawn failed: ${JSON.stringify(earthReturnPoseRes)}`
+    );
     const earthReturnState = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
     assert(
       earthReturnRes &&

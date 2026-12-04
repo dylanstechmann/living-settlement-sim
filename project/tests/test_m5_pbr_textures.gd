@@ -118,12 +118,14 @@ func run(t: TestHarness) -> void:
 							set_bytes += raw.size()
 							actual_total_bytes += raw.size()
 
-							# Verify Godot .webp.import sidecar exists with mipmaps enabled
+							# Verify Godot .webp.import sidecar exists with mipmaps & lossy WebP compression settings
 							var import_path := expected_res_path + ".import"
 							t.assert_true(FileAccess.file_exists(import_path), "Godot .import sidecar exists for %s_%s" % [tex_id, kind])
 							if FileAccess.file_exists(import_path):
 								var import_txt := FileAccess.get_file_as_string(import_path)
 								t.assert_true(import_txt.contains("mipmaps/generate=true"), "mipmaps/generate=true set on %s_%s.webp.import" % [tex_id, kind])
+								t.assert_true(import_txt.contains("compress/mode=1"), "compress/mode=1 set on %s_%s.webp.import" % [tex_id, kind])
+								t.assert_true(import_txt.contains("detect_3d/compress_to=0"), "detect_3d/compress_to=0 set on %s_%s.webp.import" % [tex_id, kind])
 
 							# Verify ResourceLoader loads as 1024x1024 Texture2D
 							var tex_res := ResourceLoader.load(expected_res_path)
