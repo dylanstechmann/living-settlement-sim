@@ -39,6 +39,7 @@ const REQUIRED_TIER1_IDS := [
 const VALID_SOURCE_PROVENANCE := [
 	"sibling_cad_import",
 	"blender_bpy_pbr",
+	"ai_ingested",
 ]
 
 

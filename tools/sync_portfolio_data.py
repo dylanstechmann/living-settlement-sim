@@ -27,7 +27,7 @@ MANIFEST_OUT = REPO_ROOT / "project" / "data" / "assets-manifest.json"
 TIER1_DIR = REPO_ROOT / "project" / "assets" / "tier1"
 TIER1_REPORT_PATH = REPO_ROOT / "project" / "data" / "tier1-build-report.json"
 MAX_TIER1_PACK_BYTES = int(5.5 * 1024 * 1024)
-VALID_TIER1_PROVENANCE = {"sibling_cad_import", "blender_bpy_pbr"}
+VALID_TIER1_PROVENANCE = {"sibling_cad_import", "blender_bpy_pbr", "ai_ingested"}
 
 VALID_PROVENANCE = {
     "verified_settlement_007",
@@ -1679,7 +1679,7 @@ def load_tier1_build_report() -> dict[str, dict[str, Any]]:
             raise ValueError(f"Invalid source_provenance on {aid}: {src_prov!r}")
 
         total_bytes += actual_bytes
-        verified[aid] = {
+        verified_entry: dict[str, Any] = {
             "tier1_glb": f"res://assets/tier1/{aid}.glb",
             "tier1_sha256": actual_sha,
             "tier1_bytes": actual_bytes,
@@ -1687,6 +1687,10 @@ def load_tier1_build_report() -> dict[str, dict[str, Any]]:
             "lod_tris": {"lod0": t0, "lod1": t1, "lod2": t2},
             "source_provenance": src_prov,
         }
+        source_kind = entry.get("source_kind")
+        if isinstance(source_kind, str) and source_kind.strip():
+            verified_entry["source_kind"] = source_kind.strip()
+        verified[aid] = verified_entry
 
     rep_asset_count = report.get("asset_count")
     if isinstance(rep_asset_count, bool) or rep_asset_count != len(verified):

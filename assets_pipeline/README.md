@@ -1,20 +1,44 @@
-# `assets_pipeline/` — Headless Blender PBR `.glb` Asset Pipeline
+# `assets_pipeline/` -- Track A (Blender/CAD PBR) & Track B (Local AI-3D Drop-In)
 
-Automated, deterministic headless Blender `4.0.2` (`bpy` / `bmesh`) pipeline that produces `29` Tier-1 PBR `.glb` modules under `project/assets/tier1/` for `living-settlement-sim`.
+Reproducible headless asset pipelines for `living-settlement-sim` combining:
 
-> **Hobby / AI-Assisted Framing:** Developed as a personal hobby and learning simulation pipeline with AI-assisted authoring. Sibling CAD models are read strictly read-only from companion repositories in the parent directory (never modified) with clean procedural Blender fallbacks if sibling repositories are absent.
+- **Track A (Zero-GPU Reproducible Pack):** Seamless `1024x1024` WebP PBR surface texture maps (`build_pbr_textures.py`) and `29` Tier-1 headless Blender `4.0.2` / read-only sibling CAD `.glb` models (`build_assets.py` + `tools/build_tier1_assets.sh`).
+- **Track B (Zero-Paid-Compute Host-GPU Drop-In):** Local open-weight Image-to-3D generation pre-configured for an NVIDIA RTX 3080 Laptop 16 GB VRAM (`run_local_3d_gen.py` supporting Hunyuan3D-2.1, Microsoft TRELLIS, and StableX Hi3DGen, plus free-tier Meshy/Tripo web drop-in), paired with a one-command headless Blender `4.0.2` normalizer, 3-tier LOD decimator, `COLOR_0` AO baker, and size-budget verifier (`ingest_ai_glb.py` + `tools/ingest_ai_glb.sh`).
 
-## What Each `.glb` Contains
+> **Personal Hobby & AI-Assisted Framing:** Developed as a personal hobby and learning simulation pipeline with AI-assisted authoring and agent-run build/verification scripts. Sibling CAD models are read strictly read-only from companion repositories in the parent directory (never modified) with clean procedural Blender fallbacks when absent. Upstream open-source tools and research models credited below.
 
-1. **Exact Metric Normalization:** Every asset is normalized against `project/data/catalog.json` / `project/data/assets-manifest.json` (`size_m`) with bottom resting surface flush at `y = 0.0` (Godot Y-up) and centered on `X` / `Z`.
-2. **Per-Module Baked Vertex AO (`COLOR_0`):** Deterministic 16-ray Fibonacci-hemisphere `BVHTree` raycast + floor-contact ambient occlusion baked per face corner (`0.55..1.0` linear grayscale) into glTF `COLOR_0`.
-3. **Calibrated PBR Materials:** Pure glTF 2.0 `pbrMetallicRoughness` (metallic, roughness, base color, subtle emissive strips/screens) compatible with Godot `4.7.2-stable` `forward_plus` and WebGL2 `gl_compatibility` without runtime texture bloat.
-4. **3-Tier Explicit LODs:** Every `.glb` exports three named `Mesh` children (`LOD0_High`, `LOD1_Medium`, `LOD2_Low`) with strictly decreasing triangle counts (`lod0 > lod1 > lod2 > 0`).
-5. **Lean Web Pack Budget:** Total committed size across all `29` `.glb` files is strictly validated `<= 5.5 MiB`.
+---
 
-## Sibling CAD Provenance (Read-Only)
+## Track A: Reproducible PBR Surface Textures & 29-Asset Blender/CAD Pack
 
-When sibling repositories are present alongside `living-settlement-sim`:
+### 1. Seamless `1024x1024` WebP PBR Surface Textures (`build_pbr_textures.py`)
+
+Derives calibrated albedo, OpenGL tangent-space normal (`+Y` up), and grayscale roughness WebP maps under `project/assets/textures/` with SHA-256 verification in `project/data/pbr-textures-manifest.json` (total budget `<= 3.50 MiB`):
+
+```bash
+# Verify committed 7 sets (21 x 1024x1024 WebP files) with zero raw inputs required
+uv run assets_pipeline/build_pbr_textures.py --check
+
+# Rebuild from raw images placed in assets_pipeline/raw_textures/ (gitignored)
+uv run assets_pipeline/build_pbr_textures.py emit
+
+# Or rebuild deterministically using built-in procedural fallbacks
+uv run assets_pipeline/build_pbr_textures.py emit --procedural-fallback
+```
+
+### 2. 29 Tier-1 PBR `.glb` Modules (`build_assets.py` + `tools/build_tier1_assets.sh`)
+
+Every Tier-1 `.glb` exported under `project/assets/tier1/` satisfies:
+
+1. **Exact Metric Normalization:** Normalized against `project/data/catalog.json` and `project/data/assets-manifest.json` (`size_m`) with resting bottom flush at `y = 0.0` (Godot Y-up, `-Z` forward) and centered on `X` / `Z`.
+2. **Per-Module Baked Vertex AO (`COLOR_0`):** Deterministic 16-ray Fibonacci-hemisphere `BVHTree` raycast + floor-contact ambient occlusion baked per vertex (`0.55..1.0` linear grayscale) into glTF `COLOR_0` across 100% of primitives for WebGL 2 safety.
+3. **Calibrated PBR Materials:** Standard glTF 2.0 `pbrMetallicRoughness` materials compatible with Godot `4.7.2-stable` `forward_plus` and WebGL 2 `gl_compatibility`.
+4. **3-Tier Explicit LODs:** Three named `Mesh` children (`LOD0_High`, `LOD1_Medium`, `LOD2_Low`) with strictly decreasing triangle counts (`lod0 > lod1 > lod2 > 0`).
+5. **Lean Web Pack Budget:** Total committed size across all `29` `.glb` files is strictly validated `<= 5.50 MiB`.
+
+#### Read-Only Sibling CAD Provenance
+
+When companion repositories are present alongside `living-settlement-sim`:
 
 | Asset ID | Read-Only Sibling CAD Source | Notes |
 | --- | --- | --- |
@@ -26,25 +50,120 @@ When sibling repositories are present alongside `living-settlement-sim`:
 | `drone_printer_r2` | `follow-me-drone-agent/_site/parts/tag_enclosure.glb` + `thrust_stand.glb` | CoreXY enclosure with R2 parts on build plate & inspection shelf |
 | `drone_part_tag_enclosure` | `follow-me-drone-agent/_site/parts/tag_enclosure.glb` | Exact metric R2 PLA enclosure (`13.33 g` anchor) |
 
-The remaining 22 assets (`hydro_rack_4tier`, `battery_cabinet_20kwh`, `solar_panel_row_5kw`, `water_cistern_200l`, `kitchen_galley`, `robot_charger_pad`, `air_scrubber_unit`, `surface_shed_module`, `storage_shelf`, `partition_wall_4m`, `grow_led_bar`, `weightlifting_rack`, `animal_pen_shelter`, plus the 9 Milestone 5 sculpted assets `researcher_avatar`, `robot_atlas_01`, `robot_pocketpal_02`, `animal_rover_01`, `animal_clover_02`, `offworld_fission_pod`, `offworld_airlock_collar`, `surface_hatch_house`, and `florida_pine_tree`) are authored parametrically in Blender `bmesh` (`source_provenance: "blender_bpy_pbr"`).
+The remaining `22` assets (`hydro_rack_4tier`, `battery_cabinet_20kwh`, `solar_panel_row_5kw`, `water_cistern_200l`, `kitchen_galley`, `robot_charger_pad`, `air_scrubber_unit`, `surface_shed_module`, `storage_shelf`, `partition_wall_4m`, `grow_led_bar`, `weightlifting_rack`, `animal_pen_shelter`, plus the 9 Milestone 5 sculpted assets `researcher_avatar`, `robot_atlas_01`, `robot_pocketpal_02`, `animal_rover_01`, `animal_clover_02`, `offworld_fission_pod`, `offworld_airlock_collar`, `surface_hatch_house`, and `florida_pine_tree`) are authored parametrically in Blender `bmesh` (`source_provenance: "blender_bpy_pbr"`).
 
-## Usage
-
-Rebuild all 29 Tier-1 `.glb` assets, write `project/data/tier1-build-report.json`, and re-sync `project/data/assets-manifest.json`:
+#### Track A Commands
 
 ```bash
+# Rebuild all 29 Tier-1 .glb assets, update project/data/tier1-build-report.json, and re-sync manifests
 bash tools/build_tier1_assets.sh
-```
 
-Or invoke Blender directly for a subset:
-
-```bash
+# Rebuild a subset directly via headless Blender
 blender --background --factory-startup --python assets_pipeline/build_assets.py -- \
   --only bioprinting_bench,hydro_rack_4tier
+
+# Verify manifest & SHA-256 alignment without rebuilding
+python3 -B tools/sync_portfolio_data.py --check
+python3 -B tools/sync_portfolio_data.py --check --offline
 ```
 
-Verify deterministic manifest & SHA-256 alignment without rebuilding:
+---
+
+## Track B: Zero-Paid-Compute Local Host-GPU AI-3D Drop-In Pipeline
+
+Track B lets you upgrade any of the 6 hero/character/robot/animal assets (`researcher_avatar`, `robot_atlas_01`, `robot_pocketpal_02`, `animal_rover_01`, `animal_clover_02`, `offworld_fission_pod`) using committed `1024x1024` concept references under `assets_pipeline/concepts/` (`prompts.json` + `.jpg`), running open-weight Image-to-3D models locally on your own GPU with **zero paid API calls and zero API keys** -- or dropping in `.glb` files exported from free-tier web tools (such as Meshy or Tripo).
+
+Large intermediate raw meshes in `assets_pipeline/raw_ai_glb/` are gitignored; only the lean normalized `<= 450 KiB` `.glb` files under `project/assets/tier1/` are committed.
+
+### Step 1: Generate Raw High-Poly `.glb` Meshes Locally (`run_local_3d_gen.py`)
+
+Pre-configured for an **RTX 3080 Laptop 16 GB VRAM / 64 GB RAM / 8-core i9** host (`--backend hunyuan3d --vram 16gb`). Generates assets sequentially and flushes `torch.cuda.empty_cache()` between assets to protect laptop VRAM.
 
 ```bash
-python3 -B tools/sync_portfolio_data.py --check
+# Inspect all 6 concept assets and status
+python3 -B assets_pipeline/run_local_3d_gen.py --list-assets
+
+# Print copy-paste uv / pip CUDA setup commands for your chosen backend
+python3 -B assets_pipeline/run_local_3d_gen.py --print-setup --backend hunyuan3d
+
+# Validate concept images & print exact execution plan on CPU (zero GPU/torch required)
+python3 -B assets_pipeline/run_local_3d_gen.py --dry-run
+
+# Live local-GPU run (default: Hunyuan3D-2.1, 16 GB VRAM fp16 shape + texture paint)
+python3 -B assets_pipeline/run_local_3d_gen.py --backend hunyuan3d --vram 16gb
+
+# Alternative open-weight backends & VRAM tiers (8gb | 12gb | 16gb | 24gb)
+python3 -B assets_pipeline/run_local_3d_gen.py --backend trellis --vram 16gb --only researcher_avatar,robot_atlas_01
+python3 -B assets_pipeline/run_local_3d_gen.py --backend hi3dgen --vram 12gb --only offworld_fission_pod
 ```
+
+| Backend | Upstream Model | Default `16gb` Settings | Notes |
+| --- | --- | --- | --- |
+| `hunyuan3d` (default) | `tencent/Hunyuan3D-2.1` (`hy3dgen`) | `fp16`, 50 steps, octree `384`, `1024px` paint with stage VRAM flush | Best all-around character/robot/prop PBR quality on 16 GB VRAM |
+| `trellis` | `microsoft/TRELLIS-image-large` | `fp16`, `spconv` + `xformers`/`flash-attn` fallback, `1024px` GLB bake | Crisp multi-view consistency for hard-surface props |
+| `hi3dgen` | `Stable-X/trellis-normal-v0-1` | `fp16`, 50 steps, geometry-first + optional `hy3dgen` texture pass | High-detail surface geometry for sculpted silhouettes |
+
+#### Free-Tier Web Drop-In Alternative (Meshy / Tripo)
+
+If you prefer not to install local CUDA weights, upload any concept `.jpg` from `assets_pipeline/concepts/` to a free-tier web generator (Meshy or Tripo), download the raw `.glb`, and save it as:
+
+```text
+assets_pipeline/raw_ai_glb/<asset_id>.glb
+```
+
+(for example `assets_pipeline/raw_ai_glb/researcher_avatar.glb`), then run Step 2 below.
+
+### Step 2: One-Command Headless Blender Drop-In Ingest (`tools/ingest_ai_glb.sh`)
+
+Automatically converts raw dense AI `.glb` meshes into strict Godot `4.7.2` + WebGL 2 compliant Tier-1 assets:
+
+1. Strips cameras, lights, armatures, empties, and non-mesh objects; bakes depsgraph-evaluated geometry and transforms.
+2. Welds split vertices (preserving UV maps), clears custom split normals, normalizes orientation (`+Y` up, `-Z` forward; optional `--yaw-deg 180` or per-asset `yaw_deg` in `prompts.json`), scales uniformly to target height from `project/data/assets-manifest.json` (with `1.8x` footprint safety clamp), and grounds bottom-center (`min_y = 0.0`, `center_x = center_z = 0.0`).
+3. Decimates into 3 strict monotonic LODs (`LOD0_High <= 4,000`, `LOD1_Medium <= 1,600`, `LOD2_Low <= 650` tris) with smooth shading.
+4. Bakes 16-ray Fibonacci `BVHTree` + floor-contact vertex AO into `COLOR_0` across 100% of vertices on all 3 LODs.
+5. Caps embedded textures to `<= 512 px` and exports JPEG-compressed GLB with adaptive quality (`82 -> 68 -> 52`, and `512 -> 384 -> 256` fallback only if needed) to enforce `<= 450 KiB` per asset.
+6. Self-verifies the binary `.glb` and updates only the ingested asset(s) in `project/data/tier1-build-report.json` and `project/data/assets-manifest.json` (`source_provenance: "ai_ingested"`, `source_kind: "ai_ingested"`).
+
+```bash
+# Batch-ingest every recognized raw .glb in assets_pipeline/raw_ai_glb/ and refresh Godot imports
+bash tools/ingest_ai_glb.sh --reimport
+
+# Single-file ingest with facing override (e.g. external generator outputting +Z forward)
+bash tools/ingest_ai_glb.sh \
+  --input assets_pipeline/raw_ai_glb/researcher_avatar.glb \
+  --asset-id researcher_avatar \
+  --yaw-deg 180 \
+  --reimport
+
+# Test ingest into a scratch folder without touching committed manifests or reports
+bash tools/ingest_ai_glb.sh \
+  --input assets_pipeline/raw_ai_glb/researcher_avatar.glb \
+  --asset-id researcher_avatar \
+  --out-dir /tmp/test_out \
+  --no-update-manifests
+```
+
+### Optional Rigging Notes (UniRig / Mixamo)
+
+- **Static / Rigid Hero Props (`offworld_fission_pod`):** No skeletal rig required; drop directly into `assets_pipeline/raw_ai_glb/`.
+- **Characters & Humanoid Robots (`researcher_avatar`, `robot_atlas_01`, `robot_pocketpal_02`):** Concept images are generated in clean A-pose so you can optionally auto-rig with open-weight **UniRig** or free **Mixamo** before or alongside Blender segmentation (note that `ingest_ai_glb.py` bakes static Tier-1 LOD meshes for `AssetLibrary`, while articulated rigs can be wired into `PlayerController` / `RobotVisual3D` separately).
+- **Companion Animals (`animal_rover_01`, `animal_clover_02`):** Ready for UniRig quadruped rigging or static Tier-1 visual drop-in under `ActivityEntities3D`.
+
+### Step 3: Automated End-to-End Round-Trip Verification (`test_ingest_ai_glb.py`)
+
+Validates `run_local_3d_gen.py` dry-runs, synthesizes a realistic dense raw `.glb` (`>= 12,000` tris, `1024x1024` embedded texture, unwanted camera + light, `5.0 m` floating off-center), runs `tools/ingest_ai_glb.sh` inside a temporary directory (mutating zero committed files), verifies binary GLB / image headers / manifest isolation, and runs a headless Godot `GLTFDocument` runtime load check when `GODOT_BIN` or `godot` is available:
+
+```bash
+python3 -B assets_pipeline/test_ingest_ai_glb.py
+```
+
+---
+
+## Credits & Upstream Open-Source Projects
+
+- **Blender** (`4.0.2`, `bpy` / `bmesh` / `io_scene_gltf2`) -- headless mesh authoring, decimation, AO baking, and glTF 2.0 export.
+- **Tencent Hunyuan3D-2.1** (`hy3dgen`) -- open-weight single-image-to-3D shape and PBR texture generation.
+- **Microsoft TRELLIS** (`TRELLIS-image-large`) -- structured 3D latent image-to-3D generation.
+- **StableX Hi3DGen** (`trellis-normal-v0-1`) -- high-detail geometry-first image-to-3D generation.
+- **Pillow** & **NumPy** -- deterministic 1024 px seamless PBR albedo, tangent-space normal, and roughness WebP map generation.
+- **Godot Engine** (`4.7.2-stable`) -- runtime glTF 2.0 loading, LOD visibility ranges, and WebGL 2 rendering.
