@@ -306,7 +306,7 @@ func submit_message(robot_id: String, text: String, source: String = "keyboard")
 			_sync_resolved_result = {}
 
 			# If a JS _onError or _onResult callback fired synchronously inside routeIntent(),
-			# req_id has already been resolved and erased — return it without double-executing.
+			# req_id has already been resolved and erased - return it without double-executing.
 			if not _pending_requests.has(req_id):
 				request_in_flight = not _pending_requests.is_empty()
 				if not sync_out.is_empty():

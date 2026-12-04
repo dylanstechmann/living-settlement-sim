@@ -192,8 +192,10 @@ func _test_offworld_biome_panel_switching_gravity_and_eclss_hazards(t: TestHarne
 	var arch_ppa := hud.find_child("EclssArchBtn_sabatier_plus_ppa", true, false) as Button
 	var arch_pyro := hud.find_child("EclssArchBtn_sabatier_plus_ch4_pyrolysis_mode_a", true, false) as Button
 	var arch_bosch := hud.find_child("EclssArchBtn_standalone_bosch_mode_b", true, false) as Button
+	var o2_slider := hud.find_child("EclssO2RecoverySlider", true, false) as HSlider
 	var o2_spin := hud.find_child("EclssO2RecoverySpin", true, false) as SpinBox
 	var fission_spin := hud.find_child("EclssFissionSpin", true, false) as SpinBox
+	var rad_slider := hud.find_child("EclssRadiatorSlider", true, false) as HSlider
 	var rad_spin := hud.find_child("EclssRadiatorSpin", true, false) as SpinBox
 	var scrub_spin := hud.find_child("EclssScrubberSpin", true, false) as SpinBox
 	var apply_btn := hud.find_child("EclssApplyButton", true, false) as Button
@@ -217,6 +219,13 @@ func _test_offworld_biome_panel_switching_gravity_and_eclss_hazards(t: TestHarne
 
 	arch_ppa.pressed.emit()
 	t.assert_eq(sm.sim.offworld_eclss.architecture_id, "sabatier_plus_ppa", "Sabatier + PPA button switches ECLSS architecture")
+
+	if o2_slider != null:
+		t.assert_near(o2_slider.step, 0.1, 1e-6, "EclssO2RecoverySlider uses 0.1 step for exact 83.1% ceiling")
+	t.assert_near(o2_spin.step, 0.1, 1e-6, "EclssO2RecoverySpin uses 0.1 step for exact 83.1% ceiling")
+	if rad_slider != null:
+		t.assert_near(rad_slider.max_value, OffWorldEclssSim.MAX_RADIATOR_AREA_M2, 1e-4, "EclssRadiatorSlider max matches MAX_RADIATOR_AREA_M2 (250)")
+	t.assert_near(rad_spin.max_value, OffWorldEclssSim.MAX_RADIATOR_AREA_M2, 1e-4, "EclssRadiatorSpin max matches MAX_RADIATOR_AREA_M2 (250)")
 
 	# Focus-safe SpinBox edit survives 8 Hz refresh_hud() ticks and commits via .apply() on Apply click
 	o2_spin.get_line_edit().grab_focus()
@@ -333,7 +342,10 @@ func _test_chat_and_settings_provider_controls_single_stt_tts_and_save_v4(t: Tes
 	t.assert_eq(db.provider_mode, "browser_webgpu_llm", "ChatProviderBtn switches DialogueBridge to browser_webgpu_llm")
 	t.assert_eq(vb.provider_mode, "browser_webgpu_llm", "VoiceBridge synced to browser_webgpu_llm")
 	t.assert_false(db.worker_started, "selecting browser_webgpu_llm does NOT eagerly spawn worker before message submit")
-	t.assert_contains(pill_lbl.text, "Browser WebGPU AI", "chat provider pill reflects Browser WebGPU AI")
+	t.assert_contains(pill_lbl.text, db.active_backend_label, "chat provider pill truthfully reflects active_backend_label")
+	var prov_status_lbl := hud.find_child("ProviderStatusLabel", true, false) as Label
+	if prov_status_lbl != null:
+		t.assert_contains(prov_status_lbl.text, db.active_backend_label, "ProviderStatusLabel refreshed on provider_state_changed")
 
 	# Submit chat command in browser_webgpu_llm headless -> clean deterministic fallback, 1 transcript render
 	var renders_before := hud.chat_transcript_render_count
@@ -430,10 +442,18 @@ func _test_chat_and_settings_provider_controls_single_stt_tts_and_save_v4(t: Tes
 			t.assert_eq(db.provider_mode, "browser_webgpu_llm", "Settings ProviderModeOption index 2 commits browser_webgpu_llm")
 			t.assert_false(db.worker_started, "Settings switch to browser_webgpu_llm keeps worker lazy")
 
+			# Invalid non-ASCII model name inside ApplyProviderButton surfaces clear error in ProviderStatusLabel
+			var saved_model := db.llm_model
+			model_in.text = char(8212) + char(8212)
+			prov_apply_btn.pressed.emit()
+			t.assert_eq(db.llm_model, saved_model, "ApplyProviderButton rejects invalid non-ASCII model without mutating llm_model")
+			if prov_status_lbl != null:
+				t.assert_contains(prov_status_lbl.text.to_lower(), "rejected", "ApplyProviderButton surfaces invalid LLM model error in ProviderStatusLabel")
+
 	# 4) Atomic save/4 round-trip restores biome, 3D rig, gravity, ECLSS, and DialogueBridge provider without launching worker
 	sm.call("set_biome_scenario", "orbital_spin_ring")
 	sm.call("set_eclss_architecture", "standalone_bosch_mode_b")
-	sm.call("set_eclss_controls", {"target_o2_recovery_pct": 82.0, "radiator_area_m2": 140.0})
+	sm.call("set_eclss_controls", {"target_o2_recovery_pct": 83.1, "radiator_area_m2": 240.0})
 	sm.call("set_dialogue_provider", "browser_webgpu_llm")
 	sm.call("set_llm_model", "qwen2.5:3b-instruct")
 	var saved_v4 := sm.sim.serialize_save_json()
@@ -453,8 +473,10 @@ func _test_chat_and_settings_provider_controls_single_stt_tts_and_save_v4(t: Tes
 	t.assert_true(sm.world_builder.offworld_surface_rig.visible, "save/4 restores visible OffWorldSurfaceRig")
 	t.assert_near(sm.player.gravity_scale, 0.65, 1e-3, "save/4 restores player gravity_scale == 0.65")
 	t.assert_eq(sm.sim.offworld_eclss.architecture_id, "standalone_bosch_mode_b", "save/4 restores ECLSS architecture")
-	t.assert_near(sm.sim.offworld_eclss.target_o2_recovery_pct, 82.0, 0.1, "save/4 restores target_o2_recovery_pct == 82.0")
-	t.assert_near(sm.sim.offworld_eclss.radiator_area_m2, 140.0, 0.1, "save/4 restores radiator_area_m2 == 140.0")
+	t.assert_near(sm.sim.offworld_eclss.target_o2_recovery_pct, 83.095825, 0.1, "save/4 restores exact 83.1% stoichiometric ceiling")
+	t.assert_near(sm.sim.offworld_eclss.radiator_area_m2, 240.0, 0.1, "save/4 restores radiator_area_m2 == 240.0 without 200 m2 truncation")
+	t.assert_gt(sm.sim.offworld_eclss.thermal_load_kw, 0.0, "paused load_save_json immediately computes exact thermal_load_kw")
+	t.assert_gt(sm.sim.offworld_eclss.radiator_required_m2, 0.0, "paused load_save_json immediately computes exact radiator_required_m2")
 	t.assert_eq(db.provider_mode, "browser_webgpu_llm", "save/4 restores dialogue_bridge.provider_mode")
 	t.assert_eq(db.llm_model, "qwen2.5:3b-instruct", "save/4 restores dialogue_bridge.llm_model")
 	t.assert_false(db.worker_started, "save/4 restore does NOT eagerly start browser LLM worker")
@@ -462,7 +484,7 @@ func _test_chat_and_settings_provider_controls_single_stt_tts_and_save_v4(t: Tes
 		t.assert_eq(model_in.text, "qwen2.5:3b-instruct", "save/4 syncs Settings LlmModelInput")
 	var rad_spin := hud.find_child("EclssRadiatorSpin", true, false) as SpinBox
 	if rad_spin != null:
-		t.assert_near(rad_spin.value, 140.0, 0.1, "save/4 syncs EclssRadiatorSpin to 140.0")
+		t.assert_near(rad_spin.value, 240.0, 0.1, "save/4 syncs EclssRadiatorSpin to 240.0 without truncation")
 
 	hud.close_all_panels()
 	_free_node(main)
@@ -563,5 +585,13 @@ func _test_m4_js_bridge_properties_and_methods(t: TestHarness) -> void:
 
 	var chat_res: Variant = sm.invoke_bridge_method("sendRobotChat", ["atlas-01", "follow me"])
 	t.assert_true(chat_res is Dictionary and str((chat_res as Dictionary).get("tool_called", "")) == "follow_player", "bridge sendRobotChat routes cleanly through DialogueBridge")
+
+	var pose_res: Variant = sm.invoke_bridge_method("setPlayerPose", ["1e500", 0.0, 2.0, 545.0])
+	t.assert_true(pose_res is Dictionary and bool((pose_res as Dictionary).get("ok", false)), "bridge setPlayerPose handles huge string float & wraps yaw")
+	if pose_res is Dictionary:
+		var pos_arr: Array = (pose_res as Dictionary).get("position", [])
+		if pos_arr.size() == 3:
+			t.assert_near(float(pos_arr[0]), 0.0, 1e-4, "_arg_float ignores infinite string '1e500' and falls back to 0.0")
+		t.assert_near(float((pose_res as Dictionary).get("yaw_deg", 0.0)), -175.0, 1e-4, "setPlayerPose wraps 545 deg to -175 deg")
 
 	_free_node(main)

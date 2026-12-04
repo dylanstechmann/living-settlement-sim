@@ -282,6 +282,9 @@ func parse_and_route(_robot_id: String, text: String, context: Dictionary = {}) 
 		or q.contains("radiator")
 		or q.contains("airlock")
 		or q.contains("cabin pressure")
+		or q.contains("habitat pressure")
+		or q.contains("air pressure")
+		or (q.contains("pressure") and not q.contains("nozzle") and not q.contains("water"))
 		or q.contains("eclss")
 		or q.contains("biome")
 		or q.contains("lunar")
@@ -1197,7 +1200,8 @@ func _append_warnings(base_reply: String, warnings: Array) -> String:
 static func _sanitize_ascii_text(raw: String, max_len: int) -> String:
 	var out := ""
 	var prev_space := false
-	for i in range(raw.length()):
+	var scan_limit := mini(raw.length(), maxi(max_len * 4, 1024))
+	for i in range(scan_limit):
 		var code := raw.unicode_at(i)
 		if code == 9 or code == 10 or code == 13:
 			if not prev_space and not out.is_empty():
@@ -1396,8 +1400,9 @@ static func validate_provider_intent(raw_intent: Variant) -> Dictionary:
 		for raw_k in raw_args.keys():
 			if typeof(raw_k) != TYPE_STRING:
 				return {"ok": false, "error": "invalid_tool_arg_key"}
-			var k_str := str(raw_k).strip_edges()
-			if k_str.is_empty() or k_str.length() > 64:
+			var raw_k_str := str(raw_k)
+			var k_str := raw_k_str.strip_edges()
+			if raw_k_str != k_str or k_str.is_empty() or k_str.length() > 64:
 				return {"ok": false, "error": "invalid_tool_arg_key"}
 			var k_clean := _sanitize_ascii_text(k_str, 64)
 			if k_clean != k_str:

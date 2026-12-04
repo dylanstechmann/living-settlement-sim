@@ -1063,11 +1063,15 @@ static func _option_index_to_provider_mode(idx: int) -> String:
 func _format_provider_pill_text() -> String:
 	var mode := _get_active_provider_mode()
 	var model := _get_active_llm_model()
-	var thinking := " [Thinking...]" if (dialogue_bridge != null and is_instance_valid(dialogue_bridge) and dialogue_bridge.request_in_flight) else ""
+	var has_bridge := dialogue_bridge != null and is_instance_valid(dialogue_bridge)
+	var thinking := " [Thinking...]" if (has_bridge and dialogue_bridge.request_in_flight) else ""
+	if has_bridge:
+		var backend_lbl := dialogue_bridge.active_backend_label.strip_edges()
+		if not backend_lbl.is_empty():
+			return "Backend: %s%s" % [backend_lbl, thinking]
 	match mode:
 		"browser_webgpu_llm":
-			var detail := "Worker Active" if (dialogue_bridge != null and dialogue_bridge.worker_started) else "Lazy Worker Idle"
-			return "Backend: Browser WebGPU AI (%s)%s" % [detail, thinking]
+			return "Backend: Browser AI Ready (Offline Fallback)%s" % thinking
 		"local_loopback_llm":
 			return "Backend: Local Loopback LLM (%s)%s" % [model, thinking]
 		_:
@@ -1078,13 +1082,34 @@ func _format_provider_status_text() -> String:
 	var mode := _get_active_provider_mode()
 	var model := _get_active_llm_model()
 	var url := _get_active_local_endpoint_url()
+	var has_bridge := dialogue_bridge != null and is_instance_valid(dialogue_bridge)
+	var backend_lbl := dialogue_bridge.active_backend_label.strip_edges() if has_bridge else ""
 	match mode:
 		"local_loopback_llm":
 			return "Local Loopback LLM (%s, model: %s) - desktop loopback HTTP with offline deterministic fallback." % [url, model]
 		"browser_webgpu_llm":
-			return "Browser WebGPU AI (model: %s) - lazy local worker with offline deterministic fallback." % model
+			var label := backend_lbl if not backend_lbl.is_empty() else "Browser AI Ready (Offline Fallback)"
+			return "%s (model: %s) - lazy local worker with offline deterministic fallback." % [label, model]
 		_:
 			return "Provider: Offline Deterministic (zero remote calls; loopback-only enforced)."
+
+
+func _is_browser_ai_fallback_active() -> bool:
+	if _get_active_provider_mode() != "browser_webgpu_llm":
+		return false
+	if dialogue_bridge == null or not is_instance_valid(dialogue_bridge):
+		return true
+	var lbl := dialogue_bridge.active_backend_label.to_lower()
+	return lbl.contains("fallback") or lbl.contains("unavailable")
+
+
+func _refresh_provider_status_label() -> void:
+	if _provider_status_label == null:
+		return
+	var mode := _get_active_provider_mode()
+	_provider_status_label.text = _format_provider_status_text()
+	var col := COL_MUTED if mode == "offline_deterministic" else (COL_AMBER if _is_browser_ai_fallback_active() else COL_CYAN)
+	_provider_status_label.add_theme_color_override("font_color", col)
 
 
 func _refresh_chat_provider_controls() -> void:
@@ -1097,7 +1122,7 @@ func _refresh_chat_provider_controls() -> void:
 			_style_chip_button(pbtn, accent if sel else COL_BORDER, sel)
 	if _chat_provider_status_label != null:
 		_chat_provider_status_label.text = _format_provider_pill_text()
-		var pcol := COL_EMERALD if mode == "offline_deterministic" else (COL_CYAN if mode == "browser_webgpu_llm" else COL_AMBER)
+		var pcol := COL_EMERALD if mode == "offline_deterministic" else (COL_AMBER if (mode == "local_loopback_llm" or _is_browser_ai_fallback_active()) else COL_CYAN)
 		_chat_provider_status_label.add_theme_color_override("font_color", pcol)
 		if _chat_provider_pill != null:
 			_chat_provider_pill.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.12, 0.17, 0.96), pcol, 6, 1, 8, 3))
@@ -1118,10 +1143,7 @@ func sync_provider_controls_from_bridge(force_overwrite: bool = false) -> void:
 		_provider_url_input.text = url
 	if _provider_model_input != null and (force_overwrite or not _provider_model_input.has_focus()):
 		_provider_model_input.text = model
-	if _provider_status_label != null:
-		_provider_status_label.text = _format_provider_status_text()
-		var col := COL_MUTED if mode == "offline_deterministic" else COL_CYAN
-		_provider_status_label.add_theme_color_override("font_color", col)
+	_refresh_provider_status_label()
 	_syncing_ui = prev_sync
 
 
@@ -5649,7 +5671,7 @@ func _build_offworld_biome_modal() -> void:
 		"Target O2 Recovery (%) [50..83.1]",
 		50.0,
 		83.1,
-		0.5,
+		0.1,
 		50.0,
 		"EclssO2RecoverySlider",
 		"EclssO2RecoverySpin"
@@ -5672,9 +5694,9 @@ func _build_offworld_biome_modal() -> void:
 
 	var rad_pair := _add_eclss_slider_spin_row(
 		ctrl_grid,
-		"Radiator Area (m2) [10..200]",
-		10.0,
-		200.0,
+		"Radiator Area (m2) [10..250]",
+		OffWorldEclssSim.MIN_RADIATOR_AREA_M2,
+		OffWorldEclssSim.MAX_RADIATOR_AREA_M2,
 		5.0,
 		95.0,
 		"EclssRadiatorSlider",
@@ -6630,6 +6652,7 @@ func _on_apply_provider_pressed() -> void:
 		return
 	var mode_id := _option_index_to_provider_mode(_provider_mode_opt.selected)
 	var url_txt := _provider_url_input.text.strip_edges()
+	var model_txt := _provider_model_input.text.strip_edges() if _provider_model_input != null else ""
 	var res: Dictionary = {"ok": false, "reason": "dialogue_bridge_unavailable"}
 	if main_ref != null and main_ref.has_method("set_dialogue_provider"):
 		res = main_ref.call("set_dialogue_provider", mode_id, url_txt if mode_id == "local_loopback_llm" else "")
@@ -6644,16 +6667,25 @@ func _on_apply_provider_pressed() -> void:
 		res = voice_bridge.set_provider_mode(mode_id, url_txt if mode_id == "local_loopback_llm" else "")
 
 	if bool(res.get("ok", false)):
-		if _provider_model_input != null:
-			var model_txt := _provider_model_input.text.strip_edges()
-			if not model_txt.is_empty() and model_txt != _get_active_llm_model():
-				if main_ref != null and main_ref.has_method("set_llm_model"):
-					main_ref.call("set_llm_model", model_txt)
-				elif dialogue_bridge != null:
-					dialogue_bridge.set_llm_model(model_txt)
-				elif voice_bridge != null:
-					voice_bridge.set_llm_model(model_txt)
+		var model_err := ""
+		if not model_txt.is_empty() and model_txt != _get_active_llm_model():
+			var model_res: Dictionary = {"ok": false, "reason": "dialogue_bridge_unavailable"}
+			if main_ref != null and main_ref.has_method("set_llm_model"):
+				model_res = main_ref.call("set_llm_model", model_txt)
+			elif dialogue_bridge != null:
+				model_res = dialogue_bridge.set_llm_model(model_txt)
+			elif voice_bridge != null:
+				model_res = voice_bridge.set_llm_model(model_txt)
+			if not bool(model_res.get("ok", false)):
+				model_err = "Provider applied, but LLM model rejected (%s): LLM model name must contain printable ASCII." % str(model_res.get("reason", "invalid_llm_model"))
 		sync_provider_controls_from_bridge(true)
+		if not model_err.is_empty():
+			if _provider_status_label != null:
+				_provider_status_label.text = model_err
+				_provider_status_label.add_theme_color_override("font_color", COL_RED)
+			show_toast(model_err, true)
+			state_mutated.emit()
+			return
 		var ok_msg := _format_provider_status_text()
 		if _provider_status_label != null:
 			_provider_status_label.text = ok_msg
@@ -6740,6 +6772,7 @@ func _on_dialogue_response_ready(robot_id: String, result: Dictionary) -> void:
 
 func _on_dialogue_provider_state_changed(_state: Dictionary) -> void:
 	_refresh_chat_provider_controls()
+	_refresh_provider_status_label()
 
 
 func _on_voice_settings_changed(_settings: Dictionary) -> void:

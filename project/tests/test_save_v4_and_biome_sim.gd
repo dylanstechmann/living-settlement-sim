@@ -262,6 +262,14 @@ func _test_dialogue_router_m3_m4_reports_and_llm_helpers(t: TestHarness) -> void
 	t.assert_true(bool((r_biome_alias.get("tool_result", {}) as Dictionary).get("ok", false)), "report_lab_metrics(lab='biome') succeeds")
 	t.assert_contains(str(r_biome_alias.get("reply", "")), "Lunar South Pole", "biome alias reports live biome title")
 
+	# Habitat / air pressure queries route to eclss while nozzle/water pressure do not hijack
+	var r_hab_p := sim.dialogue.parse_and_route("atlas-01", "check habitat pressure", {"sim": sim})
+	t.assert_eq(str((r_hab_p.get("tool_args", {}) as Dictionary).get("lab", "")), "eclss", "habitat pressure query routes to eclss")
+	var r_air_p := sim.dialogue.parse_and_route("atlas-01", "what is the air pressure", {"sim": sim})
+	t.assert_eq(str((r_air_p.get("tool_args", {}) as Dictionary).get("lab", "")), "eclss", "air pressure query routes to eclss")
+	var r_water_p := sim.dialogue.parse_and_route("atlas-01", "check water pressure", {"sim": sim})
+	t.assert_eq(str((r_water_p.get("tool_args", {}) as Dictionary).get("lab", "")), "power_water", "water pressure query still routes to power_water")
+
 	# 2) Live MuJoCo Soft-Contact bench dialogue report (nominal + overload)
 	sim.soft_contact.select_bench("bioprint_gripper_bench")
 	sim.soft_contact.set_command(6.0, 0.5, 1.0)
@@ -315,7 +323,7 @@ func _test_dialogue_router_m3_m4_reports_and_llm_helpers(t: TestHarness) -> void
 			"ratio": 0.75,
 			"verbose": true,
 		},
-		"reply_override": "Atlas\tchecked\nreactor — ok!",
+		"reply_override": "Atlas\tchecked\nreactor " + char(8212) + " ok!",
 	}
 	var val_ok := DialogueRouter.validate_provider_intent(valid_in)
 	t.assert_true(bool(val_ok.get("ok", false)), "valid provider intent accepted")
@@ -349,6 +357,8 @@ func _test_dialogue_router_m3_m4_reports_and_llm_helpers(t: TestHarness) -> void
 	t.assert_false(bool(DialogueRouter.validate_provider_intent({"tool_called": "get_status", "tool_args": {"x": INF}}).get("ok", true)), "Inf tool_arg rejected")
 	t.assert_false(bool(DialogueRouter.validate_provider_intent({"tool_called": "get_status", "tool_args": {"s": "Z".repeat(129)}}).get("ok", true)), "oversized (>128) string tool_arg rejected")
 	t.assert_false(bool(DialogueRouter.validate_provider_intent({"tool_called": "get_status", "tool_args": {"k1": 1, "k2": 2, "k3": 3, "k4": 4, "k5": 5, "k6": 6, "k7": 7, "k8": 8, "k9": 9}}).get("ok", true)), ">8 keys in tool_args rejected")
+	t.assert_false(bool(DialogueRouter.validate_provider_intent({"tool_called": "report_lab_metrics", "tool_args": {" lab": "eclss"}}).get("ok", true)), "leading-space tool_args key rejected")
+	t.assert_false(bool(DialogueRouter.validate_provider_intent({"tool_called": "report_lab_metrics", "tool_args": {"lab ": "eclss"}}).get("ok", true)), "trailing-space tool_args key rejected")
 	t.assert_false(bool(DialogueRouter.validate_provider_intent({"tool_called": "get_status", "reply_override": {"bad": true}}).get("ok", true)), "non-string reply_override rejected")
 
 

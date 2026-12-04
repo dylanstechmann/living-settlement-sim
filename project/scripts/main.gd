@@ -983,6 +983,13 @@ func load_save_json(raw_json: String) -> Dictionary:
 			sim.soft_contact.running = false
 		_soft_contact_play_accum = 0.0
 		if sim.offworld_eclss != null:
+			sim.offworld_eclss.step_hours(
+				0.0,
+				_estimate_current_external_heat_kw(),
+				not sim.power_water.blackout_active,
+				null,
+				sim.clock.sim_hours
+			)
 			sim.power_water.last_fission_kw = sim.offworld_eclss.fission_output_kwe
 		if world_builder != null:
 			world_builder.set_visual_asset_tier(sim.visual_asset_tier, sim.layout)
@@ -1478,7 +1485,9 @@ func _arg_float(args: Array, idx: int, fallback: float) -> float:
 			if not is_nan(f) and not is_inf(f):
 				return f
 		elif tv == TYPE_STRING and str(v).is_valid_float():
-			return float(str(v))
+			var parsed := float(str(v))
+			if not is_nan(parsed) and not is_inf(parsed):
+				return parsed
 	return fallback
 
 
@@ -1831,7 +1840,7 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				var px := clampf(_arg_float(args, 0, 0.0), -36.0, 36.0)
 				var py := clampf(_arg_float(args, 1, -7.9), -8.2, 12.0)
 				var pz := clampf(_arg_float(args, 2, 2.0), -36.0, 36.0)
-				var yaw_deg := _arg_float(args, 3, rad_to_deg(player.rotation.y))
+				var yaw_deg := wrapf(_arg_float(args, 3, rad_to_deg(player.rotation.y)), -180.0, 180.0)
 				player.is_climbing = false
 				player.is_mantling = false
 				player.velocity = Vector3.ZERO

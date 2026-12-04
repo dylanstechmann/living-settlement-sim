@@ -107,6 +107,16 @@ function sanitizeAscii(raw, maxLen = 480) {
 }
 
 function fmtNum(val, digits = 1) {
+  if (
+    val === null ||
+    val === undefined ||
+    val === '' ||
+    typeof val === 'boolean' ||
+    (typeof val !== 'number' && typeof val !== 'string') ||
+    (typeof val === 'string' && val.trim() === '')
+  ) {
+    return null;
+  }
   const n = Number(val);
   if (!Number.isFinite(n)) {
     return null;
@@ -254,7 +264,7 @@ function routeIntentLocally(text, snap, allowedTools) {
       {
         lab: 'eclss',
         requireQuery: false,
-        minScore: isQuery ? 2 : 5,
+        minScore: isQuery ? 2 : isLabAction ? 99 : 5,
         score: scoreWeighted(q, [
           ['eclss', 5],
           ['o2 closure', 5],
@@ -266,6 +276,8 @@ function routeIntentLocally(text, snap, allowedTools) {
           ['bosch', 4],
           ['radiator', 4],
           ['cabin pressure', 4],
+          ['habitat pressure', 4],
+          ['air pressure', 4],
           ['depressuriz', 4],
           ['scram', 4],
           ['o2', 3],
@@ -649,7 +661,7 @@ function buildGroundedReply(robotId, toolCalled, toolArgs, snap, activeLabel) {
     const forceN = fmtNum(sc.force_n, 2);
     const peakN = fmtNum(sc.peak_n, 2);
     const limitN = fmtNum(sc.limit_n, 1);
-    const ncon = Number.isFinite(Number(sc.ncon)) ? Math.round(Number(sc.ncon)) : null;
+    const ncon = fmtNum(sc.ncon, 0);
     if (forceN && peakN && limitN && ncon !== null) {
       const status = sc.fault ? 'FAULT' : 'NOMINAL';
       return sanitizeAscii(

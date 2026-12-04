@@ -67,6 +67,8 @@ def is_loopback_origin(origin: str) -> bool:
         code = ord(ch)
         if code <= 32 or code >= 127 or code == 92:
             return False
+    if "?" in origin or "#" in origin:
+        return False
     try:
         parsed = urlparse(origin)
         port = parsed.port
@@ -78,6 +80,21 @@ def is_loopback_origin(origin: str) -> bool:
         return False
     if parsed.path or parsed.params or parsed.query or parsed.fragment:
         return False
+    netloc = parsed.netloc
+    if not netloc or "@" in netloc or netloc.endswith(":"):
+        return False
+    if netloc.startswith("["):
+        close_idx = netloc.find("]")
+        if close_idx < 0:
+            return False
+        after = netloc[close_idx + 1 :]
+        if after:
+            if not after.startswith(":") or not after[1:].isdigit():
+                return False
+    elif ":" in netloc:
+        host_part, _sep, port_part = netloc.partition(":")
+        if not host_part or not port_part.isdigit():
+            return False
     if port is not None and not (1 <= port <= 65535):
         return False
     hostname = (parsed.hostname or "").strip().lower()
