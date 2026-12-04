@@ -7,6 +7,7 @@ func run(t: TestHarness) -> void:
 	_test_world_builder_biome_switching_and_zero_leaks(t)
 	_test_radiator_wing_scaling_and_spatial_clearance(t)
 	_test_consequence_vfx_offworld_fission_radiator_and_skies(t)
+	_test_fix_round_1_quality_fog_and_radiator_clearance(t)
 
 
 func _test_default_earth_boot_and_offworld_rig_hygiene(t: TestHarness) -> void:
@@ -145,6 +146,10 @@ func _test_world_builder_biome_switching_and_zero_leaks(t: TestHarness) -> void:
 	var initial_node_count := _count_all_nodes(wb)
 	var initial_tier1_count := wb.tier1_visual_instance_count
 	var initial_collider_count := _count_static_colliders(wb)
+	var initial_nav_source_count := _count_nodes_in_group(wb, &"nav_source")
+	var initial_mantle_ledge_count := _count_nodes_in_group(wb, &"mantle_ledge")
+	t.assert_true(initial_nav_source_count >= 10, "baseline WorldBuilder has >= 10 nav_source nodes")
+	t.assert_true(initial_mantle_ledge_count >= 2, "baseline WorldBuilder has >= 2 mantle_ledge nodes")
 
 	var trees := wb.find_child("MM_WoodedBermTrees", true, false) as Node3D
 	var surf_title := wb.find_child("SurfaceTitle", true, false) as Label3D
@@ -195,9 +200,11 @@ func _test_world_builder_biome_switching_and_zero_leaks(t: TestHarness) -> void:
 		t.assert_eq(surf_title.text, str(cfg["surface_title"]), bid + " SurfaceTitle updated")
 		_assert_ascii_string(t, surf_title.text, "SurfaceTitle(" + bid + ")")
 
-		# Tier-1 PBR assets, colliders, and node count preserved with zero leaks
+		# Tier-1 PBR assets, colliders, nav_source, mantle_ledge, and node count preserved with zero leaks
 		t.assert_eq(wb.tier1_visual_instance_count, initial_tier1_count, bid + " preserves all Tier-1 visual instances")
 		t.assert_eq(_count_static_colliders(wb), initial_collider_count, bid + " preserves exact collider count")
+		t.assert_eq(_count_nodes_in_group(wb, &"nav_source"), initial_nav_source_count, bid + " preserves exact nav_source group count")
+		t.assert_eq(_count_nodes_in_group(wb, &"mantle_ledge"), initial_mantle_ledge_count, bid + " preserves exact mantle_ledge group count")
 		t.assert_eq(_count_all_nodes(wb), initial_node_count, bid + " creates zero leaked nodes")
 
 	# QualityManager tier change while off-world must NOT resurrect Earth trees on Lunar surface
@@ -221,6 +228,8 @@ func _test_world_builder_biome_switching_and_zero_leaks(t: TestHarness) -> void:
 		_assert_color_near(t, sky_mat.sky_top_color, Color.html(str(earth_cfg["sky_top_hex"])), 0.02, "Earth sky_top_color restored")
 		_assert_color_near(t, (ground_mesh.get_active_material(0) as StandardMaterial3D).albedo_color, Color.html(str(earth_cfg["ground_hex"])), 0.02, "Earth ground albedo restored")
 		t.assert_eq(surf_title.text, str(earth_cfg["surface_title"]), "Earth SurfaceTitle restored")
+		t.assert_eq(_count_nodes_in_group(wb, &"nav_source"), initial_nav_source_count, "Earth return preserves exact nav_source group count")
+		t.assert_eq(_count_nodes_in_group(wb, &"mantle_ledge"), initial_mantle_ledge_count, "Earth return preserves exact mantle_ledge group count")
 		t.assert_eq(_count_all_nodes(wb), initial_node_count, "zero leaked nodes after repeated off-world <-> Earth switches")
 
 	# Unknown biome id normalizes safely to earth_underground_fl
@@ -394,6 +403,126 @@ func _test_consequence_vfx_offworld_fission_radiator_and_skies(t: TestHarness) -
 
 	_free_node(vfx)
 	_free_node(wb)
+
+
+func _test_fix_round_1_quality_fog_and_radiator_clearance(t: TestHarness) -> void:
+	var sim := SettlementSim.new()
+	sim.clock.sim_hours = 12.0
+	var wb := WorldBuilder.new()
+	wb.auto_build_on_ready = false
+	t.tree.root.add_child(wb)
+	wb.build_initial_campus(sim.layout)
+
+	var vfx := ConsequenceVfx.new()
+	t.tree.root.add_child(vfx)
+	vfx.setup(sim, wb)
+
+	var qm := QualityManager.new()
+	t.tree.root.add_child(qm)
+
+	var env := wb.get_world_environment().environment
+	var catalog := sim.get_catalog()
+
+	# 1) [Important #1] QualityManager "low" disables fog on Earth & Mars across apply_biome_visuals AND ConsequenceVfx
+	qm.apply_tier("low", wb)
+	t.assert_false(env.fog_enabled, "low tier disables Earth fog immediately")
+	t.assert_near(env.fog_density, 0.0, 1e-6, "low tier zeroes Earth fog_density")
+
+	sim.set_biome_scenario("earth_underground_fl")
+	wb.apply_biome_visuals("earth_underground_fl", catalog)
+	t.assert_false(env.fog_enabled, "apply_biome_visuals(earth) respects low tier fog_enabled == false")
+	t.assert_near(env.fog_density, 0.0, 1e-6, "apply_biome_visuals(earth) keeps fog_density == 0.0 on low tier")
+	var low_earth_vfx := vfx.update_from_sim(0.05)
+	t.assert_false(env.fog_enabled, "ConsequenceVfx keeps fog_enabled == false on low tier (Earth)")
+	t.assert_near(env.fog_density, 0.0, 1e-6, "ConsequenceVfx keeps fog_density == 0.0 on low tier (Earth)")
+	t.assert_near(float(low_earth_vfx.get("humidity_fog_density", 1.0)), 0.0, 1e-6, "low tier humidity_fog_density == 0.0")
+
+	sim.set_biome_scenario("martian_lava_tube")
+	wb.apply_biome_visuals("martian_lava_tube", catalog)
+	t.assert_false(env.fog_enabled, "apply_biome_visuals(mars) respects low tier fog_enabled == false")
+	t.assert_near(env.fog_density, 0.0, 1e-6, "apply_biome_visuals(mars) keeps fog_density == 0.0 on low tier")
+	sim.weather.start_sequence("mars_dust_72h", sim.clock.sim_hours)
+	vfx.update_from_sim(0.05)
+	t.assert_false(env.fog_enabled, "ConsequenceVfx keeps fog_enabled == false on low tier even during mars_dust_72h")
+	t.assert_near(env.fog_density, 0.0, 1e-6, "ConsequenceVfx keeps fog_density == 0.0 on low tier during mars_dust_72h")
+	sim.weather.clear_sequence()
+
+	# 2) [Important #1] QualityManager "high" & "medium" keep Lunar/Orbital vacuum fog disabled and preserve Mars haze
+	for vac_bid in ["lunar_south_pole", "orbital_spin_ring"]:
+		sim.set_biome_scenario(vac_bid)
+		wb.apply_biome_visuals(vac_bid, catalog)
+		qm.apply_tier("high", wb)
+		t.assert_false(env.fog_enabled, "QualityManager high tier preserves fog_enabled == false in " + vac_bid)
+		t.assert_near(env.fog_density, 0.0, 1e-6, "QualityManager high tier preserves fog_density == 0.0 in " + vac_bid)
+		qm.apply_tier("medium", wb)
+		t.assert_false(env.fog_enabled, "QualityManager medium tier preserves fog_enabled == false in " + vac_bid)
+		t.assert_near(env.fog_density, 0.0, 1e-6, "QualityManager medium tier preserves fog_density == 0.0 in " + vac_bid)
+
+	sim.set_biome_scenario("martian_lava_tube")
+	wb.apply_biome_visuals("martian_lava_tube", catalog)
+	qm.apply_tier("high", wb)
+	t.assert_true(env.fog_enabled, "QualityManager high tier preserves Martian dust fog enabled")
+	t.assert_near(env.fog_density, 0.008, 1e-4, "QualityManager high tier preserves Martian dust fog_density == 0.008")
+	_assert_color_near(t, env.fog_light_color, Color.html("#b87a52"), 0.02, "QualityManager high tier preserves Martian fog_light_color")
+
+	# 3) [Important #2] RadiatorWings mounted forward clear of Fission_CoreVessel radius (> 0.98 m) even at scale.x = 0.25
+	wb.apply_biome_visuals("lunar_south_pole", catalog)
+	wb.update_offworld_radiator_visual(10.0)
+	t.assert_near(wb.radiator_wings_node.scale.x, 0.25, 0.01, "10 m2 sets RadiatorWings scale.x == 0.25")
+	var pod := wb.offworld_surface_rig.find_child("FissionReactorPod", true, false) as Node3D
+	var strut := pod.get_node_or_null("Radiator_MountStrut") as MeshInstance3D if pod != null else null
+	var wing_w := wb.radiator_wings_node.get_node_or_null("Radiator_Wing_W") as MeshInstance3D
+	var wing_e := wb.radiator_wings_node.get_node_or_null("Radiator_Wing_E") as MeshInstance3D
+	t.assert_true(strut != null and wing_w != null and wing_e != null, "Radiator_MountStrut and both Radiator_Wing meshes exist")
+	if pod != null and wing_w != null and wing_e != null:
+		var pod_origin := WorldBuilder.get_node_world_transform(pod).origin
+		for wing in [wing_w, wing_e]:
+			var wing_world := WorldBuilder.get_node_world_transform(wing).origin
+			var wing_half_z := (wing.mesh as BoxMesh).size.z * 0.5
+			var inner_z_from_core := (wing_world.z - pod_origin.z) - wing_half_z
+			t.assert_gt(inner_z_from_core, 0.98, "%s inner Z clears Fission_CoreVessel/StatusRing radius (> 0.98 m) at scale.x = 0.25" % wing.name)
+			t.assert_true((wing_world.z - pod_origin.z) + wing_half_z <= 1.5, "%s stays within plinth Z footprint (<= 1.5 m)" % wing.name)
+
+	# 4) [Minor #1] SurfaceTitle sits cleanly ahead/above AirlockPortal_Header (no occlusion from ground eye height)
+	var surf_title := wb.get_surface_title_label()
+	var header := wb.offworld_surface_rig.find_child("AirlockPortal_Header", true, false) as MeshInstance3D
+	var airlock_lbl := wb.offworld_surface_rig.find_child("Label_AirlockCollar", true, false) as Label3D
+	t.assert_true(surf_title != null and header != null and airlock_lbl != null, "SurfaceTitle, AirlockPortal_Header, and Label_AirlockCollar exist")
+	if surf_title != null and header != null and airlock_lbl != null:
+		var title_world := WorldBuilder.get_node_world_transform(surf_title).origin
+		var header_world := WorldBuilder.get_node_world_transform(header).origin
+		var header_box := header.mesh as BoxMesh
+		var header_front_z := header_world.z - header_box.size.z * 0.5
+		var header_top_y := header_world.y + header_box.size.y * 0.5
+		t.assert_true(title_world.z <= header_front_z + 1e-4, "SurfaceTitle sits flush/ahead of AirlockPortal_Header north face")
+		t.assert_gt(title_world.y, header_top_y + 0.15, "SurfaceTitle sits cleanly above AirlockPortal_Header top")
+		var airlock_lbl_world := WorldBuilder.get_node_world_transform(airlock_lbl).origin
+		t.assert_gt(airlock_lbl_world.y, title_world.y + 0.25, "Label_AirlockCollar stacks cleanly above SurfaceTitle")
+
+	# 5) [Minor #2] ConsequenceVfx follows sim.biome_id authoritatively when sim != null (no split-brain with offworld_eclss)
+	qm.apply_tier("medium", wb)
+	sim.set_biome_scenario("earth_underground_fl")
+	wb.apply_biome_visuals("lunar_south_pole", catalog)  # intentionally desync WB while sim stays on Earth
+	vfx.update_from_sim(0.05)
+	var sky_mat := env.sky.sky_material as ProceduralSkyMaterial
+	t.assert_gt(sky_mat.sky_top_color.b, sky_mat.sky_top_color.r + 0.25, "ConsequenceVfx authoritatively follows sim.biome_id (Earth) over desynced WorldBuilder")
+	t.assert_true(env.fog_enabled, "ConsequenceVfx authoritatively restores Earth fog when sim.biome_id is earth_underground_fl")
+
+	_free_node(qm)
+	_free_node(vfx)
+	_free_node(wb)
+
+
+func _count_nodes_in_group(root: Node, group_name: StringName) -> int:
+	var count := 0
+	var stack: Array[Node] = [root]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur.is_in_group(group_name):
+			count += 1
+		for ch in cur.get_children():
+			stack.append(ch)
+	return count
 
 
 func _aabb2_overlaps(

@@ -280,10 +280,8 @@ func _resolve_active_biome_config() -> Dictionary:
 	var bid := BiomeConfig.DEFAULT_BIOME_ID
 	if sim != null:
 		bid = BiomeConfig.normalize_biome_id(sim.biome_id)
-	if bid == BiomeConfig.DEFAULT_BIOME_ID and world_builder != null:
-		var wb_bid := BiomeConfig.normalize_biome_id(world_builder.active_biome_id)
-		if wb_bid != BiomeConfig.DEFAULT_BIOME_ID:
-			bid = wb_bid
+	elif world_builder != null:
+		bid = BiomeConfig.normalize_biome_id(world_builder.active_biome_id)
 	var catalog := sim.get_catalog() if sim != null else {}
 	return BiomeConfig.get_biome(bid, catalog)
 
@@ -362,6 +360,14 @@ func _update_humidity_and_fog(
 
 	var is_offworld := bool(biome_cfg.get("pressurized_habitat", false))
 	var w_env := world_builder.get_world_environment()
+	var low_quality := (world_builder != null and world_builder.active_quality_tier == "low")
+
+	if low_quality:
+		if w_env != null and w_env.environment != null:
+			var env_low := w_env.environment
+			env_low.fog_enabled = false
+			env_low.fog_density = 0.0
+		return 0.0
 
 	if is_offworld:
 		var base_fog_enabled := bool(biome_cfg.get("fog_enabled", false))

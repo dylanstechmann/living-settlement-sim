@@ -60,6 +60,7 @@ var _surface_ground_material: StandardMaterial3D = null
 var _surface_title_label: Label3D = null
 var _earth_foliage_nodes: Array[Node3D] = []
 var _offworld_beacon_material: StandardMaterial3D = null
+var _active_biome_cfg: Dictionary = {}
 
 var _zone_anchors: Dictionary = {}
 var _interactables: Array[Dictionary] = []
@@ -248,11 +249,12 @@ func apply_lod_quality_tier(quality_tier: String) -> int:
 		and not is_ancestor_of(_dynamic_buildables_root)
 	):
 		updated += AssetLibrary.apply_lod_tier_to_subtree(_dynamic_buildables_root, active_quality_tier)
-	var biome_cfg := BiomeConfig.get_biome(active_biome_id)
+	var biome_cfg := _active_biome_cfg if not _active_biome_cfg.is_empty() else BiomeConfig.get_biome(active_biome_id)
 	if bool(biome_cfg.get("pressurized_habitat", false)):
 		for foliage in _earth_foliage_nodes:
 			if _is_live_node3d(foliage):
 				foliage.visible = false
+	_apply_active_biome_fog(biome_cfg)
 	return updated
 
 
@@ -476,6 +478,7 @@ func _clear_built_world() -> void:
 	_surface_ground_material = null
 	_surface_title_label = null
 	_earth_foliage_nodes.clear()
+	_active_biome_cfg.clear()
 	_dynamic_nodes.clear()
 	_material_cache.clear()
 	_mesh_cache.clear()
@@ -1446,7 +1449,7 @@ func _build_surface_parcel() -> void:
 	_add_static_box(yard, "HatchHouse_South", Vector3(0.0, 1.5, 2.1), Vector3(4.4, 3.0, 0.28), shed_col, 0.78, 0.42, true)
 	_add_static_box(yard, "HatchHouse_Roof", Vector3(0.0, 3.12, 0.0), Vector3(4.8, 0.24, 4.8), roof_col, 0.74, 0.36, true)
 	_add_sign(yard, "Sign_HatchHouse", Vector3(0.0, 2.65, -2.25), "CONCEALED HATCH HOUSE (TO LAB)", 0.20, Color(0.92, 0.96, 0.88), Vector3(0.0, 180.0, 0.0))
-	_surface_title_label = _add_sign(yard, "SurfaceTitle", Vector3(0.0, 3.75, -2.25), str(earth_cfg.get("surface_title", "CONCEALED FLORIDA SURFACE PARCEL")), 0.24, Color(0.92, 0.98, 0.94), Vector3(0.0, 180.0, 0.0))
+	_surface_title_label = _add_sign(yard, "SurfaceTitle", Vector3(0.0, 3.88, -2.68), str(earth_cfg.get("surface_title", "CONCEALED FLORIDA SURFACE PARCEL")), 0.24, Color(0.92, 0.98, 0.94), Vector3(0.0, 180.0, 0.0))
 
 	# Climbable Surface Utility Shed at world (-7.5, 0.0, -3.0) -> yard local (-7.5, 0.0, -11.0)
 	var shed_pos := Vector3(-7.5, 0.0, -11.0)
@@ -1751,7 +1754,7 @@ func _build_offworld_surface_rig() -> void:
 	_add_primitive_box(airlock, "AirlockPortal_Header", Vector3(0.0, 3.42, -2.42), Vector3(5.18, 0.40, 0.48), hull_mat)
 	_add_primitive_box(airlock, "AirlockSeal_Trim", Vector3(0.0, 3.16, -2.68), Vector3(4.30, 0.12, 0.08), airlock_trim_mat)
 	_add_primitive_cylinder(airlock, "AirlockDome_Collar", Vector3(0.0, 3.52, 0.0), 1.65, 1.85, 0.56, dark_alloy_mat)
-	_add_sign(airlock, "Label_AirlockCollar", Vector3(0.0, 4.18, -2.55), "PRESSURIZED AIRLOCK COLLAR (101.3 kPa)", 0.18, Color(0.72, 0.94, 1.0), Vector3(0.0, 180.0, 0.0))
+	_add_sign(airlock, "Label_AirlockCollar", Vector3(0.0, 4.28, -2.68), "PRESSURIZED AIRLOCK COLLAR (101.3 kPa)", 0.18, Color(0.72, 0.94, 1.0), Vector3(0.0, 180.0, 0.0))
 
 	# 2) 43 kWe Surface Fission Reactor Pod in open north-west bay of the surface yard at world (-3.5, 0.0, -17.8)
 	#    Clear of ClimbableUtilityShed, Surface_BatteryShelter, WaterCistern, SolarPanel rows, AnimalPen, SportsCourt, and GymRack
@@ -1766,13 +1769,14 @@ func _build_offworld_surface_rig() -> void:
 	_add_primitive_cylinder(pod, "Fission_ConverterCap", Vector3(0.0, 3.22, 0.0), 0.68, 0.82, 0.65, dark_alloy_mat)
 	_add_primitive_cylinder(pod, "Fission_StatusRing", Vector3(0.0, 2.68, 0.0), 0.98, 0.98, 0.18, fission_status_material)
 	_add_primitive_sphere(pod, "Fission_StatusBeacon", Vector3(0.0, 3.82, 0.0), 0.34, fission_status_material)
+	_add_primitive_box(pod, "Radiator_MountStrut", Vector3(0.0, 1.85, 0.575), Vector3(0.32, 0.24, 1.15), dark_alloy_mat)
 	_add_sign(pod, "Label_FissionPod", Vector3(0.0, 4.48, 0.0), "43 kWe SURFACE FISSION REACTOR", 0.20, Color(0.78, 0.95, 1.0))
 	_add_sign(pod, "Label_RadiatorArray", Vector3(0.0, 3.08, 1.18), "290 K PASSIVE RADIATOR ARRAY", 0.16, Color(0.86, 0.94, 1.0))
 
-	# 3) 290 K Passive Radiator Wing Array (scaled along X via update_offworld_radiator_visual)
+	# 3) 290 K Passive Radiator Wing Array (mounted forward at z = +1.15 clear of core vessel even at scale.x = 0.25)
 	radiator_wings_node = Node3D.new()
 	radiator_wings_node.name = "RadiatorWings"
-	radiator_wings_node.position = Vector3(0.0, 1.85, 0.0)
+	radiator_wings_node.position = Vector3(0.0, 1.85, 1.15)
 	pod.add_child(radiator_wings_node)
 
 	_add_primitive_box(radiator_wings_node, "Radiator_Boom", Vector3(0.0, 0.0, 0.0), Vector3(7.0, 0.16, 0.18), dark_alloy_mat)
@@ -1804,14 +1808,12 @@ func apply_biome_visuals(p_biome_id: String, catalog: Dictionary = {}) -> Dictio
 	var norm_id := BiomeConfig.normalize_biome_id(p_biome_id)
 	var cfg := BiomeConfig.get_biome(norm_id, catalog)
 	active_biome_id = norm_id
+	_active_biome_cfg = cfg.duplicate(true)
 	var is_pressurized := bool(cfg.get("pressurized_habitat", false))
 
 	var sky_top := Color.html(str(cfg.get("sky_top_hex", "#3d73b8")))
 	var sky_horizon := Color.html(str(cfg.get("sky_horizon_hex", "#adc4db")))
 	var ground_col := Color.html(str(cfg.get("ground_hex", "#3f5938")))
-	var fog_enabled := bool(cfg.get("fog_enabled", true))
-	var fog_col := Color.html(str(cfg.get("fog_color_hex", "#a6b8c7")))
-	var fog_density := float(cfg.get("fog_density", 0.0035))
 	var sun_col := Color.html(str(cfg.get("sun_color_hex", "#fff5e0")))
 	var sun_energy := float(cfg.get("sun_energy", 1.35))
 	var surface_title := str(cfg.get("surface_title", "CONCEALED FLORIDA SURFACE PARCEL"))
@@ -1824,9 +1826,7 @@ func apply_biome_visuals(p_biome_id: String, catalog: Dictionary = {}) -> Dictio
 			psm.sky_horizon_color = sky_horizon
 			psm.ground_bottom_color = ground_col.darkened(0.35)
 			psm.ground_horizon_color = ground_col
-		env.fog_enabled = fog_enabled
-		env.fog_light_color = fog_col
-		env.fog_density = fog_density
+	_apply_active_biome_fog(cfg)
 
 	if sun_light != null and is_instance_valid(sun_light):
 		sun_light.light_color = sun_col
@@ -1861,6 +1861,17 @@ func apply_biome_visuals(p_biome_id: String, catalog: Dictionary = {}) -> Dictio
 		"pressurized_habitat": is_pressurized,
 		"gravity_scale": float(cfg.get("gravity_scale", 1.0)),
 	}
+
+
+func _apply_active_biome_fog(cfg: Dictionary) -> void:
+	if world_environment == null or not is_instance_valid(world_environment) or world_environment.environment == null:
+		return
+	var env := world_environment.environment
+	var biome_fog_enabled := bool(cfg.get("fog_enabled", true))
+	var allow_fog := (active_quality_tier != "low") and biome_fog_enabled
+	env.fog_enabled = allow_fog
+	env.fog_light_color = Color.html(str(cfg.get("fog_color_hex", "#a6b8c7")))
+	env.fog_density = float(cfg.get("fog_density", 0.0035)) if allow_fog else 0.0
 
 
 func update_offworld_radiator_visual(radiator_area_m2: float) -> void:
