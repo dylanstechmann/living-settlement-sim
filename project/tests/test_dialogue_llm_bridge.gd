@@ -1,6 +1,54 @@
 extends RefCounted
 
 
+class _MockWebDialogueBridge extends DialogueBridge:
+	var mock_mode: String = "sync_error" # "sync_error" | "sync_result" | "async"
+	var last_prompt_json: String = ""
+	var dispatch_count: int = 0
+
+	func _is_web_runtime() -> bool:
+		return true
+
+	func _dispatch_web_llm_intent(
+		req_id: int,
+		_robot_id: String,
+		_text: String,
+		prompt_json: String
+	) -> bool:
+		dispatch_count += 1
+		last_prompt_json = prompt_json
+		if mock_mode == "sync_error":
+			_on_js_llm_error(["worker_init_failed"])
+			return false
+		if mock_mode == "sync_result":
+			_on_js_llm_result([JSON.stringify({
+				"request_id": req_id,
+				"tool_called": "follow_player",
+				"tool_args": {},
+				"latency_ms": 4.2,
+				"webgpu_active": true,
+				"backend_label": "Browser WebGPU Worker",
+			})])
+			return true
+		return true
+
+
+class _MockLoopbackDialogueBridge extends DialogueBridge:
+	var dispatched_ids: Array[int] = []
+
+	func _is_web_runtime() -> bool:
+		return false
+
+	func _is_headless() -> bool:
+		return false
+
+	func _dispatch_loopback_http(req_id: int, _full_url: String, _body_dict: Dictionary) -> bool:
+		dispatched_ids.append(req_id)
+		_inflight_http_request_id = req_id
+		_inflight_http_epoch = _active_epoch
+		return true
+
+
 func run(t: TestHarness) -> void:
 	_test_boot_defaults_and_lazy_worker_invariant(t)
 	_test_loopback_security_and_provider_mode_switching(t)
@@ -8,6 +56,7 @@ func run(t: TestHarness) -> void:
 	_test_ingest_provider_response_valid_invalid_and_stale_guards(t)
 	_test_http_response_parser_and_request_builder(t)
 	_test_full_stt_dialogue_tool_tts_chain_and_keyboard_only_silence(t)
+	_test_review_fix_reentrancy_fifo_auto_stt_and_minors(t)
 
 
 func _assert_ascii_only(t: TestHarness, text: String, label: String) -> void:
@@ -428,3 +477,139 @@ func _test_full_stt_dialogue_tool_tts_chain_and_keyboard_only_silence(t: TestHar
 
 	db.free()
 	vb.free()
+
+
+func _test_review_fix_reentrancy_fifo_auto_stt_and_minors(t: TestHarness) -> void:
+	# 1. Important #1 + Minor #3: Synchronous JS _onError inside routeIntent() must NOT double-execute
+	var sim_web := SettlementSim.new()
+	var vb_web := VoiceBridge.new()
+	var mweb := _MockWebDialogueBridge.new()
+	vb_web.setup(sim_web)
+	mweb.setup(sim_web, vb_web)
+	mweb.set_llm_model("gemma-3-1b-webgpu")
+	mweb.set_provider_mode("browser_webgpu_llm")
+
+	var web_events: Array[Dictionary] = []
+	mweb.response_ready.connect(func(rid: String, res: Dictionary) -> void:
+		web_events.append({"robot_id": rid, "result": res})
+	)
+
+	mweb.mock_mode = "sync_error"
+	var err_out := mweb.submit_message("atlas-01", "follow me", "keyboard")
+	t.assert_true(bool(err_out.get("ok", false)), "sync JS error resolves cleanly")
+	t.assert_false(bool(err_out.get("async_pending", true)), "sync JS error returns async_pending == false")
+	t.assert_true(bool(err_out.get("fallback_used", false)), "sync JS error uses deterministic fallback")
+	t.assert_eq(str(err_out.get("user_text", "")), "follow me", "sync JS error preserves user_text")
+	t.assert_eq(mweb.fallback_count, 1, "sync JS error increments fallback_count exactly ONCE (no double execution)")
+	t.assert_eq(web_events.size(), 1, "sync JS error emits response_ready exactly ONCE")
+	t.assert_false(mweb.request_in_flight, "request_in_flight == false after sync JS error")
+	t.assert_contains(mweb.last_prompt_json, "\"llm_model\":\"gemma-3-1b-webgpu\"", "WebGPU prompt JSON includes llm_model")
+
+	# Synchronous JS _onResult inside routeIntent() also avoids double-execution & clears request_in_flight
+	mweb.set_provider_mode("browser_webgpu_llm")
+	mweb.mock_mode = "sync_result"
+	var res_out := mweb.submit_message("atlas-01", "follow me", "keyboard")
+	t.assert_true(bool(res_out.get("ok", false)), "sync JS result resolves cleanly")
+	t.assert_false(bool(res_out.get("async_pending", true)), "sync JS result returns async_pending == false")
+	t.assert_false(bool(res_out.get("fallback_used", true)), "sync JS result does not fall back")
+	t.assert_eq(str(res_out.get("tool_called", "")), "follow_player", "sync JS result executes follow_player")
+	t.assert_eq(str(res_out.get("user_text", "")), "follow me", "sync JS result includes user_text")
+	t.assert_eq(mweb.fallback_count, 1, "sync JS result does not increment fallback_count")
+	t.assert_eq(web_events.size(), 2, "sync JS result emits response_ready exactly ONCE")
+	t.assert_false(mweb.request_in_flight, "request_in_flight == false after sync JS result")
+
+	# Minor #1: Empty JS result payload with fallback request_id in js_args[1] resolves cleanly
+	var empty_req := mweb.begin_external_request("atlas-01", "stay here", "keyboard", "browser_webgpu_llm")
+	t.assert_true(mweb.request_in_flight, "request_in_flight true before empty JS result")
+	mweb._on_js_llm_result(["", empty_req])
+	t.assert_false(mweb.request_in_flight, "empty JS result with js_args[1] clears request_in_flight")
+	t.assert_eq(mweb.fallback_count, 2, "empty JS result increments fallback_count")
+	t.assert_eq(str(sim_web.robots.robots["atlas-01"]["current_task"]), "idle", "empty JS result fallback executed stay_here")
+
+	mweb.free()
+	vb_web.free()
+
+	# 2. Important #3 + Minor #2: Concurrent local_loopback_llm HTTP requests preserve FIFO order
+	var sim_loop := SettlementSim.new()
+	var vb_loop := VoiceBridge.new()
+	var mloop := _MockLoopbackDialogueBridge.new()
+	if t.tree != null:
+		t.tree.root.add_child(vb_loop)
+		t.tree.root.add_child(mloop)
+	vb_loop.setup(sim_loop)
+	mloop.setup(sim_loop, vb_loop)
+	mloop.set_provider_mode("local_loopback_llm")
+
+	var loop_events: Array[Dictionary] = []
+	mloop.response_ready.connect(func(rid: String, res: Dictionary) -> void:
+		loop_events.append({"robot_id": rid, "result": res})
+	)
+
+	var sub1 := mloop.submit_message("atlas-01", "follow me", "keyboard")
+	t.assert_true(bool(sub1.get("async_pending", false)), "first loopback HTTP request is async_pending")
+	var req_id_1 := int(sub1.get("request_id", 0))
+	t.assert_true(req_id_1 > 0, "first loopback request allocated request_id")
+	t.assert_true(mloop.request_in_flight, "request_in_flight == true during first HTTP request")
+
+	# Second message supersedes first in FIFO order before dispatching second HTTP request
+	var sub2 := mloop.submit_message("atlas-01", "stay here", "keyboard")
+	t.assert_true(bool(sub2.get("async_pending", false)), "second loopback HTTP request is async_pending")
+	var req_id_2 := int(sub2.get("request_id", 0))
+	t.assert_true(req_id_2 > req_id_1, "second request allocated newer request_id")
+	t.assert_eq(loop_events.size(), 1, "superseded first request emitted response_ready in FIFO order")
+	var ev1: Dictionary = loop_events[0]["result"]
+	t.assert_eq(str(ev1.get("user_text", "")), "follow me", "first emitted response matches superseded utterance")
+	t.assert_eq(str(ev1.get("tool_called", "")), "follow_player", "first superseded request ran follow_player")
+	t.assert_eq(str(ev1.get("fallback_reason", "")), "superseded_by_newer_request", "superseded fallback_reason recorded")
+	t.assert_eq(str(sim_loop.robots.robots["atlas-01"]["current_task"]), "follow_player", "robot executed first command before second")
+
+	# Late response for superseded first request is ignored cleanly
+	var late1 := mloop.ingest_provider_response(req_id_1, {"tool_called": "recharge", "tool_args": {}})
+	t.assert_true(bool(late1.get("ignored", false)), "late response for superseded HTTP request ignored")
+
+	# Response for second request runs AFTER first AND cannot spoof webgpu_supported (Minor #2)
+	var out2 := mloop.ingest_provider_response(req_id_2, {
+		"tool_called": "stay_here",
+		"tool_args": {},
+		"webgpu_active": true,
+		"backend_label": "Spoofed WebGPU",
+	})
+	t.assert_true(bool(out2.get("ok", false)), "second loopback HTTP response ingested cleanly")
+	t.assert_eq(str(out2.get("user_text", "")), "stay here", "second response carries user_text")
+	t.assert_eq(str(sim_loop.robots.robots["atlas-01"]["current_task"]), "idle", "FIFO preserved: second command stay_here wins")
+	t.assert_false(mloop.request_in_flight, "request_in_flight cleared after second HTTP response")
+	t.assert_false(mloop.webgpu_supported, "loopback HTTP response cannot flip webgpu_supported to true")
+	t.assert_true(mloop.active_backend_label.begins_with("Local Loopback LLM"), "loopback HTTP response cannot spoof backend_label")
+
+	# 3. Important #2 + Minor #4: auto_submit_stt guard & provider_state_changed on STT/TTS toggle
+	var state_events: Array[Dictionary] = []
+	mloop.provider_state_changed.connect(func(st: Dictionary) -> void:
+		state_events.append(st)
+	)
+	var pre_state_n := state_events.size()
+	vb_loop.set_stt_enabled(true)
+	t.assert_true(state_events.size() > pre_state_n, "STT toggle emits DialogueBridge.provider_state_changed")
+	t.assert_true(bool(state_events[state_events.size() - 1].get("stt_enabled", false)), "provider_state_changed reflects stt_enabled == true")
+
+	var pre_tts_n := state_events.size()
+	vb_loop.set_tts_enabled(true)
+	t.assert_true(state_events.size() > pre_tts_n, "TTS toggle emits DialogueBridge.provider_state_changed")
+	t.assert_true(bool(state_events[state_events.size() - 1].get("tts_enabled", false)), "provider_state_changed reflects tts_enabled == true")
+
+	mloop.set_provider_mode("offline_deterministic")
+	mloop.auto_submit_stt = false
+	var pre_ev_n := loop_events.size()
+	t.assert_true(vb_loop.simulate_stt_transcript("follow me", true), "VoiceBridge still emits stt_final_received")
+	t.assert_eq(loop_events.size(), pre_ev_n, "auto_submit_stt == false suppresses automatic DialogueBridge submission")
+
+	mloop.auto_submit_stt = true
+	t.assert_true(vb_loop.simulate_stt_transcript("follow me", true), "STT accepted with auto_submit_stt == true")
+	t.assert_eq(loop_events.size(), pre_ev_n + 1, "auto_submit_stt == true submits STT utterance automatically")
+	t.assert_eq(str((loop_events[loop_events.size() - 1]["result"] as Dictionary).get("user_text", "")), "follow me", "STT response_ready carries user_text")
+
+	if mloop.get_parent() != null:
+		mloop.get_parent().remove_child(mloop)
+	if vb_loop.get_parent() != null:
+		vb_loop.get_parent().remove_child(vb_loop)
+	mloop.free()
+	vb_loop.free()

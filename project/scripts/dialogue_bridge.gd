@@ -15,6 +15,7 @@ const MAX_JSON_SCAN_CHARS := 32768
 var sim: SettlementSim = null
 var voice_bridge: VoiceBridge = null
 var active_robot_id: String = DEFAULT_ROBOT_ID
+var auto_submit_stt: bool = true
 
 # Strict Keyboard-Only / Offline Deterministic defaults (Review Focus #1)
 var provider_mode: String = DEFAULT_PROVIDER_MODE
@@ -42,6 +43,10 @@ var _inflight_http_request_id: int = 0
 var _inflight_http_epoch: int = 0
 var _connected_voice_bridge: VoiceBridge = null
 var _syncing_voice: bool = false
+var _sync_tracking_req_id: int = 0
+var _sync_resolved_result: Dictionary = {}
+var _last_voice_stt_enabled: bool = false
+var _last_voice_tts_enabled: bool = false
 
 
 func _ready() -> void:
@@ -64,6 +69,8 @@ func _exit_tree() -> void:
 	_pending_requests.clear()
 	_inflight_http_request_id = 0
 	_inflight_http_epoch = 0
+	_sync_tracking_req_id = 0
+	_sync_resolved_result = {}
 	request_in_flight = false
 
 
@@ -276,40 +283,61 @@ func submit_message(robot_id: String, text: String, source: String = "keyboard")
 
 	# 2. Lazy Client-Side Browser WebGPU / Tool-Calling Web Worker path
 	if provider_mode == "browser_webgpu_llm":
-		if OS.has_feature("web") and not _web_worker_failed:
-			_refresh_web_capabilities()
-			var llm_obj: Variant = _get_web_llm_interface()
-			if llm_obj != null:
-				_wire_web_callbacks()
-				var prompt_payload := DialogueRouter.build_llm_tool_prompt(clean_robot_id, clean_text, {"sim": sim})
-				var req_id := _register_pending_request(
-					clean_robot_id,
-					clean_text,
-					clean_source,
-					"browser_webgpu_llm",
-					started_ms
-				)
-				var dispatched: Variant = llm_obj.routeIntent(
-					req_id,
-					clean_robot_id,
-					clean_text,
-					JSON.stringify(prompt_payload)
-				)
-				if _js_dispatch_succeeded(dispatched):
-					worker_started = true
-					request_in_flight = true
-					active_backend_label = _compute_backend_label()
-					provider_state_changed.emit(get_state())
-					return {
-						"ok": true,
-						"async_pending": true,
-						"request_id": req_id,
-						"robot_id": clean_robot_id,
-						"source": clean_source,
-						"provider_used": "browser_webgpu_llm",
-					}
-				_pending_requests.erase(req_id)
+		if _is_web_runtime() and not _web_worker_failed:
+			var prompt_payload := DialogueRouter.build_llm_tool_prompt(clean_robot_id, clean_text, {"sim": sim})
+			prompt_payload["llm_model"] = llm_model
+			var req_id := _register_pending_request(
+				clean_robot_id,
+				clean_text,
+				clean_source,
+				"browser_webgpu_llm",
+				started_ms
+			)
+			_sync_tracking_req_id = req_id
+			_sync_resolved_result = {}
+			var dispatched := _dispatch_web_llm_intent(
+				req_id,
+				clean_robot_id,
+				clean_text,
+				JSON.stringify(prompt_payload)
+			)
+			var sync_out: Dictionary = _sync_resolved_result
+			_sync_tracking_req_id = 0
+			_sync_resolved_result = {}
+
+			# If a JS _onError or _onResult callback fired synchronously inside routeIntent(),
+			# req_id has already been resolved and erased — return it without double-executing.
+			if not _pending_requests.has(req_id):
 				request_in_flight = not _pending_requests.is_empty()
+				if not sync_out.is_empty():
+					return sync_out
+				return {
+					"ok": false,
+					"ignored": true,
+					"async_pending": false,
+					"request_id": req_id,
+					"robot_id": clean_robot_id,
+					"source": clean_source,
+					"user_text": clean_text,
+				}
+
+			if dispatched:
+				worker_started = true
+				request_in_flight = not _pending_requests.is_empty()
+				active_backend_label = _compute_backend_label()
+				provider_state_changed.emit(get_state())
+				return {
+					"ok": true,
+					"async_pending": true,
+					"request_id": req_id,
+					"robot_id": clean_robot_id,
+					"source": clean_source,
+					"user_text": clean_text,
+					"provider_used": "browser_webgpu_llm",
+				}
+
+			_pending_requests.erase(req_id)
+			request_in_flight = not _pending_requests.is_empty()
 			_web_worker_failed = true
 			worker_started = false
 			return _execute_offline_deterministic(
@@ -320,7 +348,7 @@ func submit_message(robot_id: String, text: String, source: String = "keyboard")
 				true,
 				"offline_deterministic_fallback",
 				"web_llm_worker_dispatch_failed",
-				0
+				req_id
 			)
 
 		var web_reason := "web_worker_failed_latched" if _web_worker_failed else "non_web_runtime"
@@ -337,7 +365,7 @@ func submit_message(robot_id: String, text: String, source: String = "keyboard")
 
 	# 3. Desktop Local Loopback HTTP LLM path (strictly non-Web & loopback-only)
 	if provider_mode == "local_loopback_llm":
-		if OS.has_feature("web"):
+		if _is_web_runtime():
 			return _execute_offline_deterministic(
 				clean_robot_id,
 				clean_text,
@@ -359,6 +387,16 @@ func submit_message(robot_id: String, text: String, source: String = "keyboard")
 				"loopback_only_enforced",
 				0
 			)
+		# Preserve strict FIFO command ordering: if an older HTTP request is still in flight,
+		# cancel it and resolve it via deterministic fallback BEFORE running the newer command.
+		if _inflight_http_request_id != 0:
+			var superseded_id := _inflight_http_request_id
+			_inflight_http_request_id = 0
+			_inflight_http_epoch = 0
+			if _http != null and is_instance_valid(_http):
+				_http.cancel_request()
+			_resolve_pending_with_fallback(superseded_id, "superseded_by_newer_request")
+
 		if _is_headless() or not is_inside_tree():
 			return _execute_offline_deterministic(
 				clean_robot_id,
@@ -368,17 +406,6 @@ func submit_message(robot_id: String, text: String, source: String = "keyboard")
 				true,
 				"offline_deterministic_fallback",
 				"headless_or_not_in_tree",
-				0
-			)
-		if _inflight_http_request_id != 0:
-			return _execute_offline_deterministic(
-				clean_robot_id,
-				clean_text,
-				clean_source,
-				started_ms,
-				true,
-				"offline_deterministic_fallback",
-				"loopback_http_busy",
 				0
 			)
 
@@ -405,7 +432,7 @@ func submit_message(robot_id: String, text: String, source: String = "keyboard")
 		)
 		var posted := _dispatch_loopback_http(req_id, str(req_spec["url"]), req_spec["body"] as Dictionary)
 		if posted:
-			request_in_flight = true
+			request_in_flight = not _pending_requests.is_empty()
 			active_backend_label = _compute_backend_label()
 			provider_state_changed.emit(get_state())
 			return {
@@ -414,6 +441,7 @@ func submit_message(robot_id: String, text: String, source: String = "keyboard")
 				"request_id": req_id,
 				"robot_id": clean_robot_id,
 				"source": clean_source,
+				"user_text": clean_text,
 				"provider_used": "local_loopback_llm",
 			}
 
@@ -525,13 +553,18 @@ func ingest_provider_response(request_id: int, raw_payload: Dictionary) -> Dicti
 	if not reply_override.is_empty():
 		reply = reply_override
 
-	if raw_payload.has("webgpu_active") and typeof(raw_payload["webgpu_active"]) == TYPE_BOOL:
-		if bool(raw_payload["webgpu_active"]):
-			webgpu_supported = true
-	if raw_payload.has("backend_label") and typeof(raw_payload["backend_label"]) == TYPE_STRING:
-		var clean_lbl := _sanitize_ascii(str(raw_payload["backend_label"]), 80)
-		if not clean_lbl.is_empty():
-			active_backend_label = clean_lbl
+	if provider_requested == "browser_webgpu_llm":
+		if raw_payload.has("webgpu_active") and typeof(raw_payload["webgpu_active"]) == TYPE_BOOL:
+			if bool(raw_payload["webgpu_active"]):
+				webgpu_supported = true
+		if raw_payload.has("backend_label") and typeof(raw_payload["backend_label"]) == TYPE_STRING:
+			var clean_lbl := _sanitize_ascii(str(raw_payload["backend_label"]), 80)
+			if not clean_lbl.is_empty():
+				active_backend_label = clean_lbl
+			else:
+				active_backend_label = _compute_backend_label()
+		else:
+			active_backend_label = _compute_backend_label()
 	else:
 		active_backend_label = _compute_backend_label()
 
@@ -545,6 +578,7 @@ func ingest_provider_response(request_id: int, raw_payload: Dictionary) -> Dicti
 		"request_id": request_id,
 		"robot_id": robot_id,
 		"source": source,
+		"user_text": original_text,
 		"reply": reply,
 		"tool_called": tool_called,
 		"tool_args": tool_args,
@@ -554,6 +588,9 @@ func ingest_provider_response(request_id: int, raw_payload: Dictionary) -> Dicti
 		"fallback_reason": "",
 		"latency_ms": latency_ms,
 	}
+
+	if request_id > 0 and request_id == _sync_tracking_req_id:
+		_sync_resolved_result = out
 
 	_maybe_speak(reply)
 	response_ready.emit(robot_id, out)
@@ -577,6 +614,7 @@ func get_state() -> Dictionary:
 		"total_requests": total_requests,
 		"fallback_count": fallback_count,
 		"active_robot_id": active_robot_id,
+		"auto_submit_stt": auto_submit_stt,
 		"stt_enabled": voice_bridge.stt_enabled if voice_bridge != null else false,
 		"tts_enabled": voice_bridge.tts_enabled if voice_bridge != null else false,
 	}
@@ -799,6 +837,7 @@ func _execute_offline_deterministic(
 		"request_id": request_id,
 		"robot_id": robot_id,
 		"source": source,
+		"user_text": text,
 		"reply": reply,
 		"tool_called": str(res.get("tool_called", "get_status")),
 		"tool_args": res.get("tool_args", {}),
@@ -808,6 +847,9 @@ func _execute_offline_deterministic(
 		"fallback_reason": fallback_reason,
 		"latency_ms": latency_ms,
 	}
+
+	if request_id > 0 and request_id == _sync_tracking_req_id:
+		_sync_resolved_result = out
 
 	_maybe_speak(reply)
 	response_ready.emit(robot_id, out)
@@ -872,6 +914,8 @@ func _bump_epoch_and_cancel_inflight() -> void:
 	_pending_requests.clear()
 	_inflight_http_request_id = 0
 	_inflight_http_epoch = 0
+	_sync_tracking_req_id = 0
+	_sync_resolved_result = {}
 	request_in_flight = false
 	if _http != null and is_instance_valid(_http):
 		_http.cancel_request()
@@ -909,6 +953,8 @@ func _connect_voice_bridge() -> void:
 	if not voice_bridge.settings_changed.is_connected(_on_voice_settings_changed):
 		voice_bridge.settings_changed.connect(_on_voice_settings_changed)
 	_connected_voice_bridge = voice_bridge
+	_last_voice_stt_enabled = voice_bridge.stt_enabled
+	_last_voice_tts_enabled = voice_bridge.tts_enabled
 
 
 func _disconnect_voice_bridge() -> void:
@@ -921,7 +967,7 @@ func _disconnect_voice_bridge() -> void:
 
 
 func _on_voice_stt_final(transcript: String) -> void:
-	if voice_bridge == null or not voice_bridge.stt_enabled:
+	if not auto_submit_stt or voice_bridge == null or not voice_bridge.stt_enabled:
 		return
 	var clean := transcript.strip_edges()
 	if clean.is_empty():
@@ -954,6 +1000,13 @@ func _on_voice_settings_changed(settings: Dictionary) -> void:
 		local_endpoint_url = next_url
 		changed = true
 		transport_changed = true
+
+	var cur_stt := bool(settings.get("stt_enabled", voice_bridge.stt_enabled if voice_bridge != null else false))
+	var cur_tts := bool(settings.get("tts_enabled", voice_bridge.tts_enabled if voice_bridge != null else false))
+	if cur_stt != _last_voice_stt_enabled or cur_tts != _last_voice_tts_enabled:
+		_last_voice_stt_enabled = cur_stt
+		_last_voice_tts_enabled = cur_tts
+		changed = true
 
 	if transport_changed:
 		_bump_epoch_and_cancel_inflight()
@@ -1004,8 +1057,27 @@ func _compute_backend_label() -> String:
 			return "Offline Deterministic"
 
 
+func _is_web_runtime() -> bool:
+	return OS.has_feature("web")
+
+
 func _is_headless() -> bool:
 	return DisplayServer.get_name().to_lower().contains("headless")
+
+
+func _dispatch_web_llm_intent(
+	req_id: int,
+	robot_id: String,
+	text: String,
+	prompt_json: String
+) -> bool:
+	_refresh_web_capabilities()
+	var llm_obj: Variant = _get_web_llm_interface()
+	if llm_obj == null:
+		return false
+	_wire_web_callbacks()
+	var dispatched: Variant = llm_obj.routeIntent(req_id, robot_id, text, prompt_json)
+	return _js_dispatch_succeeded(dispatched)
 
 
 static func _sanitize_ascii(raw: String, max_len: int) -> String:
@@ -1092,15 +1164,14 @@ func _on_js_llm_result(js_args: Array) -> void:
 	if js_args.is_empty():
 		return
 	var raw := str(js_args[0]).strip_edges()
-	if raw.is_empty():
-		return
-	var parser := JSON.new()
-	if parser.parse(raw) == OK and parser.data is Dictionary:
-		var d: Dictionary = parser.data
-		var req_id := _parse_positive_request_id(d.get("request_id", 0))
-		if req_id > 0:
-			ingest_provider_response(req_id, d)
-			return
+	if not raw.is_empty():
+		var parser := JSON.new()
+		if parser.parse(raw) == OK and parser.data is Dictionary:
+			var d: Dictionary = parser.data
+			var req_id := _parse_positive_request_id(d.get("request_id", 0))
+			if req_id > 0:
+				ingest_provider_response(req_id, d)
+				return
 	if js_args.size() > 1:
 		var fallback_req_id := _parse_positive_request_id(js_args[1])
 		if fallback_req_id > 0:

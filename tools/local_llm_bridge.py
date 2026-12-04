@@ -61,13 +61,24 @@ def validate_loopback_host(host: str) -> str:
 
 
 def is_loopback_origin(origin: str) -> bool:
-    if not origin:
+    if not origin or not isinstance(origin, str):
         return False
+    for ch in origin:
+        code = ord(ch)
+        if code <= 32 or code >= 127 or code == 92:
+            return False
     try:
         parsed = urlparse(origin)
+        port = parsed.port
     except ValueError:
         return False
     if parsed.scheme not in ("http", "https"):
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path or parsed.params or parsed.query or parsed.fragment:
+        return False
+    if port is not None and not (1 <= port <= 65535):
         return False
     hostname = (parsed.hostname or "").strip().lower()
     return hostname in ALLOWED_LOOPBACK_HOSTS
