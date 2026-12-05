@@ -26,6 +26,53 @@ uv run --no-project hub/settlement_hub.py --workspace .. --open
 
 On startup, the hub prints the path to `owner.token` (never the raw token value) and begins serving the simulator at `http://127.0.0.1:8700/`.
 
+## Windows Native Launchers & Task Scheduler
+
+Windows 10/11 users (PowerShell 5.1 or PowerShell 7+) can launch the Local Settlement Hub directly without typing `uv` flags:
+
+```powershell
+# Interactive launch bound strictly to owner-only loopback (127.0.0.1:8700) and open browser
+.\hub\start-hub.ps1
+
+# Preview resolved runner, owner.token path, and exact command without starting
+.\hub\start-hub.ps1 -DryRun
+
+# Optional overrides (LAN, spectators, and git push are all OFF by default)
+.\hub\start-hub.ps1 -Port 8750 -NoBrowser
+.\hub\start-hub.ps1 -Workspace "D:\dev\projects" -DataDir "D:\hub-data"
+```
+
+- **Double-Click Launcher (`hub/start-hub.bat`):** Wraps `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-hub.ps1" %*`, preserving exit codes and pausing only on non-zero failure when opened interactively.
+- **Runner Resolution Order:** `uv` (`uv run --no-project`), then `.venv\Scripts\python.exe`, then real `python` (skipping the `Microsoft\WindowsApps\python.exe` Store stub), then `py -3`.
+- **Owner Token Location on Windows:** The launcher prints the expected path `%APPDATA%\living-settlement-hub\owner.token` (or `<DataDir>\owner.token` / `%SETTLEMENT_HUB_DATA_DIR%\owner.token`) and **never reads or prints token contents**. Retrieve your token locally in PowerShell with:
+  ```powershell
+  Get-Content "$env:APPDATA\living-settlement-hub\owner.token"
+  ```
+- **Per-User Background Autostart (`hub/install-task-scheduler.ps1`):** Registers a per-user `AtLogOn` Windows Task Scheduler entry (`LivingSettlementHub`, `RunLevel Limited`, no administrator elevation required) running `start-hub.ps1 -NoBrowser` on `127.0.0.1:8700`:
+  ```powershell
+  # Preview scheduled task configuration without modifying Task Scheduler
+  .\hub\install-task-scheduler.ps1 -DryRun
+
+  # Install per-user logon task (loopback-only)
+  .\hub\install-task-scheduler.ps1
+
+  # Remove scheduled task cleanly
+  .\hub\install-task-scheduler.ps1 -Uninstall
+  ```
+
+## In-Game Live Repo Experiment Dispatch
+
+When the simulator is hosted through the Local Settlement Hub and signed in as owner, four in-game lab consoles expose a **"Run Live Repo Experiment"** button (`HubClient.dispatch_lab_experiment`) wired strictly to allowlisted `argv`-only actions in `hub/registry.default.json` (executed inside isolated `settlement-sim/live` worktrees without modifying your active checkouts):
+
+| In-Game Lab Drawer | `lab_key` | Companion Repository | Allowlisted Action |
+| :--- | :--- | :--- | :--- |
+| Bioprinting Workbench | `bioprinting` | `bioprinting-workbench` | `check_readiness` |
+| Regen / Anagen Lab | `regen` | `regen-workbench` | `compare_progress` |
+| Hydroponic Grow Room | `grow` | `rural-florida-agriculture` | `run_tests` |
+| Anthro-01 Motor Lab | `motor_lab` | `humanoid-robotics` | `run_anthro_tests` |
+
+On static GitHub Pages (or before owner sign-in), these buttons fail closed offline (`hub_offline` or `owner_auth_required`) with zero outbound network requests and zero console or HTTP errors.
+
 ## CLI Flags Reference
 
 | Flag | Default | Description |
@@ -120,7 +167,7 @@ If a repository has unlocked stale worktree entries from another OS (such as Win
 The hub is designed to run locally on a personal laptop or workstation with zero paid cloud infrastructure:
 
 - **Linux (`systemd --user`):** Create `~/.config/systemd/user/living-settlement-hub.service` invoking `uv run --no-project /path/to/living-settlement-sim/hub/settlement_hub.py --workspace /path/to/workspace --host 127.0.0.1 --port 8700`, then enable with `systemctl --user enable --now living-settlement-hub.service` (and `loginctl enable-linger "$USER"` if headless persistence is desired).
-- **Windows (Task Scheduler / WSL2):** Create a Task Scheduler task at logon (or run inside WSL2 for full POSIX PTY terminal support) running `uv run --no-project hub/settlement_hub.py --workspace .. --host 127.0.0.1 --port 8700`.
+- **Windows (Task Scheduler / WSL2):** Run `.\hub\install-task-scheduler.ps1` to register a per-user `AtLogOn` loopback task (`RunLevel Limited`, no admin required), or run `uv run --no-project hub/settlement_hub.py --workspace .. --host 127.0.0.1 --port 8700` inside WSL2 when full POSIX PTY terminal support is desired.
 - **Container:** Run inside a dedicated Linux container with `--workspace` mounted and a persistent `--data-dir` volume.
 - **Optional remote access (keep hub bound to `127.0.0.1:8700`):**
   - **Tailscale:** Use `tailscale serve` or private tailnet routing to reach your machine over an encrypted WireGuard tunnel without opening router ports.
@@ -129,7 +176,7 @@ The hub is designed to run locally on a personal laptop or workstation with zero
 ## Running Hub Tests
 
 ```bash
-# Hub Python unit & integration tests (57 tests)
+# Hub Python unit & integration tests (66 tests, including Windows launcher & flag parity checks)
 uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
 # Playwright live hub + Godot web E2E test (isolated temporary git repos)
