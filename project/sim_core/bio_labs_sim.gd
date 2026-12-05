@@ -24,6 +24,7 @@ const DEFAULT_DIAPER_CONCEPTS := {
 }
 
 const BIOPRINT_CONSTRUCT_RP := 12.0
+const BIOPRINT_CONSTRUCT_ANTHRO_SKIN := "anthro_vascular_skin"
 const REGEN_ASSAY_RP := 15.0
 const REGEN_REAGENT_COST_PER_ASSAY := 0.25
 const DIAPER_CYCLE_RP := 4.0
@@ -483,6 +484,8 @@ func step_hours(
 			"research_points_gained": 0.0,
 			"constructs_delta": 0,
 			"assays_delta": 0,
+			"anthro_skin_completed": false,
+			"anthro_skin_metrics": {},
 		}
 
 	var safe_dt := maxf(0.0, dt_h)
@@ -528,6 +531,8 @@ func step_hours(
 		"research_points_gained": rp_gained,
 		"constructs_delta": constructs_delta,
 		"assays_delta": assays_delta,
+		"anthro_skin_completed": bool(bio_res.get("anthro_skin_completed", false)),
+		"anthro_skin_metrics": (bio_res.get("anthro_skin_metrics", {}) as Dictionary).duplicate(true),
 	}
 
 
@@ -590,6 +595,8 @@ func _step_bioprinting(
 
 	var constructs_delta := 0
 	var rp_gained := 0.0
+	var anthro_skin_completed := false
+	var anthro_skin_metrics: Dictionary = {}
 	var active_batch := str(bioprinting.get("active_batch", ""))
 
 	if viability < 50.0:
@@ -617,15 +624,47 @@ func _step_bioprinting(
 			var speed_pct_per_h := 25.0 * p_frac * (0.5 + 0.5 * w_frac) * (1.0 + bio_boost)
 			var next_prog := float(bioprinting["progress_pct"]) + speed_pct_per_h * dt_h
 			if next_prog >= 100.0:
-				bioprinting["completed_constructs"] = int(bioprinting["completed_constructs"]) + 1
-				bioprinting["active_batch"] = ""
-				bioprinting["progress_pct"] = 0.0
-				constructs_delta = 1
-				rp_gained = BIOPRINT_CONSTRUCT_RP
+				if active_batch == BIOPRINT_CONSTRUCT_ANTHRO_SKIN and (viability < 60.0 or sterility < 50.0):
+					bioprinting["failed_constructs"] = int(bioprinting["failed_constructs"]) + 1
+					bioprinting["active_batch"] = ""
+					bioprinting["progress_pct"] = 0.0
+					_raise(
+						hazards,
+						"bioprint_viability_collapse",
+						"red",
+						"bioprinting_lab",
+						"Anthro vascular skin construct failed quality gate (viability=%.1f%%, sterility=%.1f%%)" % [
+							viability,
+							sterility,
+						],
+						now_h
+					)
+				else:
+					bioprinting["completed_constructs"] = int(bioprinting["completed_constructs"]) + 1
+					bioprinting["active_batch"] = ""
+					bioprinting["progress_pct"] = 0.0
+					constructs_delta = 1
+					rp_gained = BIOPRINT_CONSTRUCT_RP
+					if active_batch == BIOPRINT_CONSTRUCT_ANTHRO_SKIN:
+						var media_fresh := clampf(_sanitize_nonneg(regen.get("media_freshness_pct", 100.0), 100.0), 0.0, 100.0)
+						var vascular_perfusion := clampf(viability * 0.96 + (sterility - 80.0) * 0.15, 55.0, 99.0)
+						var hair_density := clampf(95.0 + (media_fresh - 50.0) * 0.65, 50.0, 150.0)
+						anthro_skin_completed = true
+						anthro_skin_metrics = {
+							"cell_viability_pct": viability,
+							"vascular_perfusion_pct": vascular_perfusion,
+							"hair_follicle_density_per_cm2": hair_density,
+							"completed_at_h": now_h,
+						}
 			else:
 				bioprinting["progress_pct"] = next_prog
 
-	return {"constructs_delta": constructs_delta, "rp_gained": rp_gained}
+	return {
+		"constructs_delta": constructs_delta,
+		"rp_gained": rp_gained,
+		"anthro_skin_completed": anthro_skin_completed,
+		"anthro_skin_metrics": anthro_skin_metrics,
+	}
 
 
 func _step_regen(

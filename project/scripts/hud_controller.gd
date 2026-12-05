@@ -4899,7 +4899,7 @@ func _build_settings_save_modal() -> void:
 	_save_json_text.name = "SaveJsonText"
 	_save_json_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_save_json_text.custom_minimum_size = Vector2(0.0, 140.0)
-	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a living-settlement-sim/save/5 JSON payload here..."
+	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a living-settlement-sim/save/6 JSON payload here..."
 	body.add_child(_save_json_text)
 
 	# Controls & Disclaimers card

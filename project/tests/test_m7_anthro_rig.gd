@@ -279,7 +279,7 @@ func _test_coverings_toggles_leaks_and_isolated_skull_overheat(t: TestHarness) -
 		t.assert_eq(atlas.covering, "none", "locked covering preserves current covering == none")
 		var sim_rej := sim.robots.set_robot_covering("atlas-01", locked_cov)
 		t.assert_false(bool(sim_rej.get("ok", true)), "RobotFleetSim rejects locked covering: " + locked_cov)
-		t.assert_eq(str(sim_rej.get("reason", "")), "requires fabrication", "RobotFleetSim reason == 'requires fabrication'")
+		t.assert_eq(str(sim_rej.get("reason", "")), "requires_fabrication", "RobotFleetSim reason == 'requires_fabrication'")
 
 	# StatusLedMesh seated on sternum in Anthro mode
 	t.assert_true(
@@ -386,14 +386,14 @@ func _test_six_slot_modular_part_accents(t: TestHarness) -> void:
 
 
 func _test_save_v4_to_v5_migration_and_roundtrip(t: TestHarness) -> void:
-	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/5", "SettlementSim.SAVE_SCHEMA == living-settlement-sim/save/5")
+	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/6", "SettlementSim.SAVE_SCHEMA == living-settlement-sim/save/6")
 
 	# Build a genuine save/4 payload (explicitly stripping covering from every robot!)
 	var src := SettlementSim.new()
 	src.economy.cash_usd = 7777.5
 	src.set_biome_scenario("lunar_south_pole")
 	var v5_dict: Dictionary = JSON.parse_string(src.serialize_save_json())
-	t.assert_eq(str(v5_dict.get("schema", "")), "living-settlement-sim/save/5", "default export schema is save/5")
+	t.assert_eq(str(v5_dict.get("schema", "")), "living-settlement-sim/save/6", "default export schema is save/6")
 
 	var v4_dict: Dictionary = v5_dict.duplicate(true)
 	v4_dict["schema"] = "living-settlement-sim/save/4"
@@ -553,7 +553,7 @@ func _test_motion_clips_view_modes_hud_and_bridge(t: TestHarness) -> void:
 	var boot_nodes := _count_all_nodes(main)
 	var b_locked: Dictionary = main.invoke_bridge_method("setRobotCovering", ["atlas-01", "printed_metal"])
 	t.assert_false(bool(b_locked.get("ok", true)), "bridge rejects locked covering")
-	t.assert_eq(str(b_locked.get("reason", "")), "requires fabrication", "bridge locked reason == 'requires fabrication'")
+	t.assert_eq(str(b_locked.get("reason", "")), "requires_fabrication", "bridge locked reason == 'requires_fabrication'")
 
 	var b_view: Dictionary = main.invoke_bridge_method("setAnthroViewMode", ["tendons"])
 	t.assert_true(bool(b_view.get("ok", false)), "bridge setAnthroViewMode('tendons') succeeds")

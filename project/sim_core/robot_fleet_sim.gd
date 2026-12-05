@@ -47,6 +47,16 @@ const VALID_COVERINGS: Array[String] = [
 	"printed_metal",
 	"bioprinted_skin",
 ]
+const ALWAYS_UNLOCKED_COVERINGS: Array[String] = [
+	"none",
+	"legacy_printed_shell",
+]
+const FABRICABLE_COVERINGS: Array[String] = [
+	"printed_polymer",
+	"printed_metal",
+	"bioprinted_skin",
+]
+# Back-compat aliases preserved for existing UI and visual callers
 const UNLOCKED_COVERINGS: Array[String] = [
 	"none",
 	"legacy_printed_shell",
@@ -56,6 +66,66 @@ const LOCKED_COVERINGS: Array[String] = [
 	"printed_metal",
 	"bioprinted_skin",
 ]
+
+const MAX_ROBOT_FLEET := 6
+const CORE_ROBOT_IDS: Array[String] = ["atlas-01", "pocketpal-02"]
+const FABRICATED_SLOT_IDS: Array[String] = ["anthro-03", "anthro-04", "anthro-05", "anthro-06"]
+const VALID_ARCHETYPES: Array[String] = ["standard_anthro", "compact_lab", "heavy_utility"]
+const VALID_ROLE_FOCUSES: Array[String] = [
+	"general",
+	"maintenance",
+	"bioprinting_assist",
+	"grow_room_tending",
+	"drone_fabrication",
+	"motor_lab_subject",
+]
+const HUMANOID_FABRICATION_COST_USD := 650.0
+const HUMANOID_FABRICATION_ENERGY_KWH := 12.0
+const DEFAULT_COVERING_OPACITY := 0.65
+const FABRICATED_SPAWN_X_OFFSETS: Array[float] = [-1.2, -0.4, 0.4, 1.2]
+
+const COVERING_SPECS := {
+	"none": {
+		"cost_usd": 0.0,
+		"energy_kwh": 0.0,
+		"wear_mult": 1.0,
+		"heat_delta_c": 0.0,
+		"speed_mult": 1.0,
+		"source": "base",
+	},
+	"legacy_printed_shell": {
+		"cost_usd": 0.0,
+		"energy_kwh": 0.0,
+		"wear_mult": 0.90,
+		"heat_delta_c": 0.2,
+		"speed_mult": 1.0,
+		"source": "legacy",
+	},
+	"printed_polymer": {
+		"cost_usd": 120.0,
+		"energy_kwh": 1.5,
+		"wear_mult": 0.75,
+		"heat_delta_c": 0.3,
+		"speed_mult": 0.99,
+		"source": "workshop_3d_printer",
+	},
+	"printed_metal": {
+		"cost_usd": 280.0,
+		"energy_kwh": 4.0,
+		"wear_mult": 0.55,
+		"heat_delta_c": 0.1,
+		"speed_mult": 0.94,
+		"source": "workshop_metal_cnc",
+	},
+	"bioprinted_skin": {
+		"cost_usd": 0.0,
+		"energy_kwh": 0.0,
+		"wear_mult": 0.70,
+		"heat_delta_c": -0.2,
+		"speed_mult": 1.0,
+		"source": "bioprinting_lab",
+	},
+}
 
 ## Authoritative 3D metric coordinates (1 unit = 1 meter).
 ## Subsurface Bell Labs campus sits at y = -8.0 m; concealed surface parcel sits at y = 0.0 m.
@@ -239,6 +309,18 @@ const TASK_SPECS := {
 
 var robots: Dictionary = {}
 var spare_parts: Dictionary = {}
+var covering_inventory: Dictionary = {
+	"printed_polymer": 0,
+	"printed_metal": 0,
+	"bioprinted_skin": 0,
+}
+var fabricated_coverings_total: Dictionary = {
+	"printed_polymer": 0,
+	"printed_metal": 0,
+	"bioprinted_skin": 0,
+}
+var bioprinted_skin_batches: Array[Dictionary] = []
+var fabricated_coverings_history: Array[Dictionary] = []
 var _parts_catalog: Dictionary = {}
 
 
@@ -268,6 +350,18 @@ func _load_parts_catalog() -> void:
 func _init_default_robots() -> void:
 	robots.clear()
 	spare_parts.clear()
+	covering_inventory = {
+		"printed_polymer": 0,
+		"printed_metal": 0,
+		"bioprinted_skin": 0,
+	}
+	fabricated_coverings_total = {
+		"printed_polymer": 0,
+		"printed_metal": 0,
+		"bioprinted_skin": 0,
+	}
+	bioprinted_skin_batches.clear()
+	fabricated_coverings_history.clear()
 
 	robots["atlas-01"] = _make_robot(
 		"atlas-01",
@@ -280,7 +374,10 @@ func _init_default_robots() -> void:
 			"battery_pack": "battery_pack_1200wh",
 			"sensor_head": "sensor_head_rgb_imu",
 			"tool_mount": "tool_mount_sanitation",
-		}
+		},
+		"standard_anthro",
+		"general",
+		false
 	)
 
 	robots["pocketpal-02"] = _make_robot(
@@ -294,7 +391,10 @@ func _init_default_robots() -> void:
 			"battery_pack": "battery_pack_1200wh",
 			"sensor_head": "sensor_head_rgb_imu",
 			"tool_mount": "tool_mount_diagnostics",
-		}
+		},
+		"compact_lab",
+		"grow_room_tending",
+		false
 	)
 
 	for rid in robots.keys():
@@ -303,12 +403,26 @@ func _init_default_robots() -> void:
 		r["battery_wh"] = float(r.get("max_battery_wh", 1800.0))
 
 
-func _make_robot(id: String, display_name: String, start_zone: String, parts: Dictionary) -> Dictionary:
+func _make_robot(
+	id: String,
+	display_name: String,
+	start_zone: String,
+	parts: Dictionary,
+	archetype: String = "standard_anthro",
+	role_focus: String = "general",
+	fabricated: bool = false
+) -> Dictionary:
 	var canonical_zone := resolve_zone(start_zone)
 	if canonical_zone.is_empty():
 		canonical_zone = "central_atrium"
 	var wp: Vector3 = ZONE_WAYPOINTS[canonical_zone]
 	var docked := canonical_zone == "robot_workshop"
+	var clean_arch := archetype.strip_edges().to_lower()
+	if not VALID_ARCHETYPES.has(clean_arch):
+		clean_arch = "standard_anthro"
+	var clean_role := role_focus.strip_edges().to_lower()
+	if not VALID_ROLE_FOCUSES.has(clean_role):
+		clean_role = "general"
 	return {
 		"id": id,
 		"name": display_name,
@@ -330,6 +444,11 @@ func _make_robot(id: String, display_name: String, start_zone: String, parts: Di
 		"draw_w": 460.0,
 		"installed_parts": parts.duplicate(true),
 		"covering": DEFAULT_COVERING,
+		"covering_opacity": DEFAULT_COVERING_OPACITY,
+		"archetype": clean_arch,
+		"role_focus": clean_role,
+		"fabricated": fabricated,
+		"skin_metrics": {},
 		"unlocked_skills": [],
 		"path_blocked": false,
 		"path_blocked_reason": "",
@@ -443,11 +562,245 @@ func set_robot_charging(robot_id: String, enabled: bool) -> bool:
 	return true
 
 
+func _get_covering_spec(covering_id: String) -> Dictionary:
+	var clean := covering_id.strip_edges().to_lower()
+	if COVERING_SPECS.has(clean):
+		return COVERING_SPECS[clean]
+	return COVERING_SPECS[DEFAULT_COVERING]
+
+
+func _default_skin_metrics() -> Dictionary:
+	return {
+		"vascular_perfusion_pct": 88.0,
+		"cell_viability_pct": 92.0,
+		"hair_follicle_density_per_cm2": 115.0,
+	}
+
+
+func _sanitize_skin_metrics(metrics: Dictionary) -> Dictionary:
+	var defaults := _default_skin_metrics()
+	return {
+		"vascular_perfusion_pct": clampf(
+			_sanitize_finite(metrics.get("vascular_perfusion_pct", defaults["vascular_perfusion_pct"]), float(defaults["vascular_perfusion_pct"])),
+			50.0,
+			100.0
+		),
+		"cell_viability_pct": clampf(
+			_sanitize_finite(metrics.get("cell_viability_pct", defaults["cell_viability_pct"]), float(defaults["cell_viability_pct"])),
+			60.0,
+			100.0
+		),
+		"hair_follicle_density_per_cm2": clampf(
+			_sanitize_finite(metrics.get("hair_follicle_density_per_cm2", defaults["hair_follicle_density_per_cm2"]), float(defaults["hair_follicle_density_per_cm2"])),
+			40.0,
+			180.0
+		),
+	}
+
+
+func _sanitize_display_name(raw_name: String, slot_id: String) -> String:
+	var out := ""
+	for i in range(raw_name.length()):
+		var cp := raw_name.unicode_at(i)
+		if cp >= 32 and cp <= 126:
+			out += char(cp)
+	out = out.strip_edges()
+	if out.length() > 24:
+		out = out.substr(0, 24).strip_edges()
+	if out.is_empty():
+		if slot_id.length() <= 1:
+			return slot_id.to_upper()
+		return slot_id.substr(0, 1).to_upper() + slot_id.substr(1)
+	return out
+
+
+func _starter_parts_for_archetype(archetype: String) -> Dictionary:
+	match archetype:
+		"compact_lab":
+			return {
+				"chassis": "chassis_humanoid_std",
+				"arm": "arm_precision_micro",
+				"gripper": "gripper_dexterous_5f",
+				"battery_pack": "battery_pack_1200wh",
+				"sensor_head": "sensor_head_lidar_bio",
+				"tool_mount": "tool_mount_diagnostics",
+			}
+		"heavy_utility":
+			return {
+				"chassis": "chassis_humanoid_std",
+				"arm": "arm_heavy_actuator",
+				"gripper": "gripper_heavy_clamp",
+				"battery_pack": "battery_pack_2400wh",
+				"sensor_head": "sensor_head_rgb_imu",
+				"tool_mount": "tool_mount_diagnostics",
+			}
+		_:
+			return {
+				"chassis": "chassis_humanoid_std",
+				"arm": "arm_utility_6dof",
+				"gripper": "gripper_parallel_std",
+				"battery_pack": "battery_pack_1200wh",
+				"sensor_head": "sensor_head_rgb_imu",
+				"tool_mount": "tool_mount_sanitation",
+			}
+
+
 func get_robot_covering(robot_id: String) -> String:
 	if not robots.has(robot_id):
 		return DEFAULT_COVERING
 	var cov := str((robots[robot_id] as Dictionary).get("covering", DEFAULT_COVERING)).strip_edges().to_lower()
-	return cov if UNLOCKED_COVERINGS.has(cov) else DEFAULT_COVERING
+	return cov if VALID_COVERINGS.has(cov) else DEFAULT_COVERING
+
+
+func get_robot_covering_opacity(robot_id: String) -> float:
+	if not robots.has(robot_id):
+		return DEFAULT_COVERING_OPACITY
+	return clampf(
+		_sanitize_finite((robots[robot_id] as Dictionary).get("covering_opacity", DEFAULT_COVERING_OPACITY), DEFAULT_COVERING_OPACITY),
+		0.0,
+		1.0
+	)
+
+
+func is_covering_available_for_robot(robot_id: String, covering_id: String) -> bool:
+	var clean := covering_id.strip_edges().to_lower()
+	if not VALID_COVERINGS.has(clean):
+		return false
+	if ALWAYS_UNLOCKED_COVERINGS.has(clean):
+		return true
+	if robots.has(robot_id) and get_robot_covering(robot_id) == clean:
+		return true
+	return int(covering_inventory.get(clean, 0)) > 0
+
+
+func fabricate_covering(
+	covering_id: String,
+	econ: ResearchEconomySim = null,
+	power_water: PowerWaterThermalSim = null
+) -> Dictionary:
+	var clean := covering_id.strip_edges().to_lower()
+	if not VALID_COVERINGS.has(clean):
+		return {
+			"ok": false,
+			"reason": "unknown_covering",
+			"covering": clean,
+			"inventory": 0,
+			"cost_usd": 0.0,
+			"energy_kwh": 0.0,
+		}
+	if ALWAYS_UNLOCKED_COVERINGS.has(clean):
+		return {
+			"ok": false,
+			"reason": "not_fabricable",
+			"covering": clean,
+			"inventory": 0,
+			"cost_usd": 0.0,
+			"energy_kwh": 0.0,
+		}
+	if clean == "bioprinted_skin":
+		return {
+			"ok": false,
+			"reason": "requires_bioprinting_lab",
+			"covering": clean,
+			"inventory": int(covering_inventory.get(clean, 0)),
+			"cost_usd": 0.0,
+			"energy_kwh": 0.0,
+		}
+
+	var spec := _get_covering_spec(clean)
+	var cost_usd := _sanitize_nonneg(spec.get("cost_usd", 0.0), 0.0)
+	var energy_kwh := _sanitize_nonneg(spec.get("energy_kwh", 0.0), 0.0)
+
+	# Atomic pre-flight checks before mutating cash or battery
+	if econ != null and cost_usd > 0.0:
+		if is_nan(econ.cash_usd) or is_inf(econ.cash_usd) or econ.cash_usd < cost_usd:
+			return {
+				"ok": false,
+				"reason": "insufficient_funds",
+				"covering": clean,
+				"inventory": int(covering_inventory.get(clean, 0)),
+				"cost_usd": cost_usd,
+				"energy_kwh": energy_kwh,
+			}
+	if power_water != null and energy_kwh > 0.0:
+		var cur_batt := _sanitize_nonneg(power_water.battery_soc_kwh, 0.0)
+		if cur_batt < energy_kwh:
+			return {
+				"ok": false,
+				"reason": "insufficient_battery",
+				"covering": clean,
+				"inventory": int(covering_inventory.get(clean, 0)),
+				"cost_usd": cost_usd,
+				"energy_kwh": energy_kwh,
+			}
+
+	# Commit debits atomically
+	if econ != null and cost_usd > 0.0:
+		var debit := econ.spend_cash(cost_usd, true)
+		if not bool(debit.get("ok", false)):
+			return {
+				"ok": false,
+				"reason": "insufficient_funds",
+				"covering": clean,
+				"inventory": int(covering_inventory.get(clean, 0)),
+				"cost_usd": cost_usd,
+				"energy_kwh": energy_kwh,
+			}
+	if power_water != null and energy_kwh > 0.0:
+		power_water.battery_soc_kwh = maxf(0.0, power_water.battery_soc_kwh - energy_kwh)
+
+	var next_inv := int(covering_inventory.get(clean, 0)) + 1
+	var next_total := int(fabricated_coverings_total.get(clean, 0)) + 1
+	covering_inventory[clean] = next_inv
+	fabricated_coverings_total[clean] = next_total
+	fabricated_coverings_history.append({
+		"covering": clean,
+		"source": str(spec.get("source", "workshop")),
+		"cost_usd": cost_usd,
+		"energy_kwh": energy_kwh,
+		"completed_at_h": 0.0,
+	})
+
+	return {
+		"ok": true,
+		"reason": "",
+		"covering": clean,
+		"inventory": next_inv,
+		"fabricated_total": next_total,
+		"cost_usd": cost_usd,
+		"energy_kwh": energy_kwh,
+	}
+
+
+func grant_bioprinted_skin_construct(metrics: Dictionary = {}) -> Dictionary:
+	var safe_metrics := _sanitize_skin_metrics(metrics)
+	var completed_at_h := _sanitize_nonneg(metrics.get("completed_at_h", 0.0), 0.0)
+	var batch_record := {
+		"vascular_perfusion_pct": float(safe_metrics["vascular_perfusion_pct"]),
+		"cell_viability_pct": float(safe_metrics["cell_viability_pct"]),
+		"hair_follicle_density_per_cm2": float(safe_metrics["hair_follicle_density_per_cm2"]),
+		"completed_at_h": completed_at_h,
+	}
+	var next_inv := int(covering_inventory.get("bioprinted_skin", 0)) + 1
+	var next_total := int(fabricated_coverings_total.get("bioprinted_skin", 0)) + 1
+	covering_inventory["bioprinted_skin"] = next_inv
+	fabricated_coverings_total["bioprinted_skin"] = next_total
+	bioprinted_skin_batches.append(batch_record)
+	fabricated_coverings_history.append({
+		"covering": "bioprinted_skin",
+		"source": "bioprinting_lab",
+		"cost_usd": 0.0,
+		"energy_kwh": 0.0,
+		"completed_at_h": completed_at_h,
+	})
+	return {
+		"ok": true,
+		"reason": "",
+		"covering": "bioprinted_skin",
+		"inventory": next_inv,
+		"fabricated_total": next_total,
+		"metrics": batch_record.duplicate(true),
+	}
 
 
 func set_robot_covering(robot_id: String, covering: String) -> Dictionary:
@@ -455,28 +808,236 @@ func set_robot_covering(robot_id: String, covering: String) -> Dictionary:
 		return {"ok": false, "reason": "unknown_robot", "robot_id": robot_id, "covering": ""}
 	var clean := covering.strip_edges().to_lower()
 	var current := get_robot_covering(robot_id)
-	if LOCKED_COVERINGS.has(clean):
+	if not VALID_COVERINGS.has(clean):
 		return {
 			"ok": false,
-			"reason": "requires fabrication",
+			"reason": "unknown_covering",
 			"robot_id": robot_id,
 			"requested_covering": clean,
 			"covering": current,
 		}
-	if not UNLOCKED_COVERINGS.has(clean):
+	if current == clean:
+		return {
+			"ok": true,
+			"reason": "",
+			"changed": false,
+			"robot_id": robot_id,
+			"covering": clean,
+		}
+	if FABRICABLE_COVERINGS.has(clean) and int(covering_inventory.get(clean, 0)) <= 0:
 		return {
 			"ok": false,
-			"reason": "invalid_covering",
+			"reason": "requires_fabrication",
 			"robot_id": robot_id,
 			"requested_covering": clean,
 			"covering": current,
 		}
-	robots[robot_id]["covering"] = clean
+
+	if FABRICABLE_COVERINGS.has(current):
+		covering_inventory[current] = int(covering_inventory.get(current, 0)) + 1
+	if FABRICABLE_COVERINGS.has(clean):
+		covering_inventory[clean] = maxi(0, int(covering_inventory.get(clean, 0)) - 1)
+
+	var r: Dictionary = robots[robot_id]
+	r["covering"] = clean
+	if clean == "bioprinted_skin":
+		if not bioprinted_skin_batches.is_empty():
+			var latest: Dictionary = bioprinted_skin_batches[bioprinted_skin_batches.size() - 1]
+			r["skin_metrics"] = _sanitize_skin_metrics(latest)
+		else:
+			r["skin_metrics"] = _default_skin_metrics()
+	else:
+		r["skin_metrics"] = {}
+
+	recompute_robot_specs(robot_id)
+	return {
+		"ok": true,
+		"reason": "",
+		"changed": true,
+		"robot_id": robot_id,
+		"previous_covering": current,
+		"covering": clean,
+		"inventory": covering_inventory.duplicate(true),
+	}
+
+
+func set_robot_covering_opacity(robot_id: String, opacity: float) -> Dictionary:
+	if not robots.has(robot_id):
+		return {
+			"ok": false,
+			"reason": "unknown_robot",
+			"robot_id": robot_id,
+			"covering_opacity": DEFAULT_COVERING_OPACITY,
+		}
+	if is_nan(opacity) or is_inf(opacity):
+		return {
+			"ok": false,
+			"reason": "invalid_opacity",
+			"robot_id": robot_id,
+			"covering_opacity": get_robot_covering_opacity(robot_id),
+		}
+	var clamped := clampf(opacity, 0.0, 1.0)
+	robots[robot_id]["covering_opacity"] = clamped
 	return {
 		"ok": true,
 		"reason": "",
 		"robot_id": robot_id,
-		"covering": clean,
+		"covering_opacity": clamped,
+	}
+
+
+func fabricate_humanoid(
+	display_name: String = "",
+	archetype: String = "standard_anthro",
+	role_focus: String = "general",
+	econ: ResearchEconomySim = null,
+	power_water: PowerWaterThermalSim = null
+) -> Dictionary:
+	if robots.size() >= MAX_ROBOT_FLEET:
+		return {
+			"ok": false,
+			"reason": "fleet_cap_reached",
+			"robot_id": "",
+			"count": robots.size(),
+			"max_fleet": MAX_ROBOT_FLEET,
+		}
+	var clean_arch := archetype.strip_edges().to_lower()
+	if not VALID_ARCHETYPES.has(clean_arch):
+		return {
+			"ok": false,
+			"reason": "invalid_archetype",
+			"robot_id": "",
+			"archetype": clean_arch,
+		}
+	var clean_role := role_focus.strip_edges().to_lower()
+	if not VALID_ROLE_FOCUSES.has(clean_role):
+		return {
+			"ok": false,
+			"reason": "invalid_role_focus",
+			"robot_id": "",
+			"role_focus": clean_role,
+		}
+
+	var slot_id := ""
+	var slot_idx := 0
+	for i in range(FABRICATED_SLOT_IDS.size()):
+		var cand := FABRICATED_SLOT_IDS[i]
+		if not robots.has(cand):
+			slot_id = cand
+			slot_idx = i
+			break
+	if slot_id.is_empty():
+		return {
+			"ok": false,
+			"reason": "fleet_cap_reached",
+			"robot_id": "",
+			"count": robots.size(),
+			"max_fleet": MAX_ROBOT_FLEET,
+		}
+
+	var cost_usd := HUMANOID_FABRICATION_COST_USD
+	var energy_kwh := HUMANOID_FABRICATION_ENERGY_KWH
+
+	# Atomic pre-flight checks before deducting cash or battery
+	if econ != null and cost_usd > 0.0:
+		if is_nan(econ.cash_usd) or is_inf(econ.cash_usd) or econ.cash_usd < cost_usd:
+			return {
+				"ok": false,
+				"reason": "insufficient_funds",
+				"robot_id": "",
+				"cost_usd": cost_usd,
+				"energy_kwh": energy_kwh,
+			}
+	if power_water != null and energy_kwh > 0.0:
+		var cur_batt := _sanitize_nonneg(power_water.battery_soc_kwh, 0.0)
+		if cur_batt < energy_kwh:
+			return {
+				"ok": false,
+				"reason": "insufficient_battery",
+				"robot_id": "",
+				"cost_usd": cost_usd,
+				"energy_kwh": energy_kwh,
+			}
+
+	if econ != null and cost_usd > 0.0:
+		var debit := econ.spend_cash(cost_usd, true)
+		if not bool(debit.get("ok", false)):
+			return {
+				"ok": false,
+				"reason": "insufficient_funds",
+				"robot_id": "",
+				"cost_usd": cost_usd,
+				"energy_kwh": energy_kwh,
+			}
+	if power_water != null and energy_kwh > 0.0:
+		power_water.battery_soc_kwh = maxf(0.0, power_water.battery_soc_kwh - energy_kwh)
+
+	var safe_name := _sanitize_display_name(display_name, slot_id)
+	var starter_parts := _starter_parts_for_archetype(clean_arch)
+	var r := _make_robot(slot_id, safe_name, "robot_workshop", starter_parts, clean_arch, clean_role, true)
+	var x_off := FABRICATED_SPAWN_X_OFFSETS[mini(slot_idx, FABRICATED_SPAWN_X_OFFSETS.size() - 1)]
+	r["position"] = ZONE_WAYPOINTS["robot_workshop"] + Vector3(x_off, 0.0, 0.0)
+	robots[slot_id] = r
+	recompute_robot_specs(slot_id)
+	r["battery_wh"] = float(r.get("max_battery_wh", 1800.0))
+
+	return {
+		"ok": true,
+		"reason": "",
+		"robot_id": slot_id,
+		"robot": r.duplicate(true),
+		"cost_usd": cost_usd,
+		"energy_kwh": energy_kwh,
+		"count": robots.size(),
+		"max_fleet": MAX_ROBOT_FLEET,
+	}
+
+
+func decommission_humanoid(robot_id: String, hazards: HazardEngine = null) -> Dictionary:
+	if not robots.has(robot_id):
+		return {
+			"ok": false,
+			"reason": "unknown_robot",
+			"robot_id": robot_id,
+		}
+	if CORE_ROBOT_IDS.has(robot_id):
+		return {
+			"ok": false,
+			"reason": "core_robot_protected",
+			"robot_id": robot_id,
+		}
+
+	var equipped := get_robot_covering(robot_id)
+	var returned_covering := ""
+	if FABRICABLE_COVERINGS.has(equipped):
+		covering_inventory[equipped] = int(covering_inventory.get(equipped, 0)) + 1
+		returned_covering = equipped
+
+	if hazards != null:
+		_clear(hazards, "robot_overheat_%s" % robot_id)
+		_clear(hazards, "robot_battery_depleted_%s" % robot_id)
+		_clear(hazards, "robot_battery_low_%s" % robot_id)
+		_clear(hazards, "robot_path_blocked_%s" % robot_id)
+
+	robots.erase(robot_id)
+	return {
+		"ok": true,
+		"reason": "",
+		"robot_id": robot_id,
+		"returned_covering": returned_covering,
+		"count": robots.size(),
+		"max_fleet": MAX_ROBOT_FLEET,
+	}
+
+
+func get_fleet_summary() -> Dictionary:
+	return {
+		"count": robots.size(),
+		"max_fleet": MAX_ROBOT_FLEET,
+		"robot_ids": get_robot_ids(),
+		"covering_inventory": covering_inventory.duplicate(true),
+		"fabricated_coverings_total": fabricated_coverings_total.duplicate(true),
+		"bioprinted_skin_batches_count": bioprinted_skin_batches.size(),
 	}
 
 
@@ -583,6 +1144,11 @@ func recompute_robot_specs(robot_id: String) -> void:
 			var sk_str := str(sk).strip_edges()
 			if not sk_str.is_empty():
 				skill_set[sk_str] = true
+
+	var cov_spec := _get_covering_spec(get_robot_covering(robot_id))
+	var cov_speed_mult := _sanitize_finite(cov_spec.get("speed_mult", 1.0), 1.0)
+	if cov_speed_mult > 0.05:
+		speed_mult *= cov_speed_mult
 
 	var unlocked: Array[String] = []
 	for sk_key in skill_set.keys():
@@ -1005,6 +1571,9 @@ func step_hours(
 		var speed_mps := maxf(0.4, _sanitize_nonneg(r.get("speed_mps", BASE_WALK_SPEED_MPS), BASE_WALK_SPEED_MPS))
 		var draw_kw := maxf(0.05, _sanitize_nonneg(r.get("draw_kw", 0.46), 0.46))
 		var heat_factor := clampf(_sanitize_finite(r.get("motor_heat_factor", 1.0), 1.0), 0.25, 3.0)
+		var cov_spec := _get_covering_spec(get_robot_covering(rid))
+		var cov_wear_mult := clampf(_sanitize_nonneg(cov_spec.get("wear_mult", 1.0), 1.0), 0.1, 3.0)
+		var cov_heat_delta_c := _sanitize_finite(cov_spec.get("heat_delta_c", 0.0), 0.0)
 
 		var task := str(r.get("current_task", "idle"))
 		if not TASK_SPECS.has(task):
@@ -1042,7 +1611,7 @@ func step_hours(
 			var idle_wh := draw_kw * 0.12 * 1000.0 * safe_dt
 			r["battery_wh"] = maxf(0.0, bat_wh - idle_wh)
 			total_active_draw_kw += draw_kw * 0.12
-			_step_thermal(r, AMBIENT_TEMP_C + 2.0, safe_dt)
+			_step_thermal(r, AMBIENT_TEMP_C + 2.0 + cov_heat_delta_c, safe_dt)
 			_sync_robot_hazards(rid, r, hazards, safe_now)
 			continue
 
@@ -1079,7 +1648,7 @@ func step_hours(
 					at_workshop = bool(r["docked_at_workshop"])
 					work_dt_h = maxf(0.0, safe_dt - travel_h)
 					total_active_draw_kw += walk_draw_kw * (travel_h / safe_dt)
-					_step_thermal(r, AMBIENT_TEMP_C + 12.0 * heat_factor, travel_h)
+					_step_thermal(r, AMBIENT_TEMP_C + 12.0 * heat_factor + cov_heat_delta_c, travel_h)
 				else:
 					var frac := bat_wh / maxf(1e-6, energy_needed_wh)
 					r["position"] = cur_pos.move_toward(tgt_pos, dist_m * frac)
@@ -1095,7 +1664,7 @@ func step_hours(
 				r["docked_at_workshop"] = false
 				r["state"] = "moving" if frac >= 1.0 - 1e-6 else "battery_depleted"
 				total_active_draw_kw += walk_draw_kw * frac
-				_step_thermal(r, AMBIENT_TEMP_C + 12.0 * heat_factor, safe_dt * frac)
+				_step_thermal(r, AMBIENT_TEMP_C + 12.0 * heat_factor + cov_heat_delta_c, safe_dt * frac)
 				if frac < 1.0:
 					_step_thermal(r, AMBIENT_TEMP_C, safe_dt * (1.0 - frac))
 				work_dt_h = 0.0
@@ -1116,13 +1685,13 @@ func step_hours(
 				total_charging_kw += CHARGER_RATE_KW * p_frac * clampf(charge_time_frac, 0.0, 1.0)
 				r["state"] = "charging"
 				r["task_progress_pct"] = clampf((float(r["battery_wh"]) / max_bat) * 100.0, 0.0, 100.0)
-				_step_thermal(r, AMBIENT_TEMP_C + 7.0, work_dt_h)
+				_step_thermal(r, AMBIENT_TEMP_C + 7.0 + cov_heat_delta_c, work_dt_h)
 				if float(r["battery_wh"]) >= max_bat - 1e-3 and task == "recharge":
 					completed_tasks.append({"robot_id": rid, "task": "recharge", "zone": cur_zone})
 			else:
 				r["state"] = "docked" if deficit_wh <= 1e-3 or task != "recharge" else "waiting_power"
 				r["task_progress_pct"] = clampf((bat_wh / max_bat) * 100.0, 0.0, 100.0)
-				_step_thermal(r, AMBIENT_TEMP_C + 2.0, work_dt_h)
+				_step_thermal(r, AMBIENT_TEMP_C + 2.0 + cov_heat_delta_c, work_dt_h)
 			_sync_robot_hazards(rid, r, hazards, safe_now)
 			continue
 
@@ -1132,7 +1701,7 @@ func step_hours(
 			r["battery_wh"] = maxf(0.0, bat_wh - used_wh)
 			r["state"] = "docked" if at_workshop else "idle"
 			total_active_draw_kw += idle_kw * (work_dt_h / safe_dt)
-			_step_thermal(r, AMBIENT_TEMP_C + float(spec["heat_delta_c"]), work_dt_h)
+			_step_thermal(r, AMBIENT_TEMP_C + float(spec["heat_delta_c"]) + cov_heat_delta_c, work_dt_h)
 			_sync_robot_hazards(rid, r, hazards, safe_now)
 			continue
 
@@ -1149,18 +1718,18 @@ func step_hours(
 
 		# Thermal integration (analytical exponential toward task equilibrium -> step-size invariant)
 		var temp_before := float(r["motor_temp_c"])
-		var eq_temp_c := AMBIENT_TEMP_C + float(spec["heat_delta_c"]) * heat_factor * strain_mult
+		var eq_temp_c := AMBIENT_TEMP_C + float(spec["heat_delta_c"]) * heat_factor * strain_mult + cov_heat_delta_c
 		_step_thermal(r, eq_temp_c, effective_h)
 		if usable_frac < 1.0:
 			_step_thermal(r, AMBIENT_TEMP_C, work_dt_h * (1.0 - usable_frac))
 
-		# Mechanical wear (elevated under under-equipped strain & overheat)
+		# Mechanical wear (elevated under under-equipped strain & overheat, modulated by covering protection)
 		var temp_mid := 0.5 * (temp_before + float(r["motor_temp_c"]))
-		var wear_rate := float(spec["wear_per_h"]) * (3.0 if under_eq else 1.0)
+		var wear_rate := float(spec["wear_per_h"]) * (3.0 if under_eq else 1.0) * cov_wear_mult
 		if temp_mid >= OVERHEAT_RED_C:
-			wear_rate += 4.0
+			wear_rate += 4.0 * cov_wear_mult
 		elif temp_mid >= OVERHEAT_AMBER_C:
-			wear_rate += 1.2
+			wear_rate += 1.2 * cov_wear_mult
 		r["wear_pct"] = clampf(float(r["wear_pct"]) + wear_rate * effective_h, 0.0, 100.0)
 
 		# State & task progress cycle
@@ -1305,6 +1874,36 @@ func get_robot_status_summary(robot_id: String) -> String:
 	return summary
 
 
+func _serialize_covering_counts(src: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for cov in FABRICABLE_COVERINGS:
+		out[cov] = maxi(0, int(src.get(cov, 0)))
+	return out
+
+
+func _serialize_skin_metrics(src: Variant) -> Dictionary:
+	if not (src is Dictionary) or (src as Dictionary).is_empty():
+		return {}
+	return _sanitize_skin_metrics(src as Dictionary)
+
+
+func _is_finite_num(v: Variant) -> bool:
+	var tv := typeof(v)
+	if tv != TYPE_INT and tv != TYPE_FLOAT:
+		return false
+	var f := float(v)
+	return not is_nan(f) and not is_inf(f)
+
+
+func _parse_nonneg_int(v: Variant) -> Dictionary:
+	if not _is_finite_num(v):
+		return {"ok": false, "value": 0}
+	var f := float(v)
+	if f < 0.0 or absf(f - round(f)) > 1e-4:
+		return {"ok": false, "value": 0}
+	return {"ok": true, "value": int(round(f))}
+
+
 func to_save_dict() -> Dictionary:
 	var saved_robots: Dictionary = {}
 	for rid in get_robot_ids():
@@ -1324,15 +1923,45 @@ func to_save_dict() -> Dictionary:
 			"wear_pct": float(r.get("wear_pct", 0.0)),
 			"installed_parts": (r.get("installed_parts", {}) as Dictionary).duplicate(true),
 			"covering": get_robot_covering(rid),
+			"covering_opacity": get_robot_covering_opacity(rid),
+			"archetype": str(r.get("archetype", "standard_anthro")),
+			"role_focus": str(r.get("role_focus", "general")),
+			"fabricated": bool(r.get("fabricated", not CORE_ROBOT_IDS.has(rid))),
+			"skin_metrics": _serialize_skin_metrics(r.get("skin_metrics", {})),
 			"path_blocked": bool(r.get("path_blocked", false)),
 			"path_blocked_reason": str(r.get("path_blocked_reason", "")),
 			"docked_at_workshop": bool(r.get("docked_at_workshop", false)),
 			"charging_enabled": bool(r.get("charging_enabled", true)),
 			"maintenance_work_h": _sanitize_nonneg(r.get("maintenance_work_h", 0.0), 0.0),
 		}
+
+	var saved_batches: Array[Dictionary] = []
+	for b in bioprinted_skin_batches:
+		var clean_b := _sanitize_skin_metrics(b)
+		saved_batches.append({
+			"vascular_perfusion_pct": float(clean_b["vascular_perfusion_pct"]),
+			"cell_viability_pct": float(clean_b["cell_viability_pct"]),
+			"hair_follicle_density_per_cm2": float(clean_b["hair_follicle_density_per_cm2"]),
+			"completed_at_h": _sanitize_nonneg(b.get("completed_at_h", 0.0), 0.0),
+		})
+
+	var saved_history: Array[Dictionary] = []
+	for h in fabricated_coverings_history:
+		saved_history.append({
+			"covering": str(h.get("covering", "")),
+			"source": str(h.get("source", "workshop")),
+			"cost_usd": _sanitize_nonneg(h.get("cost_usd", 0.0), 0.0),
+			"energy_kwh": _sanitize_nonneg(h.get("energy_kwh", 0.0), 0.0),
+			"completed_at_h": _sanitize_nonneg(h.get("completed_at_h", 0.0), 0.0),
+		})
+
 	return {
 		"robots": saved_robots,
 		"spare_parts": spare_parts.duplicate(true),
+		"covering_inventory": _serialize_covering_counts(covering_inventory),
+		"fabricated_coverings_total": _serialize_covering_counts(fabricated_coverings_total),
+		"bioprinted_skin_batches": saved_batches,
+		"fabricated_coverings_history": saved_history,
 	}
 
 
@@ -1340,17 +1969,124 @@ func from_save_dict(data: Dictionary) -> bool:
 	if not (data is Dictionary) or not data.has("robots") or not (data["robots"] is Dictionary):
 		return false
 	var incoming_robots: Dictionary = data["robots"]
-	if incoming_robots.is_empty():
+	if incoming_robots.is_empty() or incoming_robots.size() > MAX_ROBOT_FLEET:
 		return false
+	for core_id in CORE_ROBOT_IDS:
+		if not incoming_robots.has(core_id):
+			return false
 
-	# Validate before mutating live state
+	# Validate covering_inventory & fabricated_coverings_total (optional for save/1..5 migration)
+	var next_inv := {
+		"printed_polymer": 0,
+		"printed_metal": 0,
+		"bioprinted_skin": 0,
+	}
+	if data.has("covering_inventory"):
+		if not (data["covering_inventory"] is Dictionary):
+			return false
+		var raw_inv: Dictionary = data["covering_inventory"]
+		for k in raw_inv.keys():
+			var cov_k := str(k)
+			if not FABRICABLE_COVERINGS.has(cov_k):
+				return false
+			var parsed := _parse_nonneg_int(raw_inv[k])
+			if not bool(parsed["ok"]):
+				return false
+			next_inv[cov_k] = int(parsed["value"])
+
+	var next_fab_total := {
+		"printed_polymer": 0,
+		"printed_metal": 0,
+		"bioprinted_skin": 0,
+	}
+	if data.has("fabricated_coverings_total"):
+		if not (data["fabricated_coverings_total"] is Dictionary):
+			return false
+		var raw_tot: Dictionary = data["fabricated_coverings_total"]
+		for k in raw_tot.keys():
+			var cov_k := str(k)
+			if not FABRICABLE_COVERINGS.has(cov_k):
+				return false
+			var parsed := _parse_nonneg_int(raw_tot[k])
+			if not bool(parsed["ok"]):
+				return false
+			next_fab_total[cov_k] = int(parsed["value"])
+
+	var next_skin_batches: Array[Dictionary] = []
+	if data.has("bioprinted_skin_batches"):
+		if not (data["bioprinted_skin_batches"] is Array):
+			return false
+		for bv in (data["bioprinted_skin_batches"] as Array):
+			if not (bv is Dictionary):
+				return false
+			var bd: Dictionary = bv
+			if not _is_finite_num(bd.get("vascular_perfusion_pct", null)) or not _is_finite_num(bd.get("cell_viability_pct", null)) or not _is_finite_num(bd.get("hair_follicle_density_per_cm2", null)):
+				return false
+			var vp := float(bd["vascular_perfusion_pct"])
+			var cv := float(bd["cell_viability_pct"])
+			var hf := float(bd["hair_follicle_density_per_cm2"])
+			if vp < 50.0 or vp > 100.0 or cv < 60.0 or cv > 100.0 or hf < 40.0 or hf > 180.0:
+				return false
+			var ch := 0.0
+			if bd.has("completed_at_h"):
+				if not _is_finite_num(bd["completed_at_h"]) or float(bd["completed_at_h"]) < 0.0:
+					return false
+				ch = float(bd["completed_at_h"])
+			next_skin_batches.append({
+				"vascular_perfusion_pct": vp,
+				"cell_viability_pct": cv,
+				"hair_follicle_density_per_cm2": hf,
+				"completed_at_h": ch,
+			})
+
+	var next_history: Array[Dictionary] = []
+	if data.has("fabricated_coverings_history"):
+		if not (data["fabricated_coverings_history"] is Array):
+			return false
+		for hv in (data["fabricated_coverings_history"] as Array):
+			if not (hv is Dictionary):
+				return false
+			var hd: Dictionary = hv
+			if typeof(hd.get("covering", null)) != TYPE_STRING or not FABRICABLE_COVERINGS.has(str(hd["covering"])):
+				return false
+			if typeof(hd.get("source", null)) != TYPE_STRING or str(hd["source"]).strip_edges().is_empty():
+				return false
+			if not _is_finite_num(hd.get("cost_usd", null)) or float(hd["cost_usd"]) < 0.0:
+				return false
+			if not _is_finite_num(hd.get("energy_kwh", null)) or float(hd["energy_kwh"]) < 0.0:
+				return false
+			var h_at := 0.0
+			if hd.has("completed_at_h"):
+				if not _is_finite_num(hd["completed_at_h"]) or float(hd["completed_at_h"]) < 0.0:
+					return false
+				h_at = float(hd["completed_at_h"])
+			next_history.append({
+				"covering": str(hd["covering"]),
+				"source": str(hd["source"]),
+				"cost_usd": float(hd["cost_usd"]),
+				"energy_kwh": float(hd["energy_kwh"]),
+				"completed_at_h": h_at,
+			})
+
+	# Validate all robots before mutating live state
 	var next_robots: Dictionary = {}
+	var equipped_counts := {
+		"printed_polymer": 0,
+		"printed_metal": 0,
+		"bioprinted_skin": 0,
+	}
 	for rid_key in incoming_robots.keys():
+		if typeof(rid_key) != TYPE_STRING:
+			return false
 		var rid := str(rid_key)
+		if not CORE_ROBOT_IDS.has(rid) and not FABRICATED_SLOT_IDS.has(rid):
+			return false
 		var entry: Variant = incoming_robots[rid_key]
 		if not (entry is Dictionary):
 			return false
 		var e: Dictionary = entry
+		if e.has("id") and (typeof(e["id"]) != TYPE_STRING or str(e["id"]) != rid):
+			return false
 		var zone_str := resolve_zone(str(e.get("zone", "central_atrium")))
 		if zone_str.is_empty():
 			zone_str = "central_atrium"
@@ -1369,16 +2105,78 @@ func from_save_dict(data: Dictionary) -> bool:
 		var task_str := str(e.get("current_task", "idle"))
 		if not TASK_TYPES.has(task_str):
 			task_str = "idle"
-		var r := _make_robot(rid, str(e.get("name", rid)), zone_str, (parts_raw as Dictionary).duplicate(true))
+
+		var default_arch := "compact_lab" if rid == "pocketpal-02" else "standard_anthro"
+		var arch_str := default_arch
+		if e.has("archetype"):
+			if typeof(e["archetype"]) != TYPE_STRING:
+				return false
+			var clean_arch := str(e["archetype"]).strip_edges().to_lower()
+			if not VALID_ARCHETYPES.has(clean_arch):
+				return false
+			arch_str = clean_arch
+
+		var default_role := "grow_room_tending" if rid == "pocketpal-02" else "general"
+		var role_str := default_role
+		if e.has("role_focus"):
+			if typeof(e["role_focus"]) != TYPE_STRING:
+				return false
+			var clean_role := str(e["role_focus"]).strip_edges().to_lower()
+			if not VALID_ROLE_FOCUSES.has(clean_role):
+				return false
+			role_str = clean_role
+
+		var fab_flag := not CORE_ROBOT_IDS.has(rid)
+		if e.has("fabricated"):
+			if typeof(e["fabricated"]) != TYPE_BOOL:
+				return false
+			fab_flag = bool(e["fabricated"])
+			if CORE_ROBOT_IDS.has(rid) and fab_flag:
+				return false
+
+		var r := _make_robot(rid, str(e.get("name", rid)), zone_str, (parts_raw as Dictionary).duplicate(true), arch_str, role_str, fab_flag)
 		var cov_str := DEFAULT_COVERING
 		if e.has("covering"):
 			if typeof(e["covering"]) != TYPE_STRING:
 				return false
 			var clean_cov := str(e["covering"]).strip_edges().to_lower()
-			if not UNLOCKED_COVERINGS.has(clean_cov):
+			if not VALID_COVERINGS.has(clean_cov):
 				return false
 			cov_str = clean_cov
 		r["covering"] = cov_str
+		if FABRICABLE_COVERINGS.has(cov_str):
+			equipped_counts[cov_str] = int(equipped_counts[cov_str]) + 1
+
+		var op_val := DEFAULT_COVERING_OPACITY
+		if e.has("covering_opacity"):
+			if not _is_finite_num(e["covering_opacity"]):
+				return false
+			var fop := float(e["covering_opacity"])
+			if fop < 0.0 or fop > 1.0:
+				return false
+			op_val = fop
+		r["covering_opacity"] = op_val
+
+		var sm_out: Dictionary = {}
+		if e.has("skin_metrics"):
+			if not (e["skin_metrics"] is Dictionary):
+				return false
+			var sm_raw: Dictionary = e["skin_metrics"]
+			if not sm_raw.is_empty():
+				if not _is_finite_num(sm_raw.get("vascular_perfusion_pct", null)) or not _is_finite_num(sm_raw.get("cell_viability_pct", null)) or not _is_finite_num(sm_raw.get("hair_follicle_density_per_cm2", null)):
+					return false
+				var svp := float(sm_raw["vascular_perfusion_pct"])
+				var scv := float(sm_raw["cell_viability_pct"])
+				var shf := float(sm_raw["hair_follicle_density_per_cm2"])
+				if svp < 50.0 or svp > 100.0 or scv < 60.0 or scv > 100.0 or shf < 40.0 or shf > 180.0:
+					return false
+				sm_out = {
+					"vascular_perfusion_pct": svp,
+					"cell_viability_pct": scv,
+					"hair_follicle_density_per_cm2": shf,
+				}
+		r["skin_metrics"] = sm_out
+
 		r["position"] = pos_val
 		var tgt := str(e.get("target_zone", zone_str))
 		r["target_zone"] = resolve_zone(tgt) if not tgt.is_empty() else ""
@@ -1395,16 +2193,33 @@ func from_save_dict(data: Dictionary) -> bool:
 		r["maintenance_work_h"] = _sanitize_nonneg(e.get("maintenance_work_h", 0.0), 0.0)
 		next_robots[rid] = r
 
+	# Enforce covering fabrication conservation (rejects forged/unfabricated coverings!)
+	for cov in FABRICABLE_COVERINGS:
+		var eq_cnt := int(equipped_counts[cov])
+		var inv_cnt := int(next_inv[cov])
+		var tot_cnt := int(next_fab_total[cov])
+		if eq_cnt > tot_cnt or (eq_cnt + inv_cnt) > tot_cnt:
+			return false
+
 	var next_spares: Dictionary = {}
 	var spares_raw: Variant = data.get("spare_parts", {})
 	if spares_raw is Dictionary:
 		for k in (spares_raw as Dictionary).keys():
-			var cnt := int((spares_raw as Dictionary)[k])
+			var parsed_sp := _parse_nonneg_int((spares_raw as Dictionary)[k])
+			if not bool(parsed_sp["ok"]):
+				return false
+			var cnt := int(parsed_sp["value"])
 			if cnt > 0:
 				next_spares[str(k)] = cnt
+	elif data.has("spare_parts"):
+		return false
 
 	robots = next_robots
 	spare_parts = next_spares
+	covering_inventory = next_inv
+	fabricated_coverings_total = next_fab_total
+	bioprinted_skin_batches = next_skin_batches
+	fabricated_coverings_history = next_history
 	for rid in robots.keys():
 		recompute_robot_specs(str(rid))
 	return true
