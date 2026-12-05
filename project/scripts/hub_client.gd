@@ -1052,13 +1052,28 @@ func dispatch_lab_experiment(lab_key: String, params: Dictionary = {}) -> Dictio
 			"experiment": get_lab_experiment_state(clean_key),
 		}
 
+	var updated := get_lab_experiment_state(clean_key)
+	if not bool(updated.get("running", false)) and str(updated.get("status", "")) == "error":
+		var sync_err := str(updated.get("error", "action_rejected"))
+		if sync_err.is_empty():
+			sync_err = "action_rejected"
+		return {
+			"ok": false,
+			"reason": sync_err,
+			"error": sync_err,
+			"lab_key": clean_key,
+			"repo_id": repo_id,
+			"action_id": action_id,
+			"experiment": updated,
+		}
+
 	var out := {
 		"ok": true,
 		"lab_key": clean_key,
 		"repo_id": repo_id,
 		"action_id": action_id,
 		"async_pending": bool(res.get("async_pending", false)),
-		"experiment": get_lab_experiment_state(clean_key),
+		"experiment": updated,
 	}
 	if res.has("result"):
 		out["result"] = res["result"]

@@ -309,6 +309,20 @@ async function runTests() {
     'activate=false preserved rtx3080_stand_v1 as active policy'
   );
 
+  // 3b. Exercise handleResetAnthro while an active policy is loaded (regression for ReferenceError: usePolicy)
+  const resetWithPolicy = await harness.send({
+    type: 'resetAnthro',
+    epoch: 1,
+  });
+  ok(
+    resetWithPolicy.type === 'anthroReset' &&
+      resetWithPolicy.ok === true &&
+      resetWithPolicy.allFinite === true &&
+      typeof resetWithPolicy.policyId === 'string' &&
+      resetWithPolicy.policyId === 'rtx3080_stand_v1',
+    'resetAnthro replies with anthroReset, zero ReferenceError, and active policyId'
+  );
+
   // 4. Fail-closed on unknown requested policyId in anthroPhysics (must NOT silently run stale weights!)
   const physMissing = await harness.send({
     type: 'anthroPhysics',
@@ -521,6 +535,19 @@ async function runTests() {
   ok(
     physNoActive.type === 'anthroError',
     'invalidated active policy fails closed after XML B hot-reload'
+  );
+
+  // Exercise handleResetAnthro when no active policy is loaded -> returns anthroReset with policyId === ''
+  const resetNoPolicy = await harness.send({
+    type: 'resetAnthro',
+    epoch: 5,
+  });
+  ok(
+    resetNoPolicy.type === 'anthroReset' &&
+      resetNoPolicy.ok === true &&
+      resetNoPolicy.allFinite === true &&
+      resetNoPolicy.policyId === '',
+    'resetAnthro replies cleanly with anthroReset and empty policyId when no policy is active'
   );
 
   // Hash-less policy survives XML SHA change and can be selected cleanly

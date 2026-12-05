@@ -2032,7 +2032,7 @@ async function handleResetAnthro(msg) {
       nu,
       totalWrapPoints,
       mujocoVersion,
-      policyId: usePolicy ? anthroActivePolicyId : '',
+      policyId: anthroActivePolicyId || '',
       qpos,
       activations,
       wrapPoints,

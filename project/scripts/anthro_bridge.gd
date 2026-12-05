@@ -2401,9 +2401,21 @@ func _on_js_policy_registered(js_args: Array) -> void:
 	if not (parsed is Dictionary):
 		return
 	var d := parsed as Dictionary
-	if bool(d.get("ok", false)) and bool(d.get("activated", true)):
+	var ok_flag := bool(d.get("ok", false))
+	var pid := str(d.get("policyId", d.get("policy_id", ""))).strip_edges()
+	if not ok_flag:
+		var rej := {
+			"ok": false,
+			"policy_id": pid,
+			"reason": str(d.get("reason", "policy_registration_failed")),
+			"error": str(d.get("error", "Worker rejected uploaded policy registration")),
+		}
+		last_policy_upload_result = rej.duplicate(true)
+		policy_upload_completed.emit(rej.duplicate(true))
+		state_changed.emit(get_state())
+		return
+	if bool(d.get("activated", true)):
 		policy_loaded_in_worker = true
-		var pid := str(d.get("policyId", "")).strip_edges()
 		if not pid.is_empty():
 			_loaded_worker_policy_id = pid
 	state_changed.emit(get_state())

@@ -52,7 +52,7 @@ jobs:
       - name: Verify 1024px WebP PBR surface texture sets and manifest
         run: uv run assets_pipeline/build_pbr_textures.py --check
 
-      - name: Verify MuJoCo Anthro-01 worker policy parser & upload parity (52 assertions)
+      - name: Verify MuJoCo Anthro-01 worker policy parser & upload parity (54 assertions)
         run: node tools/test_policy_worker_parity.cjs
 
       - name: Run Local Settlement Hub Python test suite (66 tests: aiohttp, worktrees, lab proxy, xterm PTY, Windows launchers)

@@ -2401,9 +2401,70 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: uploaded policy rtx3080_demo worker health check failed: ${JSON.stringify(rtxPolicyBurstRes)}`
     );
 
+    // Verify resetMotorLabStand() completes cleanly while Motor Lab is still OPEN (regression for handleResetAnthro)
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.setAnthroPolicy('manual');
-      window.__LIVING_SETTLEMENT__.resetMotorLabStand();
+    });
+    const resetStandRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.resetMotorLabStand()
+    );
+    assert(
+      resetStandRes && resetStandRes.ok === true,
+      `Pass C: resetMotorLabStand() failed: ${JSON.stringify(resetStandRes)}`
+    );
+    // Wait until the worker's async anthroReset reply updates window.__LIVING_SETTLEMENT_ANTHRO__.lastPeakForceN -> 0
+    const resetWorkerSnap = await (async () => {
+      const deadline = Date.now() + 15000;
+      let latest = null;
+      while (Date.now() < deadline) {
+        latest = await page.evaluate(() => {
+          const a = window.__LIVING_SETTLEMENT_ANTHRO__;
+          const st = window.__LIVING_SETTLEMENT__.getState();
+          return {
+            lastError: a ? String(a.lastError || '') : 'missing_bridge',
+            lastPeakForceN: a ? Number(a.lastPeakForceN) : -1,
+            lastWrapPoints: a ? Number(a.lastWrapPoints) : 0,
+            lastAllFinite: Boolean(a && a.lastAllFinite),
+            motorLabOpen: Boolean(st && st.motorLabOpen),
+            anthroMode: st ? String(st.anthroMode || '') : '',
+            anthroAllFinite: Boolean(st && st.anthroAllFinite),
+            anthroPeakForceN: st ? Number(st.anthroPeakForceN) : -1,
+          };
+        });
+        if (latest.lastError !== '') {
+          return latest;
+        }
+        if (
+          latest.motorLabOpen === true &&
+          latest.lastPeakForceN === 0 &&
+          latest.lastWrapPoints > 400 &&
+          latest.lastAllFinite === true &&
+          latest.anthroPeakForceN === 0
+        ) {
+          return latest;
+        }
+        await page.waitForTimeout(100);
+      }
+      throw new Error(
+        `Pass C: timed out waiting for Motor Lab resetAnthro worker reply; last=${JSON.stringify(latest)}`
+      );
+    })();
+    await waitFrames(page, 300);
+    const postResetErrorCheck = await page.evaluate(() => ({
+      lastError: String(
+        (window.__LIVING_SETTLEMENT_ANTHRO__ && window.__LIVING_SETTLEMENT_ANTHRO__.lastError) || ''
+      ),
+      anthroMode: String(window.__LIVING_SETTLEMENT__.getState().anthroMode || ''),
+    }));
+    assert(
+      resetWorkerSnap.lastError === '' &&
+        postResetErrorCheck.lastError === '' &&
+        postResetErrorCheck.anthroMode !== 'motor_lab_kinematic_fallback' &&
+        resetWorkerSnap.lastWrapPoints > 400 &&
+        resetWorkerSnap.anthroAllFinite === true,
+      `Pass C: resetMotorLabStand() triggered worker error or fallback: snap=${JSON.stringify(resetWorkerSnap)}, post=${JSON.stringify(postResetErrorCheck)}`
+    );
+    await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.closeMotorLab();
     });
     await waitFrames(page, 400);

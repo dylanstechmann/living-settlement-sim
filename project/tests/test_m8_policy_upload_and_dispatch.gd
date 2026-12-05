@@ -361,6 +361,35 @@ func _test_policy_validator_accepts_and_fails_closed(t: TestHarness) -> void:
 	t.assert_true(bool(tw.get("ok", false)), "active trained policy still runs twitch test cleanly after rejections")
 	t.assert_true(bridge.anthro_all_finite, "anthro_all_finite stays true after twitch test")
 
+	# Worker-side _on_js_policy_registered failure (ok == false) records last_policy_upload_result and emits signals
+	var reg_fail_events: Array[Dictionary] = []
+	var state_fail_events: Array[Dictionary] = []
+	bridge.policy_upload_completed.connect(func(ev: Dictionary) -> void:
+		reg_fail_events.append(ev)
+	)
+	bridge.state_changed.connect(func(st: Dictionary) -> void:
+		state_fail_events.append(st)
+	)
+	bridge._on_js_policy_registered([JSON.stringify({
+		"ok": false,
+		"policyId": "worker_rejected_demo",
+		"reason": "physics_hash_mismatch",
+		"error": "Worker SHA-256 mismatch during registration",
+	})])
+	t.assert_eq(reg_fail_events.size(), 1, "_on_js_policy_registered(ok=false) emits policy_upload_completed")
+	t.assert_false(bool(bridge.last_policy_upload_result.get("ok", true)), "last_policy_upload_result records ok=false")
+	t.assert_eq(
+		str(bridge.last_policy_upload_result.get("policy_id", "")),
+		"worker_rejected_demo",
+		"last_policy_upload_result preserves policyId"
+	)
+	t.assert_eq(
+		str(bridge.last_policy_upload_result.get("reason", "")),
+		"physics_hash_mismatch",
+		"last_policy_upload_result preserves worker rejection reason"
+	)
+	t.assert_true(state_fail_events.size() >= 1, "_on_js_policy_registered(ok=false) emits state_changed")
+
 	bridge.free()
 
 
@@ -532,6 +561,28 @@ func _test_hub_client_lab_experiment_specs_and_dispatch(t: TestHarness) -> void:
 	t.assert_false(bool(motor_after_rej.get("running", true)), "web early rejection clears running flag")
 	t.assert_eq(str(motor_after_rej.get("status", "")), "error", "web early rejection sets status == 'error'")
 	t.assert_eq(str(motor_after_rej.get("error", "")), "action_in_progress", "web early rejection preserves error")
+
+	# Synchronous rejection inside trigger_action (e.g. action returns {ok: false, status: "error"} while HTTP ok) must return ok == false
+	spy.set_response("POST", "/api/repos/humanoid-robotics/actions/run_anthro_tests", {
+		"ok": true,
+		"status": 200,
+		"data": {
+			"ok": false,
+			"status": "error",
+			"error": "action_in_progress",
+		},
+	})
+	var r_sync_rej := hub.dispatch_lab_experiment("motor_lab")
+	t.assert_false(bool(r_sync_rej.get("ok", true)), "synchronous error rejection inside trigger_action returns ok=false")
+	t.assert_eq(
+		str(r_sync_rej.get("reason", "")),
+		"action_in_progress",
+		"synchronous error rejection returns exact error reason"
+	)
+	t.assert_false(
+		bool(hub.get_lab_experiment_state("motor_lab").get("running", true)),
+		"synchronous error rejection leaves running=false"
+	)
 
 	hub.free()
 
