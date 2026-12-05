@@ -89,7 +89,7 @@ Layout inside `<data_dir>`:
 >
 > - The hub **never edits your working tree or checks out / modifies your active branches** automatically.
 > - All action outputs (`settlement-sim/runs/<run_id>/...`) and lab session logs (`settlement-sim/sessions/<session_id>.json`) are committed exclusively to `settlement-sim/live` inside the hub's isolated worktree.
-> - Every `--watch-interval` seconds (default `5.0 s`), the background watcher checks your active branch `HEAD` and cleanly fast-forwards or rebases `settlement-sim/live` when safe, or marks `sync_state: "conflict"` / `"needs_attention"` without touching your checkout.
+> - Every `--watch-interval` seconds (default `5.0 s`), the background watcher checks your active branch `HEAD` and cleanly fast-forwards or rebases `settlement-sim/live` when safe, or marks `sync_state: "needs_attention"` (emitting `repo.needs_attention` with `reason: "rebase_conflict"`) without touching your checkout.
 > - Merging `settlement-sim/live` back into your working branch happens **only** when the owner explicitly triggers guarded Merge (`POST /api/repos/<repo_id>/merge`) or merges manually with git. Guarded Merge refuses with HTTP `409` unless your user checkout is completely clean (no modified, staged, or untracked files) and merges conflict-free.
 
 ### Removing Hub Worktrees & Branches
