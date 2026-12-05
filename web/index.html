@@ -645,6 +645,7 @@
           this.workerStarted = false;
           this.backendMode = 'analytical_soft_contact';
           anthroBridge.workerStarted = false;
+          anthroBridge.workerFailed = true;
           anthroBridge.anthroLoaded = false;
           anthroBridge.lastError = String(reason || 'mujoco_wasm_worker_error');
           if (mujocoWorker) {
@@ -785,6 +786,7 @@
           this.workerStarted = false;
           this.backendMode = 'analytical_soft_contact';
           anthroBridge.workerStarted = false;
+          anthroBridge.workerFailed = Boolean(mujocoWorkerFailed);
           anthroBridge.anthroLoaded = false;
           anthroBridge.policyLoaded = false;
         },
@@ -795,6 +797,7 @@
       const anthroBridge = {
         available: Boolean(typeof Worker !== 'undefined' && typeof WebAssembly === 'object'),
         workerStarted: false,
+        workerFailed: false,
         anthroLoaded: false,
         policyLoaded: false,
         mujocoVersion: '4.1.0',
@@ -833,6 +836,7 @@
           return new Promise((resolve, reject) => {
             if (!this._ensureWorker() || !mujocoWorker) {
               const errMsg = 'anthro_mujoco_worker_unavailable';
+              this.workerFailed = Boolean(mujocoWorkerFailed);
               this.lastError = errMsg;
               safeMujocoCallback(this._onAnthroError, errMsg);
               reject(new Error(errMsg));
@@ -913,6 +917,7 @@
                 this._onAnthroKinematics,
                 JSON.stringify({
                   ok: true,
+                  epoch: msg.epoch != null ? Number(msg.epoch) : -1,
                   ntendon: msg.ntendon,
                   nu: msg.nu,
                   total_wrap_points: msg.totalWrapPoints,
@@ -969,6 +974,7 @@
                 this._onAnthroPhysics,
                 JSON.stringify({
                   ok: true,
+                  epoch: msg.epoch != null ? Number(msg.epoch) : -1,
                   is_reset: msg.type === 'anthroReset',
                   steps_completed: Number(msg.stepsCompleted || 0),
                   total_steps: Number(msg.totalSteps || 0),
@@ -1015,6 +1021,7 @@
           return this._postRequest({
             type: 'anthroKinematics',
             qpos: cfg.qpos || null,
+            epoch: cfg.epoch != null ? Number(cfg.epoch) : -1,
           });
         },
 
@@ -1047,6 +1054,7 @@
             pelvisWeld: cfg.pelvisWeld !== false,
             phase: cfg.phase != null ? Number(cfg.phase) : 0.0,
             resetToStanding: Boolean(cfg.resetToStanding),
+            epoch: cfg.epoch != null ? Number(cfg.epoch) : -1,
           });
         },
 
@@ -1055,6 +1063,7 @@
           return this._postRequest({
             type: 'resetAnthro',
             standingQpos: cfg.standingQpos || null,
+            epoch: cfg.epoch != null ? Number(cfg.epoch) : -1,
           });
         },
 
@@ -1079,10 +1088,11 @@
           return true;
         },
 
-        requestKinematics(qposJson) {
+        requestKinematics(qposJson, epoch) {
           if (!this.available || mujocoWorkerFailed || !this.anthroLoaded) return false;
           this.anthroKinematics({
             qpos: qposJson ? String(qposJson) : null,
+            epoch: epoch != null ? Number(epoch) : -1,
           }).catch(() => {});
           return true;
         },
@@ -1105,10 +1115,11 @@
           return true;
         },
 
-        requestResetAnthro(standingQposJson) {
+        requestResetAnthro(standingQposJson, epoch) {
           if (!this.available || mujocoWorkerFailed || !this.anthroLoaded) return false;
           this.resetAnthro({
             standingQpos: standingQposJson ? String(standingQposJson) : null,
+            epoch: epoch != null ? Number(epoch) : -1,
           }).catch(() => {});
           return true;
         },

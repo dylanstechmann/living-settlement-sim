@@ -468,6 +468,17 @@ async function runPassA_iOSSafariST(browser, plainPort, opts) {
       const m = window.__LIVING_SETTLEMENT_MUJOCO__;
       return m && typeof m === 'object' ? { available: Boolean(m.available), workerStarted: Boolean(m.workerStarted) } : null;
     });
+    const anthroLazyPassA = await page.evaluate(() => {
+      const a = window.__LIVING_SETTLEMENT_ANTHRO__;
+      return a && typeof a === 'object'
+        ? {
+            available: Boolean(a.available),
+            workerStarted: Boolean(a.workerStarted),
+            anthroLoaded: Boolean(a.anthroLoaded),
+            workerFailed: Boolean(a.workerFailed),
+          }
+        : null;
+    });
     const llmLazyPassA = await page.evaluate(() => {
       const l = window.__LIVING_SETTLEMENT_LLM__;
       return l && typeof l === 'object'
@@ -494,6 +505,12 @@ async function runPassA_iOSSafariST(browser, plainPort, opts) {
     assert(
       mujocoLazyPassA && mujocoLazyPassA.workerStarted === false,
       `Pass A: MuJoCo WASM worker must remain lazy/idle on iOS boot, got ${JSON.stringify(mujocoLazyPassA)}`
+    );
+    assert(
+      anthroLazyPassA &&
+        anthroLazyPassA.workerStarted === false &&
+        anthroLazyPassA.anthroLoaded === false,
+      `Pass A: Anthro-01 MuJoCo bridge must remain lazy/idle on iOS boot, got ${JSON.stringify(anthroLazyPassA)}`
     );
     assert(
       llmLazyPassA &&
@@ -1955,7 +1972,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     );
     assert(
       smuggledRemoteLoad && smuggledRemoteLoad.ok === false,
-      `Pass C: save/4 with smuggled remote local_endpoint_url must be rejected, got ${JSON.stringify(smuggledRemoteLoad)}`
+      `Pass C: save/5 with smuggled remote local_endpoint_url must be rejected, got ${JSON.stringify(smuggledRemoteLoad)}`
     );
 
     const cashAfterBadLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
@@ -1965,7 +1982,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: corrupt save altered state (cash ${cashBeforeBadLoad} -> ${cashAfterBadLoad}, biome ${biomeBeforeBadLoad} -> ${biomeAfterBadLoad})`
     );
 
-    // Reload valid off-world Martian save/4 and verify exact M4 restoration
+    // Reload valid off-world Martian save/5 and verify exact M4 restoration
     const goodMarsLoad = await page.evaluate(
       (raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw),
       savedMarsJson
@@ -1980,7 +1997,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         Math.abs(Number(stateAfterMarsLoad.eclssState.effectiveO2RecoveryPct) - 77.5) < 0.25 &&
         stateAfterMarsLoad.biomeState &&
         stateAfterMarsLoad.biomeState.offworldRigVisible === true,
-      `Pass C: valid Martian save/4 restore drifted state: ${JSON.stringify({
+      `Pass C: valid Martian save/5 restore drifted state: ${JSON.stringify({
         goodMarsLoad,
         biomeId: stateAfterMarsLoad.biomeId,
         eclssState: stateAfterMarsLoad.eclssState,
@@ -1990,7 +2007,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const goodLoad = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), savedEarthJson);
     assert(
       goodLoad && goodLoad.ok === true,
-      `Pass C: valid Earth save/4 reload must return ok === true, got ${JSON.stringify(goodLoad)}`
+      `Pass C: valid Earth save/5 reload must return ok === true, got ${JSON.stringify(goodLoad)}`
     );
     const stateAfterGoodLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
     assert(
@@ -1998,7 +2015,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         stateAfterGoodLoad.biomeId === 'earth_underground_fl' &&
         stateAfterGoodLoad.weatherSequence === 'storm_3d_fl' &&
         stateAfterGoodLoad.visualAssetTier === 'tier1',
-      `Pass C: valid Earth save/4 restore drifted state (cash ${cashAtSave} -> ${stateAfterGoodLoad.cashUsd}, biome=${stateAfterGoodLoad.biomeId}, weatherSequence=${stateAfterGoodLoad.weatherSequence}, visualAssetTier=${stateAfterGoodLoad.visualAssetTier})`
+      `Pass C: valid Earth save/5 restore drifted state (cash ${cashAtSave} -> ${stateAfterGoodLoad.cashUsd}, biome=${stateAfterGoodLoad.biomeId}, weatherSequence=${stateAfterGoodLoad.weatherSequence}, visualAssetTier=${stateAfterGoodLoad.visualAssetTier})`
     );
 
     // 12. Milestone 7 Anthro-01 Exact Tendon Wrapping, Motor Lab 2.0s Twitch Benchmark,
@@ -2226,19 +2243,31 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       window.__LIVING_SETTLEMENT__.focusAnthroCamera('atlas-01', 'reset')
     );
 
-    // 12e. Covering toggle round-trip: none -> legacy_printed_shell -> locked reject -> none
+    // 12e. Covering toggle round-trip: none -> legacy_printed_shell (drops exact wraps) -> locked reject -> none (resumes exact wraps)
     const covShellRes = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.setRobotCovering('atlas-01', 'legacy_printed_shell')
     );
-    const stateShell = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    const stateShell = await waitForAnthroState(
+      (st) =>
+        st.robotCoverings &&
+        st.robotCoverings['atlas-01'] === 'legacy_printed_shell' &&
+        st.anthroMode === 'kinematic_preview' &&
+        Number(st.anthroWrapPoints) === 0,
+      'Anthro-01 covering toggle disabling wasm_exact_tendons -> kinematic_preview',
+      15000
+    );
     assert(
       covShellRes &&
         covShellRes.ok === true &&
         stateShell.robotCoverings &&
-        stateShell.robotCoverings['atlas-01'] === 'legacy_printed_shell',
-      `Pass C: covering toggle to legacy_printed_shell failed: ${JSON.stringify({
+        stateShell.robotCoverings['atlas-01'] === 'legacy_printed_shell' &&
+        stateShell.anthroMode === 'kinematic_preview' &&
+        Number(stateShell.anthroWrapPoints) === 0,
+      `Pass C: covering toggle to legacy_printed_shell failed or kept exact wraps active: ${JSON.stringify({
         covShellRes,
         robotCoverings: stateShell.robotCoverings,
+        anthroMode: stateShell.anthroMode,
+        anthroWrapPoints: stateShell.anthroWrapPoints,
       })}`
     );
     const covLockedRes = await page.evaluate(() =>
@@ -2251,15 +2280,27 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const covNoneRes = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.setRobotCovering('atlas-01', 'none')
     );
-    const stateRestoredNone = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    const stateRestoredNone = await waitForAnthroState(
+      (st) =>
+        st.robotCoverings &&
+        st.robotCoverings['atlas-01'] === 'none' &&
+        st.anthroMode === 'wasm_exact_tendons' &&
+        Number(st.anthroWrapPoints) > 400,
+      'Anthro-01 covering restore to none re-enabling wasm_exact_tendons',
+      15000
+    );
     assert(
       covNoneRes &&
         covNoneRes.ok === true &&
         stateRestoredNone.robotCoverings &&
-        stateRestoredNone.robotCoverings['atlas-01'] === 'none',
-      `Pass C: covering restore to none failed: ${JSON.stringify({
+        stateRestoredNone.robotCoverings['atlas-01'] === 'none' &&
+        stateRestoredNone.anthroMode === 'wasm_exact_tendons' &&
+        Number(stateRestoredNone.anthroWrapPoints) > 400,
+      `Pass C: covering restore to none failed or did not resume wasm_exact_tendons: ${JSON.stringify({
         covNoneRes,
         robotCoverings: stateRestoredNone.robotCoverings,
+        anthroMode: stateRestoredNone.anthroMode,
+        anthroWrapPoints: stateRestoredNone.anthroWrapPoints,
       })}`
     );
     await page.evaluate(() => window.__LIVING_SETTLEMENT__.setQuality('medium'));

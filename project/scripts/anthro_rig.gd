@@ -1261,7 +1261,7 @@ func apply_installed_parts(parts: Dictionary) -> void:
 
 ## Task-5-ready hook: accept MuJoCo-frame wrap polylines per tendon from mujoco-worker.js,
 ## or clear back to kinematic straight-line site routing when null or empty.
-func set_exact_tendon_wrap_points(wrap_points_by_tendon: Variant) -> void:
+func set_exact_tendon_wrap_points(wrap_points_by_tendon: Variant, refresh_now: bool = true) -> void:
 	_exact_wrap_points_by_tendon.clear()
 	if wrap_points_by_tendon is Dictionary and not (wrap_points_by_tendon as Dictionary).is_empty():
 		var src := wrap_points_by_tendon as Dictionary
@@ -1279,7 +1279,8 @@ func set_exact_tendon_wrap_points(wrap_points_by_tendon: Variant) -> void:
 			if pts_out.size() >= 2:
 				_exact_wrap_points_by_tendon[str(tname_var)] = pts_out
 	_muscle_dirty = true
-	_maybe_refresh_muscles_if_visible()
+	if refresh_now:
+		_maybe_refresh_muscles_if_visible()
 
 
 func is_exact_wrap_mode_active() -> bool:
@@ -1287,12 +1288,13 @@ func is_exact_wrap_mode_active() -> bool:
 
 
 ## Task-5-ready hook: override muscle activations from MuJoCo physics (or pass null for kinematic activation).
-func set_muscle_activations(activations: Variant) -> void:
+func set_muscle_activations(activations: Variant, refresh_now: bool = true) -> void:
 	ensure_static_data_loaded()
 	if activations == null:
 		_use_external_activations = false
 		_muscle_dirty = true
-		_maybe_refresh_muscles_if_visible()
+		if refresh_now:
+			_maybe_refresh_muscles_if_visible()
 		return
 	var n_m := _muscles.size()
 	_external_activations.resize(n_m)
@@ -1309,7 +1311,8 @@ func set_muscle_activations(activations: Variant) -> void:
 	else:
 		_use_external_activations = false
 	_muscle_dirty = true
-	_maybe_refresh_muscles_if_visible()
+	if refresh_now:
+		_maybe_refresh_muscles_if_visible()
 
 
 ## Applies a 129-element MuJoCo qpos directly to all 103 non-world body nodes via C = R_x(-90 deg).
@@ -1654,7 +1657,8 @@ static func build_batched_tubes_mesh_into(
 	if mesh == null:
 		mesh = ArrayMesh.new()
 	mesh.clear_surfaces()
-	if count <= 0 or sides < 3:
+	var safe_count := mini(count, buf.size() / 16)
+	if safe_count <= 0 or sides < 3:
 		return mesh
 
 	var cos_tbl := PackedFloat32Array()
@@ -1673,12 +1677,13 @@ static func build_batched_tubes_mesh_into(
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
 	var idxs := PackedInt32Array()
-	verts.resize(count * verts_per_seg)
-	norms.resize(count * verts_per_seg)
-	cols.resize(count * verts_per_seg)
-	idxs.resize(count * idxs_per_seg)
+	verts.resize(safe_count * verts_per_seg)
+	norms.resize(safe_count * verts_per_seg)
+	cols.resize(safe_count * verts_per_seg)
+	idxs.resize(safe_count * idxs_per_seg)
 
-	for i in range(count):
+	var written_segs := 0
+	for i in range(safe_count):
 		var o := i * 16
 		var bx := Vector3(buf[o + 0], buf[o + 4], buf[o + 8])
 		var by := Vector3(buf[o + 1], buf[o + 5], buf[o + 9])
@@ -1686,19 +1691,34 @@ static func build_batched_tubes_mesh_into(
 		var orig := Vector3(buf[o + 3], buf[o + 7], buf[o + 11])
 		var col := Color(buf[o + 12], buf[o + 13], buf[o + 14], buf[o + 15])
 
+		if (
+			not bx.is_finite()
+			or not by.is_finite()
+			or not bz.is_finite()
+			or not orig.is_finite()
+			or not is_finite(col.r)
+			or not is_finite(col.g)
+			or not is_finite(col.b)
+			or not is_finite(col.a)
+		):
+			continue
+		if bx.length_squared() < 1e-12 or by.length_squared() < 1e-12 or bz.length_squared() < 1e-12:
+			continue
+
 		var dx := bx.normalized()
 		var dz := bz.normalized()
 		var half_by := by * 0.5
 		var bot_orig := orig - half_by
 		var top_orig := orig + half_by
-		var vb := i * verts_per_seg
-		var ib := i * idxs_per_seg
+		var vb := written_segs * verts_per_seg
+		var ib := written_segs * idxs_per_seg
 
 		for s in range(sides):
 			var cs := cos_tbl[s]
 			var sn := sin_tbl[s]
 			var radial := bx * cs + bz * sn
-			var nrm := (dx * cs + dz * sn).normalized()
+			var raw_nrm := dx * cs + dz * sn
+			var nrm := raw_nrm.normalized() if raw_nrm.length_squared() >= 1e-12 else Vector3.UP
 			verts[vb + s] = bot_orig + radial
 			norms[vb + s] = nrm
 			cols[vb + s] = col
@@ -1720,6 +1740,16 @@ static func build_batched_tubes_mesh_into(
 			idxs[io + 4] = b1
 			idxs[io + 5] = t1
 
+		written_segs += 1
+
+	if written_segs <= 0:
+		return mesh
+	if written_segs < safe_count:
+		verts.resize(written_segs * verts_per_seg)
+		norms.resize(written_segs * verts_per_seg)
+		cols.resize(written_segs * verts_per_seg)
+		idxs.resize(written_segs * idxs_per_seg)
+
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
@@ -1738,6 +1768,12 @@ static func _write_segment_to_buffer(
 	radius: float,
 	col: Color
 ) -> bool:
+	if offset < 0 or offset + 16 > buf.size():
+		return false
+	if not is_finite(radius) or radius <= 1e-6:
+		return false
+	if not p0.is_finite() or not p1.is_finite():
+		return false
 	var diff := p1 - p0
 	var seg_len := diff.length()
 	if seg_len < 1e-5 or not is_finite(seg_len):

@@ -7887,6 +7887,7 @@ func _refresh_motor_lab_panel() -> void:
 
 	if _ml_twitch_btn != null:
 		var running := bool(st.get("twitch_running", false))
+		_ml_twitch_btn.disabled = running
 		_ml_twitch_btn.text = "Stepping (%d/%d)..." % [
 			int(st.get("twitch_steps_done", 0)),
 			int(st.get("twitch_steps_target", 1000)),

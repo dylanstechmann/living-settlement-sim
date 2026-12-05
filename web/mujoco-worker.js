@@ -53,6 +53,7 @@ let lastCommand = {
 const ANTHRO_OBS_DIM = 1515;
 const ANTHRO_ACTION_DIM = 416;
 const ANTHRO_OBS_BOUND = 1e6;
+const ANTHRO_OBS_STD_FLOOR = 1e-6;
 const ANTHRO_CONTACT_THRESHOLD_N = 1.0;
 const ANTHRO_POLICY_FRAME_SKIP = 5;
 const ANTHRO_KEY_JOINTS = {
@@ -849,23 +850,49 @@ function parseAnthroPolicy(policyInput) {
     throw new Error('Policy missing layers');
   }
 
-  const obsMean = Float32Array.from(obj.obs_mean);
-  const obsStd = Float32Array.from(obj.obs_std);
+  const obsMean = new Float32Array(obsDim);
+  const obsStd = new Float32Array(obsDim);
   for (let i = 0; i < obsDim; i += 1) {
-    if (!Number.isFinite(obsStd[i]) || Math.abs(obsStd[i]) < 1e-12) {
-      obsStd[i] = 1.0;
+    const rawMean = Number(obj.obs_mean[i]);
+    const rawStd = Number(obj.obs_std[i]);
+    if (!Number.isFinite(rawMean)) {
+      throw new Error(`Policy obs_mean[${i}] is non-finite`);
     }
+    if (!Number.isFinite(rawStd)) {
+      throw new Error(`Policy obs_std[${i}] is non-finite`);
+    }
+    obsMean[i] = rawMean;
+    obsStd[i] = Math.max(rawStd, ANTHRO_OBS_STD_FLOOR);
   }
   const obsClip = Math.max(0.0, finiteOr(obj.obs_clip, 10.0));
-  const actionSquash = String(obj.action_squash || 'clip_0_1');
+  let actionSquash = 'none';
+  if (obj.action_squash !== null && obj.action_squash !== undefined) {
+    if (typeof obj.action_squash !== 'string') {
+      throw new Error(`Unsupported policy action_squash: ${String(obj.action_squash)}`);
+    }
+    const cleanSquash = obj.action_squash.trim().toLowerCase();
+    if (cleanSquash !== 'clip_0_1' && cleanSquash !== 'none') {
+      throw new Error(`Unsupported policy action_squash: ${obj.action_squash}`);
+    }
+    actionSquash = cleanSquash;
+  }
 
   const layers = [];
   let expectedIn = obsDim;
   for (let l = 0; l < obj.layers.length; l += 1) {
     const rawLayer = obj.layers[l];
+    if (!rawLayer || typeof rawLayer !== 'object') {
+      throw new Error(`Policy layer ${l} must be an object`);
+    }
     const inDim = Number(rawLayer.in_dim || 0);
     const outDim = Number(rawLayer.out_dim || 0);
-    const activation = String(rawLayer.activation || 'linear').toLowerCase();
+    if (typeof rawLayer.activation !== 'string') {
+      throw new Error(`Policy layer ${l} missing activation`);
+    }
+    const activation = rawLayer.activation.trim().toLowerCase();
+    if (activation !== 'tanh' && activation !== 'relu' && activation !== 'linear') {
+      throw new Error(`Policy layer ${l} unsupported activation: ${rawLayer.activation}`);
+    }
     if (inDim !== expectedIn || outDim <= 0) {
       throw new Error(`Policy layer ${l} dimension mismatch: ${inDim}->${outDim} (expected in=${expectedIn})`);
     }
@@ -873,6 +900,9 @@ function parseAnthroPolicy(policyInput) {
     const bias = decodeFloat32Base64(rawLayer.bias_f32_b64);
     if (weight.length !== outDim * inDim || bias.length !== outDim) {
       throw new Error(`Policy layer ${l} weight/bias payload length mismatch`);
+    }
+    if (!isArrayAllFinite(weight) || !isArrayAllFinite(bias)) {
+      throw new Error(`Policy layer ${l} contains non-finite weights or biases`);
     }
     layers.push({
       name: String(rawLayer.name || `layer_${l}`),
@@ -1044,11 +1074,11 @@ function buildAnthroObservation(m, d, phase) {
 
   for (let i = 0; i < ANTHRO_OBS_DIM; i += 1) {
     const v = obs[i];
-    if (!Number.isFinite(v)) {
+    if (Number.isNaN(v)) {
       obs[i] = 0.0;
-    } else if (v > ANTHRO_OBS_BOUND) {
+    } else if (v === Infinity || v > ANTHRO_OBS_BOUND) {
       obs[i] = ANTHRO_OBS_BOUND;
-    } else if (v < -ANTHRO_OBS_BOUND) {
+    } else if (v === -Infinity || v < -ANTHRO_OBS_BOUND) {
       obs[i] = -ANTHRO_OBS_BOUND;
     }
   }
@@ -1076,6 +1106,9 @@ async function handleLoadAnthro(msg) {
   const reqId = Number(msg.reqId || 0);
   const resolvedHref = validateSameOriginRelativeUrl(msg.xmlUrl || './anthro/anthro01_physics.xml');
   const expectedSha = String(msg.expectedSha256 || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
+    throw new Error('loadAnthro requires a valid 64-char hex expectedSha256');
+  }
 
   const mod = await ensureMujoco();
   const resp = await fetch(resolvedHref, { cache: 'no-cache' });
@@ -1084,7 +1117,7 @@ async function handleLoadAnthro(msg) {
   }
   const bytes = new Uint8Array(await resp.arrayBuffer());
   const actualSha = await computeSha256Hex(bytes);
-  if (expectedSha && actualSha !== expectedSha) {
+  if (actualSha !== expectedSha) {
     throw new Error(`loadAnthro SHA-256 mismatch: expected ${expectedSha}, got ${actualSha}`);
   }
 
@@ -1222,6 +1255,7 @@ async function handleLoadAnthro(msg) {
 
 async function handleAnthroKinematics(msg) {
   const reqId = Number(msg.reqId || 0);
+  const epoch = msg.epoch != null ? Number(msg.epoch) : -1;
   await ensureMujoco();
   if (!anthroModel || !anthroData) {
     throw new Error('anthroKinematics called before loadAnthro');
@@ -1232,7 +1266,7 @@ async function handleAnthroKinematics(msg) {
   }
   if (qposIn && qposIn.length >= anthroModel.nq) {
     for (let i = 0; i < anthroModel.nq; i += 1) {
-      anthroData.qpos[i] = Number(qposIn[i]);
+      anthroData.qpos[i] = finiteOr(qposIn[i], anthroData.qpos[i]);
     }
   }
   mujoco.mj_fwdPosition(anthroModel, anthroData);
@@ -1245,6 +1279,7 @@ async function handleAnthroKinematics(msg) {
     {
       type: 'anthroKinematics',
       reqId,
+      epoch,
       ok: true,
       ntendon: Number(anthroModel.ntendon),
       nu: Number(anthroModel.nu),
@@ -1306,6 +1341,7 @@ async function handleRunPolicyCheck(msg) {
 
 async function handleAnthroPhysics(msg) {
   const reqId = Number(msg.reqId || 0);
+  const epoch = msg.epoch != null ? Number(msg.epoch) : -1;
   await ensureMujoco();
   if (!anthroModel || !anthroData) {
     throw new Error('anthroPhysics called before loadAnthro');
@@ -1446,6 +1482,7 @@ async function handleAnthroPhysics(msg) {
     {
       type: 'anthroPhysics',
       reqId,
+      epoch,
       ok: true,
       stepsRequested: steps,
       stepsCompleted,
@@ -1479,6 +1516,7 @@ async function handleAnthroPhysics(msg) {
 
 async function handleResetAnthro(msg) {
   const reqId = Number(msg.reqId || 0);
+  const epoch = msg.epoch != null ? Number(msg.epoch) : -1;
   await ensureMujoco();
   if (!anthroModel || !anthroData) {
     throw new Error('resetAnthro called before loadAnthro');
@@ -1509,6 +1547,7 @@ async function handleResetAnthro(msg) {
     {
       type: 'anthroReset',
       reqId,
+      epoch,
       ok: true,
       totalSteps: 0,
       allFinite: true,

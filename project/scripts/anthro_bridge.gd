@@ -63,7 +63,6 @@ var expected_physics_sha256: String = ""
 var loaded_physics_sha256: String = ""
 var mujoco_version: String = "4.1.0"
 var sidecar_url: String = DEFAULT_SIDECAR_URL
-var try_local_sidecar: bool = false
 var status_message: String = "Anthro-01 Kinematic Preview"
 
 var _data_loaded: bool = false
@@ -84,7 +83,13 @@ var _web_worker_failed: bool = false
 var _kinematics_accum_s: float = 0.0
 var _kinematics_inflight: bool = false
 var _kinematics_target_robot_id: String = ""
+var _kinematics_epoch: int = 0
+var _kinematics_inflight_epoch: int = -1
+var _last_sync_quality_tier: String = ""
+var _last_sync_player_pos: Vector3 = Vector3.ZERO
 var _physics_inflight: bool = false
+var _motor_lab_epoch: int = 0
+var _physics_inflight_epoch: int = -1
 var _pending_twitch_after_load: bool = false
 var _pending_twitch_steps: int = 0
 var _exact_wrap_robot_id: String = ""
@@ -298,6 +303,13 @@ func step_exact_tendon_sync(
 	if not robot_visuals.is_empty():
 		robot_visuals_ref = robot_visuals
 
+	var norm_q := AnthroRig.normalize_quality_tier(quality_tier)
+	_last_sync_player_pos = player_pos
+	if norm_q != _last_sync_quality_tier:
+		_last_sync_quality_tier = norm_q
+		_kinematics_epoch += 1
+		_kinematics_inflight = false
+
 	if motor_lab_open:
 		return
 
@@ -315,7 +327,7 @@ func step_exact_tendon_sync(
 			continue
 		var rpos := rv.global_position if rv.is_inside_tree() else rv.position
 		var dist := player_pos.distance_to(rpos)
-		var eligible := should_use_exact_tendon_wrapping(quality_tier, rv.covering, dist)
+		var eligible := should_use_exact_tendon_wrapping(norm_q, rv.covering, dist)
 		if eligible and dist < best_dist:
 			best_dist = dist
 			best_rid = rid
@@ -333,16 +345,20 @@ func step_exact_tendon_sync(
 		if rig != null and rig.is_exact_wrap_mode_active():
 			rig.set_exact_tendon_wrap_points(null)
 
+	if best_rid != _exact_wrap_robot_id:
+		_kinematics_epoch += 1
+		_kinematics_inflight = false
+		_kinematics_target_robot_id = ""
+		_exact_wrap_robot_id = best_rid
+
 	if best_rid.is_empty() or best_rig == null:
-		_exact_wrap_robot_id = ""
-		if anthro_mode == "wasm_exact_tendons":
+		if anthro_mode == "wasm_exact_tendons" or anthro_wrap_points > 0:
 			anthro_mode = "kinematic_preview"
 			anthro_wrap_points = 0
 			status_message = "Anthro-01 Kinematic Preview"
 			state_changed.emit(get_state())
 		return
 
-	_exact_wrap_robot_id = best_rid
 	_kinematics_accum_s += clampf(delta, 0.0, 0.25)
 	if _kinematics_inflight or _kinematics_accum_s < KINEMATICS_INTERVAL_S:
 		return
@@ -354,8 +370,9 @@ func step_exact_tendon_sync(
 
 	var q_arr := _packed64_to_array(best_rig.get_current_qpos())
 	_kinematics_target_robot_id = best_rid
+	_kinematics_inflight_epoch = _kinematics_epoch
 	_kinematics_inflight = true
-	var ok_req: Variant = a_obj.requestKinematics(JSON.stringify(q_arr))
+	var ok_req: Variant = a_obj.requestKinematics(JSON.stringify(q_arr), _kinematics_epoch)
 	if not _js_call_succeeded(ok_req):
 		_kinematics_inflight = false
 
@@ -364,8 +381,30 @@ func step_exact_tendon_sync(
 # Motor Lab Test Stand Controller
 # ==============================================================================
 
+static func _is_valid_sha256_hex(digest: String) -> bool:
+	if digest.length() != 64:
+		return false
+	for i in range(64):
+		var c := digest.unicode_at(i)
+		var is_digit := (c >= 48 and c <= 57)
+		var is_hex_lower := (c >= 97 and c <= 102)
+		if not is_digit and not is_hex_lower:
+			return false
+	return true
+
+
 func load_anthro_in_worker() -> Dictionary:
 	ensure_data_loaded()
+	var clean_sha := expected_physics_sha256.strip_edges().to_lower()
+	if not _is_valid_sha256_hex(clean_sha):
+		status_message = "Anthro-01 SHA-256 Pin Missing or Invalid"
+		state_changed.emit(get_state())
+		return {
+			"ok": false,
+			"reason": "invalid_expected_sha256",
+			"anthro_loaded": false,
+		}
+	expected_physics_sha256 = clean_sha
 	if not OS.has_feature("web"):
 		return {
 			"ok": false,
@@ -425,8 +464,31 @@ func open_motor_lab(robot_id: String = "atlas-01") -> Dictionary:
 	if sim != null and sim.robots.get_robot(clean_rid).is_empty():
 		clean_rid = "atlas-01"
 
-	if not _motor_lab_override_robot_id.is_empty() and _motor_lab_override_robot_id != clean_rid:
-		_set_robot_motor_lab_override(_motor_lab_override_robot_id, false)
+	var switching_robot := (
+		not _motor_lab_override_robot_id.is_empty()
+		and _motor_lab_override_robot_id != clean_rid
+	)
+	if switching_robot:
+		_motor_lab_epoch += 1
+		twitch_running = false
+		_pending_twitch_after_load = false
+		_pending_twitch_steps = 0
+		_physics_inflight = false
+		_clear_rig_motor_lab_overrides(_motor_lab_override_robot_id)
+	elif not motor_lab_open:
+		_motor_lab_epoch += 1
+
+	if not motor_lab_open or switching_robot:
+		_kinematics_epoch += 1
+		_kinematics_inflight = false
+		_kinematics_target_robot_id = ""
+		if not _exact_wrap_robot_id.is_empty() and _exact_wrap_robot_id != clean_rid:
+			var prev_wrap_rv := _get_robot_visual(_exact_wrap_robot_id)
+			if prev_wrap_rv != null:
+				var prev_wrap_rig := prev_wrap_rv.get_anthro_rig()
+				if prev_wrap_rig != null and prev_wrap_rig.is_exact_wrap_mode_active():
+					prev_wrap_rig.set_exact_tendon_wrap_points(null)
+		_exact_wrap_robot_id = ""
 
 	motor_lab_open = true
 	motor_lab_robot_id = clean_rid
@@ -435,7 +497,7 @@ func open_motor_lab(robot_id: String = "atlas-01") -> Dictionary:
 
 	if OS.has_feature("web") and not _web_worker_failed:
 		_refresh_web_capability()
-		if _web_available:
+		if _web_available and not _web_worker_failed:
 			anthro_mode = "motor_lab_wasm"
 			if not anthro_loaded and not anthro_loading:
 				load_anthro_in_worker()
@@ -456,27 +518,24 @@ func open_motor_lab(robot_id: String = "atlas-01") -> Dictionary:
 
 func close_motor_lab() -> Dictionary:
 	ensure_data_loaded()
+	_motor_lab_epoch += 1
+	_kinematics_epoch += 1
 	motor_lab_open = false
 	twitch_running = false
 	_pending_twitch_after_load = false
 	_pending_twitch_steps = 0
 	_physics_inflight = false
+	_kinematics_inflight = false
+	_kinematics_target_robot_id = ""
+	_exact_wrap_robot_id = ""
 
 	if not _motor_lab_override_robot_id.is_empty():
-		var rv := _get_robot_visual(_motor_lab_override_robot_id)
-		if rv != null:
-			rv.set_motor_lab_override(false)
-			var rig := rv.get_anthro_rig()
-			if rig != null:
-				rig.set_muscle_activations(null)
+		_clear_rig_motor_lab_overrides(_motor_lab_override_robot_id)
 		_motor_lab_override_robot_id = ""
 
-	if anthro_loaded and not _exact_wrap_robot_id.is_empty():
-		anthro_mode = "wasm_exact_tendons"
-		status_message = "Anthro-01 MuJoCo Exact Tendons"
-	else:
-		anthro_mode = "kinematic_preview"
-		status_message = "Anthro-01 Kinematic Preview"
+	anthro_wrap_points = 0
+	anthro_mode = "kinematic_preview"
+	status_message = "Anthro-01 Kinematic Preview"
 
 	var state := get_state()
 	state["ok"] = true
@@ -563,6 +622,12 @@ func run_twitch_test(
 	excitation_override: float = -1.0
 ) -> Dictionary:
 	ensure_data_loaded()
+	if twitch_running:
+		var busy := get_state()
+		busy["ok"] = false
+		busy["reason"] = "twitch_already_running"
+		return busy
+
 	if not group_override.strip_edges().is_empty():
 		var g_res := set_selected_muscle_group(group_override)
 		if not bool(g_res.get("ok", false)):
@@ -576,10 +641,12 @@ func run_twitch_test(
 	if not motor_lab_open:
 		open_motor_lab(motor_lab_robot_id)
 
+	_motor_lab_epoch += 1
+
 	if OS.has_feature("web") and not _web_worker_failed:
 		_refresh_web_capability()
 		var a_obj: Variant = _get_web_anthro_interface()
-		if a_obj != null:
+		if a_obj != null and not _web_worker_failed:
 			twitch_running = true
 			twitch_steps_target = total_steps
 			twitch_steps_done = 0
@@ -614,6 +681,7 @@ func run_twitch_test(
 
 func reset_stand() -> Dictionary:
 	ensure_data_loaded()
+	_motor_lab_epoch += 1
 	twitch_running = false
 	twitch_steps_done = 0
 	twitch_steps_target = 0
@@ -623,6 +691,7 @@ func reset_stand() -> Dictionary:
 	_physics_inflight = false
 	anthro_peak_force_n = 0.0
 	anthro_mean_activation = 0.0
+	anthro_wrap_points = 0
 	anthro_all_finite = true
 	last_joint_angles = _extract_key_joint_angles_from_qpos(_standing_qpos)
 
@@ -630,14 +699,19 @@ func reset_stand() -> Dictionary:
 	if rv != null:
 		var rig := rv.get_anthro_rig()
 		if rig != null:
-			rig.apply_qpos(_standing_qpos, true, 0.0, false)
-			rig.set_muscle_activations(null)
+			rig.apply_qpos(_standing_qpos, false, 0.0, false)
+			rig.set_muscle_activations(null, false)
+			rig.set_exact_tendon_wrap_points(null, false)
+			rig.refresh_muscles_now()
 			rv.sync_anthro_sternum_led()
 
 	if OS.has_feature("web") and anthro_loaded and not _web_worker_failed:
 		var a_obj: Variant = _get_web_anthro_interface()
 		if a_obj != null:
-			a_obj.requestResetAnthro(JSON.stringify(_packed64_to_array(_standing_qpos)))
+			a_obj.requestResetAnthro(
+				JSON.stringify(_packed64_to_array(_standing_qpos)),
+				_motor_lab_epoch
+			)
 
 	status_message = "Motor Lab Stand Reset"
 	var state := get_state()
@@ -726,7 +800,9 @@ func ingest_physics_snapshot(snapshot: Dictionary, target_rig: AnthroRig = null)
 			var pts_var: Variant = wraps_dict[tname_var]
 			if pts_var is Array:
 				total_pts += (pts_var as Array).size()
-	if total_pts > 0:
+	if is_reset:
+		anthro_wrap_points = 0
+	elif total_pts > 0:
 		anthro_wrap_points = total_pts
 
 	var rv := _get_robot_visual(motor_lab_robot_id)
@@ -751,11 +827,15 @@ func ingest_physics_snapshot(snapshot: Dictionary, target_rig: AnthroRig = null)
 				last_joint_angles[k] = float((j_angles_raw as Dictionary)[k])
 
 	if rig != null:
-		var acts_raw: Variant = snapshot.get("activations", null)
-		if acts_raw is Array and not (acts_raw as Array).is_empty():
-			rig.set_muscle_activations(acts_raw)
-		if not wraps_dict.is_empty():
-			rig.set_exact_tendon_wrap_points(wraps_dict)
+		if is_reset:
+			rig.set_muscle_activations(null, false)
+			rig.set_exact_tendon_wrap_points(null, false)
+		else:
+			var acts_raw: Variant = snapshot.get("activations", null)
+			if acts_raw is Array and not (acts_raw as Array).is_empty():
+				rig.set_muscle_activations(acts_raw, false)
+			if not wraps_dict.is_empty():
+				rig.set_exact_tendon_wrap_points(wraps_dict, false)
 		rig.refresh_muscles_now()
 		if rv != null:
 			rv.sync_anthro_sternum_led()
@@ -889,7 +969,7 @@ func _run_deterministic_fallback_twitch(duration_s: float, total_steps: int) -> 
 		var rig := rv.get_anthro_rig()
 		if rig != null:
 			rig.apply_qpos(qpos, false, 0.0, false)
-			rig.set_muscle_activations(acts)
+			rig.set_muscle_activations(acts, false)
 			rig.refresh_muscles_now()
 			rv.sync_anthro_sternum_led()
 
@@ -958,7 +1038,9 @@ func _dispatch_next_wasm_physics_chunk(reset_standing: bool) -> void:
 		"pelvisWeld": pelvis_weld,
 		"phase": 0.0,
 		"resetToStanding": reset_standing,
+		"epoch": _motor_lab_epoch,
 	}
+	_physics_inflight_epoch = _motor_lab_epoch
 	_physics_inflight = true
 	var ok_req: Variant = a_obj.requestPhysics(JSON.stringify(opts))
 	if not _js_call_succeeded(ok_req):
@@ -1038,6 +1120,18 @@ func _set_robot_motor_lab_override(rid: String, enabled: bool) -> void:
 		rv.set_motor_lab_override(enabled)
 
 
+func _clear_rig_motor_lab_overrides(rid: String) -> void:
+	var rv := _get_robot_visual(rid)
+	if rv == null:
+		return
+	rv.set_motor_lab_override(false)
+	var rig := rv.get_anthro_rig()
+	if rig != null:
+		rig.set_muscle_activations(null, false)
+		rig.set_exact_tendon_wrap_points(null, false)
+		rig.refresh_muscles_now()
+
+
 func _js_call_succeeded(ret: Variant) -> bool:
 	if ret == null:
 		return true
@@ -1064,6 +1158,9 @@ func _refresh_web_capability() -> void:
 	var a_obj: Variant = _get_web_anthro_interface()
 	_web_available = (a_obj != null)
 	if _web_available:
+		if bool(a_obj.workerFailed):
+			_web_worker_failed = true
+			anthro_loaded = false
 		_wire_web_callbacks()
 
 
@@ -1105,7 +1202,6 @@ func _on_js_anthro_loaded(js_args: Array) -> void:
 	var d := parsed as Dictionary
 	anthro_loaded = bool(d.get("ok", false))
 	loaded_physics_sha256 = str(d.get("sha256", "")).strip_edges().to_lower()
-	anthro_wrap_points = int(d.get("totalWrapPoints", 0))
 	if d.has("mujocoVersion"):
 		mujoco_version = str(d.get("mujocoVersion", mujoco_version))
 	var ja: Variant = d.get("jointAngles", null)
@@ -1117,37 +1213,72 @@ func _on_js_anthro_loaded(js_args: Array) -> void:
 	if anthro_loaded:
 		if motor_lab_open:
 			anthro_mode = "motor_lab_wasm"
+			anthro_wrap_points = int(d.get("totalWrapPoints", 0))
 			status_message = "Motor Lab Active (MuJoCo %s WASM)" % mujoco_version
 		else:
-			anthro_mode = "wasm_exact_tendons"
-			status_message = "Anthro-01 MuJoCo Exact Tendons"
+			anthro_mode = "kinematic_preview"
+			anthro_wrap_points = 0
+			status_message = "Anthro-01 Kinematic Preview"
 
-		if _pending_twitch_after_load:
+		if _pending_twitch_after_load and motor_lab_open:
 			_pending_twitch_after_load = false
 			var a_obj: Variant = _get_web_anthro_interface()
 			if a_obj != null and anthro_policy == "smoke_untrained" and not policy_loaded_in_worker and not _smoke_policy_raw_json.is_empty():
 				a_obj.requestLoadPolicy(_smoke_policy_raw_json)
 			_dispatch_next_wasm_physics_chunk(true)
+		else:
+			_pending_twitch_after_load = false
 
 	state_changed.emit(get_state())
 
 
 func _on_js_anthro_kinematics(js_args: Array) -> void:
-	_kinematics_inflight = false
 	if js_args.is_empty():
+		_kinematics_inflight = false
 		return
 	var parsed: Variant = JSON.parse_string(str(js_args[0]))
-	if parsed is Dictionary:
-		ingest_kinematics_snapshot(parsed as Dictionary)
+	if not (parsed is Dictionary):
+		_kinematics_inflight = false
+		return
+	var d := parsed as Dictionary
+	var reply_epoch := int(d.get("epoch", -1))
+	if reply_epoch == _kinematics_inflight_epoch:
+		_kinematics_inflight = false
+	if motor_lab_open or reply_epoch != _kinematics_epoch:
+		return
+	var rid := _kinematics_target_robot_id
+	var rv := _get_robot_visual(rid)
+	if rv == null:
+		return
+	var rig := rv.get_anthro_rig()
+	if rig == null:
+		return
+	var rpos := rv.global_position if rv.is_inside_tree() else rv.position
+	var dist := _last_sync_player_pos.distance_to(rpos)
+	if not should_use_exact_tendon_wrapping(_last_sync_quality_tier, rv.covering, dist):
+		return
+	_kinematics_inflight = false
+	ingest_kinematics_snapshot(d, rig)
 
 
 func _on_js_anthro_physics(js_args: Array) -> void:
-	_physics_inflight = false
 	if js_args.is_empty():
+		_physics_inflight = false
 		return
 	var parsed: Variant = JSON.parse_string(str(js_args[0]))
-	if parsed is Dictionary:
-		ingest_physics_snapshot(parsed as Dictionary)
+	if not (parsed is Dictionary):
+		_physics_inflight = false
+		return
+	var d := parsed as Dictionary
+	var reply_epoch := int(d.get("epoch", -1))
+	var is_reset := bool(d.get("is_reset", false))
+	if not is_reset and reply_epoch == _physics_inflight_epoch:
+		_physics_inflight = false
+	if not motor_lab_open or reply_epoch != _motor_lab_epoch:
+		return
+	if not is_reset:
+		_physics_inflight = false
+	ingest_physics_snapshot(d)
 
 
 func _on_js_policy_loaded(js_args: Array) -> void:
@@ -1165,7 +1296,37 @@ func _on_js_anthro_error(js_args: Array) -> void:
 	_physics_inflight = false
 	twitch_running = false
 	_pending_twitch_after_load = false
+	_pending_twitch_steps = 0
+	_kinematics_epoch += 1
+	_motor_lab_epoch += 1
 	var err_text := str(js_args[0]).strip_edges() if js_args.size() > 0 else "anthro_worker_error"
+	var a_obj: Variant = _get_web_anthro_interface()
+	if a_obj != null:
+		var js_loaded := bool(a_obj.anthroLoaded)
+		var js_failed := bool(a_obj.workerFailed)
+		if not js_loaded or js_failed:
+			anthro_loaded = false
+		if js_failed:
+			_web_worker_failed = true
+	else:
+		anthro_loaded = false
+	if (
+		err_text.contains("mujoco_worker_")
+		or err_text.contains("mujoco_wasm_worker_error")
+		or err_text.contains("worker_unavailable")
+		or err_text.contains("worker_disposed")
+	):
+		_web_worker_failed = true
+		anthro_loaded = false
+	if not anthro_loaded or _web_worker_failed:
+		anthro_wrap_points = 0
+		if not _exact_wrap_robot_id.is_empty():
+			var erv := _get_robot_visual(_exact_wrap_robot_id)
+			if erv != null:
+				var erig := erv.get_anthro_rig()
+				if erig != null and erig.is_exact_wrap_mode_active():
+					erig.set_exact_tendon_wrap_points(null)
+			_exact_wrap_robot_id = ""
 	status_message = "Anthro-01 Fallback (%s)" % err_text
 	anthro_mode = "motor_lab_kinematic_fallback" if motor_lab_open else "kinematic_preview"
 	state_changed.emit(get_state())

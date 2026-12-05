@@ -6,6 +6,7 @@ func run(t: TestHarness) -> void:
 	_test_exact_tendon_wrapping_gating(t)
 	_test_snapshot_ingestion_updates_anthro_rig(t)
 	_test_motor_lab_lifecycle_and_sidecar_guard(t)
+	_test_review_hardening_races_epochs_and_bounds(t)
 	_test_main_scene_hud_and_js_bridge_keys(t)
 
 
@@ -187,6 +188,7 @@ func _test_snapshot_ingestion_updates_anthro_rig(t: TestHarness) -> void:
 		acts[i] = 0.8 if i < 10 else 0.05
 
 	bridge.motor_lab_open = true
+	var refreshes_before_phys := rig.get_muscle_refresh_count()
 	var phys_res := bridge.ingest_physics_snapshot({
 		"ok": true,
 		"steps_completed": 1000,
@@ -209,6 +211,12 @@ func _test_snapshot_ingestion_updates_anthro_rig(t: TestHarness) -> void:
 		},
 	}, rig)
 	t.assert_true(bool(phys_res.get("ok", false)), "ingest_physics_snapshot succeeds")
+	t.assert_eq(
+		rig.get_muscle_refresh_count() - refreshes_before_phys,
+		1,
+		"ingest_physics_snapshot performs exactly 1 muscle mesh rebuild"
+	)
+	t.assert_true(rig._use_external_activations, "physics snapshot activates external activations on rig")
 	t.assert_true(bridge.anthro_loaded, "anthro_loaded becomes true on physics snapshot")
 	t.assert_eq(bridge.anthro_mode, "motor_lab_wasm", "anthro_mode switches to motor_lab_wasm")
 	t.assert_eq(bridge.anthro_wrap_points, 1780, "anthro_wrap_points updated to 1780")
@@ -217,6 +225,30 @@ func _test_snapshot_ingestion_updates_anthro_rig(t: TestHarness) -> void:
 	t.assert_true(bridge.anthro_all_finite, "anthro_all_finite stays true")
 	t.assert_near(rig.get_current_qpos()[elbow_adr], 1.25, 1e-4, "AnthroRig qpos updated from physics snapshot")
 	t.assert_near(float(bridge.last_joint_angles.get("elbow_r", 0.0)), 71.62, 0.05, "joint_angles['elbow_r'] updated")
+
+	# 3. Reset snapshot must clear external activations & exact wraps in 1 rebuild (never freeze zeros!)
+	var zero_acts: Array = []
+	zero_acts.resize(416)
+	zero_acts.fill(0.0)
+	var refreshes_before_reset := rig.get_muscle_refresh_count()
+	var reset_snap_res := bridge.ingest_physics_snapshot({
+		"ok": true,
+		"is_reset": true,
+		"all_finite": true,
+		"qpos": q_arr,
+		"activations": zero_acts,
+		"wrap_points_flat": flat_pts,
+		"wrap_counts": counts,
+	}, rig)
+	t.assert_true(bool(reset_snap_res.get("ok", false)), "is_reset physics snapshot succeeds")
+	t.assert_false(rig._use_external_activations, "is_reset clears _use_external_activations instead of freezing zeros")
+	t.assert_false(rig.is_exact_wrap_mode_active(), "is_reset clears exact tendon wrap points on rig")
+	t.assert_eq(bridge.anthro_wrap_points, 0, "is_reset zeroes anthro_wrap_points")
+	t.assert_eq(
+		rig.get_muscle_refresh_count() - refreshes_before_reset,
+		1,
+		"is_reset snapshot performs exactly 1 muscle mesh rebuild"
+	)
 
 	rig.free()
 	bridge.free()
@@ -227,9 +259,12 @@ func _test_motor_lab_lifecycle_and_sidecar_guard(t: TestHarness) -> void:
 	t.tree.root.add_child(bridge)
 	bridge.ensure_data_loaded()
 
-	# Loopback-only sidecar validation
+	# Loopback-only sidecar validation (127.0.0.1, localhost, and IPv6 [::1])
 	var ok_127 := bridge.set_sidecar_url("http://127.0.0.1:8766")
 	t.assert_true(bool(ok_127.get("ok", false)), "127.0.0.1 sidecar URL allowed")
+	var ok_ipv6 := bridge.set_sidecar_url("http://[::1]:8766")
+	t.assert_true(bool(ok_ipv6.get("ok", false)), "[::1] IPv6 loopback sidecar URL allowed")
+	t.assert_eq(bridge.sidecar_url, "http://[::1]:8766", "[::1] loopback URL stored cleanly")
 	var ok_local := bridge.set_sidecar_url("http://localhost:8777")
 	t.assert_true(bool(ok_local.get("ok", false)), "localhost sidecar URL allowed")
 	var bad_remote := bridge.set_sidecar_url("https://evil.example.com/anthro")
@@ -267,7 +302,240 @@ func _test_motor_lab_lifecycle_and_sidecar_guard(t: TestHarness) -> void:
 	t.assert_false(bridge.motor_lab_open, "motor_lab_open == false after close")
 	t.assert_eq(bridge.anthro_mode, "kinematic_preview", "anthro_mode returns to kinematic_preview")
 
+	# Fail-closed SHA-256 verification on load_anthro_in_worker()
+	var saved_sha := bridge.expected_physics_sha256
+	bridge.expected_physics_sha256 = ""
+	var empty_sha_res := bridge.load_anthro_in_worker()
+	t.assert_false(bool(empty_sha_res.get("ok", true)), "load_anthro_in_worker fails closed on empty SHA-256")
+	t.assert_eq(str(empty_sha_res.get("reason", "")), "invalid_expected_sha256", "empty SHA-256 returns invalid_expected_sha256")
+	bridge.expected_physics_sha256 = "deadbeef"
+	var short_sha_res := bridge.load_anthro_in_worker()
+	t.assert_false(bool(short_sha_res.get("ok", true)), "load_anthro_in_worker fails closed on malformed SHA-256")
+	t.assert_eq(str(short_sha_res.get("reason", "")), "invalid_expected_sha256", "malformed SHA-256 returns invalid_expected_sha256")
+	bridge.expected_physics_sha256 = saved_sha
+
+	# Re-entrant run_twitch_test() rejection while twitch_running == true
+	bridge.twitch_running = true
+	var reentrant_res := bridge.run_twitch_test(2.0)
+	t.assert_false(bool(reentrant_res.get("ok", true)), "re-entrant run_twitch_test rejected while twitch_running")
+	t.assert_eq(str(reentrant_res.get("reason", "")), "twitch_already_running", "re-entrant rejection reason is twitch_already_running")
+	bridge.twitch_running = false
+
 	bridge.free()
+
+
+func _test_review_hardening_races_epochs_and_bounds(t: TestHarness) -> void:
+	# 1. Batched ArrayMesh builder bounds & degenerate-segment normal guards
+	var empty_mesh := AnthroRig.build_batched_tubes_mesh_into(null, PackedFloat32Array(), 0, 4)
+	t.assert_eq(empty_mesh.get_surface_count(), 0, "count=0 produces empty ArrayMesh without crash")
+
+	var short_buf := PackedFloat32Array()
+	short_buf.resize(16)
+	var wrote_valid := AnthroRig._write_segment_to_buffer(
+		short_buf, 0, Vector3(0.0, 0.0, 0.0), Vector3(0.0, 0.25, 0.0), 0.01, Color(0.8, 0.3, 0.2, 1.0)
+	)
+	t.assert_true(wrote_valid, "valid segment writes into 16-float buffer")
+	var clamped_mesh := AnthroRig.build_batched_tubes_mesh_into(null, short_buf, 5, 4)
+	t.assert_eq(clamped_mesh.get_surface_count(), 1, "oversized count clamps cleanly to buf.size()/16")
+	var clamped_verts: PackedVector3Array = clamped_mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	t.assert_eq(clamped_verts.size(), 8, "clamped 1-segment 4-sided tube has 8 vertices")
+
+	# Zero/negative/NaN radius rejected by _write_segment_to_buffer
+	var deg_buf := PackedFloat32Array()
+	deg_buf.resize(48)
+	t.assert_false(
+		AnthroRig._write_segment_to_buffer(deg_buf, 0, Vector3.ZERO, Vector3(0.0, 0.2, 0.0), 0.0, Color.WHITE),
+		"_write_segment_to_buffer rejects zero radius"
+	)
+	t.assert_false(
+		AnthroRig._write_segment_to_buffer(deg_buf, 0, Vector3.ZERO, Vector3(0.0, 0.2, 0.0), -0.01, Color.WHITE),
+		"_write_segment_to_buffer rejects negative radius"
+	)
+	t.assert_false(
+		AnthroRig._write_segment_to_buffer(deg_buf, 0, Vector3.ZERO, Vector3(0.0, 0.2, 0.0), NAN, Color.WHITE),
+		"_write_segment_to_buffer rejects NaN radius"
+	)
+	t.assert_false(
+		AnthroRig._write_segment_to_buffer(deg_buf, 40, Vector3.ZERO, Vector3(0.0, 0.2, 0.0), 0.01, Color.WHITE),
+		"_write_segment_to_buffer rejects out-of-bounds offset"
+	)
+
+	# Inject 1 zero-scale degenerate segment + 1 NaN segment + 1 valid segment into raw buffer
+	deg_buf.fill(0.0)
+	deg_buf[16] = NAN
+	AnthroRig._write_segment_to_buffer(
+		deg_buf, 32, Vector3(0.0, 0.1, 0.0), Vector3(0.0, 0.4, 0.1), 0.009, Color(0.9, 0.4, 0.2, 1.0)
+	)
+	var mixed_mesh := AnthroRig.build_batched_tubes_mesh_into(null, deg_buf, 3, 4)
+	t.assert_eq(mixed_mesh.get_surface_count(), 1, "mixed buffer skips degenerate/NaN segments and keeps valid segment")
+	var m_arrs := mixed_mesh.surface_get_arrays(0)
+	var m_verts: PackedVector3Array = m_arrs[Mesh.ARRAY_VERTEX]
+	var m_norms: PackedVector3Array = m_arrs[Mesh.ARRAY_NORMAL]
+	t.assert_eq(m_verts.size(), 8, "only the 1 valid segment is emitted (8 vertices)")
+	var norms_ok := true
+	for ni in range(m_norms.size()):
+		var n := m_norms[ni]
+		if not n.is_finite() or absf(n.length() - 1.0) > 1e-4:
+			norms_ok = false
+			break
+	t.assert_true(norms_ok, "all emitted normals are finite and unit-length")
+
+	# All-degenerate buffer produces empty mesh (0 surfaces)
+	var all_zero_buf := PackedFloat32Array()
+	all_zero_buf.resize(32)
+	all_zero_buf.fill(0.0)
+	var all_deg_mesh := AnthroRig.build_batched_tubes_mesh_into(null, all_zero_buf, 2, 4)
+	t.assert_eq(all_deg_mesh.get_surface_count(), 0, "all-degenerate buffer produces 0 surfaces without NaN")
+
+	# 2. Stale async callbacks, robot-switch cleanup, _on_js_anthro_loaded mode, and dead-worker desync
+	var scene: PackedScene = ResourceLoader.load("res://scenes/main.tscn")
+	var main := scene.instantiate() as SettlementMain
+	t.tree.root.add_child(main)
+	var bridge := main.anthro_bridge
+	var atlas_rv := main.get_robot_visual("atlas-01")
+	var pocket_rv := main.get_robot_visual("pocketpal-02")
+	t.assert_true(atlas_rv != null and pocket_rv != null, "both atlas-01 and pocketpal-02 visuals present")
+	var atlas_rig := atlas_rv.get_anthro_rig()
+	var pocket_rig := pocket_rv.get_anthro_rig()
+	t.assert_true(atlas_rig != null and pocket_rig != null, "both robots have AnthroRig instances")
+
+	# _on_js_anthro_loaded when motor_lab_open == false must NOT prematurely promote to wasm_exact_tendons
+	bridge._on_js_anthro_loaded([JSON.stringify({
+		"ok": true,
+		"sha256": bridge.expected_physics_sha256,
+		"totalWrapPoints": 1802,
+		"mujocoVersion": "4.1.0",
+	})])
+	t.assert_true(bridge.anthro_loaded, "_on_js_anthro_loaded marks anthro_loaded == true")
+	t.assert_eq(bridge.anthro_mode, "kinematic_preview", "_on_js_anthro_loaded keeps kinematic_preview when Motor Lab closed")
+	t.assert_eq(bridge.anthro_wrap_points, 0, "_on_js_anthro_loaded leaves anthro_wrap_points == 0 before kinematics reply")
+
+	# Build compact 2-tendon wrap payload & activations
+	var counts: Array = []
+	counts.resize(424)
+	counts.fill(0)
+	counts[0] = 3
+	var flat_pts: Array = [0.01, 0.12, 0.92, 0.03, 0.14, 1.04, 0.02, 0.11, 1.15]
+	var hot_acts: Array = []
+	hot_acts.resize(416)
+	hot_acts.fill(0.75)
+
+	# Open Motor Lab on atlas-01 and inject physics snapshot with activations + wraps
+	bridge.open_motor_lab("atlas-01")
+	var epoch_atlas := bridge._motor_lab_epoch
+	bridge.ingest_physics_snapshot({
+		"ok": true,
+		"steps_completed": 100,
+		"elapsed_ms": 40.0,
+		"realtime_ratio": 5.0,
+		"all_finite": true,
+		"peak_force_n": 310.0,
+		"mean_activation": 0.75,
+		"total_wrap_points": 3,
+		"activations": hot_acts,
+		"wrap_points_flat": flat_pts,
+		"wrap_counts": counts,
+	})
+	t.assert_true(atlas_rig._use_external_activations, "atlas-01 uses external activations in Motor Lab")
+	t.assert_true(atlas_rig.is_exact_wrap_mode_active(), "atlas-01 uses exact tendon wraps in Motor Lab")
+
+	# Switching Motor Lab from atlas-01 -> pocketpal-02 clears activations & exact wraps on atlas-01
+	bridge.open_motor_lab("pocketpal-02")
+	t.assert_false(atlas_rv.motor_lab_pose_override, "switching Motor Lab robot clears override on atlas-01")
+	t.assert_false(atlas_rig._use_external_activations, "switching Motor Lab robot clears external activations on atlas-01")
+	t.assert_false(atlas_rig.is_exact_wrap_mode_active(), "switching Motor Lab robot clears exact wraps on atlas-01")
+	t.assert_true(pocket_rv.motor_lab_pose_override, "pocketpal-02 acquires motor_lab_pose_override")
+
+	# Stale epoch anthroPhysics reply from atlas-01 arriving while pocketpal-02 is active must be ignored
+	bridge._on_js_anthro_physics([JSON.stringify({
+		"ok": true,
+		"epoch": epoch_atlas,
+		"is_reset": false,
+		"steps_completed": 100,
+		"peak_force_n": 999.0,
+		"activations": hot_acts,
+		"wrap_points_flat": flat_pts,
+		"wrap_counts": counts,
+	})])
+	t.assert_false(pocket_rig._use_external_activations, "stale epoch physics callback ignored during robot switch")
+	t.assert_false(pocket_rig.is_exact_wrap_mode_active(), "stale epoch physics callback does not inject wraps")
+
+	# Apply snapshot on pocketpal-02, close Motor Lab, then fire stale anthroPhysics & anthroReset callbacks
+	var epoch_pocket := bridge._motor_lab_epoch
+	bridge.ingest_physics_snapshot({
+		"ok": true,
+		"steps_completed": 100,
+		"all_finite": true,
+		"peak_force_n": 220.0,
+		"activations": hot_acts,
+		"wrap_points_flat": flat_pts,
+		"wrap_counts": counts,
+	})
+	t.assert_true(pocket_rig._use_external_activations, "pocketpal-02 uses external activations before close")
+	bridge.close_motor_lab()
+	t.assert_false(pocket_rig._use_external_activations, "close_motor_lab clears external activations")
+	t.assert_false(pocket_rig.is_exact_wrap_mode_active(), "close_motor_lab clears exact tendon wraps")
+
+	# Stale anthroPhysics and anthroReset arriving after close_motor_lab must be ignored
+	bridge._on_js_anthro_physics([JSON.stringify({
+		"ok": true,
+		"epoch": epoch_pocket,
+		"is_reset": false,
+		"activations": hot_acts,
+		"wrap_points_flat": flat_pts,
+		"wrap_counts": counts,
+	})])
+	var zero_acts: Array = []
+	zero_acts.resize(416)
+	zero_acts.fill(0.0)
+	bridge._on_js_anthro_physics([JSON.stringify({
+		"ok": true,
+		"epoch": epoch_pocket,
+		"is_reset": true,
+		"activations": zero_acts,
+		"wrap_points_flat": flat_pts,
+		"wrap_counts": counts,
+	})])
+	t.assert_false(pocket_rig._use_external_activations, "stale anthroReset/anthroPhysics after close keeps _use_external_activations == false")
+	t.assert_false(pocket_rig.is_exact_wrap_mode_active(), "stale anthroReset/anthroPhysics after close keeps exact wraps cleared")
+
+	# Stale kinematics reply arriving when Motor Lab is open or epoch mismatches must be ignored
+	bridge.open_motor_lab("atlas-01")
+	bridge._kinematics_target_robot_id = "atlas-01"
+	bridge._on_js_anthro_kinematics([JSON.stringify({
+		"ok": true,
+		"epoch": bridge._kinematics_epoch,
+		"total_wrap_points": 3,
+		"wrap_points_flat": flat_pts,
+		"wrap_counts": counts,
+	})])
+	t.assert_false(atlas_rig.is_exact_wrap_mode_active(), "stale kinematics callback ignored while Motor Lab open")
+	bridge.close_motor_lab()
+
+	# HUD twitch button disabled while twitch_running == true and re-enabled on reset
+	main.open_motor_lab("atlas-01")
+	var ml_twitch_btn := main.hud.find_child("MotorLabTwitchButton", true, false) as Button
+	t.assert_true(ml_twitch_btn != null, "MotorLabTwitchButton exists")
+	if ml_twitch_btn != null:
+		bridge.twitch_running = true
+		main.hud.refresh_hud()
+		t.assert_true(ml_twitch_btn.disabled, "MotorLabTwitchButton disabled while twitch_running == true")
+		bridge.reset_stand()
+		main.hud.refresh_hud()
+		t.assert_false(ml_twitch_btn.disabled, "MotorLabTwitchButton re-enabled after reset_stand()")
+
+	# Dead-worker error desync guard resets anthro_loaded, marks _web_worker_failed, and falls back cleanly
+	bridge.anthro_loaded = true
+	bridge._web_worker_failed = false
+	bridge._on_js_anthro_error(["mujoco_wasm_worker_error"])
+	t.assert_false(bridge.anthro_loaded, "fatal worker error clears anthro_loaded")
+	t.assert_true(bridge._web_worker_failed, "fatal worker error sets _web_worker_failed == true")
+	var fb_twitch := bridge.run_twitch_test(2.0)
+	t.assert_true(bool(fb_twitch.get("ok", false)), "run_twitch_test falls back deterministically after worker failure")
+	t.assert_eq(bridge.anthro_mode, "motor_lab_kinematic_fallback", "fallback twitch enters motor_lab_kinematic_fallback")
+	bridge.close_motor_lab()
+
+	main.free()
 
 
 func _test_main_scene_hud_and_js_bridge_keys(t: TestHarness) -> void:
