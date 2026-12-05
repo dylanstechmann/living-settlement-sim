@@ -1220,6 +1220,9 @@ func get_covering_specialization(robot_id: String) -> Dictionary:
 				"passive_heal_pct_per_h": 0.0,
 			}
 		"bioprinted_skin":
+			# Note: COVERING_SPECS["bioprinted_skin"]["wear_mult"] (0.70) models chassis abrasion
+			# shielding in M8 step_hours(), whereas M9 covering specialization uses 0.88 for soft
+			# dermal stress wear, offset by vascular-perfusion passive wear healing below.
 			var heal_rate := 0.0
 			if robots.has(robot_id):
 				var sm: Variant = (robots[robot_id] as Dictionary).get("skin_metrics", {})
@@ -1324,10 +1327,10 @@ func _choose_autonomous_task(robot: Dictionary, needs: Dictionary, assigned_coun
 					score = (crop_need * 1.6 + 0.45) if crop_need > 0.001 else 0.0
 			"maintenance":
 				if cand == "maintain_power_water":
-					score = (pw_need * 1.60 + 0.50) if pw_need > 0.001 else 0.0
+					score = (pw_need * 1.60 + 0.65) if pw_need > 0.001 else 0.0
 				elif cand == "patrol_surface_yard":
 					var eff_surf := surf_need * (0.45 if storm_active else 1.0)
-					score = (eff_surf * 1.25 + 0.20) if eff_surf > 0.001 else 0.0
+					score = (eff_surf * 1.05 + 0.15) if eff_surf > 0.001 else 0.0
 			"bioprinting_assist", "bio_lab":
 				if cand == "assist_bioprinting":
 					score = 1.45 if bio_active else 0.0
@@ -1378,6 +1381,15 @@ func _choose_autonomous_task(robot: Dictionary, needs: Dictionary, assigned_coun
 			return pick
 
 
+func _reassign_task_count(counts: Dictionary, old_task: String, new_task: String) -> void:
+	if old_task == new_task:
+		return
+	if not old_task.is_empty() and old_task != "idle" and old_task != "recharge_dock":
+		counts[old_task] = maxi(0, int(counts.get(old_task, 0)) - 1)
+	if not new_task.is_empty() and new_task != "idle" and new_task != "recharge_dock":
+		counts[new_task] = int(counts.get(new_task, 0)) + 1
+
+
 func step_autonomous_fleet(dt_h: float, settlement_needs: Dictionary = {}) -> Dictionary:
 	var active_counts: Dictionary = {}
 	for t_id in VALID_ASSIGNED_TASKS:
@@ -1404,7 +1416,9 @@ func step_autonomous_fleet(dt_h: float, settlement_needs: Dictionary = {}) -> Di
 	var safe_dt := dt_h
 	var needs: Dictionary = settlement_needs if settlement_needs is Dictionary else {}
 	var p_frac := clampf(_sanitize_nonneg(needs.get("power_available_frac", 1.0), 1.0), 0.0, 1.0)
-	var already_stepped_charging := bool(needs.get("_already_stepped_charging", false))
+	var already_stepped_in_substep := bool(needs.get("_already_stepped_in_substep", false)) or bool(needs.get("_already_stepped_charging", false))
+	var crop_need_v := clampf(_sanitize_nonneg(needs.get("crop_need", 0.35), 0.35), 0.0, 1.0)
+	var pw_need_v := clampf(_sanitize_nonneg(needs.get("power_water_need", 0.35), 0.35), 0.0, 1.0)
 
 	var crop_bonus_sum := 0.0
 	var pw_repair_sum := 0.0
@@ -1414,33 +1428,53 @@ func step_autonomous_fleet(dt_h: float, settlement_needs: Dictionary = {}) -> Di
 	var animal_care_sum := 0.0
 	var motor_telem_add := 0.0
 
+	var robot_ids := get_robot_ids()
+	# Pre-seed current autonomous work counts so load-balancing is unbiased by robot ID order
 	var assigned_counts: Dictionary = {}
-	for rid in get_robot_ids():
+	for rid in robot_ids:
+		var rr: Dictionary = robots[rid]
+		if str(rr.get("current_task", "idle")) != "idle":
+			continue
+		var cur_t := str(rr.get("assigned_task", "idle"))
+		if VALID_ASSIGNED_TASKS.has(cur_t) and cur_t != "idle" and cur_t != "recharge_dock":
+			assigned_counts[cur_t] = int(assigned_counts.get(cur_t, 0)) + 1
+
+	for rid in robot_ids:
 		var r: Dictionary = robots[rid]
+		var cur_assigned := str(r.get("assigned_task", "idle"))
+		if not VALID_ASSIGNED_TASKS.has(cur_assigned):
+			cur_assigned = "idle"
+			r["assigned_task"] = "idle"
+		var cmd_task := str(r.get("current_task", "idle"))
+
+		# Yield completely when an explicit M1-M8 command task is active (no dual-stepping!)
+		if cmd_task != "idle":
+			r["thermal_throttle"] = float(r.get("motor_temp_c", 28.0)) >= OVERHEAT_AMBER_C
+			active_counts[cur_assigned] = int(active_counts.get(cur_assigned, 0)) + 1
+			continue
+
 		var max_bat := maxf(100.0, _sanitize_nonneg(r.get("max_battery_wh", 1800.0), 1800.0))
 		var bat_wh := clampf(_sanitize_nonneg(r.get("battery_wh", max_bat), max_bat), 0.0, max_bat)
 		var bat_pct := (bat_wh / max_bat) * 100.0
 		var temp_c := clampf(_sanitize_finite(r.get("motor_temp_c", 28.0), 28.0), -20.0, MAX_TEMP_C)
 		var wear_pct := clampf(_sanitize_nonneg(r.get("wear_pct", 0.0), 0.0), 0.0, 100.0)
-		var cur_assigned := str(r.get("assigned_task", "idle"))
-		if not VALID_ASSIGNED_TASKS.has(cur_assigned):
-			cur_assigned = "idle"
-			r["assigned_task"] = "idle"
 		var auto_on := bool(r.get("auto_assign", true))
 		var can_charge := (p_frac > 0.05) and bool(r.get("charging_enabled", true))
-		var cmd_task := str(r.get("current_task", "idle"))
 		var cov_spec := get_covering_specialization(rid)
 
-		# 1. Autonomous task selection with battery hysteresis
-		if auto_on and cmd_task != "follow_player":
-			if bat_pct < AUTO_RECHARGE_ENTER_PCT:
+		# 1. Autonomous task selection with battery hysteresis (gated on can_charge!)
+		if auto_on:
+			if bat_pct < AUTO_RECHARGE_ENTER_PCT and can_charge:
 				if cur_assigned != "recharge_dock":
+					_reassign_task_count(assigned_counts, cur_assigned, "recharge_dock")
 					cur_assigned = "recharge_dock"
 					r["assigned_task"] = "recharge_dock"
 					r["task_progress"] = 0.0
 			elif cur_assigned == "recharge_dock":
 				if bat_pct >= AUTO_RECHARGE_EXIT_PCT or not can_charge:
-					cur_assigned = _choose_autonomous_task(r, needs, assigned_counts)
+					var next_after_charge := _choose_autonomous_task(r, needs, assigned_counts)
+					_reassign_task_count(assigned_counts, cur_assigned, next_after_charge)
+					cur_assigned = next_after_charge
 					r["assigned_task"] = cur_assigned
 					r["task_progress"] = 0.0
 			else:
@@ -1448,11 +1482,14 @@ func step_autonomous_fleet(dt_h: float, settlement_needs: Dictionary = {}) -> Di
 				var specialty_ready := (
 					(role in ["bioprinting_assist", "bio_lab"] and bool(needs.get("bioprint_active", false)) and cur_assigned != "assist_bioprinting")
 					or (role in ["drone_fabrication", "fabrication"] and bool(needs.get("fab_active", false)) and cur_assigned != "run_drone_fabrication")
+					or (role in ["grow_room_tending", "agriculture"] and crop_need_v >= 0.25 and cur_assigned != "tend_crops")
+					or (role == "maintenance" and pw_need_v >= 0.25 and cur_assigned != "maintain_power_water")
 				)
 				var live_need := _autonomous_task_live_need(cur_assigned, needs)
 				if cur_assigned == "idle" or live_need <= 0.001 or specialty_ready:
 					var next_t := _choose_autonomous_task(r, needs, assigned_counts)
 					if next_t != cur_assigned:
+						_reassign_task_count(assigned_counts, cur_assigned, next_t)
 						cur_assigned = next_t
 						r["assigned_task"] = cur_assigned
 						r["task_progress"] = 0.0
@@ -1465,38 +1502,41 @@ func step_autonomous_fleet(dt_h: float, settlement_needs: Dictionary = {}) -> Di
 
 		if cur_assigned == "recharge_dock":
 			var at_workshop := (str(r.get("zone", "")) == "robot_workshop") or bool(r.get("docked_at_workshop", false))
-			var workshop_already_charged := already_stepped_charging and at_workshop and (cmd_task in ["recharge", "dock_workshop", "idle"])
+			var workshop_already_charged := already_stepped_in_substep and at_workshop
 			if can_charge and not workshop_already_charged:
 				var charge_w := CHARGER_RATE_KW * 1000.0 * p_frac * CHARGER_EFFICIENCY
 				bat_wh = clampf(bat_wh + charge_w * safe_dt, 0.0, max_bat)
 				r["battery_wh"] = bat_wh
 				bat_pct = (bat_wh / max_bat) * 100.0
 			r["task_progress"] = clampf(bat_pct / 100.0, 0.0, 1.0)
-			# Cool down toward dock ambient
-			var dock_decay := exp(-THERMAL_COOL_RATE_PER_H * therm_mult * safe_dt)
-			var dock_eq := AMBIENT_TEMP_C + 5.0
-			temp_c = clampf(dock_eq + (temp_c - dock_eq) * dock_decay, -20.0, MAX_TEMP_C)
-			r["motor_temp_c"] = temp_c
+			if not already_stepped_in_substep:
+				var dock_decay := exp(-THERMAL_COOL_RATE_PER_H * therm_mult * safe_dt)
+				var dock_eq := AMBIENT_TEMP_C + 5.0
+				temp_c = clampf(dock_eq + (temp_c - dock_eq) * dock_decay, -20.0, MAX_TEMP_C)
+				r["motor_temp_c"] = temp_c
 			if heal_rate > 0.0:
 				wear_pct = clampf(wear_pct - heal_rate * safe_dt, 0.0, 100.0)
 				r["wear_pct"] = wear_pct
-			if auto_on and cmd_task != "follow_player" and bat_pct >= AUTO_RECHARGE_EXIT_PCT:
-				cur_assigned = _choose_autonomous_task(r, needs, assigned_counts)
+			if auto_on and bat_pct >= AUTO_RECHARGE_EXIT_PCT:
+				var resumed := _choose_autonomous_task(r, needs, assigned_counts)
+				_reassign_task_count(assigned_counts, cur_assigned, resumed)
+				cur_assigned = resumed
 				r["assigned_task"] = cur_assigned
 				r["task_progress"] = 0.0
 		elif cur_assigned == "idle":
-			var idle_decay := exp(-THERMAL_COOL_RATE_PER_H * therm_mult * safe_dt)
-			var idle_eq := AMBIENT_TEMP_C + 2.0
-			temp_c = clampf(idle_eq + (temp_c - idle_eq) * idle_decay, -20.0, MAX_TEMP_C)
-			r["motor_temp_c"] = temp_c
+			if not already_stepped_in_substep:
+				var idle_decay := exp(-THERMAL_COOL_RATE_PER_H * therm_mult * safe_dt)
+				var idle_eq := AMBIENT_TEMP_C + 2.0
+				temp_c = clampf(idle_eq + (temp_c - idle_eq) * idle_decay, -20.0, MAX_TEMP_C)
+				r["motor_temp_c"] = temp_c
 			if heal_rate > 0.0:
 				wear_pct = clampf(wear_pct - heal_rate * safe_dt, 0.0, 100.0)
 				r["wear_pct"] = wear_pct
 		else:
-			# Active autonomous work task
+			# Active autonomous work task (path_blocked or depleted robots emit zero ghost work)
 			var throttled := temp_c >= OVERHEAT_AMBER_C
 			var eff := 1.0
-			if bat_wh <= 1e-3:
+			if bat_wh <= 1e-3 or bool(r.get("path_blocked", false)):
 				eff = 0.0
 			else:
 				if temp_c >= OVERHEAT_RED_C:
@@ -1512,17 +1552,22 @@ func step_autonomous_fleet(dt_h: float, settlement_needs: Dictionary = {}) -> Di
 				var prog := _sanitize_nonneg(r.get("task_progress", 0.0), 0.0)
 				r["task_progress"] = fposmod(prog + safe_dt * 0.45 * eff, 1.0)
 
-				# Avoid double-draining/heating if M1-M8 step_hours already ran an active physical current_task
-				if cmd_task == "idle":
-					var auto_draw_wh := draw_kw * 0.18 * 1000.0 * safe_dt
-					bat_wh = maxf(0.0, bat_wh - auto_draw_wh)
-					r["battery_wh"] = bat_wh
-					var work_eq := AMBIENT_TEMP_C + (14.0 / therm_mult)
+				var auto_draw_wh := draw_kw * 0.18 * 1000.0 * safe_dt
+				bat_wh = maxf(0.0, bat_wh - auto_draw_wh)
+				r["battery_wh"] = bat_wh
+				var work_eq := AMBIENT_TEMP_C + (14.0 / therm_mult)
+				if already_stepped_in_substep:
+					# step_hours() already applied cooling this substep; only apply positive work warming
+					if temp_c < work_eq:
+						var warm_alpha := 1.0 - exp(-THERMAL_COOL_RATE_PER_H * therm_mult * safe_dt)
+						temp_c = clampf(temp_c + (work_eq - temp_c) * warm_alpha, -20.0, MAX_TEMP_C)
+						r["motor_temp_c"] = temp_c
+				else:
 					var work_decay := exp(-THERMAL_COOL_RATE_PER_H * therm_mult * safe_dt)
 					temp_c = clampf(work_eq + (temp_c - work_eq) * work_decay, -20.0, MAX_TEMP_C)
 					r["motor_temp_c"] = temp_c
-					wear_pct = clampf(wear_pct + 0.08 * wear_mult * safe_dt, 0.0, 100.0)
-					r["wear_pct"] = wear_pct
+				wear_pct = clampf(wear_pct + 0.08 * wear_mult * safe_dt, 0.0, 100.0)
+				r["wear_pct"] = wear_pct
 
 				# Bioprinted vascular skin gently heals wear during bio-lab assistance too
 				if cur_assigned == "assist_bioprinting" and heal_rate > 0.0:
@@ -1547,7 +1592,6 @@ func step_autonomous_fleet(dt_h: float, settlement_needs: Dictionary = {}) -> Di
 
 		r["thermal_throttle"] = float(r.get("motor_temp_c", 28.0)) >= OVERHEAT_AMBER_C
 		active_counts[cur_assigned] = int(active_counts.get(cur_assigned, 0)) + 1
-		assigned_counts[cur_assigned] = int(assigned_counts.get(cur_assigned, 0)) + 1
 
 	return {
 		"crop_health_bonus_per_h": clampf(crop_bonus_sum, 0.0, 6.0),
@@ -1559,6 +1603,14 @@ func step_autonomous_fleet(dt_h: float, settlement_needs: Dictionary = {}) -> Di
 		"motor_lab_telemetry_bonus": clampf(1.0 + motor_telem_add, 1.0, 2.0),
 		"active_workers_by_task": active_counts,
 	}
+
+
+func sync_fleet_hazards(hazards: HazardEngine, now_h: float) -> void:
+	if hazards == null:
+		return
+	var safe_now := _sanitize_nonneg(now_h, 0.0)
+	for rid in get_robot_ids():
+		_sync_robot_hazards(rid, robots[rid], hazards, safe_now)
 
 
 func _sanitize_ascii_token(raw: String, fallback: String, max_len: int = 64) -> String:
@@ -1576,7 +1628,7 @@ func _sanitize_ascii_token(raw: String, fallback: String, max_len: int = 64) -> 
 func run_humanoid_experiment(
 	robot_id: String,
 	experiment_id: String,
-	biome_id: String = "earth_fl",
+	biome_id: String = BiomeConfig.DEFAULT_BIOME_ID,
 	gravity_g: float = 1.0,
 	now_h: float = 0.0
 ) -> Dictionary:
@@ -1592,10 +1644,10 @@ func run_humanoid_experiment(
 		}
 	if is_nan(gravity_g) or is_inf(gravity_g) or gravity_g < 0.05 or gravity_g > 3.0:
 		return {"ok": false, "reason": "invalid_gravity", "robot_id": robot_id}
-	if is_nan(now_h) or is_inf(now_h) or now_h < 0.0:
+	if is_nan(now_h) or is_inf(now_h) or now_h < 0.0 or now_h > 1e12:
 		return {"ok": false, "reason": "invalid_time", "robot_id": robot_id}
 
-	var clean_biome := _sanitize_ascii_token(biome_id, "earth_fl", 64)
+	var clean_biome := _sanitize_ascii_token(biome_id, BiomeConfig.DEFAULT_BIOME_ID, 64)
 	var r: Dictionary = robots[robot_id]
 	var archetype := str(r.get("archetype", "standard_anthro"))
 	var covering := get_robot_covering(robot_id)
@@ -1810,11 +1862,17 @@ func run_humanoid_experiment(
 	var seq := _next_experiment_seq
 	_next_experiment_seq += 1
 	var run_id := "exp-%04d" % seq
+	var safe_robot_name := str(r.get("name", robot_id))
+	if safe_robot_name.length() > 64:
+		safe_robot_name = safe_robot_name.substr(0, 64)
+	var safe_summary := summary_str
+	if safe_summary.length() > 512:
+		safe_summary = safe_summary.substr(0, 512)
 	var run_dict := {
 		"run_id": run_id,
 		"seq": seq,
 		"robot_id": robot_id,
-		"robot_name": str(r.get("name", robot_id)),
+		"robot_name": safe_robot_name,
 		"experiment_id": clean_exp,
 		"biome_id": clean_biome,
 		"gravity_g": snappedf(gravity_g, 0.001),
@@ -1822,7 +1880,7 @@ func run_humanoid_experiment(
 		"archetype": archetype,
 		"sim_hours": snappedf(now_h, 0.001),
 		"thermal_throttle": final_throttled,
-		"summary": summary_str,
+		"summary": safe_summary,
 		"metrics": metrics,
 	}
 	experiment_runs.append(run_dict)
@@ -1861,17 +1919,25 @@ func export_experiment_runs_json(robot_id: String = "") -> String:
 
 
 func _csv_escape_cell(raw_val: String, neutralize_formula: bool = true) -> String:
+	var has_leading_ctl := false
+	if not raw_val.is_empty():
+		var first_raw_cp := raw_val.unicode_at(0)
+		if first_raw_cp == 9 or first_raw_cp == 10 or first_raw_cp == 13:
+			has_leading_ctl = true
 	var ascii_only := ""
 	for i in range(raw_val.length()):
 		var cp := raw_val.unicode_at(i)
-		if cp == 10 or cp == 13 or (cp >= 32 and cp <= 126):
+		if cp == 9 or cp == 10 or cp == 13:
+			ascii_only += " "
+		elif cp >= 32 and cp <= 126:
 			ascii_only += char(cp)
 		else:
 			ascii_only += "?"
 	var safe := ascii_only
 	if neutralize_formula and not safe.is_empty():
-		var first_ch := safe.substr(0, 1)
-		if first_ch in ["=", "+", "-", "@", "\t", "\r"]:
+		var trimmed_left := safe.lstrip(" \t\r\n")
+		var leading_trigger := (not trimmed_left.is_empty()) and (trimmed_left.substr(0, 1) in ["=", "+", "-", "@"])
+		if has_leading_ctl or leading_trigger:
 			safe = "'" + safe
 	var needs_quote := safe.contains(",") or safe.contains("\"") or safe.contains("\n") or safe.contains("\r")
 	if needs_quote:
@@ -2334,10 +2400,12 @@ func compute_charging_load_kw(dt_h: float = 0.0) -> float:
 		var task := str(r.get("current_task", "idle"))
 		var assigned := str(r.get("assigned_task", "idle"))
 		var at_workshop := str(r.get("zone", "")) == "robot_workshop" or bool(r.get("docked_at_workshop", false))
+		var idle_autonomous := assigned in ["idle", "recharge_dock"]
 		var wants_charge := (
 			(at_workshop and task == "recharge")
-			or (at_workshop and bool(r.get("charging_enabled", true)) and task in ["dock_workshop", "idle"])
-			or (assigned == "recharge_dock" and bool(r.get("charging_enabled", true)))
+			or (at_workshop and task == "dock_workshop" and bool(r.get("charging_enabled", true)))
+			or (at_workshop and task == "idle" and idle_autonomous and bool(r.get("charging_enabled", true)))
+			or (task == "idle" and assigned == "recharge_dock" and bool(r.get("charging_enabled", true)))
 		)
 		if wants_charge:
 			var bat := _sanitize_nonneg(r.get("battery_wh", 0.0), 0.0)
@@ -2484,9 +2552,14 @@ func step_hours(
 			_sync_robot_hazards(rid, r, hazards, safe_now)
 			continue
 
-		# 2. Check workshop charging condition (at workshop, recharge/dock/idle with charging_enabled)
+		# 2. Check workshop charging condition (skip passive idle charging while working autonomously!)
 		var at_workshop := (cur_zone == "robot_workshop") or bool(r.get("docked_at_workshop", false))
-		var is_charging_task := (task == "recharge") or (task in ["dock_workshop", "idle"] and bool(r.get("charging_enabled", true)))
+		var assigned_t := str(r.get("assigned_task", "idle"))
+		var is_charging_task := (
+			(task == "recharge")
+			or (task == "dock_workshop" and bool(r.get("charging_enabled", true)))
+			or (task == "idle" and (assigned_t in ["idle", "recharge_dock"]) and bool(r.get("charging_enabled", true)))
+		)
 
 		# If robot is battery-depleted and NOT able to charge at workshop right now, it stalls
 		if bat_wh <= 1e-6 and not (at_workshop and is_charging_task and p_frac > 0.05):
@@ -2779,8 +2852,9 @@ func _validate_experiment_run_entry(raw: Variant) -> Dictionary:
 	var d: Dictionary = raw
 	if typeof(d.get("run_id", null)) != TYPE_STRING:
 		return {"ok": false}
-	var run_id := str(d["run_id"]).strip_edges()
-	if run_id.is_empty() or run_id.length() > 64:
+	var raw_run_id := str(d["run_id"])
+	var run_id := raw_run_id.strip_edges()
+	if run_id.is_empty() or raw_run_id.length() > 64:
 		return {"ok": false}
 	var seq_p := _parse_nonneg_int(d.get("seq", null))
 	if not bool(seq_p["ok"]) or int(seq_p["value"]) < 1:
@@ -2796,8 +2870,9 @@ func _validate_experiment_run_entry(raw: Variant) -> Dictionary:
 		return {"ok": false}
 	if typeof(d.get("biome_id", null)) != TYPE_STRING:
 		return {"ok": false}
-	var biome_str := str(d["biome_id"]).strip_edges()
-	if biome_str.is_empty() or biome_str.length() > 64:
+	var raw_biome := str(d["biome_id"])
+	var biome_str := raw_biome.strip_edges()
+	if biome_str.is_empty() or raw_biome.length() > 64:
 		return {"ok": false}
 	if not _is_finite_num(d.get("gravity_g", null)):
 		return {"ok": false}

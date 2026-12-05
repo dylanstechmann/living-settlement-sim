@@ -636,15 +636,17 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 		"biome_id": biome_id,
 		"storm_active": storm_active,
 		"power_available_frac": power_frac,
-		"_already_stepped_charging": true,
+		"_already_stepped_in_substep": true,
 	}
 	var auto_res := robots.step_autonomous_fleet(dt_h, settlement_needs)
+	robots.sync_fleet_hazards(hazards, now_h)
 
 	var auto_crop_bonus := float(auto_res.get("crop_health_bonus_per_h", 0.0))
 	if auto_crop_bonus > 0.0 and hydro.rack_count > 0 and hydro.crop_health_pct > 5.0:
 		hydro.apply_cleaning(minf(4.0, auto_crop_bonus * 1.2) * dt_h)
 		if hydro.crop_health_pct < 100.0:
 			hydro.crop_health_pct = clampf(hydro.crop_health_pct + minf(1.8, auto_crop_bonus * 0.45) * dt_h, 0.0, 100.0)
+			hydro_res["crop_health_pct"] = hydro.crop_health_pct
 
 	var auto_pw_repair := float(auto_res.get("power_water_repair_per_h", 0.0))
 	if auto_pw_repair > 0.0:
@@ -1168,10 +1170,14 @@ func _validate_robots_section(
 			var rob_id_s := str(erob["value"])
 			if not RobotFleetSim.CORE_ROBOT_IDS.has(rob_id_s) and not RobotFleetSim.FABRICATED_SLOT_IDS.has(rob_id_s):
 				return {"ok": false, "error": "%s.robot_id '%s' is not a valid robot slot" % [elbl, rob_id_s]}
+			if str(ername["value"]).length() > 64:
+				return {"ok": false, "error": "%s.robot_name exceeds 64 chars" % elbl}
 			if not RobotFleetSim.VALID_EXPERIMENTS.has(str(eexp["value"])):
 				return {"ok": false, "error": "%s.experiment_id must be one of %s" % [elbl, str(RobotFleetSim.VALID_EXPERIMENTS)]}
 			if str(ebio["value"]).strip_edges().is_empty() or str(ebio["value"]).length() > 64:
 				return {"ok": false, "error": "%s.biome_id must be a non-empty String (<= 64 chars)" % elbl}
+			if str(esum["value"]).length() > 512:
+				return {"ok": false, "error": "%s.summary exceeds 512 chars" % elbl}
 			if not RobotFleetSim.VALID_COVERINGS.has(str(ecov["value"])):
 				return {"ok": false, "error": "%s.covering is invalid" % elbl}
 			if not RobotFleetSim.VALID_ARCHETYPES.has(str(earch["value"])):

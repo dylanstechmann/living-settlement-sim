@@ -7,6 +7,7 @@ func run(t: TestHarness) -> void:
 	_test_humanoid_experiments_biomes_no_lockouts_cap_and_exports(t)
 	_test_iris_and_hair_pigments_validation(t)
 	_test_save_v7_roundtrip_migrations_and_fail_closed_rollback(t)
+	_test_review_regressions_dual_step_hysteresis_dt_biomes_csv_and_direct_fleet_load(t)
 
 
 func _test_autonomous_dispatch_hysteresis_and_manual_pin(t: TestHarness) -> void:
@@ -604,6 +605,8 @@ func _test_save_v7_roundtrip_migrations_and_fail_closed_rollback(t: TestHarness)
 		t.assert_false(bool(a1["thermal_throttle"]), str(m[0]) + " defaults thermal_throttle to false")
 		t.assert_eq(dirty.robots.experiment_runs.size(), 0, str(m[0]) + " resets experiment_runs to []")
 		t.assert_near(dirty.economy.cash_usd, 5432.5, 1e-4, str(m[0]) + " preserves cash_usd")
+		var post_mig_run := dirty.run_humanoid_experiment("atlas-01", "locomotion_benchmark")
+		t.assert_eq(str((post_mig_run["run"] as Dictionary)["run_id"]), "exp-0001", str(m[0]) + " migration reset _next_experiment_seq to 1")
 
 	# 3. Fail-closed atomic rollback on malformed save/7 and save/6 smuggling payloads
 	var pre_snapshot := dst.serialize_save_json()
@@ -712,3 +715,224 @@ func _test_save_v7_roundtrip_migrations_and_fail_closed_rollback(t: TestHarness)
 		t.assert_false(bool(drej.get("ok", true)), "load_save_dict rejects: " + dname)
 		t.assert_true(not str(drej.get("error", "")).is_empty(), "load_save_dict error returned for " + dname)
 		t.assert_eq(dst.serialize_save_json(), pre_snapshot, "load_save_dict atomic rollback preserved state after " + dname)
+
+
+func _test_review_regressions_dual_step_hysteresis_dt_biomes_csv_and_direct_fleet_load(t: TestHarness) -> void:
+	# 1. Dual-stepping non-double-counting, path_blocked zero ghost work, and fabricated workshop battery drain
+	var fl_dual := RobotFleetSim.new()
+	fl_dual.set_robot_task("atlas-01", "assist_bioprinting", false)
+	fl_dual.set_robot_task("pocketpal-02", "tend_crops", true)
+	fl_dual.assign_task("atlas-01", "maintenance", "utility_core")
+	fl_dual.assign_task("pocketpal-02", "follow_player")
+	var bat_a0 := float(fl_dual.robots["atlas-01"]["battery_wh"])
+	var bat_p0 := float(fl_dual.robots["pocketpal-02"]["battery_wh"])
+	var temp_a0 := float(fl_dual.robots["atlas-01"]["motor_temp_c"])
+	var wear_a0 := float(fl_dual.robots["atlas-01"]["wear_pct"])
+	var dual_res := fl_dual.step_autonomous_fleet(0.5, {
+		"crop_need": 0.9,
+		"power_water_need": 0.9,
+		"bioprint_active": true,
+		"fab_active": true,
+		"surface_need": 0.9,
+	})
+	t.assert_near(float(dual_res["crop_health_bonus_per_h"]), 0.0, 1e-6, "follow_player yields and emits 0 crop bonus")
+	t.assert_near(float(dual_res["bioprint_speed_mult"]), 1.0, 1e-6, "active current_task yields and emits 0 bioprint bonus")
+	t.assert_near(float(dual_res["power_water_repair_per_h"]), 0.0, 1e-6, "active current_task yields and emits 0 maintenance bonus")
+	t.assert_near(float(fl_dual.robots["atlas-01"]["battery_wh"]), bat_a0, 1e-6, "yielding robot battery_wh untouched by step_autonomous_fleet")
+	t.assert_near(float(fl_dual.robots["pocketpal-02"]["battery_wh"]), bat_p0, 1e-6, "follow_player battery_wh untouched by step_autonomous_fleet")
+	t.assert_near(float(fl_dual.robots["atlas-01"]["motor_temp_c"]), temp_a0, 1e-6, "yielding robot motor_temp_c untouched")
+	t.assert_near(float(fl_dual.robots["atlas-01"]["wear_pct"]), wear_a0, 1e-6, "yielding robot wear_pct untouched")
+
+	# path_blocked robot emits zero autonomous bonuses and zero task_progress
+	var fl_blk := RobotFleetSim.new()
+	fl_blk.set_robot_task("atlas-01", "tend_crops", true)
+	fl_blk.set_robot_task("pocketpal-02", "idle", true)
+	fl_blk.set_robot_path_blocked("atlas-01", true, "blocked_corridor")
+	var blk_res := fl_blk.step_autonomous_fleet(0.5, {"crop_need": 1.0})
+	t.assert_near(float(blk_res["crop_health_bonus_per_h"]), 0.0, 1e-6, "path_blocked robot emits 0 crop bonus")
+	t.assert_near(float(fl_blk.robots["atlas-01"]["task_progress"]), 0.0, 1e-6, "path_blocked robot task_progress stays 0.0")
+
+	# Fabricated anthro-03 in robot_workshop drains battery while working autonomously (no infinite passive workshop charging!)
+	var sim_ws := SettlementSim.new()
+	sim_ws.economy.cash_usd = 5000.0
+	sim_ws.power_water.battery_soc_kwh = 130.0
+	t.assert_true(bool(sim_ws.fabricate_humanoid("Maint-03", "standard_anthro", "maintenance").get("ok", false)), "fab anthro-03 in workshop")
+	var bat_start := float(sim_ws.robots.get_robot("anthro-03")["battery_wh"])
+	sim_ws.step_hours(2.0)
+	var bat_after := float(sim_ws.robots.get_robot("anthro-03")["battery_wh"])
+	t.assert_eq(str(sim_ws.robots.get_robot("anthro-03")["assigned_task"]), "maintain_power_water", "anthro-03 works autonomously on maintain_power_water")
+	t.assert_true(bat_after < bat_start - 100.0, "fabricated anthro-03 drains battery while working autonomously in SettlementSim (%.1f < %.1f)" % [bat_after, bat_start])
+
+	# Verify hydro_res["crop_health_pct"] stays synced after autonomous crop tending
+	sim_ws.hydro.crop_health_pct = 82.0
+	var step_sync := sim_ws.step_hours(0.25)
+	t.assert_near(float((step_sync["hydro"] as Dictionary)["crop_health_pct"]), sim_ws.hydro.crop_health_pct, 1e-5, "hydro_res.crop_health_pct matches hydro.crop_health_pct after autonomous tending")
+
+	# Verify specialty wake-up for grow_room_tending and maintenance when needs recover >= 0.25
+	var fl_wake := RobotFleetSim.new()
+	fl_wake.fabricate_humanoid("Maint-03", "standard_anthro", "maintenance")
+	fl_wake.step_autonomous_fleet(0.25, {"crop_need": 0.0, "power_water_need": 0.0, "surface_need": 0.8})
+	t.assert_eq(str(fl_wake.get_robot("pocketpal-02")["assigned_task"]), "patrol_surface_yard", "grow_room_tending shifts away when crop_need == 0")
+	t.assert_eq(str(fl_wake.get_robot("anthro-03")["assigned_task"]), "patrol_surface_yard", "maintenance shifts away when power_water_need == 0")
+	fl_wake.step_autonomous_fleet(0.25, {"crop_need": 0.4, "power_water_need": 0.4, "surface_need": 0.8})
+	t.assert_eq(str(fl_wake.get_robot("pocketpal-02")["assigned_task"]), "tend_crops", "grow_room_tending wakes back to tend_crops when crop_need >= 0.25")
+	t.assert_eq(str(fl_wake.get_robot("anthro-03")["assigned_task"]), "maintain_power_water", "maintenance wakes back to maintain_power_water when power_water_need >= 0.25")
+
+	# 2. Hysteresis with charging_enabled == false and power_available_frac == 0.0 (both < 25% and 25..80%)
+	var fl_hyst := RobotFleetSim.new()
+	var max_b := float(fl_hyst.robots["atlas-01"]["max_battery_wh"])
+	fl_hyst.robots["atlas-01"]["battery_wh"] = max_b * 0.20
+	fl_hyst.set_robot_charging("atlas-01", false)
+	fl_hyst.step_autonomous_fleet(0.25, {"crop_need": 0.6, "power_available_frac": 1.0})
+	t.assert_true(str(fl_hyst.robots["atlas-01"]["assigned_task"]) != "recharge_dock", "charging_enabled=false at <25% does not trap on recharge_dock")
+
+	fl_hyst.set_robot_charging("atlas-01", true)
+	fl_hyst.robots["atlas-01"]["battery_wh"] = max_b * 0.20
+	fl_hyst.step_autonomous_fleet(0.25, {"crop_need": 0.6, "power_available_frac": 0.0})
+	t.assert_true(str(fl_hyst.robots["atlas-01"]["assigned_task"]) != "recharge_dock", "blackout (power_available_frac=0) at <25% does not trap on recharge_dock")
+
+	# At 50% battery while on recharge_dock, losing power or disabling charging exits recharge_dock
+	fl_hyst.robots["atlas-01"]["battery_wh"] = max_b * 0.50
+	fl_hyst.robots["atlas-01"]["assigned_task"] = "recharge_dock"
+	fl_hyst.step_autonomous_fleet(0.10, {"crop_need": 0.6, "power_available_frac": 0.0})
+	t.assert_true(str(fl_hyst.robots["atlas-01"]["assigned_task"]) != "recharge_dock", "blackout at 50% exits recharge_dock")
+
+	fl_hyst.robots["atlas-01"]["battery_wh"] = max_b * 0.50
+	fl_hyst.robots["atlas-01"]["assigned_task"] = "recharge_dock"
+	fl_hyst.set_robot_charging("atlas-01", false)
+	fl_hyst.step_autonomous_fleet(0.10, {"crop_need": 0.6, "power_available_frac": 1.0})
+	t.assert_true(str(fl_hyst.robots["atlas-01"]["assigned_task"]) != "recharge_dock", "charging_enabled=false at 50% exits recharge_dock")
+
+	# When battery hits 0 Wh with can_charge == false, stalls cleanly; resumes recharge as soon as can_charge == true
+	fl_hyst.robots["atlas-01"]["battery_wh"] = 0.0
+	fl_hyst.set_robot_task("pocketpal-02", "idle", true)
+	var stall_res := fl_hyst.step_autonomous_fleet(0.25, {"crop_need": 0.8, "power_available_frac": 0.0})
+	t.assert_near(float(stall_res["crop_health_bonus_per_h"]), 0.0, 1e-6, "0 Wh robot emits 0 work bonuses when unable to charge")
+	fl_hyst.set_robot_charging("atlas-01", true)
+	fl_hyst.step_autonomous_fleet(0.25, {"crop_need": 0.8, "power_available_frac": 1.0})
+	t.assert_eq(str(fl_hyst.robots["atlas-01"]["assigned_task"]), "recharge_dock", "0 Wh robot enters recharge_dock as soon as power & charging return")
+	t.assert_gt(float(fl_hyst.robots["atlas-01"]["battery_wh"]), 100.0, "recharged once power restored")
+
+	# 3. step_autonomous_fleet with dt_h = 0.0, negative dt_h, NAN, INF
+	var fl_dt := RobotFleetSim.new()
+	fl_dt.set_robot_task("atlas-01", "tend_crops", true)
+	var snap_bat_dt := float(fl_dt.robots["atlas-01"]["battery_wh"])
+	for bad_dt in [0.0, -1.0, NAN, INF, -INF]:
+		var dt_res := fl_dt.step_autonomous_fleet(bad_dt, {"crop_need": 1.0})
+		t.assert_near(float(dt_res["crop_health_bonus_per_h"]), 0.0, 1e-6, "invalid/zero dt_h emits 0 crop bonus")
+		t.assert_near(float(dt_res["bioprint_speed_mult"]), 1.0, 1e-6, "invalid/zero dt_h emits 1.0 bioprint mult")
+		t.assert_eq(int((dt_res["active_workers_by_task"] as Dictionary)["tend_crops"]), 1, "invalid/zero dt_h still reports active_workers_by_task")
+		t.assert_near(float(fl_dt.robots["atlas-01"]["battery_wh"]), snap_bat_dt, 1e-6, "invalid/zero dt_h leaves battery_wh untouched")
+
+	# 4. All 4 biomes including orbital_spin_ring (0.65g) + default BiomeConfig.DEFAULT_BIOME_ID + now_h > 1e12 rejection
+	var torques: Dictionary = {}
+	var energies: Dictionary = {}
+	for bid in ["lunar_south_pole", "martian_lava_tube", "orbital_spin_ring", "earth_underground_fl"]:
+		var sb := SettlementSim.new()
+		sb.set_biome_scenario(bid)
+		var rb := sb.run_humanoid_experiment("atlas-01", "locomotion_benchmark")
+		t.assert_true(bool(rb.get("ok", false)), "locomotion_benchmark runs on biome " + bid)
+		t.assert_eq(str((rb["run"] as Dictionary)["biome_id"]), bid, "biome_id preserved for " + bid)
+		torques[bid] = float(((rb["run"] as Dictionary)["metrics"] as Dictionary)["peak_joint_torque_nm"])
+		energies[bid] = float(((rb["run"] as Dictionary)["metrics"] as Dictionary)["energy_wh_per_km"])
+	t.assert_true(
+		float(torques["lunar_south_pole"]) < float(torques["martian_lava_tube"])
+		and float(torques["martian_lava_tube"]) < float(torques["orbital_spin_ring"])
+		and float(torques["orbital_spin_ring"]) < float(torques["earth_underground_fl"]),
+		"peak_joint_torque_nm strictly ordered across all 4 biomes (lunar < mars < orbital < earth)"
+	)
+	t.assert_true(
+		float(energies["lunar_south_pole"]) < float(energies["martian_lava_tube"])
+		and float(energies["martian_lava_tube"]) < float(energies["orbital_spin_ring"])
+		and float(energies["orbital_spin_ring"]) < float(energies["earth_underground_fl"]),
+		"energy_wh_per_km strictly ordered across all 4 biomes (lunar < mars < orbital < earth)"
+	)
+	var fl_def := RobotFleetSim.new()
+	var def_exp := fl_def.run_humanoid_experiment("atlas-01", "locomotion_benchmark")
+	t.assert_eq(str((def_exp["run"] as Dictionary)["biome_id"]), BiomeConfig.DEFAULT_BIOME_ID, "default biome_id uses BiomeConfig.DEFAULT_BIOME_ID")
+	t.assert_false(bool(fl_def.run_humanoid_experiment("atlas-01", "locomotion_benchmark", "", 1.0, 2e12).get("ok", true)), "now_h > 1e12 rejected")
+
+	# 5. CSV formula neutralization for +, -, @, \t, \r, \n, leading whitespace before =, and embedded newline
+	var fl_csv := RobotFleetSim.new()
+	var payloads := [
+		["+1+1", "'+1+1"],
+		["-2+3", "'-2+3"],
+		["@SUM(A1:B2)", "'@SUM(A1:B2)"],
+		["\t=1+1", "' =1+1"],
+		["\r=1+1", "' =1+1"],
+		["\n=CMD", "' =CMD"],
+		["  =1+1", "'  =1+1"],
+		["Line1\nLine2", "Line1 Line2"],
+	]
+	for p_pair in payloads:
+		fl_csv.robots["atlas-01"]["name"] = str(p_pair[0])
+		fl_csv.run_humanoid_experiment("atlas-01", "dexterous_manipulation")
+	var csv_out := fl_csv.export_experiment_runs_csv("atlas-01")
+	t.assert_false(csv_out.contains("\r"), "CSV output contains zero raw CR bytes")
+	var csv_rows := csv_out.strip_edges().split("\n")
+	t.assert_eq(csv_rows.size(), payloads.size() + 1, "CSV row count stays exact (no intra-cell newline splitting)")
+	for idx in range(payloads.size()):
+		var expected_tok := str((payloads[idx] as Array)[1])
+		t.assert_contains(csv_rows[idx + 1], "," + expected_tok + ",", "CSV neutralized cell %d -> %s" % [idx, expected_tok])
+
+	# 6. Direct RobotFleetSim.from_save_dict() fail-closed validation on malformed M9 payloads
+	var fl_good := RobotFleetSim.new()
+	fl_good.set_robot_task("atlas-01", "tend_crops", true)
+	fl_good.set_robot_pigments("atlas-01", "sapphire_blue", "golden_blonde")
+	fl_good.run_humanoid_experiment("atlas-01", "locomotion_benchmark")
+	var good_dict := fl_good.to_save_dict()
+	var fl_target := RobotFleetSim.new()
+	t.assert_true(fl_target.from_save_dict(good_dict), "direct RobotFleetSim.from_save_dict accepts valid M9 payload")
+	var target_snap := JSON.stringify(fl_target.to_save_dict(), "", true)
+
+	var direct_bad: Array[Dictionary] = []
+	var db1 := good_dict.duplicate(true)
+	(db1["robots"]["atlas-01"] as Dictionary)["assigned_task"] = "bad_task"
+	direct_bad.append({"name": "direct_bad_assigned_task", "data": db1})
+
+	var db2 := good_dict.duplicate(true)
+	(db2["robots"]["atlas-01"] as Dictionary)["iris_pigment"] = "infrared"
+	direct_bad.append({"name": "direct_bad_iris_pigment", "data": db2})
+
+	var db3 := good_dict.duplicate(true)
+	(db3["robots"]["atlas-01"] as Dictionary)["hair_pigment"] = "plasma_pink"
+	direct_bad.append({"name": "direct_bad_hair_pigment", "data": db3})
+
+	var db4 := good_dict.duplicate(true)
+	(db4["robots"]["atlas-01"] as Dictionary)["task_progress"] = NAN
+	direct_bad.append({"name": "direct_nan_task_progress", "data": db4})
+
+	var db5 := good_dict.duplicate(true)
+	(db5["robots"]["atlas-01"] as Dictionary)["auto_assign"] = 1
+	direct_bad.append({"name": "direct_non_bool_auto_assign", "data": db5})
+
+	var db6 := good_dict.duplicate(true)
+	((db6["experiment_runs"] as Array)[0] as Dictionary)["robot_name"] = "A".repeat(65)
+	direct_bad.append({"name": "direct_oversized_robot_name", "data": db6})
+
+	var db7 := good_dict.duplicate(true)
+	((db7["experiment_runs"] as Array)[0] as Dictionary)["summary"] = "S".repeat(513)
+	direct_bad.append({"name": "direct_oversized_summary", "data": db7})
+
+	var db8 := good_dict.duplicate(true)
+	((db8["experiment_runs"] as Array)[0] as Dictionary)["run_id"] = " ".repeat(60) + "exp-1"
+	direct_bad.append({"name": "direct_oversized_raw_run_id", "data": db8})
+
+	var db9 := good_dict.duplicate(true)
+	db9["next_experiment_seq"] = 1
+	direct_bad.append({"name": "direct_seq_collision", "data": db9})
+
+	for entry in direct_bad:
+		t.assert_false(fl_target.from_save_dict(entry["data"]), "RobotFleetSim.from_save_dict rejects: " + str(entry["name"]))
+		t.assert_eq(JSON.stringify(fl_target.to_save_dict(), "", true), target_snap, "direct from_save_dict atomic rollback preserved state after " + str(entry["name"]))
+
+	# Verify SettlementSim also rejects oversized robot_name and summary symmetrically
+	var sim_len := SettlementSim.new()
+	sim_len.run_humanoid_experiment("atlas-01", "locomotion_benchmark")
+	var base_len_dict := sim_len.to_save_dict()
+	var bad_rname := base_len_dict.duplicate(true)
+	(((bad_rname["robots"] as Dictionary)["experiment_runs"] as Array)[0] as Dictionary)["robot_name"] = "R".repeat(65)
+	t.assert_false(bool(sim_len.load_save_dict(bad_rname).get("ok", true)), "SettlementSim rejects >64 char experiment robot_name")
+	var bad_sum := base_len_dict.duplicate(true)
+	(((bad_sum["robots"] as Dictionary)["experiment_runs"] as Array)[0] as Dictionary)["summary"] = "S".repeat(513)
+	t.assert_false(bool(sim_len.load_save_dict(bad_sum).get("ok", true)), "SettlementSim rejects >512 char experiment summary")
