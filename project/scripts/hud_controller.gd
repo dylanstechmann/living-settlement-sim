@@ -854,6 +854,7 @@ func rebuild_fleet_selectors(force: bool = false) -> void:
 	var fallback_id := "atlas-01" if valid_ids.has("atlas-01") else (valid_ids[0] if not valid_ids.is_empty() else "atlas-01")
 
 	var ws_changed := false
+	var ml_changed := false
 	if not valid_ids.has(_selected_chat_robot):
 		_selected_chat_robot = fallback_id
 		if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
@@ -863,6 +864,7 @@ func rebuild_fleet_selectors(force: bool = false) -> void:
 		ws_changed = true
 	if not valid_ids.has(_selected_motor_lab_robot):
 		_selected_motor_lab_robot = fallback_id
+		ml_changed = true
 
 	_clear_selector_box(_chat_robot_selector_box)
 	_chat_robot_buttons.clear()
@@ -902,11 +904,17 @@ func rebuild_fleet_selectors(force: bool = false) -> void:
 
 	if ws_changed:
 		_rebuild_workshop_slots()
+	if active_panel == "motor_lab" and anthro_bridge != null and not anthro_bridge.motor_lab_open:
+		close_all_panels()
+	elif ml_changed and active_panel == "motor_lab" and anthro_bridge != null and anthro_bridge.motor_lab_open:
+		if anthro_bridge.motor_lab_robot_id != _selected_motor_lab_robot:
+			anthro_bridge.open_motor_lab(_selected_motor_lab_robot)
 
 
 func select_chat_robot(robot_id: String) -> void:
-	if sim != null and not sim.robots.get_robot(robot_id).is_empty():
-		_selected_chat_robot = robot_id
+	if sim != null:
+		if not sim.robots.get_robot(robot_id).is_empty():
+			_selected_chat_robot = robot_id
 	elif not robot_id.is_empty():
 		_selected_chat_robot = robot_id
 	if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
@@ -915,8 +923,9 @@ func select_chat_robot(robot_id: String) -> void:
 
 
 func select_workshop_robot(robot_id: String) -> void:
-	if sim != null and not sim.robots.get_robot(robot_id).is_empty():
-		_selected_workshop_robot = robot_id
+	if sim != null:
+		if not sim.robots.get_robot(robot_id).is_empty():
+			_selected_workshop_robot = robot_id
 	elif not robot_id.is_empty():
 		_selected_workshop_robot = robot_id
 	_rebuild_workshop_slots()
@@ -924,8 +933,9 @@ func select_workshop_robot(robot_id: String) -> void:
 
 
 func select_motor_lab_robot(robot_id: String) -> void:
-	if sim != null and not sim.robots.get_robot(robot_id).is_empty():
-		_selected_motor_lab_robot = robot_id
+	if sim != null:
+		if not sim.robots.get_robot(robot_id).is_empty():
+			_selected_motor_lab_robot = robot_id
 	elif not robot_id.is_empty():
 		_selected_motor_lab_robot = robot_id
 	if anthro_bridge != null and anthro_bridge.motor_lab_open and anthro_bridge.motor_lab_robot_id != _selected_motor_lab_robot:
@@ -1900,8 +1910,10 @@ func fabricate_workshop_humanoid(
 	role_focus: String = "general"
 ) -> Dictionary:
 	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	var used_main := false
 	if main_ref != null and main_ref.has_method("fabricate_humanoid"):
 		res = main_ref.call("fabricate_humanoid", display_name, archetype, role_focus)
+		used_main = true
 	elif sim != null:
 		res = sim.fabricate_humanoid(display_name, archetype, role_focus)
 	if bool(res.get("ok", false)):
@@ -1910,7 +1922,8 @@ func fabricate_workshop_humanoid(
 			_selected_workshop_robot = new_rid
 		if _ws_custom_name_input != null:
 			_ws_custom_name_input.text = ""
-		rebuild_fleet_selectors(true)
+		if not used_main:
+			rebuild_fleet_selectors(true)
 		_rebuild_workshop_slots()
 		var msg := "Fabricated %s (%s / %s | Fleet %d/%d)." % [
 			new_rid,
@@ -1925,25 +1938,29 @@ func fabricate_workshop_humanoid(
 			_ws_status_label.text = msg
 			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
 		state_mutated.emit()
+		refresh_hud()
 	else:
 		var err := "Humanoid fabrication blocked (%s)." % str(res.get("reason", "error"))
 		show_toast(err, true)
 		if _ws_status_label != null:
 			_ws_status_label.text = err
 			_ws_status_label.add_theme_color_override("font_color", COL_RED)
-	refresh_hud()
+		refresh_hud()
 	return res
 
 
 func decommission_workshop_robot(robot_id: String) -> Dictionary:
 	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	var used_main := false
 	if main_ref != null and main_ref.has_method("decommission_humanoid"):
 		res = main_ref.call("decommission_humanoid", robot_id)
+		used_main = true
 	elif sim != null:
 		res = sim.decommission_humanoid(robot_id)
 	if bool(res.get("ok", false)):
-		rebuild_fleet_selectors(true)
-		_rebuild_workshop_slots()
+		if not used_main:
+			rebuild_fleet_selectors(true)
+			_rebuild_workshop_slots()
 		var ret_cov := str(res.get("returned_covering", ""))
 		var ret_note := (" (returned %s to stock)" % ret_cov) if not ret_cov.is_empty() else ""
 		var msg := "Decommissioned %s%s (Fleet %d/%d)." % [
@@ -1958,13 +1975,15 @@ func decommission_workshop_robot(robot_id: String) -> Dictionary:
 			_ws_status_label.text = msg
 			_ws_status_label.add_theme_color_override("font_color", COL_AMBER)
 		state_mutated.emit()
+		if not used_main:
+			refresh_hud()
 	else:
 		var err := "Decommission blocked (%s)." % str(res.get("reason", "error"))
 		show_toast(err, true)
 		if _ws_status_label != null:
 			_ws_status_label.text = err
 			_ws_status_label.add_theme_color_override("font_color", COL_RED)
-	refresh_hud()
+		refresh_hud()
 	return res
 
 
@@ -2575,6 +2594,8 @@ func _refresh_workshop_panel() -> void:
 			skills_str,
 		]
 
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
 	if _ws_charge_check != null:
 		_ws_charge_check.button_pressed = bool(r.get("charging_enabled", true))
 
@@ -2589,8 +2610,6 @@ func _refresh_workshop_panel() -> void:
 			skin_stock,
 		]
 
-	var prev_sync := _syncing_ui
-	_syncing_ui = true
 	var cur_cov := sim.robots.get_robot_covering(_selected_workshop_robot)
 	var cur_op := sim.robots.get_robot_covering_opacity(_selected_workshop_robot)
 	if _ws_covering_opt != null:
@@ -3166,7 +3185,7 @@ func _refresh_bio_labs_panel() -> void:
 		var est_hair := clampf(95.0 + (media_fresh - 50.0) * 0.65, 50.0, 150.0)
 		var skin_stock := int(sim.robots.covering_inventory.get("bioprinted_skin", 0))
 		var skin_batches := sim.robots.bioprinted_skin_batches.size()
-		if skin_batches > 0:
+		if skin_batches > 0 and batch != BioLabsSim.BIOPRINT_CONSTRUCT_ANTHRO_SKIN:
 			var latest_b: Dictionary = sim.robots.bioprinted_skin_batches[skin_batches - 1]
 			est_perf = float(latest_b.get("vascular_perfusion_pct", est_perf))
 			est_hair = float(latest_b.get("hair_follicle_density_per_cm2", est_hair))

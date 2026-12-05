@@ -6,6 +6,7 @@ func run(t: TestHarness) -> void:
 	_test_robot_visual_3d_coverings_archetypes_and_accents(t)
 	_test_anthro_bridge_single_closest_live_tendon_cap(t)
 	_test_main_dynamic_fleet_ui_bioprint_skin_and_js_hooks(t)
+	_test_m8_review_regressions(t)
 
 
 func _assert_pure_ascii(t: TestHarness, text: String, label: String) -> void:
@@ -493,6 +494,368 @@ func _test_main_dynamic_fleet_ui_bioprint_skin_and_js_hooks(t: TestHarness) -> v
 		int(main.get_robot_visual("atlas-01").get_anthro_rig().get_covering_stats().get("total_visible_covering_meshes", -1)),
 		0,
 		"atlas-01 hides all covering meshes cleanly on save/5 reload"
+	)
+
+	main.hud.close_all_panels()
+	_free_node(main)
+
+
+func _test_m8_review_regressions(t: TestHarness) -> void:
+	# --- 1. AnthroRig vascular containment, opaque hiding, 0% cutaway hiding, render_priority, metrics reset & carpal check ---
+	var rig := AnthroRig.new()
+	t.tree.root.add_child(rig)
+	t.assert_true(rig.setup("high", "all"), "review regression: AnthroRig.setup succeeds")
+
+	rig.set_covering_layer("bioprinted_skin", 0.65, {
+		"vascular_perfusion_pct": 92.0,
+		"hair_follicle_density_per_cm2": 130.0,
+	})
+
+	# Check deterministic render_priority & explicit DEPTH_DRAW_OPAQUE_ONLY across covering materials
+	var pmat := rig.get_covering_primary_material()
+	var amat := rig.get_covering_accent_material()
+	var vmat := rig.get_covering_visor_material()
+	var hmat := rig.get_covering_hair_material()
+	t.assert_true(pmat != null and amat != null and vmat != null and hmat != null, "all 4 covering materials exist")
+	t.assert_true(pmat.render_priority >= 1, "primary covering material render_priority >= 1")
+	t.assert_true(amat.render_priority >= pmat.render_priority, "accent render_priority >= primary")
+	t.assert_true(vmat.render_priority >= pmat.render_priority, "visor render_priority >= primary")
+	t.assert_true(hmat.render_priority >= pmat.render_priority, "hair render_priority >= primary")
+	t.assert_eq(pmat.depth_draw_mode, BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY, "primary uses DEPTH_DRAW_OPAQUE_ONLY")
+	t.assert_eq(amat.depth_draw_mode, BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY, "accent uses DEPTH_DRAW_OPAQUE_ONLY")
+	t.assert_eq(vmat.depth_draw_mode, BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY, "visor uses DEPTH_DRAW_OPAQUE_ONLY")
+	t.assert_eq(hmat.depth_draw_mode, BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY, "hair uses DEPTH_DRAW_OPAQUE_ONLY")
+
+	# Verify EVERY subdermal vascular vessel (all 22) stays strictly inside its parent covering shell envelope
+	var vessel_checked := 0
+
+	# Torso: ellipsoid CoverMesh_torso (SphereMesh r=0.5) -> both ends incl. tube radius must satisfy norm_r2 <= 0.88
+	var torso_body := rig.get_body_node("torso")
+	var torso_shell := torso_body.get_node_or_null("CoverMesh_torso") as MeshInstance3D
+	t.assert_true(torso_shell != null, "CoverMesh_torso exists")
+	if torso_shell != null:
+		var tc := torso_shell.position
+		var ta := torso_shell.scale * 0.5
+		for ch in torso_body.get_children():
+			if ch is MeshInstance3D and str(ch.name).begins_with("CoverVascular"):
+				var vmi := ch as MeshInstance3D
+				vessel_checked += 1
+				var tube_r := 0.5 * maxf(vmi.scale.x, vmi.scale.z)
+				var max_r2 := 0.0
+				for end_y in [-0.5, 0.5]:
+					var end_p: Vector3 = vmi.transform * Vector3(0.0, end_y, 0.0)
+					var radial_xy := Vector2(end_p.x - tc.x, end_p.y - tc.y)
+					var out_dir := radial_xy.normalized() if radial_xy.length() > 1e-6 else Vector2(1.0, 0.0)
+					var p_outer := Vector3(end_p.x + out_dir.x * tube_r, end_p.y + out_dir.y * tube_r, end_p.z)
+					var dx := (p_outer.x - tc.x) / ta.x
+					var dy := (p_outer.y - tc.y) / ta.y
+					var dz := (p_outer.z - tc.z) / ta.z
+					max_r2 = maxf(max_r2, dx * dx + dy * dy + dz * dz)
+				t.assert_true(
+					max_r2 <= 0.88,
+					"%s stays inside torso ellipsoid (max_norm_r2=%.4f <= 0.88)" % [str(vmi.name), max_r2]
+				)
+
+	# Neck: cylinder CoverMesh_neck (min_r = 0.46 * scale.x) -> both ends incl. tube radius <= 0.036 m
+	var neck_body := rig.get_body_node("neck")
+	var neck_shell := neck_body.get_node_or_null("CoverMesh_neck") as MeshInstance3D
+	t.assert_true(neck_shell != null, "CoverMesh_neck exists")
+	if neck_shell != null:
+		var nc := neck_shell.position
+		var neck_min_r := 0.46 * neck_shell.scale.x
+		var neck_half_z := 0.5 * neck_shell.scale.y
+		for ch in neck_body.get_children():
+			if ch is MeshInstance3D and str(ch.name).begins_with("CoverVascular"):
+				var vmi := ch as MeshInstance3D
+				vessel_checked += 1
+				var tube_r := 0.5 * maxf(vmi.scale.x, vmi.scale.z)
+				for end_y in [-0.5, 0.5]:
+					var end_p: Vector3 = vmi.transform * Vector3(0.0, end_y, 0.0)
+					var r_outer := Vector2(end_p.x - nc.x, end_p.y - nc.y).length() + tube_r
+					var dz := absf(end_p.z - nc.z)
+					t.assert_true(
+						r_outer <= 0.036 and r_outer <= neck_min_r - 0.003,
+						"%s endpoint r_outer=%.4f stays inside neck shell (<= 0.036, min_r=%.4f)" % [str(vmi.name), r_outer, neck_min_r]
+					)
+					t.assert_true(
+						dz <= neck_half_z - 0.003,
+						"%s endpoint axial dz=%.4f stays inside neck length (half_z=%.4f)" % [str(vmi.name), dz, neck_half_z]
+					)
+
+	# Limbs: distally tapered _cover_limb_mesh (distal_r = 0.40 * scale.x) -> both ends incl. tube_r <= distal_r - 0.003
+	var limb_pairs := [
+		["humerus_r", "CoverMesh_humerus_r"],
+		["humerus_l", "CoverMesh_humerus_l"],
+		["ulna_r", "CoverMesh_forearm_r"],
+		["ulna_l", "CoverMesh_forearm_l"],
+		["femur_r", "CoverMesh_femur_r"],
+		["femur_l", "CoverMesh_femur_l"],
+		["tibia_r", "CoverMesh_tibia_r"],
+		["tibia_l", "CoverMesh_tibia_l"],
+	]
+	for pair in limb_pairs:
+		var bnode := rig.get_body_node(str(pair[0]))
+		var shell := bnode.get_node_or_null(str(pair[1])) as MeshInstance3D
+		t.assert_true(shell != null, str(pair[1]) + " exists")
+		if shell == null:
+			continue
+		var sc := shell.position
+		var distal_r := 0.40 * shell.scale.x
+		var half_z := 0.5 * shell.scale.y
+		for ch in bnode.get_children():
+			if ch is MeshInstance3D and str(ch.name).begins_with("CoverVascular"):
+				var vmi := ch as MeshInstance3D
+				vessel_checked += 1
+				var tube_r := 0.5 * maxf(vmi.scale.x, vmi.scale.z)
+				for end_y in [-0.5, 0.5]:
+					var end_p: Vector3 = vmi.transform * Vector3(0.0, end_y, 0.0)
+					var r_outer := Vector2(end_p.x - sc.x, end_p.y - sc.y).length() + tube_r
+					var dz := absf(end_p.z - sc.z)
+					t.assert_true(
+						r_outer <= distal_r - 0.003,
+						"%s endpoint r_outer=%.4f <= distal_r-0.003 (%.4f)" % [str(vmi.name), r_outer, distal_r - 0.003]
+					)
+					t.assert_true(
+						dz <= half_z - 0.003,
+						"%s endpoint dz=%.4f <= half_z-0.003 (%.4f)" % [str(vmi.name), dz, half_z - 0.003]
+					)
+	t.assert_eq(vessel_checked, 22, "all 22 subdermal vascular vessels verified against parent covering envelopes")
+
+	# Opaque bioprinted_skin (opacity = 1.0) hides all 22 subdermal vessels cleanly
+	rig.set_covering_layer("bioprinted_skin", 1.0)
+	t.assert_eq(
+		int(rig.get_covering_stats().get("visible_vascular_count", -1)),
+		0,
+		"opaque bioprinted_skin (opacity 1.0) hides all subdermal vessels"
+	)
+
+	# Cutaway opacity = 0.0 hides shells, accents, visor, vessels, and hair cleanly across all 3 coverings
+	var visor_node := rig.get_body_node("head").get_node_or_null("CoverAccent_visor") as MeshInstance3D
+	t.assert_true(visor_node != null, "CoverAccent_visor node exists on head")
+	for cov_zero in ["printed_polymer", "printed_metal", "bioprinted_skin"]:
+		rig.set_covering_layer(cov_zero, 0.0)
+		var st_z := rig.get_covering_stats()
+		t.assert_eq(int(st_z.get("visible_shell_count", -1)), 0, cov_zero + " at opacity 0.0 hides all shells")
+		t.assert_eq(int(st_z.get("visible_accent_count", -1)), 0, cov_zero + " at opacity 0.0 hides all accents")
+		t.assert_eq(int(st_z.get("visible_vascular_count", -1)), 0, cov_zero + " at opacity 0.0 hides all vessels")
+		t.assert_false(bool(st_z.get("hair_visible", true)), cov_zero + " at opacity 0.0 hides hair crown")
+		t.assert_eq(int(st_z.get("total_visible_covering_meshes", -1)), 0, cov_zero + " at opacity 0.0 shows 0 covering meshes")
+		if visor_node != null:
+			t.assert_false(visor_node.visible, cov_zero + " at opacity 0.0 hides CoverAccent_visor")
+
+	# Minor #1: skin_metrics = null preserves existing metrics while explicit {} resets cleanly to defaults
+	rig.set_covering_layer("bioprinted_skin", 0.65, {
+		"vascular_perfusion_pct": 14.0,
+		"hair_follicle_density_per_cm2": 0.0,
+	})
+	rig.set_covering_layer("bioprinted_skin", 0.50)
+	var st_preserved := rig.get_covering_stats()
+	t.assert_near(float(st_preserved.get("vascular_perfusion_pct", 0.0)), 14.0, 1e-3, "omitted/null skin_metrics preserves perfusion")
+	t.assert_false(bool(st_preserved.get("hair_visible", true)), "omitted/null skin_metrics preserves 0 hair density")
+	rig.set_covering_layer("bioprinted_skin", 0.65, {})
+	var st_reset := rig.get_covering_stats()
+	t.assert_near(
+		float(st_reset.get("vascular_perfusion_pct", 0.0)),
+		AnthroRig.DEFAULT_VASCULAR_PERFUSION_PCT,
+		1e-3,
+		"explicit empty {} resets vascular_perfusion_pct to default"
+	)
+	t.assert_near(
+		float(st_reset.get("hair_follicle_density_per_cm2", 0.0)),
+		AnthroRig.DEFAULT_HAIR_FOLLICLE_DENSITY,
+		1e-3,
+		"explicit empty {} resets hair_follicle_density_per_cm2 to default"
+	)
+	t.assert_true(bool(st_reset.get("hair_visible", false)), "explicit empty {} restores default visible hair crown")
+
+	# Minor #4: remaining 5 carpal bones guarded in _are_hands_unobscured()
+	var hamate_node := rig.get_body_node("hamate_r")
+	t.assert_true(hamate_node != null, "hamate_r carpal body node exists")
+	if hamate_node != null:
+		var dummy_cov := MeshInstance3D.new()
+		dummy_cov.name = "CoverDummyCarpalTest"
+		hamate_node.add_child(dummy_cov)
+		t.assert_false(bool(rig.get_covering_stats().get("hands_unobscured", true)), "hands_unobscured detects cover node on hamate_r carpal")
+		hamate_node.remove_child(dummy_cov)
+		dummy_cov.free()
+		t.assert_true(bool(rig.get_covering_stats().get("hands_unobscured", false)), "hands_unobscured returns true once carpal cover node removed")
+
+	_free_node(rig)
+
+	# --- 2. RobotVisual3D Minor #1 (reset skin_metrics via apply_robot_state) & Minor #2 (no double-scaling FleetCollarAccentMesh) ---
+	var sim_rv := SettlementSim.new()
+	sim_rv.economy.cash_usd = 5000.0
+	sim_rv.power_water.battery_soc_kwh = 120.0
+	sim_rv.fabricate_humanoid("CompactUnit", "compact_lab", "bioprinting_assist")
+	sim_rv.fabricate_humanoid("HeavyUnit", "heavy_utility", "maintenance")
+	for check_rid in ["anthro-03", "anthro-04"]:
+		var rv_chk := RobotVisual3D.new()
+		t.tree.root.add_child(rv_chk)
+		rv_chk.setup(check_rid, sim_rv)
+		var bm := rv_chk.fleet_collar_accent_mesh.mesh as BoxMesh
+		t.assert_true(bm != null, check_rid + " FleetCollarAccentMesh uses BoxMesh")
+		if bm != null:
+			t.assert_near(bm.size.x, 0.19, 1e-4, check_rid + " FleetCollarAccentMesh BoxMesh keeps unscaled base size (no double-scaling)")
+			var eff_w := bm.size.x * rv_chk.fleet_collar_accent_mesh.scale.x
+			var exp_w := 0.19 * 0.82 * rv_chk.get_anthro_scale()
+			t.assert_near(eff_w, exp_w, 1e-4, check_rid + " FleetCollarAccentMesh effective width scales linearly with archetype")
+		rv_chk.set_covering("bioprinted_skin", true, 0.65, {"vascular_perfusion_pct": 16.0, "hair_follicle_density_per_cm2": 0.0})
+		t.assert_false(bool(rv_chk.get_anthro_rig().get_covering_stats().get("hair_visible", true)), check_rid + " custom 0 hair density applied")
+		rv_chk.apply_robot_state({"covering": "bioprinted_skin", "covering_opacity": 0.65, "skin_metrics": {}})
+		t.assert_near(
+			float(rv_chk.get_anthro_rig().get_covering_stats().get("vascular_perfusion_pct", 0.0)),
+			AnthroRig.DEFAULT_VASCULAR_PERFUSION_PCT,
+			1e-3,
+			check_rid + " apply_robot_state with empty skin_metrics resets AnthroRig defaults"
+		)
+		_free_node(rv_chk)
+
+	# --- 3. AnthroBridge Important #6: null & non-numeric covering_opacity handled safely without crashing or treating as 0.0 ---
+	var bad_op_robots := {
+		"anthro-03": {"covering": "bioprinted_skin", "covering_opacity": null},
+		"anthro-04": {"covering": "bioprinted_skin", "covering_opacity": "bogus"},
+		"anthro-05": {"covering": "bioprinted_skin", "covering_opacity": "0.65"},
+		"atlas-01": {"covering": "none", "covering_opacity": 1.0},
+	}
+	var bad_op_pos := {
+		"anthro-03": Vector3(1.0, -8.0, 0.0),
+		"anthro-04": Vector3(1.5, -8.0, 0.0),
+		"anthro-05": Vector3(3.0, -8.0, 0.0),
+		"atlas-01": Vector3(4.5, -8.0, 0.0),
+	}
+	var cam_pos := Vector3(0.0, -8.0, 0.0)
+	t.assert_eq(
+		AnthroBridge.select_closest_live_tendon_robot(bad_op_robots, bad_op_pos, cam_pos, 8.0),
+		"anthro-05",
+		"select_closest_live_tendon_robot skips null & non-numeric opacity safely and accepts numeric string '0.65'"
+	)
+	bad_op_pos["anthro-05"] = Vector3(12.0, -8.0, 0.0)
+	t.assert_eq(
+		AnthroBridge.select_closest_live_tendon_robot(bad_op_robots, bad_op_pos, cam_pos, 8.0),
+		"atlas-01",
+		"select_closest_live_tendon_robot falls back to uncovered atlas-01 when closer entries have null/'bogus' opacity"
+	)
+
+	# --- 4. Full Main + HUD + DialogueBridge + AnthroBridge regressions (Important #3, #4, #5, #7 & Minor #3) ---
+	var packed := ResourceLoader.load("res://scenes/main.tscn")
+	if not (packed is PackedScene):
+		return
+	var main := (packed as PackedScene).instantiate() as SettlementMain
+	t.tree.root.add_child(main)
+	main.sim.economy.cash_usd = 5000.0
+	main.sim.power_water.battery_soc_kwh = 120.0
+
+	# Important #5: fail-closed JS bridge defaults for setCoveringOpacity & fabricateCovering
+	var bad_op_null: Dictionary = main.invoke_bridge_method("setCoveringOpacity", ["atlas-01", null])
+	var bad_op_str: Dictionary = main.invoke_bridge_method("setCoveringOpacity", ["atlas-01", "bogus"])
+	var bad_op_missing: Dictionary = main.invoke_bridge_method("setCoveringOpacity", ["atlas-01"])
+	t.assert_false(bool(bad_op_null.get("ok", true)), "JS setCoveringOpacity(null) fails closed")
+	t.assert_eq(str(bad_op_null.get("reason", "")), "invalid_opacity", "JS setCoveringOpacity(null) reason == invalid_opacity")
+	t.assert_false(bool(bad_op_str.get("ok", true)), "JS setCoveringOpacity('bogus') fails closed")
+	t.assert_eq(str(bad_op_str.get("reason", "")), "invalid_opacity", "JS setCoveringOpacity('bogus') reason == invalid_opacity")
+	t.assert_false(bool(bad_op_missing.get("ok", true)), "JS setCoveringOpacity(missing) fails closed")
+	t.assert_eq(str(bad_op_missing.get("reason", "")), "invalid_opacity", "JS setCoveringOpacity(missing) reason == invalid_opacity")
+
+	var cash_before_bad_fab := main.sim.economy.cash_usd
+	var poly_before_bad_fab := int(main.sim.robots.covering_inventory.get("printed_polymer", 0))
+	var bad_fab_null: Dictionary = main.invoke_bridge_method("fabricateCovering", [null])
+	var bad_fab_missing: Dictionary = main.invoke_bridge_method("fabricateCovering", [])
+	t.assert_false(bool(bad_fab_null.get("ok", true)), "JS fabricateCovering(null) fails closed")
+	t.assert_eq(str(bad_fab_null.get("reason", "")), "unknown_covering", "JS fabricateCovering(null) reason == unknown_covering")
+	t.assert_false(bool(bad_fab_missing.get("ok", true)), "JS fabricateCovering() fails closed")
+	t.assert_near(main.sim.economy.cash_usd, cash_before_bad_fab, 1e-4, "failed fabricateCovering(null) deducts $0")
+	t.assert_eq(
+		int(main.sim.robots.covering_inventory.get("printed_polymer", 0)),
+		poly_before_bad_fab,
+		"failed fabricateCovering(null) adds 0 polymer stock"
+	)
+
+	# Important #4: switching Workshop robots with differing charging_enabled fires zero spurious mutations
+	main.sim.robots.set_robot_charging("atlas-01", true)
+	main.sim.robots.set_robot_charging("pocketpal-02", false)
+	main.hud.open_panel("workshop")
+	main.hud.select_workshop_robot("atlas-01")
+	var mut_count := [0]
+	var mut_cb := func() -> void:
+		mut_count[0] = int(mut_count[0]) + 1
+	main.hud.state_mutated.connect(mut_cb)
+	main.hud.select_workshop_robot("pocketpal-02")
+	main.hud.select_workshop_robot("atlas-01")
+	main.hud.select_workshop_robot("pocketpal-02")
+	main.hud.state_mutated.disconnect(mut_cb)
+	t.assert_eq(int(mut_count[0]), 0, "switching Workshop robots with different charging_enabled emits 0 spurious state_mutated signals")
+	t.assert_true(bool(main.sim.robots.get_robot("atlas-01").get("charging_enabled", false)), "atlas-01 charging_enabled preserved as true")
+	t.assert_false(bool(main.sim.robots.get_robot("pocketpal-02").get("charging_enabled", true)), "pocketpal-02 charging_enabled preserved as false")
+
+	# Important #3: HUD selectors reject unknown & decommissioned IDs without mutating selection
+	main.hud.select_workshop_robot("atlas-01")
+	main.hud.select_chat_robot("atlas-01")
+	main.hud.select_motor_lab_robot("atlas-01")
+	main.hud.select_workshop_robot("nonexistent-99")
+	main.hud.select_chat_robot("nonexistent-99")
+	main.hud.select_motor_lab_robot("nonexistent-99")
+	t.assert_eq(main.hud._selected_workshop_robot, "atlas-01", "select_workshop_robot ignores unknown robot ID")
+	t.assert_eq(main.hud._selected_chat_robot, "atlas-01", "select_chat_robot ignores unknown robot ID")
+	t.assert_eq(main.hud._selected_motor_lab_robot, "atlas-01", "select_motor_lab_robot ignores unknown robot ID")
+	main.open_motor_lab("nonexistent-99")
+	t.assert_eq(
+		main.hud._selected_motor_lab_robot,
+		main.anthro_bridge.motor_lab_robot_id,
+		"main.open_motor_lab syncs HUD to resolved anthro_bridge.motor_lab_robot_id"
+	)
+
+	# Important #7: decommissioning the active Motor Lab + Dialogue robot resets motor_lab_robot_id BEFORE close_motor_lab,
+	# closes/syncs Motor Lab panel, and resets dialogue_bridge.active_robot_id
+	var fab_ml := main.fabricate_humanoid("MotorUnit-03", "standard_anthro", "motor_lab_subject")
+	t.assert_true(bool(fab_ml.get("ok", false)), "fabricate anthro-03 for Motor Lab decommission test")
+	main.open_motor_lab("anthro-03")
+	t.assert_eq(main.anthro_bridge.motor_lab_robot_id, "anthro-03", "Motor Lab opened on anthro-03")
+	t.assert_eq(main.hud.get_active_panel(), "motor_lab", "HUD active_panel == motor_lab")
+	main.dialogue_bridge.set_active_robot("anthro-03")
+	t.assert_eq(main.dialogue_bridge.active_robot_id, "anthro-03", "dialogue_bridge active_robot_id == anthro-03")
+
+	var emitted_states: Array = []
+	var sc_cb := func(st: Dictionary) -> void:
+		emitted_states.append(st.duplicate(true))
+	main.anthro_bridge.state_changed.connect(sc_cb)
+	var dec_ml := main.decommission_humanoid("anthro-03")
+	main.anthro_bridge.state_changed.disconnect(sc_cb)
+	t.assert_true(bool(dec_ml.get("ok", false)), "decommission_humanoid('anthro-03') succeeds while Motor Lab open")
+	t.assert_true(emitted_states.size() >= 1, "anthro_bridge emitted state_changed on active Motor Lab robot decommission")
+	for st_item in emitted_states:
+		var sd := st_item as Dictionary
+		t.assert_eq(str(sd.get("motor_lab_robot_id", "")), "atlas-01", "state_changed emits motor_lab_robot_id == atlas-01 (never deleted ID)")
+		t.assert_false(bool(sd.get("motor_lab_open", true)), "state_changed emits motor_lab_open == false")
+	t.assert_eq(main.anthro_bridge.motor_lab_robot_id, "atlas-01", "anthro_bridge.motor_lab_robot_id reset to atlas-01")
+	t.assert_false(main.anthro_bridge.motor_lab_open, "anthro_bridge.motor_lab_open == false after decommission")
+	t.assert_eq(main.hud.get_active_panel(), "", "HUD Motor Lab panel closed/synced cleanly on active robot decommission")
+	t.assert_eq(main.hud._selected_motor_lab_robot, "atlas-01", "HUD selected Motor Lab robot reset to atlas-01")
+	t.assert_eq(main.dialogue_bridge.active_robot_id, "atlas-01", "dialogue_bridge.active_robot_id reset to atlas-01")
+
+	# Selecting the now-decommissioned ID must also be rejected cleanly
+	main.hud.select_workshop_robot("anthro-03")
+	main.hud.select_chat_robot("anthro-03")
+	main.hud.select_motor_lab_robot("anthro-03")
+	t.assert_eq(main.hud._selected_workshop_robot, "atlas-01", "select_workshop_robot rejects decommissioned anthro-03")
+	t.assert_eq(main.hud._selected_chat_robot, "atlas-01", "select_chat_robot rejects decommissioned anthro-03")
+	t.assert_eq(main.hud._selected_motor_lab_robot, "atlas-01", "select_motor_lab_robot rejects decommissioned anthro-03")
+
+	# Minor #3: Bioprinting readout shows live projected perfusion while growing a new anthro_vascular_skin batch even after prior batch
+	main.hud.open_bio_labs_tab("bioprinting")
+	t.assert_true(bool(main.start_anthro_skin_print().get("ok", false)), "start first anthro_vascular_skin batch")
+	main.advance_sim_hours(5.0)
+	t.assert_eq(main.sim.robots.bioprinted_skin_batches.size(), 1, "first skin batch completed")
+	var b1_perf := float((main.sim.robots.bioprinted_skin_batches[0] as Dictionary).get("vascular_perfusion_pct", 0.0))
+	t.assert_true(b1_perf > 75.0, "first completed skin batch has high perfusion (> 75%)")
+	main.sim.bio_labs.bioprinting["cell_viability_pct"] = 55.0
+	main.sim.bio_labs.bioprinting["sterility_pct"] = 80.0
+	t.assert_true(bool(main.start_anthro_skin_print().get("ok", false)), "start second anthro_vascular_skin batch at lowered viability")
+	main.hud.refresh_hud()
+	var live_bp_txt := main.hud._bp_readout_label.get_parsed_text()
+	t.assert_contains(
+		live_bp_txt,
+		"Anthro Skin Perfusion: 52.8%",
+		"Bioprinting readout shows live projected perfusion (52.8%) during active skin growth rather than prior completed batch"
 	)
 
 	main.hud.close_all_panels()

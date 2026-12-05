@@ -423,7 +423,7 @@ func _ensure_rig() -> void:
 		self,
 		"FleetCollarAccentMesh",
 		Vector3(0.0, 1.375 * _rig_scale, -0.145 * _rig_scale),
-		Vector3(0.19, 0.022, 0.032) * _rig_scale,
+		Vector3(0.19, 0.022, 0.032),
 		fleet_collar_accent_material
 	)
 
@@ -618,7 +618,7 @@ func set_covering(
 	new_covering: String,
 	fabricated_or_lib: Variant = null,
 	opacity: float = -1.0,
-	skin_metrics: Dictionary = {},
+	skin_metrics: Variant = null,
 	lib_override: AssetLibrary = null
 ) -> Dictionary:
 	_ensure_rig()
@@ -678,12 +678,19 @@ func set_covering(
 	elif sim != null and not robot_id.is_empty():
 		covering_opacity = sim.robots.get_robot_covering_opacity(robot_id)
 
-	if not skin_metrics.is_empty():
-		covering_skin_metrics = skin_metrics.duplicate(true)
-	elif clean == "bioprinted_skin" and sim != null and not robot_id.is_empty():
-		var r_now := sim.robots.get_robot(robot_id)
-		var sm: Variant = r_now.get("skin_metrics", {})
-		covering_skin_metrics = (sm as Dictionary).duplicate(true) if sm is Dictionary else {}
+	if skin_metrics == null:
+		if clean == "bioprinted_skin" and sim != null and not robot_id.is_empty():
+			var r_now := sim.robots.get_robot(robot_id)
+			var sm: Variant = r_now.get("skin_metrics", {})
+			covering_skin_metrics = (sm as Dictionary).duplicate(true) if sm is Dictionary else {}
+		elif clean != "bioprinted_skin":
+			covering_skin_metrics.clear()
+	elif skin_metrics is Dictionary:
+		var sm_dict := skin_metrics as Dictionary
+		if sm_dict.is_empty() or clean != "bioprinted_skin":
+			covering_skin_metrics.clear()
+		else:
+			covering_skin_metrics = sm_dict.duplicate(true)
 	elif clean != "bioprinted_skin":
 		covering_skin_metrics.clear()
 	_last_synced_skin_sig = _skin_metrics_sig(covering_skin_metrics)
@@ -704,7 +711,7 @@ func set_covering_opacity(opacity: float) -> float:
 		return covering_opacity
 	covering_opacity = clampf(opacity, 0.0, 1.0)
 	if has_anthro_rig() and covering != "legacy_printed_shell":
-		_anthro_rig.set_covering_layer(covering, covering_opacity, covering_skin_metrics)
+		_anthro_rig.set_covering_layer(covering, covering_opacity, null)
 	return covering_opacity
 
 
@@ -741,9 +748,15 @@ func apply_robot_state(robot_dict: Dictionary, lib: AssetLibrary = null) -> void
 	var raw_op: Variant = robot_dict.get("covering_opacity", covering_opacity)
 	var target_op := covering_opacity
 	if raw_op != null:
-		var op_f := float(raw_op)
-		if not is_nan(op_f) and not is_inf(op_f):
-			target_op = clampf(op_f, 0.0, 1.0)
+		var tv := typeof(raw_op)
+		if tv == TYPE_INT or tv == TYPE_FLOAT:
+			var op_f := float(raw_op)
+			if not is_nan(op_f) and not is_inf(op_f):
+				target_op = clampf(op_f, 0.0, 1.0)
+		elif tv == TYPE_STRING and str(raw_op).strip_edges().is_valid_float():
+			var op_fs := float(str(raw_op).strip_edges())
+			if not is_nan(op_fs) and not is_inf(op_fs):
+				target_op = clampf(op_fs, 0.0, 1.0)
 	var sm_raw: Variant = robot_dict.get("skin_metrics", {})
 	var target_sm: Dictionary = (sm_raw as Dictionary).duplicate(true) if sm_raw is Dictionary else {}
 	var next_sig := _skin_metrics_sig(target_sm)

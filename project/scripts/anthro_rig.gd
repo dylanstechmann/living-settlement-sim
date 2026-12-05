@@ -1180,6 +1180,14 @@ func get_covering_accent_material() -> StandardMaterial3D:
 	return _cover_mat_accent
 
 
+func get_covering_visor_material() -> StandardMaterial3D:
+	return _cover_mat_visor
+
+
+func get_covering_hair_material() -> StandardMaterial3D:
+	return _cover_mat_hair
+
+
 func get_covering_vascular_arterial_material() -> StandardMaterial3D:
 	return _cover_mat_artery
 
@@ -1207,7 +1215,12 @@ func _are_hands_unobscured() -> bool:
 			or bname.contains("fifthmc")
 			or bname.contains("lunate")
 			or bname.contains("scaphoid")
+			or bname.contains("pisiform")
+			or bname.contains("triquetrum")
 			or bname.contains("capitate")
+			or bname.contains("trapezium")
+			or bname.contains("trapezoid")
+			or bname.contains("hamate")
 		)
 		if not is_hand_or_finger:
 			continue
@@ -1271,7 +1284,14 @@ func _get_sanitized_skin_metric(key: String, default_val: float, min_val: float,
 	var raw: Variant = _covering_skin_metrics[key]
 	if raw == null:
 		return default_val
-	var f := float(raw)
+	var tv := typeof(raw)
+	var f := NAN
+	if tv == TYPE_INT or tv == TYPE_FLOAT:
+		f = float(raw)
+	elif tv == TYPE_STRING and str(raw).strip_edges().is_valid_float():
+		f = float(str(raw).strip_edges())
+	else:
+		return default_val
 	if is_nan(f) or is_inf(f):
 		return default_val
 	return clampf(f, min_val, max_val)
@@ -1279,10 +1299,11 @@ func _get_sanitized_skin_metric(key: String, default_val: float, min_val: float,
 
 ## Applies or clears a conformal anatomical covering layer over the 104-body AnthroRig
 ## while keeping all 5 articulated fingers and palmar tendons unobstructed.
+## Pass skin_metrics = null (default) to preserve existing bioprinted_skin metrics, or {} to reset to defaults.
 func set_covering_layer(
 	covering_id: String,
 	opacity: float = DEFAULT_COVERING_OPACITY,
-	skin_metrics: Dictionary = {}
+	skin_metrics: Variant = null
 ) -> Dictionary:
 	var clean := covering_id.strip_edges().to_lower()
 	if not VALID_COVERING_LAYERS.has(clean):
@@ -1300,8 +1321,15 @@ func set_covering_layer(
 
 	_active_covering_id = clean
 	_covering_opacity = safe_opacity
-	if not skin_metrics.is_empty():
-		_covering_skin_metrics = skin_metrics.duplicate(true)
+	if skin_metrics == null:
+		if clean != "bioprinted_skin":
+			_covering_skin_metrics.clear()
+	elif skin_metrics is Dictionary:
+		var sm_dict := skin_metrics as Dictionary
+		if sm_dict.is_empty() or clean != "bioprinted_skin":
+			_covering_skin_metrics.clear()
+		else:
+			_covering_skin_metrics = sm_dict.duplicate(true)
 	elif clean != "bioprinted_skin":
 		_covering_skin_metrics.clear()
 
@@ -1385,11 +1413,14 @@ func _ensure_covering_layer_built() -> void:
 	_cover_mat_primary.vertex_color_use_as_albedo = false
 	_cover_mat_primary.cull_mode = BaseMaterial3D.CULL_BACK
 	_cover_mat_primary.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+	_cover_mat_primary.render_priority = 1
 
 	_cover_mat_accent = StandardMaterial3D.new()
 	_cover_mat_accent.resource_name = "PBR_anthro_covering_accent"
 	_cover_mat_accent.vertex_color_use_as_albedo = false
 	_cover_mat_accent.cull_mode = BaseMaterial3D.CULL_BACK
+	_cover_mat_accent.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+	_cover_mat_accent.render_priority = 2
 
 	_cover_mat_visor = StandardMaterial3D.new()
 	_cover_mat_visor.resource_name = "PBR_anthro_covering_visor"
@@ -1400,6 +1431,8 @@ func _ensure_covering_layer_built() -> void:
 	_cover_mat_visor.emission_enabled = true
 	_cover_mat_visor.emission = Color.html("#28d8f0")
 	_cover_mat_visor.emission_energy_multiplier = 0.75
+	_cover_mat_visor.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+	_cover_mat_visor.render_priority = 2
 
 	_cover_mat_artery = StandardMaterial3D.new()
 	_cover_mat_artery.resource_name = "PBR_anthro_vascular_artery"
@@ -1419,6 +1452,8 @@ func _ensure_covering_layer_built() -> void:
 	_cover_mat_hair.albedo_color = Color.html("#2f221b")
 	_cover_mat_hair.roughness = 0.72
 	_cover_mat_hair.metallic = 0.04
+	_cover_mat_hair.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+	_cover_mat_hair.render_priority = 2
 
 	# --- 1. Primary conformal anatomical shells (body-local: +X anterior, +Y right, -Z superior) ---
 	# Hands/fingers are NEVER covered so all 5 articulated titanium fingers & tendons remain clearly visible.
@@ -1458,37 +1493,38 @@ func _ensure_covering_layer_built() -> void:
 	_add_cover_mesh("tibia_l", "CoverAccent_knee_guard_l", _cover_box_mesh, Vector3(0.056, -0.004, 0.026), Vector3.ZERO, Vector3(0.026, 0.076, 0.082), _cover_mat_accent, _cover_accent_meshes)
 
 	# --- 3. Subdermal arterial (crimson) & venous (blue-violet) vascular network (for bioprinted_skin) ---
-	# Torso thoracic/subclavian vessels
-	_add_cover_mesh("torso", "CoverVascularArtery_torso_r", _cover_tube_mesh, Vector3(0.092, 0.056, -0.245), Vector3(84.0, 0.0, -10.0), Vector3(0.010, 0.245, 0.010), _cover_mat_artery, _cover_vascular_artery_meshes)
-	_add_cover_mesh("torso", "CoverVascularArtery_torso_l", _cover_tube_mesh, Vector3(0.092, -0.056, -0.245), Vector3(84.0, 0.0, 10.0), Vector3(0.010, 0.245, 0.010), _cover_mat_artery, _cover_vascular_artery_meshes)
-	_add_cover_mesh("torso", "CoverVascularVein_torso_r", _cover_tube_mesh, Vector3(0.084, 0.078, -0.245), Vector3(86.0, 0.0, -8.0), Vector3(0.009, 0.235, 0.009), _cover_mat_vein, _cover_vascular_vein_meshes)
-	_add_cover_mesh("torso", "CoverVascularVein_torso_l", _cover_tube_mesh, Vector3(0.084, -0.078, -0.245), Vector3(86.0, 0.0, 8.0), Vector3(0.009, 0.235, 0.009), _cover_mat_vein, _cover_vascular_vein_meshes)
+	# Every vessel tube and both endpoints sit strictly inside their parent dermal shell envelope.
+	# Torso thoracic/subclavian vessels (strictly inside CoverMesh_torso ellipsoid norm_r2 <= 0.80)
+	_add_cover_mesh("torso", "CoverVascularArtery_torso_r", _cover_tube_mesh, Vector3(0.078, 0.052, -0.255), Vector3(90.0, 0.0, 0.0), Vector3(0.009, 0.165, 0.009), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("torso", "CoverVascularArtery_torso_l", _cover_tube_mesh, Vector3(0.078, -0.052, -0.255), Vector3(90.0, 0.0, 0.0), Vector3(0.009, 0.165, 0.009), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("torso", "CoverVascularVein_torso_r", _cover_tube_mesh, Vector3(0.070, 0.074, -0.255), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.155, 0.008), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("torso", "CoverVascularVein_torso_l", _cover_tube_mesh, Vector3(0.070, -0.074, -0.255), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.155, 0.008), _cover_mat_vein, _cover_vascular_vein_meshes)
 
-	# Neck carotid artery + jugular vein
-	_add_cover_mesh("neck", "CoverVascularArtery_neck_r", _cover_tube_mesh, Vector3(0.012, 0.032, -0.456), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.096, 0.008), _cover_mat_artery, _cover_vascular_artery_meshes)
-	_add_cover_mesh("neck", "CoverVascularVein_neck_l", _cover_tube_mesh, Vector3(0.008, -0.034, -0.456), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.096, 0.008), _cover_mat_vein, _cover_vascular_vein_meshes)
+	# Neck carotid artery + jugular vein (strictly inside CoverMesh_neck center (-0.025, 0, -0.456), r_outer <= 0.034 m)
+	_add_cover_mesh("neck", "CoverVascularArtery_neck_r", _cover_tube_mesh, Vector3(-0.005, 0.022, -0.456), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.092, 0.007), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("neck", "CoverVascularVein_neck_l", _cover_tube_mesh, Vector3(-0.007, -0.023, -0.456), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.092, 0.007), _cover_mat_vein, _cover_vascular_vein_meshes)
 
-	# Upper arm brachial artery + cephalic vein
-	_add_cover_mesh("humerus_r", "CoverVascularArtery_arm_r", _cover_tube_mesh, Vector3(0.036, -0.012, 0.142), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.255, 0.007), _cover_mat_artery, _cover_vascular_artery_meshes)
-	_add_cover_mesh("humerus_l", "CoverVascularArtery_arm_l", _cover_tube_mesh, Vector3(0.036, 0.012, 0.142), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.255, 0.007), _cover_mat_artery, _cover_vascular_artery_meshes)
-	_add_cover_mesh("humerus_r", "CoverVascularVein_arm_r", _cover_tube_mesh, Vector3(0.028, 0.024, 0.142), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.250, 0.007), _cover_mat_vein, _cover_vascular_vein_meshes)
-	_add_cover_mesh("humerus_l", "CoverVascularVein_arm_l", _cover_tube_mesh, Vector3(0.028, -0.024, 0.142), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.250, 0.007), _cover_mat_vein, _cover_vascular_vein_meshes)
+	# Upper arm brachial artery + cephalic vein (strictly inside distally tapered CoverMesh_humerus distal_r = 0.0376 m)
+	_add_cover_mesh("humerus_r", "CoverVascularArtery_arm_r", _cover_tube_mesh, Vector3(0.025, -0.016, 0.144), Vector3(90.0, 0.0, 0.0), Vector3(0.0065, 0.245, 0.0065), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("humerus_l", "CoverVascularArtery_arm_l", _cover_tube_mesh, Vector3(0.025, 0.016, 0.144), Vector3(90.0, 0.0, 0.0), Vector3(0.0065, 0.245, 0.0065), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("humerus_r", "CoverVascularVein_arm_r", _cover_tube_mesh, Vector3(0.021, 0.011, 0.144), Vector3(90.0, 0.0, 0.0), Vector3(0.0065, 0.240, 0.0065), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("humerus_l", "CoverVascularVein_arm_l", _cover_tube_mesh, Vector3(0.021, -0.011, 0.144), Vector3(90.0, 0.0, 0.0), Vector3(0.0065, 0.240, 0.0065), _cover_mat_vein, _cover_vascular_vein_meshes)
 
-	# Forearm radial artery + basilic vein (stopping before wrist)
-	_add_cover_mesh("ulna_r", "CoverVascularArtery_forearm_r", _cover_tube_mesh, Vector3(0.034, 0.018, 0.104), Vector3(90.0, 0.0, 0.0), Vector3(0.006, 0.185, 0.006), _cover_mat_artery, _cover_vascular_artery_meshes)
-	_add_cover_mesh("ulna_l", "CoverVascularArtery_forearm_l", _cover_tube_mesh, Vector3(0.034, -0.018, 0.104), Vector3(90.0, 0.0, 0.0), Vector3(0.006, 0.185, 0.006), _cover_mat_artery, _cover_vascular_artery_meshes)
-	_add_cover_mesh("ulna_r", "CoverVascularVein_forearm_r", _cover_tube_mesh, Vector3(0.024, 0.036, 0.104), Vector3(90.0, 0.0, 0.0), Vector3(0.006, 0.185, 0.006), _cover_mat_vein, _cover_vascular_vein_meshes)
-	_add_cover_mesh("ulna_l", "CoverVascularVein_forearm_l", _cover_tube_mesh, Vector3(0.024, -0.036, 0.104), Vector3(90.0, 0.0, 0.0), Vector3(0.006, 0.185, 0.006), _cover_mat_vein, _cover_vascular_vein_meshes)
+	# Forearm radial artery + basilic vein (strictly inside CoverMesh_forearm distal_r = 0.0312 m, stopping before wrist)
+	_add_cover_mesh("ulna_r", "CoverVascularArtery_forearm_r", _cover_tube_mesh, Vector3(0.025, 0.006, 0.106), Vector3(90.0, 0.0, 0.0), Vector3(0.0055, 0.178, 0.0055), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("ulna_l", "CoverVascularArtery_forearm_l", _cover_tube_mesh, Vector3(0.025, -0.006, 0.106), Vector3(90.0, 0.0, 0.0), Vector3(0.0055, 0.178, 0.0055), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("ulna_r", "CoverVascularVein_forearm_r", _cover_tube_mesh, Vector3(0.021, 0.028, 0.106), Vector3(90.0, 0.0, 0.0), Vector3(0.0055, 0.178, 0.0055), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("ulna_l", "CoverVascularVein_forearm_l", _cover_tube_mesh, Vector3(0.021, -0.028, 0.106), Vector3(90.0, 0.0, 0.0), Vector3(0.0055, 0.178, 0.0055), _cover_mat_vein, _cover_vascular_vein_meshes)
 
-	# Thigh & shin femoral/tibial vessels
-	_add_cover_mesh("femur_r", "CoverVascularArtery_femur_r", _cover_tube_mesh, Vector3(0.058, -0.012, 0.198), Vector3(90.0, 0.0, 0.0), Vector3(0.009, 0.365, 0.009), _cover_mat_artery, _cover_vascular_artery_meshes)
-	_add_cover_mesh("femur_l", "CoverVascularArtery_femur_l", _cover_tube_mesh, Vector3(0.058, 0.012, 0.198), Vector3(90.0, 0.0, 0.0), Vector3(0.009, 0.365, 0.009), _cover_mat_artery, _cover_vascular_artery_meshes)
-	_add_cover_mesh("femur_r", "CoverVascularVein_femur_r", _cover_tube_mesh, Vector3(0.048, 0.036, 0.198), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.360, 0.008), _cover_mat_vein, _cover_vascular_vein_meshes)
-	_add_cover_mesh("femur_l", "CoverVascularVein_femur_l", _cover_tube_mesh, Vector3(0.048, -0.036, 0.198), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.360, 0.008), _cover_mat_vein, _cover_vascular_vein_meshes)
-	_add_cover_mesh("tibia_r", "CoverVascularArtery_tibia_r", _cover_tube_mesh, Vector3(0.042, 0.012, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.335, 0.007), _cover_mat_artery, _cover_vascular_artery_meshes)
-	_add_cover_mesh("tibia_l", "CoverVascularArtery_tibia_l", _cover_tube_mesh, Vector3(0.042, -0.012, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.335, 0.007), _cover_mat_artery, _cover_vascular_artery_meshes)
-	_add_cover_mesh("tibia_r", "CoverVascularVein_tibia_r", _cover_tube_mesh, Vector3(0.032, 0.030, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.330, 0.007), _cover_mat_vein, _cover_vascular_vein_meshes)
-	_add_cover_mesh("tibia_l", "CoverVascularVein_tibia_l", _cover_tube_mesh, Vector3(0.032, -0.030, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.330, 0.007), _cover_mat_vein, _cover_vascular_vein_meshes)
+	# Thigh & shin femoral/tibial vessels (strictly inside CoverMesh_femur distal_r = 0.0592 m & CoverMesh_tibia distal_r = 0.0448 m)
+	_add_cover_mesh("femur_r", "CoverVascularArtery_femur_r", _cover_tube_mesh, Vector3(0.042, -0.006, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.355, 0.008), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("femur_l", "CoverVascularArtery_femur_l", _cover_tube_mesh, Vector3(0.042, 0.006, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.355, 0.008), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("femur_r", "CoverVascularVein_femur_r", _cover_tube_mesh, Vector3(0.036, 0.032, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.350, 0.008), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("femur_l", "CoverVascularVein_femur_l", _cover_tube_mesh, Vector3(0.036, -0.032, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.350, 0.008), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("tibia_r", "CoverVascularArtery_tibia_r", _cover_tube_mesh, Vector3(0.027, -0.006, 0.204), Vector3(90.0, 0.0, 0.0), Vector3(0.0065, 0.325, 0.0065), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("tibia_l", "CoverVascularArtery_tibia_l", _cover_tube_mesh, Vector3(0.027, 0.006, 0.204), Vector3(90.0, 0.0, 0.0), Vector3(0.0065, 0.325, 0.0065), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("tibia_r", "CoverVascularVein_tibia_r", _cover_tube_mesh, Vector3(0.021, 0.023, 0.204), Vector3(90.0, 0.0, 0.0), Vector3(0.0065, 0.320, 0.0065), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("tibia_l", "CoverVascularVein_tibia_l", _cover_tube_mesh, Vector3(0.021, -0.023, 0.204), Vector3(90.0, 0.0, 0.0), Vector3(0.0065, 0.320, 0.0065), _cover_mat_vein, _cover_vascular_vein_meshes)
 
 	# --- 4. Anagen scalp hair crown mounted on `head` body node ---
 	var head_node := get_body_node("head")
@@ -1530,9 +1566,9 @@ func _apply_covering_visual_mode() -> void:
 	var op := clampf(_covering_opacity, 0.0, 1.0)
 	var is_opaque := op >= 0.99
 
-	var show_shells := (mode != "none")
-	var show_accents := (mode == "printed_polymer" or mode == "printed_metal")
-	var show_vascular := (mode == "bioprinted_skin")
+	var show_shells := (mode != "none") and (op > 0.02)
+	var show_accents := (mode == "printed_polymer" or mode == "printed_metal") and (op > 0.02)
+	var show_vascular := (mode == "bioprinted_skin") and (op > 0.02) and (not is_opaque)
 
 	if mode == "printed_polymer":
 		var base_col := Color.html("#3a434f")
@@ -1619,10 +1655,10 @@ func _apply_covering_visual_mode() -> void:
 			mi.visible = show_accents
 	for mi in _cover_vascular_artery_meshes:
 		if mi != null and is_instance_valid(mi):
-			mi.visible = show_vascular and op > 0.02
+			mi.visible = show_vascular
 	for mi in _cover_vascular_vein_meshes:
 		if mi != null and is_instance_valid(mi):
-			mi.visible = show_vascular and op > 0.02
+			mi.visible = show_vascular
 
 	# Anagen scalp hair crown visibility & fullness scaling from hair_follicle_density_per_cm2
 	if _cover_hair_root != null and is_instance_valid(_cover_hair_root):

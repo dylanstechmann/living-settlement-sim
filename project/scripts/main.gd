@@ -667,6 +667,10 @@ func _ensure_robot_visuals() -> void:
 
 	if changed and anthro_bridge != null:
 		anthro_bridge.bind_robot_visuals(robot_visuals)
+	if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
+		if not valid_ids.has(dialogue_bridge.active_robot_id):
+			var next_rid := "atlas-01" if valid_ids.has("atlas-01") else (valid_ids[0] if not valid_ids.is_empty() else "atlas-01")
+			dialogue_bridge.set_active_robot(next_rid)
 
 
 func get_robot_visual(robot_id: String) -> RobotVisual3D:
@@ -913,9 +917,17 @@ func fabricate_humanoid(
 func decommission_humanoid(robot_id: String) -> Dictionary:
 	if sim == null:
 		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable", "robot_id": robot_id}
+	var was_ml_open := anthro_bridge != null and anthro_bridge.motor_lab_open
 	var res := sim.decommission_humanoid(robot_id)
 	if bool(res.get("ok", false)):
 		_ensure_robot_visuals()
+		if was_ml_open and anthro_bridge != null and not anthro_bridge.motor_lab_open:
+			if _inspect_camera != null and is_instance_valid(_inspect_camera) and _inspect_camera.current:
+				focus_anthro_camera("", "reset")
+		if dialogue_bridge != null and is_instance_valid(dialogue_bridge) and dialogue_bridge.active_robot_id == robot_id:
+			var rem_ids := sim.robots.get_robot_ids()
+			var next_rid := "atlas-01" if rem_ids.has("atlas-01") else (rem_ids[0] if not rem_ids.is_empty() else "atlas-01")
+			dialogue_bridge.set_active_robot(next_rid)
 		if consequence_vfx != null:
 			consequence_vfx.update_from_sim(0.016)
 		if hud != null:
@@ -1008,7 +1020,8 @@ func open_motor_lab(robot_id: String = "atlas-01") -> Dictionary:
 		anthro_bridge.bind_robot_visuals(robot_visuals)
 		res = anthro_bridge.open_motor_lab(target_rid)
 	if hud != null:
-		hud.select_motor_lab_robot(target_rid)
+		var resolved_ml_rid := anthro_bridge.motor_lab_robot_id if anthro_bridge != null else target_rid
+		hud.select_motor_lab_robot(resolved_ml_rid)
 		if hud.get_active_panel() != "motor_lab":
 			hud.open_panel("motor_lab")
 		else:
@@ -2603,11 +2616,11 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 
 		"setCoveringOpacity":
 			var op_rid := _arg_str(args, 0, "atlas-01")
-			var op_val := _arg_float_preserving_nonfinite(args, 1, RobotFleetSim.DEFAULT_COVERING_OPACITY)
+			var op_val := _arg_float_preserving_nonfinite(args, 1, NAN)
 			result = set_robot_covering_opacity(op_rid, op_val)
 
 		"fabricateCovering":
-			var fab_cov_id := _arg_str(args, 0, "printed_polymer")
+			var fab_cov_id := _arg_str(args, 0, "")
 			result = fabricate_covering(fab_cov_id)
 
 		"fabricateHumanoid":

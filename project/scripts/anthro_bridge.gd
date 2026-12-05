@@ -137,9 +137,9 @@ func bind_robot_visuals(p_robot_visuals: Dictionary) -> void:
 		_kinematics_inflight = false
 		_kinematics_epoch += 1
 	if not motor_lab_robot_id.is_empty() and not robot_visuals_ref.has(motor_lab_robot_id):
+		motor_lab_robot_id = "atlas-01"
 		if motor_lab_open:
 			close_motor_lab()
-		motor_lab_robot_id = "atlas-01"
 
 
 func ensure_data_loaded() -> bool:
@@ -318,10 +318,15 @@ static func select_closest_live_tendon_robot(
 		if entry is Dictionary:
 			var d := entry as Dictionary
 			cov = str(d.get("covering", "none")).strip_edges().to_lower()
-			if d.has("covering_opacity"):
-				op = float(d.get("covering_opacity", 1.0))
-			elif d.has("opacity"):
-				op = float(d.get("opacity", 1.0))
+			if d.has("covering_opacity") or d.has("opacity"):
+				var raw_op: Variant = d["covering_opacity"] if d.has("covering_opacity") else d["opacity"]
+				var tv := typeof(raw_op)
+				if tv == TYPE_INT or tv == TYPE_FLOAT:
+					op = float(raw_op)
+				elif tv == TYPE_STRING and str(raw_op).strip_edges().is_valid_float():
+					op = float(str(raw_op).strip_edges())
+				else:
+					op = NAN
 			else:
 				op = RobotFleetSim.DEFAULT_COVERING_OPACITY if cov == "bioprinted_skin" else 1.0
 			if d.get("position", null) is Vector3:
