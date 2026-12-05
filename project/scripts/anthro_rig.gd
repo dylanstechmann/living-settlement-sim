@@ -7,6 +7,16 @@ const ENDOSKELETON_GLB_PATH := "res://assets/anthro/anthro01_endoskeleton.glb"
 
 const VALID_VIEW_MODES: Array[String] = ["all", "bones", "muscles", "tendons"]
 const VALID_QUALITY_TIERS: Array[String] = ["low", "medium", "high"]
+const VALID_COVERING_LAYERS: Array[String] = [
+	"none",
+	"printed_polymer",
+	"printed_metal",
+	"bioprinted_skin",
+]
+const DEFAULT_COVERING_OPACITY := 0.65
+const DEFAULT_VASCULAR_PERFUSION_PCT := 88.0
+const DEFAULT_HAIR_FOLLICLE_DENSITY := 115.0
+const HAIR_VISIBLE_THRESHOLD_PER_CM2 := 5.0
 const MUSCLE_UPDATE_INTERVAL_S := 1.0 / 30.0
 const LOW_TIER_MUSCLE_COUNT := 64
 const DEFAULT_WALK_STRIDE_M := 1.2
@@ -29,6 +39,11 @@ static var _motion_clips: Dictionary = {}
 static var _endo_scene: PackedScene = null
 static var _unit_cyl_mesh: ArrayMesh = null
 static var _bearing_cap_mesh: ArrayMesh = null
+static var _cover_sphere_mesh: SphereMesh = null
+static var _cover_limb_mesh: CylinderMesh = null
+static var _cover_cyl_mesh: CylinderMesh = null
+static var _cover_box_mesh: BoxMesh = null
+static var _cover_tube_mesh: CylinderMesh = null
 
 static var _nq: int = 129
 static var _body_count: int = 0
@@ -80,6 +95,26 @@ var _mat_skull_sensor: StandardMaterial3D = null
 var _battery_core_mesh: MeshInstance3D = null
 var _lidar_crown_mesh: MeshInstance3D = null
 var _tool_pod_mesh: MeshInstance3D = null
+
+# Conformal anatomical covering layer state (lazily instantiated on first non-"none" covering)
+var _active_covering_id: String = "none"
+var _covering_opacity: float = DEFAULT_COVERING_OPACITY
+var _covering_skin_metrics: Dictionary = {}
+var _covering_built: bool = false
+var _cover_mat_primary: StandardMaterial3D = null
+var _cover_mat_accent: StandardMaterial3D = null
+var _cover_mat_visor: StandardMaterial3D = null
+var _cover_mat_artery: StandardMaterial3D = null
+var _cover_mat_vein: StandardMaterial3D = null
+var _cover_mat_hair: StandardMaterial3D = null
+var _cover_shell_meshes: Array[MeshInstance3D] = []
+var _cover_accent_meshes: Array[MeshInstance3D] = []
+var _cover_vascular_artery_meshes: Array[MeshInstance3D] = []
+var _cover_vascular_vein_meshes: Array[MeshInstance3D] = []
+var _cover_hair_root: Node3D = null
+var _cover_hair_meshes: Array[MeshInstance3D] = []
+var _cover_hair_tier_mid: Array[MeshInstance3D] = []
+var _cover_hair_tier_full: Array[MeshInstance3D] = []
 
 var _current_qpos: PackedFloat64Array = PackedFloat64Array()
 var _last_body_xpos: Array[Vector3] = []
@@ -180,6 +215,7 @@ static func ensure_static_data_loaded() -> bool:
 
 	_unit_cyl_mesh = _build_unit_cylinder_mesh(5, false)
 	_bearing_cap_mesh = _build_unit_cylinder_mesh(6, true)
+	_ensure_covering_primitive_meshes()
 
 	_parse_rig_manifest_tables()
 	_static_ready = true
@@ -746,6 +782,8 @@ func setup(quality_tier: String = "medium", view_mode: String = "all") -> bool:
 	apply_quality_tier(active_quality_tier)
 	set_anthro_view_mode(active_view_mode)
 	apply_qpos(_standing_qpos, true)
+	if _active_covering_id != "none":
+		set_covering_layer(_active_covering_id, _covering_opacity, _covering_skin_metrics)
 	return true
 
 
@@ -1087,6 +1125,535 @@ func get_body_node(body_name: String) -> Node3D:
 	if bid > 0 and bid < _body_nodes.size():
 		return _body_nodes[bid]
 	return null
+
+
+static func _ensure_covering_primitive_meshes() -> void:
+	if _cover_sphere_mesh == null:
+		_cover_sphere_mesh = SphereMesh.new()
+		_cover_sphere_mesh.radius = 0.5
+		_cover_sphere_mesh.height = 1.0
+		_cover_sphere_mesh.radial_segments = 14
+		_cover_sphere_mesh.rings = 8
+	if _cover_limb_mesh == null:
+		_cover_limb_mesh = CylinderMesh.new()
+		_cover_limb_mesh.bottom_radius = 0.54
+		_cover_limb_mesh.top_radius = 0.40
+		_cover_limb_mesh.height = 1.0
+		_cover_limb_mesh.radial_segments = 12
+		_cover_limb_mesh.rings = 1
+	if _cover_cyl_mesh == null:
+		_cover_cyl_mesh = CylinderMesh.new()
+		_cover_cyl_mesh.bottom_radius = 0.50
+		_cover_cyl_mesh.top_radius = 0.46
+		_cover_cyl_mesh.height = 1.0
+		_cover_cyl_mesh.radial_segments = 12
+		_cover_cyl_mesh.rings = 1
+	if _cover_box_mesh == null:
+		_cover_box_mesh = BoxMesh.new()
+		_cover_box_mesh.size = Vector3.ONE
+	if _cover_tube_mesh == null:
+		_cover_tube_mesh = CylinderMesh.new()
+		_cover_tube_mesh.top_radius = 0.5
+		_cover_tube_mesh.bottom_radius = 0.5
+		_cover_tube_mesh.height = 1.0
+		_cover_tube_mesh.radial_segments = 6
+		_cover_tube_mesh.rings = 1
+
+
+func get_covering_id() -> String:
+	return _active_covering_id
+
+
+func get_covering_opacity() -> float:
+	return _covering_opacity
+
+
+func has_covering_layer() -> bool:
+	return _active_covering_id != "none"
+
+
+func get_covering_primary_material() -> StandardMaterial3D:
+	return _cover_mat_primary
+
+
+func get_covering_accent_material() -> StandardMaterial3D:
+	return _cover_mat_accent
+
+
+func get_covering_vascular_arterial_material() -> StandardMaterial3D:
+	return _cover_mat_artery
+
+
+func get_covering_vascular_venous_material() -> StandardMaterial3D:
+	return _cover_mat_vein
+
+
+func get_covering_hair_root() -> Node3D:
+	return _cover_hair_root
+
+
+func _are_hands_unobscured() -> bool:
+	for bid in range(1, _body_count):
+		var bname := _body_names[bid].to_lower()
+		var is_hand_or_finger := (
+			bname.contains("proxph")
+			or bname.contains("midph")
+			or bname.contains("distph")
+			or bname.contains("thumb")
+			or bname.contains("firstmc")
+			or bname.contains("secondmc")
+			or bname.contains("thirdmc")
+			or bname.contains("fourthmc")
+			or bname.contains("fifthmc")
+			or bname.contains("lunate")
+			or bname.contains("scaphoid")
+			or bname.contains("capitate")
+		)
+		if not is_hand_or_finger:
+			continue
+		var bnode := _body_nodes[bid]
+		if bnode == null:
+			continue
+		for ch in bnode.get_children():
+			if str(ch.name).begins_with("Cover"):
+				return false
+	return true
+
+
+func get_covering_stats() -> Dictionary:
+	var vis_shells := 0
+	for mi in _cover_shell_meshes:
+		if mi != null and is_instance_valid(mi) and mi.visible:
+			vis_shells += 1
+	var vis_accents := 0
+	for mi in _cover_accent_meshes:
+		if mi != null and is_instance_valid(mi) and mi.visible:
+			vis_accents += 1
+	var vis_vasc := 0
+	for mi in _cover_vascular_artery_meshes:
+		if mi != null and is_instance_valid(mi) and mi.visible:
+			vis_vasc += 1
+	for mi in _cover_vascular_vein_meshes:
+		if mi != null and is_instance_valid(mi) and mi.visible:
+			vis_vasc += 1
+	var vis_hair := 0
+	var hair_root_vis := _cover_hair_root != null and is_instance_valid(_cover_hair_root) and _cover_hair_root.visible
+	if hair_root_vis:
+		for mi in _cover_hair_meshes:
+			if mi != null and is_instance_valid(mi) and mi.visible:
+				vis_hair += 1
+	var perf_pct := _get_sanitized_skin_metric("vascular_perfusion_pct", DEFAULT_VASCULAR_PERFUSION_PCT, 0.0, 100.0)
+	var hair_density := _get_sanitized_skin_metric("hair_follicle_density_per_cm2", DEFAULT_HAIR_FOLLICLE_DENSITY, 0.0, 180.0)
+	return {
+		"covering": _active_covering_id,
+		"opacity": _covering_opacity,
+		"visible_shell_count": vis_shells,
+		"visible_accent_count": vis_accents,
+		"visible_vascular_count": vis_vasc,
+		"visible_hair_count": vis_hair,
+		"total_visible_covering_meshes": vis_shells + vis_accents + vis_vasc + vis_hair,
+		"hands_unobscured": _are_hands_unobscured(),
+		"dermal_alpha": _cover_mat_primary.albedo_color.a if _cover_mat_primary != null else 0.0,
+		"primary_metallic": _cover_mat_primary.metallic if _cover_mat_primary != null else 0.0,
+		"primary_roughness": _cover_mat_primary.roughness if _cover_mat_primary != null else 0.0,
+		"arterial_color": _cover_mat_artery.albedo_color if _cover_mat_artery != null else Color.BLACK,
+		"venous_color": _cover_mat_vein.albedo_color if _cover_mat_vein != null else Color.BLACK,
+		"vascular_perfusion_pct": perf_pct,
+		"hair_follicle_density_per_cm2": hair_density,
+		"hair_visible": hair_root_vis and vis_hair > 0,
+		"hair_scale": _cover_hair_root.scale.x if (_cover_hair_root != null and is_instance_valid(_cover_hair_root)) else 0.0,
+	}
+
+
+func _get_sanitized_skin_metric(key: String, default_val: float, min_val: float, max_val: float) -> float:
+	if not _covering_skin_metrics.has(key):
+		return default_val
+	var raw: Variant = _covering_skin_metrics[key]
+	if raw == null:
+		return default_val
+	var f := float(raw)
+	if is_nan(f) or is_inf(f):
+		return default_val
+	return clampf(f, min_val, max_val)
+
+
+## Applies or clears a conformal anatomical covering layer over the 104-body AnthroRig
+## while keeping all 5 articulated fingers and palmar tendons unobstructed.
+func set_covering_layer(
+	covering_id: String,
+	opacity: float = DEFAULT_COVERING_OPACITY,
+	skin_metrics: Dictionary = {}
+) -> Dictionary:
+	var clean := covering_id.strip_edges().to_lower()
+	if not VALID_COVERING_LAYERS.has(clean):
+		return {
+			"ok": false,
+			"error": "invalid_covering",
+			"reason": "invalid_covering",
+			"covering": _active_covering_id,
+			"opacity": _covering_opacity,
+		}
+
+	var safe_opacity := DEFAULT_COVERING_OPACITY
+	if not is_nan(opacity) and not is_inf(opacity):
+		safe_opacity = clampf(opacity, 0.0, 1.0)
+
+	_active_covering_id = clean
+	_covering_opacity = safe_opacity
+	if not skin_metrics.is_empty():
+		_covering_skin_metrics = skin_metrics.duplicate(true)
+	elif clean != "bioprinted_skin":
+		_covering_skin_metrics.clear()
+
+	if not _is_built:
+		setup(active_quality_tier, active_view_mode)
+
+	if clean == "none":
+		_hide_all_covering_meshes()
+		return {
+			"ok": true,
+			"error": "",
+			"reason": "",
+			"covering": _active_covering_id,
+			"opacity": _covering_opacity,
+		}
+
+	_ensure_covering_layer_built()
+	_apply_covering_visual_mode()
+	return {
+		"ok": true,
+		"error": "",
+		"reason": "",
+		"covering": _active_covering_id,
+		"opacity": _covering_opacity,
+	}
+
+
+func _hide_all_covering_meshes() -> void:
+	for mi in _cover_shell_meshes:
+		if mi != null and is_instance_valid(mi):
+			mi.visible = false
+	for mi in _cover_accent_meshes:
+		if mi != null and is_instance_valid(mi):
+			mi.visible = false
+	for mi in _cover_vascular_artery_meshes:
+		if mi != null and is_instance_valid(mi):
+			mi.visible = false
+	for mi in _cover_vascular_vein_meshes:
+		if mi != null and is_instance_valid(mi):
+			mi.visible = false
+	if _cover_hair_root != null and is_instance_valid(_cover_hair_root):
+		_cover_hair_root.visible = false
+
+
+func _add_cover_mesh(
+	body_name: String,
+	node_name: String,
+	mesh_res: Mesh,
+	pos: Vector3,
+	rot_deg: Vector3,
+	scl: Vector3,
+	mat: StandardMaterial3D,
+	bucket: Array[MeshInstance3D]
+) -> MeshInstance3D:
+	var bnode := get_body_node(body_name)
+	if bnode == null:
+		return null
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	mi.mesh = mesh_res
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	mi.scale = scl
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visible = false
+	bnode.add_child(mi)
+	bucket.append(mi)
+	return mi
+
+
+func _ensure_covering_layer_built() -> void:
+	if _covering_built:
+		return
+	_covering_built = true
+	_ensure_covering_primitive_meshes()
+
+	# Per-rig isolated covering materials (primitive meshes have no ARRAY_COLOR -> keep vertex_color_use_as_albedo = false)
+	_cover_mat_primary = StandardMaterial3D.new()
+	_cover_mat_primary.resource_name = "PBR_anthro_covering_primary"
+	_cover_mat_primary.vertex_color_use_as_albedo = false
+	_cover_mat_primary.cull_mode = BaseMaterial3D.CULL_BACK
+	_cover_mat_primary.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+
+	_cover_mat_accent = StandardMaterial3D.new()
+	_cover_mat_accent.resource_name = "PBR_anthro_covering_accent"
+	_cover_mat_accent.vertex_color_use_as_albedo = false
+	_cover_mat_accent.cull_mode = BaseMaterial3D.CULL_BACK
+
+	_cover_mat_visor = StandardMaterial3D.new()
+	_cover_mat_visor.resource_name = "PBR_anthro_covering_visor"
+	_cover_mat_visor.vertex_color_use_as_albedo = false
+	_cover_mat_visor.albedo_color = Color.html("#142636")
+	_cover_mat_visor.roughness = 0.16
+	_cover_mat_visor.metallic = 0.45
+	_cover_mat_visor.emission_enabled = true
+	_cover_mat_visor.emission = Color.html("#28d8f0")
+	_cover_mat_visor.emission_energy_multiplier = 0.75
+
+	_cover_mat_artery = StandardMaterial3D.new()
+	_cover_mat_artery.resource_name = "PBR_anthro_vascular_artery"
+	_cover_mat_artery.vertex_color_use_as_albedo = false
+	_cover_mat_artery.roughness = 0.36
+	_cover_mat_artery.metallic = 0.04
+
+	_cover_mat_vein = StandardMaterial3D.new()
+	_cover_mat_vein.resource_name = "PBR_anthro_vascular_vein"
+	_cover_mat_vein.vertex_color_use_as_albedo = false
+	_cover_mat_vein.roughness = 0.38
+	_cover_mat_vein.metallic = 0.04
+
+	_cover_mat_hair = StandardMaterial3D.new()
+	_cover_mat_hair.resource_name = "PBR_anthro_anagen_hair"
+	_cover_mat_hair.vertex_color_use_as_albedo = false
+	_cover_mat_hair.albedo_color = Color.html("#2f221b")
+	_cover_mat_hair.roughness = 0.72
+	_cover_mat_hair.metallic = 0.04
+
+	# --- 1. Primary conformal anatomical shells (body-local: +X anterior, +Y right, -Z superior) ---
+	# Hands/fingers are NEVER covered so all 5 articulated titanium fingers & tendons remain clearly visible.
+	_add_cover_mesh("pelvis", "CoverMesh_pelvis", _cover_sphere_mesh, Vector3(-0.068, 0.0, 0.024), Vector3.ZERO, Vector3(0.172, 0.278, 0.220), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("torso", "CoverMesh_torso", _cover_sphere_mesh, Vector3(0.010, 0.0, -0.255), Vector3.ZERO, Vector3(0.232, 0.304, 0.335), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("torso", "CoverMesh_abdomen", _cover_cyl_mesh, Vector3(-0.008, 0.0, -0.088), Vector3(90.0, 0.0, 0.0), Vector3(0.186, 0.165, 0.244), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("neck", "CoverMesh_neck", _cover_cyl_mesh, Vector3(-0.025, 0.0, -0.456), Vector3(90.0, 0.0, 0.0), Vector3(0.096, 0.112, 0.096), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("head", "CoverMesh_head", _cover_sphere_mesh, Vector3(0.003, 0.0, -0.056), Vector3.ZERO, Vector3(0.182, 0.154, 0.204), _cover_mat_primary, _cover_shell_meshes)
+
+	# Upper arms + deltoid caps
+	_add_cover_mesh("humerus_r", "CoverMesh_deltoid_r", _cover_sphere_mesh, Vector3(0.002, -0.006, 0.014), Vector3.ZERO, Vector3(0.112, 0.112, 0.118), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("humerus_l", "CoverMesh_deltoid_l", _cover_sphere_mesh, Vector3(0.002, 0.006, 0.014), Vector3.ZERO, Vector3(0.112, 0.112, 0.118), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("humerus_r", "CoverMesh_humerus_r", _cover_limb_mesh, Vector3(0.001, -0.005, 0.144), Vector3(90.0, 0.0, 0.0), Vector3(0.094, 0.285, 0.094), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("humerus_l", "CoverMesh_humerus_l", _cover_limb_mesh, Vector3(0.001, 0.005, 0.144), Vector3(90.0, 0.0, 0.0), Vector3(0.094, 0.285, 0.094), _cover_mat_primary, _cover_shell_meshes)
+
+	# Forearms stopping cleanly at wrist cuff (leaving carpal/metacarpal/5-finger hands 100% open)
+	_add_cover_mesh("ulna_r", "CoverMesh_forearm_r", _cover_limb_mesh, Vector3(0.005, 0.014, 0.106), Vector3(90.0, 0.0, 0.0), Vector3(0.078, 0.210, 0.078), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("ulna_l", "CoverMesh_forearm_l", _cover_limb_mesh, Vector3(0.005, -0.014, 0.106), Vector3(90.0, 0.0, 0.0), Vector3(0.078, 0.210, 0.078), _cover_mat_primary, _cover_shell_meshes)
+
+	# Thighs, shins, and feet (foot cover stays strictly above sole z <= 0.006 so grounding at y=0 stays exact)
+	_add_cover_mesh("femur_r", "CoverMesh_femur_r", _cover_limb_mesh, Vector3(-0.002, 0.008, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.148, 0.405, 0.148), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("femur_l", "CoverMesh_femur_l", _cover_limb_mesh, Vector3(-0.002, -0.008, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.148, 0.405, 0.148), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("tibia_r", "CoverMesh_tibia_r", _cover_limb_mesh, Vector3(-0.006, 0.004, 0.204), Vector3(90.0, 0.0, 0.0), Vector3(0.112, 0.375, 0.112), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("tibia_l", "CoverMesh_tibia_l", _cover_limb_mesh, Vector3(-0.006, -0.004, 0.204), Vector3(90.0, 0.0, 0.0), Vector3(0.112, 0.375, 0.112), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("calcn_r", "CoverMesh_foot_r", _cover_sphere_mesh, Vector3(0.090, 0.003, -0.022), Vector3.ZERO, Vector3(0.218, 0.090, 0.052), _cover_mat_primary, _cover_shell_meshes)
+	_add_cover_mesh("calcn_l", "CoverMesh_foot_l", _cover_sphere_mesh, Vector3(0.090, -0.003, -0.022), Vector3.ZERO, Vector3(0.218, 0.090, 0.052), _cover_mat_primary, _cover_shell_meshes)
+
+	# --- 2. Structural seam rings, beveled armor plates & visor (for printed_polymer & printed_metal) ---
+	_add_cover_mesh("torso", "CoverAccent_chest_plate", _cover_box_mesh, Vector3(0.118, 0.0, -0.270), Vector3.ZERO, Vector3(0.024, 0.205, 0.145), _cover_mat_accent, _cover_accent_meshes)
+	_add_cover_mesh("torso", "CoverAccent_waist_ring", _cover_tube_mesh, Vector3(-0.006, 0.0, -0.068), Vector3(90.0, 0.0, 0.0), Vector3(0.194, 0.024, 0.252), _cover_mat_accent, _cover_accent_meshes)
+	_add_cover_mesh("head", "CoverAccent_visor", _cover_box_mesh, Vector3(0.088, 0.0, -0.068), Vector3.ZERO, Vector3(0.022, 0.118, 0.036), _cover_mat_visor, _cover_accent_meshes)
+	_add_cover_mesh("humerus_r", "CoverAccent_pauldron_r", _cover_box_mesh, Vector3(0.004, 0.044, 0.026), Vector3(0.0, 0.0, -14.0), Vector3(0.098, 0.028, 0.102), _cover_mat_accent, _cover_accent_meshes)
+	_add_cover_mesh("humerus_l", "CoverAccent_pauldron_l", _cover_box_mesh, Vector3(0.004, -0.044, 0.026), Vector3(0.0, 0.0, 14.0), Vector3(0.098, 0.028, 0.102), _cover_mat_accent, _cover_accent_meshes)
+	_add_cover_mesh("ulna_r", "CoverAccent_wrist_cuff_r", _cover_tube_mesh, Vector3(0.005, 0.014, 0.205), Vector3(90.0, 0.0, 0.0), Vector3(0.068, 0.022, 0.068), _cover_mat_accent, _cover_accent_meshes)
+	_add_cover_mesh("ulna_l", "CoverAccent_wrist_cuff_l", _cover_tube_mesh, Vector3(0.005, -0.014, 0.205), Vector3(90.0, 0.0, 0.0), Vector3(0.068, 0.022, 0.068), _cover_mat_accent, _cover_accent_meshes)
+	_add_cover_mesh("tibia_r", "CoverAccent_knee_guard_r", _cover_box_mesh, Vector3(0.056, 0.004, 0.026), Vector3.ZERO, Vector3(0.026, 0.076, 0.082), _cover_mat_accent, _cover_accent_meshes)
+	_add_cover_mesh("tibia_l", "CoverAccent_knee_guard_l", _cover_box_mesh, Vector3(0.056, -0.004, 0.026), Vector3.ZERO, Vector3(0.026, 0.076, 0.082), _cover_mat_accent, _cover_accent_meshes)
+
+	# --- 3. Subdermal arterial (crimson) & venous (blue-violet) vascular network (for bioprinted_skin) ---
+	# Torso thoracic/subclavian vessels
+	_add_cover_mesh("torso", "CoverVascularArtery_torso_r", _cover_tube_mesh, Vector3(0.092, 0.056, -0.245), Vector3(84.0, 0.0, -10.0), Vector3(0.010, 0.245, 0.010), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("torso", "CoverVascularArtery_torso_l", _cover_tube_mesh, Vector3(0.092, -0.056, -0.245), Vector3(84.0, 0.0, 10.0), Vector3(0.010, 0.245, 0.010), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("torso", "CoverVascularVein_torso_r", _cover_tube_mesh, Vector3(0.084, 0.078, -0.245), Vector3(86.0, 0.0, -8.0), Vector3(0.009, 0.235, 0.009), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("torso", "CoverVascularVein_torso_l", _cover_tube_mesh, Vector3(0.084, -0.078, -0.245), Vector3(86.0, 0.0, 8.0), Vector3(0.009, 0.235, 0.009), _cover_mat_vein, _cover_vascular_vein_meshes)
+
+	# Neck carotid artery + jugular vein
+	_add_cover_mesh("neck", "CoverVascularArtery_neck_r", _cover_tube_mesh, Vector3(0.012, 0.032, -0.456), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.096, 0.008), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("neck", "CoverVascularVein_neck_l", _cover_tube_mesh, Vector3(0.008, -0.034, -0.456), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.096, 0.008), _cover_mat_vein, _cover_vascular_vein_meshes)
+
+	# Upper arm brachial artery + cephalic vein
+	_add_cover_mesh("humerus_r", "CoverVascularArtery_arm_r", _cover_tube_mesh, Vector3(0.036, -0.012, 0.142), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.255, 0.007), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("humerus_l", "CoverVascularArtery_arm_l", _cover_tube_mesh, Vector3(0.036, 0.012, 0.142), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.255, 0.007), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("humerus_r", "CoverVascularVein_arm_r", _cover_tube_mesh, Vector3(0.028, 0.024, 0.142), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.250, 0.007), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("humerus_l", "CoverVascularVein_arm_l", _cover_tube_mesh, Vector3(0.028, -0.024, 0.142), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.250, 0.007), _cover_mat_vein, _cover_vascular_vein_meshes)
+
+	# Forearm radial artery + basilic vein (stopping before wrist)
+	_add_cover_mesh("ulna_r", "CoverVascularArtery_forearm_r", _cover_tube_mesh, Vector3(0.034, 0.018, 0.104), Vector3(90.0, 0.0, 0.0), Vector3(0.006, 0.185, 0.006), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("ulna_l", "CoverVascularArtery_forearm_l", _cover_tube_mesh, Vector3(0.034, -0.018, 0.104), Vector3(90.0, 0.0, 0.0), Vector3(0.006, 0.185, 0.006), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("ulna_r", "CoverVascularVein_forearm_r", _cover_tube_mesh, Vector3(0.024, 0.036, 0.104), Vector3(90.0, 0.0, 0.0), Vector3(0.006, 0.185, 0.006), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("ulna_l", "CoverVascularVein_forearm_l", _cover_tube_mesh, Vector3(0.024, -0.036, 0.104), Vector3(90.0, 0.0, 0.0), Vector3(0.006, 0.185, 0.006), _cover_mat_vein, _cover_vascular_vein_meshes)
+
+	# Thigh & shin femoral/tibial vessels
+	_add_cover_mesh("femur_r", "CoverVascularArtery_femur_r", _cover_tube_mesh, Vector3(0.058, -0.012, 0.198), Vector3(90.0, 0.0, 0.0), Vector3(0.009, 0.365, 0.009), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("femur_l", "CoverVascularArtery_femur_l", _cover_tube_mesh, Vector3(0.058, 0.012, 0.198), Vector3(90.0, 0.0, 0.0), Vector3(0.009, 0.365, 0.009), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("femur_r", "CoverVascularVein_femur_r", _cover_tube_mesh, Vector3(0.048, 0.036, 0.198), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.360, 0.008), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("femur_l", "CoverVascularVein_femur_l", _cover_tube_mesh, Vector3(0.048, -0.036, 0.198), Vector3(90.0, 0.0, 0.0), Vector3(0.008, 0.360, 0.008), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("tibia_r", "CoverVascularArtery_tibia_r", _cover_tube_mesh, Vector3(0.042, 0.012, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.335, 0.007), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("tibia_l", "CoverVascularArtery_tibia_l", _cover_tube_mesh, Vector3(0.042, -0.012, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.335, 0.007), _cover_mat_artery, _cover_vascular_artery_meshes)
+	_add_cover_mesh("tibia_r", "CoverVascularVein_tibia_r", _cover_tube_mesh, Vector3(0.032, 0.030, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.330, 0.007), _cover_mat_vein, _cover_vascular_vein_meshes)
+	_add_cover_mesh("tibia_l", "CoverVascularVein_tibia_l", _cover_tube_mesh, Vector3(0.032, -0.030, 0.200), Vector3(90.0, 0.0, 0.0), Vector3(0.007, 0.330, 0.007), _cover_mat_vein, _cover_vascular_vein_meshes)
+
+	# --- 4. Anagen scalp hair crown mounted on `head` body node ---
+	var head_node := get_body_node("head")
+	if head_node != null:
+		_cover_hair_root = Node3D.new()
+		_cover_hair_root.name = "CoverHairCrown"
+		_cover_hair_root.position = Vector3(-0.006, 0.0, -0.116)
+		_cover_hair_root.visible = false
+		head_node.add_child(_cover_hair_root)
+
+		var hair_specs := [
+			["CoverHair_Cap", Vector3(-0.002, 0.0, -0.004), Vector3.ZERO, Vector3(0.194, 0.166, 0.114), 0],
+			["CoverHair_Occiput", Vector3(-0.054, 0.0, 0.036), Vector3.ZERO, Vector3(0.106, 0.160, 0.132), 0],
+			["CoverHair_Fringe", Vector3(0.052, 0.006, -0.016), Vector3(0.0, 12.0, -16.0), Vector3(0.108, 0.144, 0.054), 0],
+			["CoverHair_TempleR", Vector3(-0.010, 0.074, 0.022), Vector3.ZERO, Vector3(0.122, 0.042, 0.094), 1],
+			["CoverHair_TempleL", Vector3(-0.010, -0.074, 0.022), Vector3.ZERO, Vector3(0.122, 0.042, 0.094), 1],
+			["CoverHair_CrownVolume", Vector3(0.004, -0.006, -0.034), Vector3.ZERO, Vector3(0.166, 0.150, 0.068), 2],
+		]
+		for hs in hair_specs:
+			var hmi := MeshInstance3D.new()
+			hmi.name = str(hs[0])
+			hmi.mesh = _cover_sphere_mesh
+			hmi.position = hs[1] as Vector3
+			hmi.rotation_degrees = hs[2] as Vector3
+			hmi.scale = hs[3] as Vector3
+			hmi.material_override = _cover_mat_hair
+			hmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_cover_hair_root.add_child(hmi)
+			_cover_hair_meshes.append(hmi)
+			var tier_lvl := int(hs[4])
+			if tier_lvl == 1:
+				_cover_hair_tier_mid.append(hmi)
+			elif tier_lvl == 2:
+				_cover_hair_tier_full.append(hmi)
+
+
+func _apply_covering_visual_mode() -> void:
+	var mode := _active_covering_id
+	var op := clampf(_covering_opacity, 0.0, 1.0)
+	var is_opaque := op >= 0.99
+
+	var show_shells := (mode != "none")
+	var show_accents := (mode == "printed_polymer" or mode == "printed_metal")
+	var show_vascular := (mode == "bioprinted_skin")
+
+	if mode == "printed_polymer":
+		var base_col := Color.html("#3a434f")
+		_cover_mat_primary.albedo_color = Color(base_col.r, base_col.g, base_col.b, 1.0 if is_opaque else op)
+		_cover_mat_primary.roughness = 0.62
+		_cover_mat_primary.metallic = 0.08
+		_cover_mat_primary.emission_enabled = false
+		_cover_mat_primary.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED if is_opaque else BaseMaterial3D.TRANSPARENCY_ALPHA
+
+		var seam_col := Color.html("#28d8f0")
+		_cover_mat_accent.albedo_color = Color(seam_col.r, seam_col.g, seam_col.b, 1.0 if is_opaque else maxf(op, 0.25))
+		_cover_mat_accent.roughness = 0.34
+		_cover_mat_accent.metallic = 0.20
+		_cover_mat_accent.emission_enabled = true
+		_cover_mat_accent.emission = seam_col
+		_cover_mat_accent.emission_energy_multiplier = 0.65
+		_cover_mat_accent.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED if is_opaque else BaseMaterial3D.TRANSPARENCY_ALPHA
+
+		_cover_mat_visor.albedo_color = Color(0.08, 0.15, 0.22, 1.0 if is_opaque else maxf(op, 0.35))
+		_cover_mat_visor.emission = Color.html("#28d8f0")
+		_cover_mat_visor.emission_energy_multiplier = 0.75
+		_cover_mat_visor.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED if is_opaque else BaseMaterial3D.TRANSPARENCY_ALPHA
+
+	elif mode == "printed_metal":
+		var ti_col := Color.html("#98a5b4")
+		_cover_mat_primary.albedo_color = Color(ti_col.r, ti_col.g, ti_col.b, 1.0 if is_opaque else op)
+		_cover_mat_primary.roughness = 0.28
+		_cover_mat_primary.metallic = 0.82
+		_cover_mat_primary.emission_enabled = false
+		_cover_mat_primary.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED if is_opaque else BaseMaterial3D.TRANSPARENCY_ALPHA
+
+		var armor_trim := Color.html("#e89e2e")
+		_cover_mat_accent.albedo_color = Color(armor_trim.r, armor_trim.g, armor_trim.b, 1.0 if is_opaque else maxf(op, 0.25))
+		_cover_mat_accent.roughness = 0.26
+		_cover_mat_accent.metallic = 0.72
+		_cover_mat_accent.emission_enabled = true
+		_cover_mat_accent.emission = armor_trim
+		_cover_mat_accent.emission_energy_multiplier = 0.85
+		_cover_mat_accent.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED if is_opaque else BaseMaterial3D.TRANSPARENCY_ALPHA
+
+		_cover_mat_visor.albedo_color = Color(0.10, 0.13, 0.18, 1.0 if is_opaque else maxf(op, 0.35))
+		_cover_mat_visor.emission = Color.html("#f0a830")
+		_cover_mat_visor.emission_energy_multiplier = 0.90
+		_cover_mat_visor.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED if is_opaque else BaseMaterial3D.TRANSPARENCY_ALPHA
+
+	elif mode == "bioprinted_skin":
+		var perf_pct := _get_sanitized_skin_metric("vascular_perfusion_pct", DEFAULT_VASCULAR_PERFUSION_PCT, 0.0, 100.0)
+		var perf_t := clampf(perf_pct / 100.0, 0.0, 1.0)
+
+		# Pale cool dermis at low perfusion -> warm living anatomical skin at high perfusion
+		var pale_skin := Color(0.74, 0.68, 0.64)
+		var warm_skin := Color(0.86, 0.68, 0.57)
+		var dermis := pale_skin.lerp(warm_skin, perf_t)
+		_cover_mat_primary.albedo_color = Color(dermis.r, dermis.g, dermis.b, 1.0 if is_opaque else op)
+		_cover_mat_primary.roughness = 0.52
+		_cover_mat_primary.metallic = 0.02
+		_cover_mat_primary.emission_enabled = false
+		_cover_mat_primary.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED if is_opaque else BaseMaterial3D.TRANSPARENCY_ALPHA
+
+		# Subdermal arterial (warm crimson) and venous (deep blue-violet) capillary vitality
+		var art_low := Color(0.45, 0.26, 0.28)
+		var art_high := Color(0.90, 0.14, 0.18)
+		var art_col := art_low.lerp(art_high, perf_t)
+		_cover_mat_artery.albedo_color = Color(art_col.r, art_col.g, art_col.b, 1.0)
+		_cover_mat_artery.emission_enabled = true
+		_cover_mat_artery.emission = art_col
+		_cover_mat_artery.emission_energy_multiplier = lerpf(0.05, 0.45, perf_t)
+
+		var vein_low := Color(0.32, 0.34, 0.42)
+		var vein_high := Color(0.20, 0.28, 0.80)
+		var vein_col := vein_low.lerp(vein_high, perf_t)
+		_cover_mat_vein.albedo_color = Color(vein_col.r, vein_col.g, vein_col.b, 1.0)
+		_cover_mat_vein.emission_enabled = true
+		_cover_mat_vein.emission = vein_col
+		_cover_mat_vein.emission_energy_multiplier = lerpf(0.03, 0.30, perf_t)
+
+	var shadow_mode := GeometryInstance3D.SHADOW_CASTING_SETTING_ON if (show_shells and is_opaque) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for mi in _cover_shell_meshes:
+		if mi != null and is_instance_valid(mi):
+			mi.visible = show_shells
+			mi.cast_shadow = shadow_mode
+	for mi in _cover_accent_meshes:
+		if mi != null and is_instance_valid(mi):
+			mi.visible = show_accents
+	for mi in _cover_vascular_artery_meshes:
+		if mi != null and is_instance_valid(mi):
+			mi.visible = show_vascular and op > 0.02
+	for mi in _cover_vascular_vein_meshes:
+		if mi != null and is_instance_valid(mi):
+			mi.visible = show_vascular and op > 0.02
+
+	# Anagen scalp hair crown visibility & fullness scaling from hair_follicle_density_per_cm2
+	if _cover_hair_root != null and is_instance_valid(_cover_hair_root):
+		if mode != "bioprinted_skin":
+			_cover_hair_root.visible = false
+		else:
+			var density := _get_sanitized_skin_metric("hair_follicle_density_per_cm2", DEFAULT_HAIR_FOLLICLE_DENSITY, 0.0, 180.0)
+			if density <= HAIR_VISIBLE_THRESHOLD_PER_CM2 or op <= 0.02:
+				_cover_hair_root.visible = false
+			else:
+				_cover_hair_root.visible = true
+				var norm_d := clampf((density - HAIR_VISIBLE_THRESHOLD_PER_CM2) / (180.0 - HAIR_VISIBLE_THRESHOLD_PER_CM2), 0.0, 1.0)
+				var s_xy := lerpf(0.78, 1.14, norm_d)
+				var s_z := lerpf(0.74, 1.18, norm_d)
+				_cover_hair_root.scale = Vector3(s_xy, s_xy, s_z)
+				for hmi in _cover_hair_meshes:
+					if hmi != null and is_instance_valid(hmi):
+						hmi.visible = true
+				for mid_mi in _cover_hair_tier_mid:
+					if mid_mi != null and is_instance_valid(mid_mi):
+						mid_mi.visible = density >= 55.0
+				for full_mi in _cover_hair_tier_full:
+					if full_mi != null and is_instance_valid(full_mi):
+						full_mi.visible = density >= 100.0
+				var hair_col := Color.html("#2f221b")
+				if op < 0.20:
+					_cover_mat_hair.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					_cover_mat_hair.albedo_color = Color(hair_col.r, hair_col.g, hair_col.b, clampf(op * 5.0, 0.0, 1.0))
+				else:
+					_cover_mat_hair.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+					_cover_mat_hair.albedo_color = hair_col
 
 
 ## Returns the sternum front anchor in AnthroRig local coordinates so RobotVisual3D

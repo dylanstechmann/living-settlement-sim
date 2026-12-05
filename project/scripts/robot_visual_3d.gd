@@ -37,6 +37,15 @@ const LOCKED_COVERINGS: Array[String] = [
 ]
 const ANTHRO_ATLAS_SCALE := 1.0
 const ANTHRO_POCKETPAL_SCALE := 1.44 / 1.68867
+const ANTHRO_HEAVY_SCALE := 1.08
+const FLEET_ACCENT_COLORS := {
+	"atlas-01": Color(0.13, 0.83, 0.93, 1.0),
+	"pocketpal-02": Color(0.20, 0.83, 0.60, 1.0),
+	"anthro-03": Color(0.96, 0.62, 0.04, 1.0),
+	"anthro-04": Color(0.65, 0.55, 0.98, 1.0),
+	"anthro-05": Color(0.98, 0.44, 0.52, 1.0),
+	"anthro-06": Color(0.38, 0.65, 0.98, 1.0),
+}
 
 var robot_id: String = ""
 var display_name: String = ""
@@ -47,12 +56,17 @@ var nav_agent: NavigationAgent3D = null
 var status_label: Label3D = null
 var status_led_mesh: MeshInstance3D = null
 var status_led_material: StandardMaterial3D = null
+var fleet_collar_accent_mesh: MeshInstance3D = null
+var fleet_collar_accent_material: StandardMaterial3D = null
 var thermal_glow_active: bool = false
 var last_nav_blocked: bool = false
 var last_step_mode: String = "idle"
 var visual_asset_tier: String = "tier1"
 var active_quality_tier: String = "medium"
 var covering: String = "none"
+var covering_opacity: float = RobotFleetSim.DEFAULT_COVERING_OPACITY
+var covering_skin_metrics: Dictionary = {}
+var archetype: String = "standard_anthro"
 var anthro_view_mode: String = "all"
 var motor_lab_pose_override: bool = false
 
@@ -97,6 +111,7 @@ var _last_sim_task: String = "idle"
 var _last_anthro_process_frame: int = -1
 var _anthro_deferred_dt: float = 0.0
 var _last_player_dist_m: float = 0.0
+var _last_synced_skin_sig: String = ""
 
 
 func _init() -> void:
@@ -110,13 +125,21 @@ func setup(p_robot_id: String, p_sim: SettlementSim) -> void:
 	robot_id = p_robot_id
 	sim = p_sim
 	_load_manifest()
-	_rig_scale = 0.87 if robot_id.to_lower().contains("pocketpal") else 1.0
 	var r: Dictionary = sim.robots.get_robot(robot_id) if sim != null else {}
-	if sim != null and not r.is_empty():
+	if not r.is_empty():
+		archetype = str(r.get("archetype", "compact_lab" if _is_pocketpal() else "standard_anthro")).strip_edges().to_lower()
 		covering = sim.robots.get_robot_covering(robot_id)
+		covering_opacity = sim.robots.get_robot_covering_opacity(robot_id)
+		var sm: Variant = r.get("skin_metrics", {})
+		covering_skin_metrics = (sm as Dictionary).duplicate(true) if sm is Dictionary else {}
+		_last_synced_skin_sig = _skin_metrics_sig(covering_skin_metrics)
 		_last_sim_state = str(r.get("state", "idle"))
 		_last_sim_task = str(r.get("current_task", "idle"))
+	else:
+		archetype = "compact_lab" if _is_pocketpal() else "standard_anthro"
+	_rig_scale = _get_rig_scale_for_archetype()
 	_ensure_rig()
+	_apply_fleet_accent_visual()
 	display_name = str(r.get("name", robot_id))
 	name = "Robot_%s" % robot_id
 
@@ -159,11 +182,7 @@ func reconcile_to_sim() -> Dictionary:
 	_last_seen_sim_hours = float(sim.clock.sim_hours)
 	velocity = Vector3.ZERO
 
-	if r.get("installed_parts", null) is Dictionary:
-		_maybe_sync_parts(r["installed_parts"])
-	var sim_cov := sim.robots.get_robot_covering(robot_id)
-	if sim_cov != covering:
-		set_covering(sim_cov)
+	apply_robot_state(r)
 
 	var auth_pos: Vector3 = _safe_walkable_pos(r.get("position", _get_world_pos()), str(r.get("zone", "")))
 	_set_world_pos(auth_pos)
@@ -391,10 +410,27 @@ func _ensure_rig() -> void:
 		status_led_material
 	)
 
+	# Distinct fleet collar / chest identification trim per robot ID
+	var accent_col := get_fleet_accent_color()
+	fleet_collar_accent_material = _make_mat(
+		accent_col,
+		0.24,
+		0.30,
+		accent_col,
+		0.65
+	)
+	fleet_collar_accent_mesh = _add_box_mesh(
+		self,
+		"FleetCollarAccentMesh",
+		Vector3(0.0, 1.375 * _rig_scale, -0.145 * _rig_scale),
+		Vector3(0.19, 0.022, 0.032) * _rig_scale,
+		fleet_collar_accent_material
+	)
+
 	# Overhead floating status badge
 	status_label = Label3D.new()
 	status_label.name = "StatusLabel"
-	status_label.position = Vector3(0.0, 2.02 * _rig_scale, 0.0)
+	status_label.position = Vector3(0.0, 2.02 * _get_anthro_scale(), 0.0)
 	status_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	status_label.font_size = 36
 	status_label.pixel_size = 0.0045
@@ -475,8 +511,61 @@ func _is_pocketpal() -> bool:
 	return robot_id.to_lower().contains("pocketpal")
 
 
+func _get_rig_scale_for_archetype() -> float:
+	if archetype == "compact_lab":
+		return 0.87
+	if archetype == "heavy_utility":
+		return ANTHRO_HEAVY_SCALE
+	if _is_pocketpal() and archetype.is_empty():
+		return 0.87
+	return 1.0
+
+
 func _get_anthro_scale() -> float:
-	return ANTHRO_POCKETPAL_SCALE if _is_pocketpal() else ANTHRO_ATLAS_SCALE
+	if archetype == "compact_lab":
+		return ANTHRO_POCKETPAL_SCALE
+	if archetype == "heavy_utility":
+		return ANTHRO_HEAVY_SCALE
+	if _is_pocketpal() and archetype.is_empty():
+		return ANTHRO_POCKETPAL_SCALE
+	return ANTHRO_ATLAS_SCALE
+
+
+func get_anthro_scale() -> float:
+	return _get_anthro_scale()
+
+
+func get_fleet_accent_color() -> Color:
+	var key := robot_id.strip_edges().to_lower()
+	if FLEET_ACCENT_COLORS.has(key):
+		return FLEET_ACCENT_COLORS[key] as Color
+	if key.contains("pocketpal"):
+		return FLEET_ACCENT_COLORS["pocketpal-02"] as Color
+	if key.contains("atlas"):
+		return FLEET_ACCENT_COLORS["atlas-01"] as Color
+	var h := float(abs(key.hash()) % 360) / 360.0
+	return Color.from_hsv(h, 0.65, 0.92, 1.0)
+
+
+func _apply_fleet_accent_visual() -> void:
+	var col := get_fleet_accent_color()
+	if fleet_collar_accent_material != null:
+		fleet_collar_accent_material.albedo_color = col
+		fleet_collar_accent_material.emission_enabled = true
+		fleet_collar_accent_material.emission = col
+		fleet_collar_accent_material.emission_energy_multiplier = 0.65
+	if status_label != null:
+		status_label.modulate = Color(0.92, 0.98, 1.0).lerp(col, 0.18)
+
+
+func _skin_metrics_sig(metrics: Dictionary) -> String:
+	if metrics.is_empty():
+		return ""
+	return "%.2f|%.2f|%.2f" % [
+		float(metrics.get("vascular_perfusion_pct", -1.0)),
+		float(metrics.get("cell_viability_pct", -1.0)),
+		float(metrics.get("hair_follicle_density_per_cm2", -1.0)),
+	]
 
 
 func _get_tier1_asset_id() -> String:
@@ -525,35 +614,159 @@ func get_tier1_visual() -> Node3D:
 	return _tier1_visual if has_legacy_shell_visual() else null
 
 
-func set_covering(new_covering: String, lib: AssetLibrary = null) -> Dictionary:
+func set_covering(
+	new_covering: String,
+	fabricated_or_lib: Variant = null,
+	opacity: float = -1.0,
+	skin_metrics: Dictionary = {},
+	lib_override: AssetLibrary = null
+) -> Dictionary:
 	_ensure_rig()
 	var clean := new_covering.strip_edges().to_lower()
-	if LOCKED_COVERINGS.has(clean):
-		return {
-			"ok": false,
-			"reason": "requires fabrication",
-			"robot_id": robot_id,
-			"requested_covering": clean,
-			"covering": covering,
-		}
-	if not UNLOCKED_COVERINGS.has(clean):
+	if not VALID_COVERINGS.has(clean):
 		return {
 			"ok": false,
 			"reason": "invalid_covering",
+			"error": "invalid_covering",
 			"robot_id": robot_id,
 			"requested_covering": clean,
 			"covering": covering,
 		}
+
+	var lib: AssetLibrary = lib_override
+	var has_explicit_fabricated := false
+	var explicit_fabricated := false
+	if fabricated_or_lib is AssetLibrary:
+		lib = fabricated_or_lib as AssetLibrary
+	elif fabricated_or_lib is bool:
+		has_explicit_fabricated = true
+		explicit_fabricated = bool(fabricated_or_lib)
+
+	if RobotFleetSim.FABRICABLE_COVERINGS.has(clean):
+		var allowed := false
+		if has_explicit_fabricated:
+			allowed = explicit_fabricated
+		elif sim != null and not robot_id.is_empty():
+			allowed = sim.robots.is_covering_available_for_robot(robot_id, clean)
+		if not allowed:
+			return {
+				"ok": false,
+				"reason": "requires_fabrication",
+				"error": "requires_fabrication",
+				"robot_id": robot_id,
+				"requested_covering": clean,
+				"covering": covering,
+			}
+
+	if sim != null and not robot_id.is_empty() and not has_explicit_fabricated:
+		if sim.robots.get_robot_covering(robot_id) != clean:
+			var sim_res := sim.robots.set_robot_covering(robot_id, clean)
+			if not bool(sim_res.get("ok", false)):
+				var fail_reason := str(sim_res.get("reason", "requires_fabrication"))
+				return {
+					"ok": false,
+					"reason": fail_reason,
+					"error": fail_reason,
+					"robot_id": robot_id,
+					"requested_covering": clean,
+					"covering": covering,
+				}
+
 	covering = clean
-	if sim != null and not robot_id.is_empty():
-		sim.robots.set_robot_covering(robot_id, clean)
+	if not is_nan(opacity) and not is_inf(opacity) and opacity >= 0.0:
+		covering_opacity = clampf(opacity, 0.0, 1.0)
+	elif sim != null and not robot_id.is_empty():
+		covering_opacity = sim.robots.get_robot_covering_opacity(robot_id)
+
+	if not skin_metrics.is_empty():
+		covering_skin_metrics = skin_metrics.duplicate(true)
+	elif clean == "bioprinted_skin" and sim != null and not robot_id.is_empty():
+		var r_now := sim.robots.get_robot(robot_id)
+		var sm: Variant = r_now.get("skin_metrics", {})
+		covering_skin_metrics = (sm as Dictionary).duplicate(true) if sm is Dictionary else {}
+	elif clean != "bioprinted_skin":
+		covering_skin_metrics.clear()
+	_last_synced_skin_sig = _skin_metrics_sig(covering_skin_metrics)
+
 	set_visual_asset_tier(visual_asset_tier, lib, active_quality_tier)
 	return {
 		"ok": true,
 		"reason": "",
+		"error": "",
 		"robot_id": robot_id,
 		"covering": covering,
+		"covering_opacity": covering_opacity,
 	}
+
+
+func set_covering_opacity(opacity: float) -> float:
+	if is_nan(opacity) or is_inf(opacity):
+		return covering_opacity
+	covering_opacity = clampf(opacity, 0.0, 1.0)
+	if has_anthro_rig() and covering != "legacy_printed_shell":
+		_anthro_rig.set_covering_layer(covering, covering_opacity, covering_skin_metrics)
+	return covering_opacity
+
+
+func apply_robot_state(robot_dict: Dictionary, lib: AssetLibrary = null) -> void:
+	_ensure_rig()
+	if robot_dict.is_empty():
+		return
+
+	var new_name := str(robot_dict.get("name", display_name))
+	if not new_name.is_empty() and new_name != display_name:
+		display_name = new_name
+		var talk_label := "[E] Talk to %s" % display_name
+		set_meta("interactable_label", talk_label)
+		set_meta("interactable_prompt", talk_label)
+
+	var new_arch := str(robot_dict.get("archetype", archetype)).strip_edges().to_lower()
+	if not new_arch.is_empty() and new_arch != archetype:
+		archetype = new_arch
+		_rig_scale = _get_rig_scale_for_archetype()
+		if _rig_root != null:
+			_rig_root.scale = Vector3.ONE * _rig_scale
+		if _anthro_pivot != null:
+			_anthro_pivot.scale = Vector3.ONE * _get_anthro_scale()
+		if status_label != null:
+			status_label.position.y = 2.02 * _get_anthro_scale()
+		_sync_tier1_modular_accents()
+
+	if robot_dict.get("installed_parts", null) is Dictionary:
+		_maybe_sync_parts(robot_dict["installed_parts"])
+
+	var target_cov := str(robot_dict.get("covering", covering)).strip_edges().to_lower()
+	if not VALID_COVERINGS.has(target_cov):
+		target_cov = "none"
+	var raw_op: Variant = robot_dict.get("covering_opacity", covering_opacity)
+	var target_op := covering_opacity
+	if raw_op != null:
+		var op_f := float(raw_op)
+		if not is_nan(op_f) and not is_inf(op_f):
+			target_op = clampf(op_f, 0.0, 1.0)
+	var sm_raw: Variant = robot_dict.get("skin_metrics", {})
+	var target_sm: Dictionary = (sm_raw as Dictionary).duplicate(true) if sm_raw is Dictionary else {}
+	var next_sig := _skin_metrics_sig(target_sm)
+
+	var cov_changed := (target_cov != covering)
+	var op_changed := absf(target_op - covering_opacity) > 1e-4
+	var sm_changed := (next_sig != _last_synced_skin_sig)
+
+	if cov_changed:
+		var allow_fab := RobotFleetSim.FABRICABLE_COVERINGS.has(target_cov)
+		if allow_fab:
+			var fab_ok := true if (sim == null or robot_id.is_empty()) else sim.robots.is_covering_available_for_robot(robot_id, target_cov)
+			set_covering(target_cov, fab_ok, target_op, target_sm, lib)
+		else:
+			set_covering(target_cov, lib, target_op, target_sm)
+	elif op_changed or sm_changed:
+		covering_opacity = target_op
+		covering_skin_metrics = target_sm
+		_last_synced_skin_sig = next_sig
+		if has_anthro_rig() and covering != "legacy_printed_shell":
+			_anthro_rig.set_covering_layer(covering, covering_opacity, covering_skin_metrics)
+
+	_apply_fleet_accent_visual()
 
 
 func set_anthro_view_mode(mode: String) -> String:
@@ -585,8 +798,8 @@ func set_visual_asset_tier(tier: String, lib: AssetLibrary = null, quality_tier:
 		_sync_tier1_modular_accents()
 		return false
 
-	# Tier-1 + covering == "none" -> Anatomical Anthro-01 Endoskeleton
-	if covering == "none":
+	# Tier-1 + Anthro-01 Endoskeleton (uncovered "none" OR conformal M8 coverings on AnthroRig)
+	if covering != "legacy_printed_shell":
 		_detach_tier1_visual()
 		if not has_anthro_rig():
 			var rig := AnthroRig.new()
@@ -601,6 +814,8 @@ func set_visual_asset_tier(tier: String, lib: AssetLibrary = null, quality_tier:
 			_anthro_rig.set_anthro_view_mode(anthro_view_mode)
 			if not current_visual_parts.is_empty():
 				_anthro_rig.apply_installed_parts(current_visual_parts)
+			if covering != "none" or _anthro_rig.has_covering_layer():
+				_anthro_rig.set_covering_layer(covering, covering_opacity, covering_skin_metrics)
 			_set_tier0_body_visible(false)
 			_sync_tier1_modular_accents()
 			if sim != null and not robot_id.is_empty():
@@ -736,11 +951,18 @@ func _sync_tier1_modular_accents() -> void:
 		else:
 			status_led_mesh.scale = Vector3.ONE
 			status_led_mesh.position = Vector3(0.0, 1.32 * _rig_scale, -0.155 * _rig_scale)
+	if fleet_collar_accent_mesh != null and status_led_mesh != null:
+		var s := _get_anthro_scale() if anthro_active else _rig_scale
+		fleet_collar_accent_mesh.scale = Vector3(0.82, 0.82, 0.82) * s if anthro_active else Vector3.ONE * s
+		fleet_collar_accent_mesh.position = status_led_mesh.position + Vector3(0.0, 0.052 * s, 0.008 * s)
 
 
 func _update_anthro_sternum_led() -> void:
 	if status_led_mesh != null and has_anthro_rig() and _anthro_pivot != null:
 		status_led_mesh.position = _anthro_pivot.transform * _anthro_rig.get_sternum_local_pos()
+		if fleet_collar_accent_mesh != null:
+			var s := _get_anthro_scale()
+			fleet_collar_accent_mesh.position = status_led_mesh.position + Vector3(0.0, 0.052 * s, 0.008 * s)
 
 
 func set_motor_lab_override(enabled: bool) -> void:
@@ -943,7 +1165,7 @@ func sync_from_sim(robot_state: Dictionary, player_pos: Vector3, sim_speed: floa
 		return res
 
 	# Standalone update when sim is not bound
-	_ensure_rig()
+	apply_robot_state(robot_state)
 	var auth_pos: Vector3 = robot_state.get("position", _get_world_pos())
 	var blocked := bool(robot_state.get("path_blocked", false))
 	if not blocked:
@@ -976,12 +1198,8 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 	_pulse_time += safe_dt
 	_last_player_dist_m = _get_world_pos().distance_to(player_pos)
 
-	# Auto-sync modular visual sub-meshes & covering if Workshop/Dialogue/Save changed them
-	if r.get("installed_parts", null) is Dictionary:
-		_maybe_sync_parts(r["installed_parts"])
-	var sim_cov := sim.robots.get_robot_covering(robot_id)
-	if sim_cov != covering:
-		set_covering(sim_cov)
+	# Auto-sync modular visual sub-meshes, archetype, covering, opacity & skin metrics
+	apply_robot_state(r)
 
 	var speed_scale := float(sim.clock.speed_scale)
 	var now_h := float(sim.clock.sim_hours)

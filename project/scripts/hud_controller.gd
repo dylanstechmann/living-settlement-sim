@@ -205,6 +205,7 @@ var _grow_warnings_label: RichTextLabel = null
 var _grow_reset_breaker_btn: Button = null
 
 # Chat drawer controls
+var _chat_robot_selector_box: HFlowContainer = null
 var _chat_robot_buttons: Dictionary = {}
 var _chat_provider_buttons: Dictionary = {}
 var _chat_provider_pill: PanelContainer = null
@@ -304,17 +305,31 @@ var _gym_readout_label: RichTextLabel = null
 var _gym_warnings_label: RichTextLabel = null
 
 # Workshop controls
+var _ws_robot_selector_box: HFlowContainer = null
 var _ws_robot_buttons: Dictionary = {}
+var _ws_decommission_btn: Button = null
 var _ws_dock_badge: Label = null
 var _ws_telemetry_label: Label = null
 var _ws_charge_check: CheckBox = null
+var _ws_fleet_count_label: Label = null
+var _ws_archetype_opt: OptionButton = null
+var _ws_role_focus_opt: OptionButton = null
+var _ws_custom_name_input: LineEdit = null
+var _ws_fabricate_humanoid_btn: Button = null
 var _ws_covering_opt: OptionButton = null
+var _ws_opacity_slider: HSlider = null
+var _ws_opacity_label: Label = null
+var _ws_covering_stock_label: Label = null
+var _ws_print_polymer_btn: Button = null
+var _ws_mill_metal_btn: Button = null
+var _ws_grow_skin_btn: Button = null
 var _ws_anthro_view_opt: OptionButton = null
 var _ws_anthro_mode_label: Label = null
 var _ws_status_label: Label = null
 var _ws_slot_current_labels: Dictionary = {}
 var _ws_slot_options: Dictionary = {}
 var _ws_slot_part_ids: Dictionary = {}
+var _last_fleet_selector_sig: String = ""
 
 const WS_COVERING_IDS: Array[String] = [
 	"none",
@@ -324,12 +339,25 @@ const WS_COVERING_IDS: Array[String] = [
 	"bioprinted_skin",
 ]
 const WS_COVERING_LABELS: Array[String] = [
-	"None (Anthro Endoskeleton)",
+	"Uncovered Endoskeleton (Default)",
 	"Legacy Printed Shell",
-	"Printed Polymer (Requires Fabrication)",
-	"Printed Metal (Requires Fabrication)",
-	"Bioprinted Skin (Requires Fabrication)",
+	"3D-Printed Polymer Shell (Fabricate first)",
+	"CNC-Milled Metal Armor (Fabricate first)",
+	"Bioprinted Vascular Skin + Hair (Fabricate first)",
 ]
+const WS_ARCHETYPE_LABELS := {
+	"standard_anthro": "Standard Anthro",
+	"compact_lab": "Compact Lab",
+	"heavy_utility": "Heavy Utility",
+}
+const WS_ROLE_FOCUS_LABELS := {
+	"general": "General",
+	"maintenance": "Maintenance",
+	"bioprinting_assist": "Bio Lab (Bioprinting)",
+	"grow_room_tending": "Agriculture (Grow Room)",
+	"drone_fabrication": "Fabrication (Drone Lab)",
+	"motor_lab_subject": "Motor Lab Subject",
+}
 const WS_ANTHRO_VIEW_IDS: Array[String] = ["all", "bones", "muscles", "tendons"]
 const WS_ANTHRO_VIEW_LABELS: Array[String] = ["All", "Bones", "Muscles", "Tendons"]
 const ML_POLICY_IDS: Array[String] = ["manual", "smoke_untrained"]
@@ -339,6 +367,7 @@ const ML_POLICY_LABELS: Array[String] = [
 ]
 
 # Motor Lab controls (Anthro-01 Physics Test Stand)
+var _ml_robot_selector_box: HFlowContainer = null
 var _ml_robot_buttons: Dictionary = {}
 var _ml_backend_pill: PanelContainer = null
 var _ml_backend_label: Label = null
@@ -528,6 +557,7 @@ func setup(
 	bind_dialogue_bridge(resolved_db)
 	_populate_catalog_driven_panels()
 	_populate_motor_lab_muscle_groups()
+	rebuild_fleet_selectors(true)
 	sync_controls_from_sim()
 	_detect_mobile_controls()
 	apply_responsive_mobile_layout()
@@ -767,6 +797,7 @@ func sync_controls_from_sim() -> void:
 	_ensure_ui_built()
 	if sim == null:
 		return
+	rebuild_fleet_selectors(true)
 	_sync_grow_controls_from_sim()
 	_rebuild_workshop_slots()
 	_sync_bio_labs_controls_from_sim()
@@ -779,6 +810,98 @@ func sync_controls_from_sim() -> void:
 	sync_biome_controls_from_sim(true)
 	sync_motor_lab_controls_from_bridge()
 	refresh_hud()
+
+
+func _compute_fleet_selector_sig() -> String:
+	if sim == null:
+		return "atlas-01=Atlas-01;pocketpal-02=PocketPal-02"
+	var parts: PackedStringArray = []
+	for rid in sim.robots.get_robot_ids():
+		var r := sim.robots.get_robot(rid)
+		parts.append("%s=%s" % [rid, str(r.get("name", rid))])
+	return ";".join(parts)
+
+
+func _clear_selector_box(box: Container) -> void:
+	if box == null:
+		return
+	for ch in box.get_children():
+		box.remove_child(ch)
+		ch.free()
+
+
+func rebuild_fleet_selectors(force: bool = false) -> void:
+	_ensure_ui_built()
+	var sig := _compute_fleet_selector_sig()
+	if not force and sig == _last_fleet_selector_sig:
+		return
+	_last_fleet_selector_sig = sig
+
+	var entries: Array[Dictionary] = []
+	if sim != null:
+		for rid in sim.robots.get_robot_ids():
+			var r := sim.robots.get_robot(rid)
+			entries.append({"id": rid, "name": str(r.get("name", rid))})
+	else:
+		entries = [
+			{"id": "atlas-01", "name": "Atlas-01"},
+			{"id": "pocketpal-02", "name": "PocketPal-02"},
+		]
+
+	var valid_ids: Array[String] = []
+	for item in entries:
+		valid_ids.append(str(item["id"]))
+	var fallback_id := "atlas-01" if valid_ids.has("atlas-01") else (valid_ids[0] if not valid_ids.is_empty() else "atlas-01")
+
+	var ws_changed := false
+	if not valid_ids.has(_selected_chat_robot):
+		_selected_chat_robot = fallback_id
+		if dialogue_bridge != null and is_instance_valid(dialogue_bridge):
+			dialogue_bridge.set_active_robot(_selected_chat_robot)
+	if not valid_ids.has(_selected_workshop_robot):
+		_selected_workshop_robot = fallback_id
+		ws_changed = true
+	if not valid_ids.has(_selected_motor_lab_robot):
+		_selected_motor_lab_robot = fallback_id
+
+	_clear_selector_box(_chat_robot_selector_box)
+	_chat_robot_buttons.clear()
+	if _chat_robot_selector_box != null:
+		for item in entries:
+			var rid := str(item["id"])
+			var rbtn := Button.new()
+			rbtn.name = "ChatRobotBtn_%s" % rid
+			rbtn.text = str(item["name"])
+			rbtn.pressed.connect(select_chat_robot.bind(rid))
+			_chat_robot_selector_box.add_child(rbtn)
+			_chat_robot_buttons[rid] = rbtn
+
+	_clear_selector_box(_ws_robot_selector_box)
+	_ws_robot_buttons.clear()
+	if _ws_robot_selector_box != null:
+		for item in entries:
+			var rid := str(item["id"])
+			var rb := Button.new()
+			rb.name = "WorkshopRobotBtn_%s" % rid
+			rb.text = str(item["name"])
+			rb.pressed.connect(select_workshop_robot.bind(rid))
+			_ws_robot_selector_box.add_child(rb)
+			_ws_robot_buttons[rid] = rb
+
+	_clear_selector_box(_ml_robot_selector_box)
+	_ml_robot_buttons.clear()
+	if _ml_robot_selector_box != null:
+		for item in entries:
+			var rid := str(item["id"])
+			var mlb := Button.new()
+			mlb.name = "MotorLabRobotBtn_%s" % rid
+			mlb.text = str(item["name"])
+			mlb.pressed.connect(select_motor_lab_robot.bind(rid))
+			_ml_robot_selector_box.add_child(mlb)
+			_ml_robot_buttons[rid] = mlb
+
+	if ws_changed:
+		_rebuild_workshop_slots()
 
 
 func select_chat_robot(robot_id: String) -> void:
@@ -1005,6 +1128,8 @@ func close_all_panels() -> void:
 		_wb_commit_summary_input.release_focus()
 	if _wb_commit_notes_input != null and _wb_commit_notes_input.has_focus():
 		_wb_commit_notes_input.release_focus()
+	if _ws_custom_name_input != null and _ws_custom_name_input.has_focus():
+		_ws_custom_name_input.release_focus()
 	if is_inside_tree():
 		var vp := get_viewport()
 		if vp != null:
@@ -1725,6 +1850,124 @@ func set_workshop_robot_covering(robot_id: String, covering: String) -> Dictiona
 	return res
 
 
+func set_workshop_robot_covering_opacity(robot_id: String, opacity: float) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("set_robot_covering_opacity"):
+		res = main_ref.call("set_robot_covering_opacity", robot_id, opacity)
+	elif sim != null:
+		res = sim.set_robot_covering_opacity(robot_id, opacity)
+	if bool(res.get("ok", false)):
+		var pct := int(round(float(res.get("covering_opacity", opacity)) * 100.0))
+		if _ws_opacity_label != null:
+			_ws_opacity_label.text = "%d%%" % pct
+		state_mutated.emit()
+	refresh_hud()
+	return res
+
+
+func fabricate_workshop_covering(covering_id: String) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("fabricate_covering"):
+		res = main_ref.call("fabricate_covering", covering_id)
+	elif sim != null:
+		res = sim.fabricate_covering(covering_id)
+	if bool(res.get("ok", false)):
+		var msg := "Fabricated %s ($%.0f, %.1f kWh | Stock: %d)." % [
+			covering_id,
+			float(res.get("cost_usd", 0.0)),
+			float(res.get("energy_kwh", 0.0)),
+			int(res.get("inventory", 0)),
+		]
+		last_error_message = ""
+		show_toast(msg, false)
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		state_mutated.emit()
+	else:
+		var err := "Covering fabrication blocked (%s)." % str(res.get("reason", "error"))
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_hud()
+	return res
+
+
+func fabricate_workshop_humanoid(
+	display_name: String = "",
+	archetype: String = "standard_anthro",
+	role_focus: String = "general"
+) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("fabricate_humanoid"):
+		res = main_ref.call("fabricate_humanoid", display_name, archetype, role_focus)
+	elif sim != null:
+		res = sim.fabricate_humanoid(display_name, archetype, role_focus)
+	if bool(res.get("ok", false)):
+		var new_rid := str(res.get("robot_id", ""))
+		if not new_rid.is_empty():
+			_selected_workshop_robot = new_rid
+		if _ws_custom_name_input != null:
+			_ws_custom_name_input.text = ""
+		rebuild_fleet_selectors(true)
+		_rebuild_workshop_slots()
+		var msg := "Fabricated %s (%s / %s | Fleet %d/%d)." % [
+			new_rid,
+			archetype,
+			role_focus,
+			int(res.get("count", 0)),
+			int(res.get("max_fleet", RobotFleetSim.MAX_ROBOT_FLEET)),
+		]
+		last_error_message = ""
+		show_toast(msg, false)
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		state_mutated.emit()
+	else:
+		var err := "Humanoid fabrication blocked (%s)." % str(res.get("reason", "error"))
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_hud()
+	return res
+
+
+func decommission_workshop_robot(robot_id: String) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("decommission_humanoid"):
+		res = main_ref.call("decommission_humanoid", robot_id)
+	elif sim != null:
+		res = sim.decommission_humanoid(robot_id)
+	if bool(res.get("ok", false)):
+		rebuild_fleet_selectors(true)
+		_rebuild_workshop_slots()
+		var ret_cov := str(res.get("returned_covering", ""))
+		var ret_note := (" (returned %s to stock)" % ret_cov) if not ret_cov.is_empty() else ""
+		var msg := "Decommissioned %s%s (Fleet %d/%d)." % [
+			robot_id,
+			ret_note,
+			int(res.get("count", 0)),
+			int(res.get("max_fleet", RobotFleetSim.MAX_ROBOT_FLEET)),
+		]
+		last_error_message = ""
+		show_toast(msg, false)
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_AMBER)
+		state_mutated.emit()
+	else:
+		var err := "Decommission blocked (%s)." % str(res.get("reason", "error"))
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_hud()
+	return res
+
+
 func set_workshop_anthro_view_mode(mode: String) -> Dictionary:
 	var res: Dictionary = {"ok": false, "reason": "main_unavailable"}
 	if main_ref != null and main_ref.has_method("set_anthro_view_mode"):
@@ -1960,6 +2203,7 @@ func refresh_hud() -> void:
 		return
 
 	apply_responsive_mobile_layout()
+	rebuild_fleet_selectors(false)
 	_syncing_ui = true
 	_refresh_top_bar()
 	_refresh_hazard_ticker()
@@ -2287,9 +2531,24 @@ func _refresh_workshop_panel() -> void:
 			var sel := (str(rid) == _selected_workshop_robot)
 			_style_chip_button(btn, COL_CYAN if sel else COL_BORDER, sel)
 
+	var fleet_summary := sim.robots.get_fleet_summary()
+	var fleet_cnt := int(fleet_summary.get("count", 0))
+	var max_fleet := int(fleet_summary.get("max_fleet", RobotFleetSim.MAX_ROBOT_FLEET))
+	if _ws_fleet_count_label != null:
+		_ws_fleet_count_label.text = "Fleet: %d / %d" % [fleet_cnt, max_fleet]
+		_ws_fleet_count_label.add_theme_color_override("font_color", COL_AMBER if fleet_cnt >= max_fleet else COL_CYAN)
+	if _ws_fabricate_humanoid_btn != null:
+		_ws_fabricate_humanoid_btn.disabled = (fleet_cnt >= max_fleet)
+
 	var r := sim.robots.get_robot(_selected_workshop_robot)
 	if r.is_empty():
 		return
+
+	var is_fab_unit := bool(r.get("fabricated", false)) and not RobotFleetSim.CORE_ROBOT_IDS.has(_selected_workshop_robot)
+	if _ws_decommission_btn != null:
+		_ws_decommission_btn.visible = is_fab_unit
+		_ws_decommission_btn.disabled = not is_fab_unit
+
 	var docked := sim.robots.is_docked_at_workshop(_selected_workshop_robot)
 	if _ws_dock_badge != null:
 		if docked:
@@ -2302,7 +2561,10 @@ func _refresh_workshop_panel() -> void:
 	if _ws_telemetry_label != null:
 		var skills_arr: Array = r.get("unlocked_skills", [])
 		var skills_str := ", ".join(PackedStringArray(skills_arr)) if not skills_arr.is_empty() else "none"
-		_ws_telemetry_label.text = "Mass: %.1f kg | Speed: %.2f m/s | Battery: %.0f/%.0f Wh | Motor Temp: %.1f C | Wear: %.1f%% | Cash: $%.0f\nSkills: %s" % [
+		_ws_telemetry_label.text = "Unit: %s (%s / %s) | Mass: %.1f kg | Speed: %.2f m/s | Battery: %.0f/%.0f Wh | Motor Temp: %.1f C | Wear: %.1f%% | Cash: $%.0f\nSkills: %s" % [
+			str(r.get("name", _selected_workshop_robot)),
+			str(r.get("archetype", "standard_anthro")),
+			str(r.get("role_focus", "general")),
 			float(r.get("mass_kg", 0.0)),
 			float(r.get("speed_mps", 1.6)),
 			float(r.get("battery_wh", 0.0)),
@@ -2316,13 +2578,55 @@ func _refresh_workshop_panel() -> void:
 	if _ws_charge_check != null:
 		_ws_charge_check.button_pressed = bool(r.get("charging_enabled", true))
 
+	var inv: Dictionary = sim.robots.covering_inventory
+	var poly_stock := int(inv.get("printed_polymer", 0))
+	var metal_stock := int(inv.get("printed_metal", 0))
+	var skin_stock := int(inv.get("bioprinted_skin", 0))
+	if _ws_covering_stock_label != null:
+		_ws_covering_stock_label.text = "Covering Stock - Polymer: %d | Metal: %d | Bioprinted Skin: %d" % [
+			poly_stock,
+			metal_stock,
+			skin_stock,
+		]
+
 	var prev_sync := _syncing_ui
 	_syncing_ui = true
+	var cur_cov := sim.robots.get_robot_covering(_selected_workshop_robot)
+	var cur_op := sim.robots.get_robot_covering_opacity(_selected_workshop_robot)
 	if _ws_covering_opt != null:
-		var cur_cov := sim.robots.get_robot_covering(_selected_workshop_robot)
+		var fab_labels := {
+			"printed_polymer": "3D-Printed Polymer Shell",
+			"printed_metal": "CNC-Milled Metal Armor",
+			"bioprinted_skin": "Bioprinted Vascular Skin + Hair",
+		}
+		for ci in range(WS_COVERING_IDS.size()):
+			var cid := WS_COVERING_IDS[ci]
+			if cid == "none":
+				_ws_covering_opt.set_item_text(ci, "Uncovered Endoskeleton (Default)")
+				_ws_covering_opt.set_item_disabled(ci, false)
+			elif cid == "legacy_printed_shell":
+				_ws_covering_opt.set_item_text(ci, "Legacy Printed Shell")
+				_ws_covering_opt.set_item_disabled(ci, false)
+			else:
+				var avail := sim.robots.is_covering_available_for_robot(_selected_workshop_robot, cid)
+				var base_lbl := str(fab_labels.get(cid, cid))
+				var stk := int(inv.get(cid, 0))
+				if avail:
+					var worn_tag := " [Equipped]" if cur_cov == cid else ""
+					_ws_covering_opt.set_item_text(ci, "%s (Stock: %d)%s" % [base_lbl, stk, worn_tag])
+				else:
+					_ws_covering_opt.set_item_text(ci, "%s (Fabricate first)" % base_lbl)
+				_ws_covering_opt.set_item_disabled(ci, not avail)
 		var cov_idx := WS_COVERING_IDS.find(cur_cov)
 		if cov_idx >= 0 and cov_idx < _ws_covering_opt.item_count and _ws_covering_opt.selected != cov_idx:
 			_ws_covering_opt.select(cov_idx)
+
+	if _ws_opacity_slider != null:
+		if absf(_ws_opacity_slider.value - cur_op) > 0.005:
+			_ws_opacity_slider.value = cur_op
+	if _ws_opacity_label != null:
+		_ws_opacity_label.text = "%d%%" % int(round(cur_op * 100.0))
+
 	if _ws_anthro_view_opt != null:
 		var cur_view := "all"
 		if main_ref != null and "anthro_view_mode" in main_ref:
@@ -2857,11 +3161,22 @@ func _refresh_bio_labs_panel() -> void:
 		var v_col := "#22c55e" if viab >= 75.0 else ("#f59e0b" if viab >= 50.0 else "#ef4444")
 		var s_col := "#22c55e" if ster >= 75.0 else ("#f59e0b" if ster >= 65.0 else "#ef4444")
 		var batch := str(bp.get("active_batch", ""))
+		var media_fresh := clampf(float(bl.regen.get("media_freshness_pct", 100.0)), 0.0, 100.0)
+		var est_perf := clampf(viab * 0.96 + (ster - 80.0) * 0.15, 0.0, 99.0)
+		var est_hair := clampf(95.0 + (media_fresh - 50.0) * 0.65, 50.0, 150.0)
+		var skin_stock := int(sim.robots.covering_inventory.get("bioprinted_skin", 0))
+		var skin_batches := sim.robots.bioprinted_skin_batches.size()
+		if skin_batches > 0:
+			var latest_b: Dictionary = sim.robots.bioprinted_skin_batches[skin_batches - 1]
+			est_perf = float(latest_b.get("vascular_perfusion_pct", est_perf))
+			est_hair = float(latest_b.get("hair_follicle_density_per_cm2", est_hair))
+		var perf_col := "#22c55e" if est_perf >= 75.0 else ("#f59e0b" if est_perf >= 55.0 else "#ef4444")
 		_bp_readout_label.text = (
 			"[b]Bioprinting Telemetry[/b]\n"
 			+ "Active Batch: [color=#38bdf8]%s[/color] (%.1f%%)   |   Completed: %d   |   Failed: %d\n"
 			+ "Cell Viability: [color=%s]%.1f%%[/color]   |   Hood Sterility: [color=%s]%.1f%%[/color] (Hood: %s)\n"
-			+ "Nozzle: %.0f kPa   |   Printhead: %.1f C   |   UV Crosslink: %.0f mW/cm2"
+			+ "Nozzle: %.0f kPa   |   Printhead: %.1f C   |   UV Crosslink: %.0f mW/cm2\n"
+			+ "Anthro Skin Perfusion: [color=%s]%.1f%%[/color]   |   Anagen Hair Follicles: [color=#38bdf8]%.0f /cm2[/color]   |   Bioprinted Skin Stock: [color=#22c55e]%d[/color] (Batches: %d)"
 		) % [
 			_escape_bbcode(batch if not batch.is_empty() else "idle"),
 			float(bp.get("progress_pct", 0.0)),
@@ -2873,6 +3188,10 @@ func _refresh_bio_labs_panel() -> void:
 			float(bp.get("nozzle_pressure_kpa", 65.0)),
 			float(bp.get("printhead_temp_c", 37.0)),
 			float(bp.get("uv_crosslink_mw_cm2", 18.0)),
+			perf_col, est_perf,
+			est_hair,
+			skin_stock,
+			skin_batches,
 		]
 	if _bp_warnings_label != null:
 		_bp_warnings_label.text = _format_zone_hazard_bbcode(
@@ -3156,6 +3475,7 @@ func _ensure_ui_built() -> void:
 	_build_modal_layer()
 	# Status toast is added AFTER ModalBackdrop so toasts render above modal dimming/panels!
 	_build_status_toast()
+	rebuild_fleet_selectors(true)
 
 
 static func _escape_bbcode(raw: String) -> String:
@@ -4287,7 +4607,7 @@ func _build_robot_chat_modal() -> void:
 	_chat_provider_status_label.add_theme_color_override("font_color", COL_EMERALD)
 	_chat_provider_pill.add_child(_chat_provider_status_label)
 
-	# Robot selector row
+	# Dynamic robot selector row
 	var sel_row := HBoxContainer.new()
 	sel_row.add_theme_constant_override("separation", 8)
 	outer.add_child(sel_row)
@@ -4296,16 +4616,12 @@ func _build_robot_chat_modal() -> void:
 	sel_lbl.text = "Active Robot:"
 	sel_row.add_child(sel_lbl)
 
-	for rspec in [
-		{"id": "atlas-01", "name": "Atlas-01"},
-		{"id": "pocketpal-02", "name": "PocketPal-02"},
-	]:
-		var rid := str(rspec["id"])
-		var rbtn := Button.new()
-		rbtn.text = str(rspec["name"])
-		rbtn.pressed.connect(select_chat_robot.bind(rid))
-		sel_row.add_child(rbtn)
-		_chat_robot_buttons[rid] = rbtn
+	_chat_robot_selector_box = HFlowContainer.new()
+	_chat_robot_selector_box.name = "ChatRobotSelectorBox"
+	_chat_robot_selector_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_robot_selector_box.add_theme_constant_override("h_separation", 6)
+	_chat_robot_selector_box.add_theme_constant_override("v_separation", 4)
+	sel_row.add_child(_chat_robot_selector_box)
 
 	_chat_telemetry_label = Label.new()
 	_chat_telemetry_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -4379,22 +4695,30 @@ func _build_robot_chat_modal() -> void:
 
 
 func _build_workshop_modal() -> void:
-	var outer := _create_modal_shell("WorkshopPanel", "workshop", "ROBOT WORKSHOP, CHARGER & MODULAR PART SWAPPER", COL_AMBER, 820.0, 530.0)
+	var outer := _create_modal_shell("WorkshopPanel", "workshop", "ROBOT WORKSHOP, FLEET FABRICATION, COVERINGS & PART SWAPPER", COL_AMBER, 860.0, 560.0)
+
+	# Dynamic fleet selector row
+	var fleet_row := HBoxContainer.new()
+	fleet_row.add_theme_constant_override("separation", 8)
+	outer.add_child(fleet_row)
+
+	_ws_robot_selector_box = HFlowContainer.new()
+	_ws_robot_selector_box.name = "WorkshopRobotSelectorBox"
+	_ws_robot_selector_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ws_robot_selector_box.add_theme_constant_override("h_separation", 6)
+	_ws_robot_selector_box.add_theme_constant_override("v_separation", 4)
+	fleet_row.add_child(_ws_robot_selector_box)
+
+	_ws_fleet_count_label = Label.new()
+	_ws_fleet_count_label.name = "WorkshopFleetCountLabel"
+	_ws_fleet_count_label.text = "Fleet: 2 / %d" % RobotFleetSim.MAX_ROBOT_FLEET
+	_ws_fleet_count_label.add_theme_font_size_override("font_size", 12)
+	_ws_fleet_count_label.add_theme_color_override("font_color", COL_CYAN)
+	fleet_row.add_child(_ws_fleet_count_label)
 
 	var top_row := HBoxContainer.new()
 	top_row.add_theme_constant_override("separation", 8)
 	outer.add_child(top_row)
-
-	for rspec in [
-		{"id": "atlas-01", "name": "Atlas-01"},
-		{"id": "pocketpal-02", "name": "PocketPal-02"},
-	]:
-		var rid := str(rspec["id"])
-		var rb := Button.new()
-		rb.text = str(rspec["name"])
-		rb.pressed.connect(select_workshop_robot.bind(rid))
-		top_row.add_child(rb)
-		_ws_robot_buttons[rid] = rb
 
 	var call_btn := Button.new()
 	call_btn.text = "Call Robot to Workshop"
@@ -4427,6 +4751,17 @@ func _build_workshop_modal() -> void:
 	)
 	top_row.add_child(rep_btn)
 
+	_ws_decommission_btn = Button.new()
+	_ws_decommission_btn.name = "WorkshopDecommissionButton"
+	_ws_decommission_btn.text = "Decommission Unit"
+	_ws_decommission_btn.visible = false
+	_ws_decommission_btn.disabled = true
+	_style_chip_button(_ws_decommission_btn, COL_RED, false)
+	_ws_decommission_btn.pressed.connect(func() -> void:
+		decommission_workshop_robot(_selected_workshop_robot)
+	)
+	top_row.add_child(_ws_decommission_btn)
+
 	_ws_dock_badge = Label.new()
 	_ws_dock_badge.add_theme_font_size_override("font_size", 13)
 	outer.add_child(_ws_dock_badge)
@@ -4437,15 +4772,28 @@ func _build_workshop_modal() -> void:
 	_ws_telemetry_label.add_theme_color_override("font_color", COL_MUTED)
 	outer.add_child(_ws_telemetry_label)
 
-	# Anthro-01 Covering & Endoskeleton View Filter card
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer.add_child(scroll)
+
+	var slots_box := VBoxContainer.new()
+	slots_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slots_box.add_theme_constant_override("separation", 6)
+	scroll.add_child(slots_box)
+
+	# 1. Anthro-01 Coverings, Cutaway Opacity, Fabrication & Endoskeleton View Filter card
 	var anthro_card := PanelContainer.new()
 	anthro_card.name = "WorkshopAnthroCard"
 	anthro_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
-	outer.add_child(anthro_card)
+	slots_box.add_child(anthro_card)
+
+	var anthro_vb := VBoxContainer.new()
+	anthro_vb.add_theme_constant_override("separation", 6)
+	anthro_card.add_child(anthro_vb)
 
 	var anthro_row := HBoxContainer.new()
 	anthro_row.add_theme_constant_override("separation", 8)
-	anthro_card.add_child(anthro_row)
+	anthro_vb.add_child(anthro_row)
 
 	var cov_lbl := Label.new()
 	cov_lbl.text = "Covering:"
@@ -4477,7 +4825,7 @@ func _build_workshop_modal() -> void:
 
 	_ws_anthro_view_opt = OptionButton.new()
 	_ws_anthro_view_opt.name = "WorkshopAnthroViewOption"
-	_ws_anthro_view_opt.custom_minimum_size = Vector2(115.0, 0.0)
+	_ws_anthro_view_opt.custom_minimum_size = Vector2(105.0, 0.0)
 	for vi in range(WS_ANTHRO_VIEW_IDS.size()):
 		_ws_anthro_view_opt.add_item(WS_ANTHRO_VIEW_LABELS[vi])
 	_ws_anthro_view_opt.select(0)
@@ -4505,14 +4853,147 @@ func _build_workshop_modal() -> void:
 	)
 	anthro_row.add_child(ws_ml_btn)
 
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	outer.add_child(scroll)
+	# Cutaway / Opacity slider row
+	var op_row := HBoxContainer.new()
+	op_row.add_theme_constant_override("separation", 8)
+	anthro_vb.add_child(op_row)
 
-	var slots_box := VBoxContainer.new()
-	slots_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	slots_box.add_theme_constant_override("separation", 6)
-	scroll.add_child(slots_box)
+	var op_lbl := Label.new()
+	op_lbl.text = "Cutaway / Opacity:"
+	op_lbl.add_theme_font_size_override("font_size", 12)
+	op_row.add_child(op_lbl)
+
+	_ws_opacity_slider = HSlider.new()
+	_ws_opacity_slider.name = "WorkshopCoveringOpacitySlider"
+	_ws_opacity_slider.min_value = 0.0
+	_ws_opacity_slider.max_value = 1.0
+	_ws_opacity_slider.step = 0.05
+	_ws_opacity_slider.value = RobotFleetSim.DEFAULT_COVERING_OPACITY
+	_ws_opacity_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ws_opacity_slider.value_changed.connect(func(v: float) -> void:
+		if _syncing_ui:
+			return
+		set_workshop_robot_covering_opacity(_selected_workshop_robot, v)
+	)
+	op_row.add_child(_ws_opacity_slider)
+
+	_ws_opacity_label = Label.new()
+	_ws_opacity_label.name = "WorkshopCoveringOpacityLabel"
+	_ws_opacity_label.text = "%d%%" % int(round(RobotFleetSim.DEFAULT_COVERING_OPACITY * 100.0))
+	_ws_opacity_label.custom_minimum_size = Vector2(44.0, 0.0)
+	_ws_opacity_label.add_theme_font_size_override("font_size", 12)
+	_ws_opacity_label.add_theme_color_override("font_color", COL_CYAN)
+	op_row.add_child(_ws_opacity_label)
+
+	# Covering inventory stock & fabrication buttons
+	var cov_fab_row := HFlowContainer.new()
+	cov_fab_row.add_theme_constant_override("h_separation", 8)
+	cov_fab_row.add_theme_constant_override("v_separation", 4)
+	anthro_vb.add_child(cov_fab_row)
+
+	_ws_covering_stock_label = Label.new()
+	_ws_covering_stock_label.name = "WorkshopCoveringStockLabel"
+	_ws_covering_stock_label.text = "Covering Stock - Polymer: 0 | Metal: 0 | Bioprinted Skin: 0"
+	_ws_covering_stock_label.add_theme_font_size_override("font_size", 11)
+	_ws_covering_stock_label.add_theme_color_override("font_color", COL_MUTED)
+	cov_fab_row.add_child(_ws_covering_stock_label)
+
+	var poly_spec: Dictionary = RobotFleetSim.COVERING_SPECS["printed_polymer"]
+	_ws_print_polymer_btn = Button.new()
+	_ws_print_polymer_btn.name = "WorkshopPrintPolymerButton"
+	_ws_print_polymer_btn.text = "Print Polymer Shell ($%.0f, %.1f kWh)" % [
+		float(poly_spec["cost_usd"]),
+		float(poly_spec["energy_kwh"]),
+	]
+	_style_chip_button(_ws_print_polymer_btn, COL_CYAN, false)
+	_ws_print_polymer_btn.pressed.connect(func() -> void:
+		fabricate_workshop_covering("printed_polymer")
+	)
+	cov_fab_row.add_child(_ws_print_polymer_btn)
+
+	var metal_spec: Dictionary = RobotFleetSim.COVERING_SPECS["printed_metal"]
+	_ws_mill_metal_btn = Button.new()
+	_ws_mill_metal_btn.name = "WorkshopMillMetalButton"
+	_ws_mill_metal_btn.text = "Mill Metal Armor ($%.0f, %.1f kWh)" % [
+		float(metal_spec["cost_usd"]),
+		float(metal_spec["energy_kwh"]),
+	]
+	_style_chip_button(_ws_mill_metal_btn, COL_AMBER, false)
+	_ws_mill_metal_btn.pressed.connect(func() -> void:
+		fabricate_workshop_covering("printed_metal")
+	)
+	cov_fab_row.add_child(_ws_mill_metal_btn)
+
+	_ws_grow_skin_btn = Button.new()
+	_ws_grow_skin_btn.name = "WorkshopGrowBioSkinButton"
+	_ws_grow_skin_btn.text = "Grow Bioprinted Skin -> Bio Lab"
+	_style_chip_button(_ws_grow_skin_btn, COL_EMERALD, false)
+	_ws_grow_skin_btn.pressed.connect(func() -> void:
+		open_bio_labs_tab("bioprinting")
+	)
+	cov_fab_row.add_child(_ws_grow_skin_btn)
+
+	# 2. Multi-Humanoid Fleet Fabrication card (Anthro-03..06)
+	var fab_card := PanelContainer.new()
+	fab_card.name = "WorkshopFleetFabCard"
+	fab_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	slots_box.add_child(fab_card)
+
+	var fab_vb := VBoxContainer.new()
+	fab_vb.add_theme_constant_override("separation", 6)
+	fab_card.add_child(fab_vb)
+
+	var fab_hdr := Label.new()
+	fab_hdr.text = "FLEET FABRICATION (UP TO %d HUMANOID UNITS - DEFAULT UNCOVERED ENDOSKELETON)" % RobotFleetSim.MAX_ROBOT_FLEET
+	fab_hdr.add_theme_font_size_override("font_size", 11)
+	fab_hdr.add_theme_color_override("font_color", COL_CYAN)
+	fab_vb.add_child(fab_hdr)
+
+	var fab_row := HBoxContainer.new()
+	fab_row.add_theme_constant_override("separation", 6)
+	fab_vb.add_child(fab_row)
+
+	_ws_archetype_opt = OptionButton.new()
+	_ws_archetype_opt.name = "WorkshopArchetypeOption"
+	_ws_archetype_opt.custom_minimum_size = Vector2(142.0, 0.0)
+	for arch_id in RobotFleetSim.VALID_ARCHETYPES:
+		_ws_archetype_opt.add_item(str(WS_ARCHETYPE_LABELS.get(arch_id, arch_id)))
+	_ws_archetype_opt.select(0)
+	fab_row.add_child(_ws_archetype_opt)
+
+	_ws_role_focus_opt = OptionButton.new()
+	_ws_role_focus_opt.name = "WorkshopRoleFocusOption"
+	_ws_role_focus_opt.custom_minimum_size = Vector2(170.0, 0.0)
+	for role_id in RobotFleetSim.VALID_ROLE_FOCUSES:
+		_ws_role_focus_opt.add_item(str(WS_ROLE_FOCUS_LABELS.get(role_id, role_id)))
+	_ws_role_focus_opt.select(0)
+	fab_row.add_child(_ws_role_focus_opt)
+
+	_ws_custom_name_input = LineEdit.new()
+	_ws_custom_name_input.name = "WorkshopCustomNameInput"
+	_ws_custom_name_input.placeholder_text = "Optional name (e.g. Anthro-03)"
+	_ws_custom_name_input.max_length = 24
+	_ws_custom_name_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	fab_row.add_child(_ws_custom_name_input)
+
+	_ws_fabricate_humanoid_btn = Button.new()
+	_ws_fabricate_humanoid_btn.name = "WorkshopFabricateHumanoidButton"
+	_ws_fabricate_humanoid_btn.text = "Fabricate New Anthro-01 Unit ($%.0f, %.0f kWh)" % [
+		RobotFleetSim.HUMANOID_FABRICATION_COST_USD,
+		RobotFleetSim.HUMANOID_FABRICATION_ENERGY_KWH,
+	]
+	_style_chip_button(_ws_fabricate_humanoid_btn, COL_EMERALD, true)
+	_ws_fabricate_humanoid_btn.pressed.connect(func() -> void:
+		var a_idx := clampi(_ws_archetype_opt.selected, 0, RobotFleetSim.VALID_ARCHETYPES.size() - 1)
+		var r_idx := clampi(_ws_role_focus_opt.selected, 0, RobotFleetSim.VALID_ROLE_FOCUSES.size() - 1)
+		var custom_nm := _ws_custom_name_input.text if _ws_custom_name_input != null else ""
+		fabricate_workshop_humanoid(
+			custom_nm,
+			RobotFleetSim.VALID_ARCHETYPES[a_idx],
+			RobotFleetSim.VALID_ROLE_FOCUSES[r_idx]
+		)
+	)
+	fab_vb.add_child(_ws_fabricate_humanoid_btn)
 
 	for slot in RobotFleetSim.PART_SLOTS:
 		var card := PanelContainer.new()
@@ -4994,8 +5475,9 @@ func _build_bio_labs_modal() -> void:
 	_bp_uv_spin = bp_u["spin"]
 	_bp_uv_spin.name = "BioprintUvSpin"
 
-	var bp_act := HBoxContainer.new()
-	bp_act.add_theme_constant_override("separation", 8)
+	var bp_act := HFlowContainer.new()
+	bp_act.add_theme_constant_override("h_separation", 8)
+	bp_act.add_theme_constant_override("v_separation", 4)
 	bp_box.add_child(bp_act)
 
 	_bp_hood_chk = CheckBox.new()
@@ -5019,6 +5501,15 @@ func _build_bio_labs_modal() -> void:
 		start_bioprint_batch("vascular_scaffold_01")
 	)
 	bp_act.add_child(bp_start)
+
+	var bp_start_skin := Button.new()
+	bp_start_skin.name = "BioprintStartAnthroSkinButton"
+	bp_start_skin.text = "Anthro-01 Vascular Skin + Hair"
+	_style_chip_button(bp_start_skin, COL_EMERALD, false)
+	bp_start_skin.pressed.connect(func() -> void:
+		start_bioprint_batch(BioLabsSim.BIOPRINT_CONSTRUCT_ANTHRO_SKIN)
+	)
+	bp_act.add_child(bp_start_skin)
 
 	var bp_ster := Button.new()
 	bp_ster.name = "BioprintSterilizeButton"
@@ -7727,26 +8218,17 @@ func _build_motor_lab_modal() -> void:
 
 	outer.add_child(HSeparator.new())
 
-	# Robot selector + backend pill row
+	# Dynamic robot selector + backend pill row
 	var top_row := HBoxContainer.new()
 	top_row.add_theme_constant_override("separation", 6)
 	outer.add_child(top_row)
 
-	for rspec in [
-		{"id": "atlas-01", "name": "Atlas-01"},
-		{"id": "pocketpal-02", "name": "PocketPal-02"},
-	]:
-		var rid := str(rspec["id"])
-		var rb := Button.new()
-		rb.name = "MotorLabRobotBtn_%s" % rid
-		rb.text = str(rspec["name"])
-		rb.pressed.connect(select_motor_lab_robot.bind(rid))
-		top_row.add_child(rb)
-		_ml_robot_buttons[rid] = rb
-
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top_row.add_child(spacer)
+	_ml_robot_selector_box = HFlowContainer.new()
+	_ml_robot_selector_box.name = "MotorLabRobotSelectorBox"
+	_ml_robot_selector_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ml_robot_selector_box.add_theme_constant_override("h_separation", 4)
+	_ml_robot_selector_box.add_theme_constant_override("v_separation", 4)
+	top_row.add_child(_ml_robot_selector_box)
 
 	_ml_backend_pill = PanelContainer.new()
 	_ml_backend_pill.name = "MotorLabBackendPill"

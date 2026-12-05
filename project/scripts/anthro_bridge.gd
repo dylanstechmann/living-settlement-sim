@@ -13,6 +13,7 @@ const LIVE_ANTHRO_FILES_PREFIX := "/files/humanoid-robotics/"
 const LIVE_ANTHRO_PHYSICS_REL_PATH := "robots/anthro-01/model/anthro01_physics.xml"
 
 const EXACT_WRAP_MAX_DISTANCE_M := 8.0
+const CUTAWAY_TENDON_OPACITY_THRESHOLD := 0.95
 const KINEMATICS_INTERVAL_S := 1.0 / 15.0
 const DEFAULT_DT_S := 0.002
 const TWITCH_CHUNK_STEPS := 100
@@ -130,6 +131,15 @@ func setup(p_sim: SettlementSim, p_robot_visuals: Dictionary = {}) -> void:
 
 func bind_robot_visuals(p_robot_visuals: Dictionary) -> void:
 	robot_visuals_ref = p_robot_visuals
+	if not _exact_wrap_robot_id.is_empty() and not robot_visuals_ref.has(_exact_wrap_robot_id):
+		_exact_wrap_robot_id = ""
+		_kinematics_target_robot_id = ""
+		_kinematics_inflight = false
+		_kinematics_epoch += 1
+	if not motor_lab_robot_id.is_empty() and not robot_visuals_ref.has(motor_lab_robot_id):
+		if motor_lab_open:
+			close_motor_lab()
+		motor_lab_robot_id = "atlas-01"
 
 
 func ensure_data_loaded() -> bool:
@@ -265,17 +275,100 @@ func is_exact_wrap_active() -> bool:
 	return anthro_mode == "wasm_exact_tendons" or anthro_mode == "motor_lab_wasm"
 
 
+static func is_covering_tendon_visible(covering: String, covering_opacity: float = 1.0) -> bool:
+	var clean := covering.strip_edges().to_lower()
+	if clean == "none":
+		return true
+	if clean == "legacy_printed_shell" or not RobotFleetSim.VALID_COVERINGS.has(clean):
+		return false
+	if is_nan(covering_opacity) or is_inf(covering_opacity):
+		return false
+	return covering_opacity < CUTAWAY_TENDON_OPACITY_THRESHOLD
+
+
+## Pure-GDScript selector enforcing the single-closest-robot WASM exact tendon wrapping cap
+## across up to MAX_ROBOT_FLEET (6) robots within max_dist_m (default 8.0 m).
+## Eligible robots have covering == "none" OR a conformal cutaway covering with opacity < 0.95.
+static func select_closest_live_tendon_robot(
+	robots_by_id: Dictionary,
+	robot_positions: Dictionary,
+	camera_pos: Vector3,
+	max_dist_m: float = EXACT_WRAP_MAX_DISTANCE_M
+) -> String:
+	if robots_by_id.is_empty() or not camera_pos.is_finite():
+		return ""
+	if is_nan(max_dist_m) or is_inf(max_dist_m) or max_dist_m < 0.0:
+		return ""
+
+	var sorted_ids: Array[String] = []
+	for k in robots_by_id.keys():
+		sorted_ids.append(str(k))
+	sorted_ids.sort()
+
+	var best_rid := ""
+	var best_dist := INF
+
+	for rid in sorted_ids:
+		var entry: Variant = robots_by_id[rid]
+		var cov := "none"
+		var op := 1.0
+		var pos_found := false
+		var rpos := Vector3.ZERO
+
+		if entry is Dictionary:
+			var d := entry as Dictionary
+			cov = str(d.get("covering", "none")).strip_edges().to_lower()
+			if d.has("covering_opacity"):
+				op = float(d.get("covering_opacity", 1.0))
+			elif d.has("opacity"):
+				op = float(d.get("opacity", 1.0))
+			else:
+				op = RobotFleetSim.DEFAULT_COVERING_OPACITY if cov == "bioprinted_skin" else 1.0
+			if d.get("position", null) is Vector3:
+				rpos = d["position"] as Vector3
+				pos_found = true
+		elif entry is RobotVisual3D:
+			var rv := entry as RobotVisual3D
+			if not is_instance_valid(rv) or rv.get_anthro_rig() == null:
+				continue
+			cov = rv.covering
+			op = rv.covering_opacity
+			rpos = rv.global_position if rv.is_inside_tree() else rv.position
+			pos_found = true
+		else:
+			continue
+
+		if not is_covering_tendon_visible(cov, op):
+			continue
+
+		if robot_positions.has(rid) and robot_positions[rid] is Vector3:
+			rpos = robot_positions[rid] as Vector3
+			pos_found = true
+		if not pos_found or not rpos.is_finite():
+			continue
+
+		var dist := camera_pos.distance_to(rpos)
+		if not is_finite(dist) or dist < 0.0 or dist > max_dist_m:
+			continue
+		if dist < best_dist:
+			best_dist = dist
+			best_rid = rid
+
+	return best_rid
+
+
 ## Exact tendon wrapping eligibility gate:
 ## Active ONLY when ALL 4 conditions hold:
 ## 1) Browser WASM Anthro bridge is ready & loaded (or web_ready_override == true in unit tests),
 ## 2) QualityManager tier is "medium" or "high" (disabled on "low"),
-## 3) Robot covering == "none",
-## 4) Player distance <= 8.0 m.
+## 3) Robot covering == "none" OR conformal cutaway opacity < 0.95 showing tendons,
+## 4) Player/camera distance <= 8.0 m.
 func should_use_exact_tendon_wrapping(
 	quality_tier: String,
 	covering: String,
 	distance_m: float,
-	web_ready_override: Variant = null
+	web_ready_override: Variant = null,
+	covering_opacity: float = 1.0
 ) -> bool:
 	var web_ok := false
 	if web_ready_override is bool:
@@ -289,7 +382,7 @@ func should_use_exact_tendon_wrapping(
 	if q != "medium" and q != "high":
 		return false
 
-	if covering.strip_edges().to_lower() != "none":
+	if not is_covering_tendon_visible(covering, covering_opacity):
 		return false
 
 	if not is_finite(distance_m) or distance_m < 0.0 or distance_m > EXACT_WRAP_MAX_DISTANCE_M:
@@ -321,24 +414,30 @@ func step_exact_tendon_sync(
 		return
 
 	var best_rid := ""
-	var best_dist := INF
 	var best_rig: AnthroRig = null
 
-	for rid_var in robot_visuals_ref.keys():
-		var rid := str(rid_var)
-		var rv := robot_visuals_ref[rid_var] as RobotVisual3D
-		if rv == null or not is_instance_valid(rv):
-			continue
-		var rig := rv.get_anthro_rig()
-		if rig == null:
-			continue
-		var rpos := rv.global_position if rv.is_inside_tree() else rv.position
-		var dist := player_pos.distance_to(rpos)
-		var eligible := should_use_exact_tendon_wrapping(norm_q, rv.covering, dist)
-		if eligible and dist < best_dist:
-			best_dist = dist
-			best_rid = rid
-			best_rig = rig
+	var web_tier_ready := (
+		OS.has_feature("web")
+		and _web_available
+		and not _web_worker_failed
+		and anthro_loaded
+		and (norm_q == "medium" or norm_q == "high")
+	)
+	if web_tier_ready:
+		var cand_robots: Dictionary = {}
+		var cand_positions: Dictionary = {}
+		for rid_var in robot_visuals_ref.keys():
+			var rid := str(rid_var)
+			var rv := robot_visuals_ref[rid_var] as RobotVisual3D
+			if rv == null or not is_instance_valid(rv):
+				continue
+			if rv.get_anthro_rig() == null:
+				continue
+			cand_robots[rid] = rv
+			cand_positions[rid] = rv.global_position if rv.is_inside_tree() else rv.position
+		best_rid = select_closest_live_tendon_robot(cand_robots, cand_positions, player_pos, EXACT_WRAP_MAX_DISTANCE_M)
+		if not best_rid.is_empty() and cand_robots.has(best_rid):
+			best_rig = (cand_robots[best_rid] as RobotVisual3D).get_anthro_rig()
 
 	# Clear exact wraps on any ineligible robots (or all robots when none eligible)
 	for rid_var in robot_visuals_ref.keys():
@@ -1423,7 +1522,7 @@ func _on_js_anthro_kinematics(js_args: Array) -> void:
 		return
 	var rpos := rv.global_position if rv.is_inside_tree() else rv.position
 	var dist := _last_sync_player_pos.distance_to(rpos)
-	if not should_use_exact_tendon_wrapping(_last_sync_quality_tier, rv.covering, dist):
+	if not should_use_exact_tendon_wrapping(_last_sync_quality_tier, rv.covering, dist, null, rv.covering_opacity):
 		return
 	_kinematics_inflight = false
 	ingest_kinematics_snapshot(d, rig)

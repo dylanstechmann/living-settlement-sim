@@ -23,6 +23,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     activeHazards: [],
     robotStates: {},
     robotCoverings: {},
+    robotCoveringOpacities: {},
+    coveringInventory: {},
+    fleetSummary: {},
     anthroViewMode: "all",
     anthroLoaded: false,
     anthroMode: "kinematic_preview",
@@ -174,6 +177,9 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         activeHazards: this.activeHazards,
         robotStates: this.robotStates,
         robotCoverings: this.robotCoverings,
+        robotCoveringOpacities: this.robotCoveringOpacities,
+        coveringInventory: this.coveringInventory,
+        fleetSummary: this.fleetSummary,
         anthroViewMode: this.anthroViewMode,
         anthroLoaded: this.anthroLoaded,
         anthroMode: this.anthroMode,
@@ -255,6 +261,15 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     performLift: function(loadKg, reps) { return this._call("performLift", [loadKg, reps]); },
     setVisualAssetTier: function(tier) { return this._call("setVisualAssetTier", [tier]); },
     setRobotCovering: function(robotId, covering) { return this._call("setRobotCovering", [robotId, covering]); },
+    equipRobotCovering: function(robotId, coveringId) { return this._call("equipRobotCovering", [robotId, coveringId]); },
+    setCoveringOpacity: function(robotId, opacity) { return this._call("setCoveringOpacity", [robotId, opacity]); },
+    fabricateCovering: function(coveringId) { return this._call("fabricateCovering", [coveringId]); },
+    fabricateHumanoid: function(name, archetype, roleFocus) {
+      return this._call("fabricateHumanoid", [name, archetype, roleFocus]);
+    },
+    decommissionHumanoid: function(robotId) { return this._call("decommissionHumanoid", [robotId]); },
+    getFleetSummary: function() { return this._call("getFleetSummary", []); },
+    startAnthroSkinPrint: function() { return this._call("startAnthroSkinPrint", []); },
     setAnthroViewMode: function(mode) { return this._call("setAnthroViewMode", [mode]); },
     openMotorLab: function(robotId) {
       return arguments.length >= 1
@@ -620,7 +635,8 @@ func _ensure_robot_visuals() -> void:
 	if sim == null or robots_root == null:
 		return
 	var valid_ids := sim.robots.get_robot_ids()
-	# Remove visuals for robots no longer in sim (e.g. after save load)
+	var changed := false
+	# Remove visuals for robots no longer in sim (e.g. after decommission or save load)
 	var stale_ids: Array[String] = []
 	for existing_id in robot_visuals.keys():
 		if not valid_ids.has(str(existing_id)):
@@ -630,8 +646,9 @@ func _ensure_robot_visuals() -> void:
 		if old_rv != null and is_instance_valid(old_rv):
 			if old_rv.get_parent() != null:
 				old_rv.get_parent().remove_child(old_rv)
-			old_rv.queue_free()
+			old_rv.free()
 		robot_visuals.erase(sid)
+		changed = true
 
 	# Spawn missing robot visuals
 	var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
@@ -644,7 +661,12 @@ func _ensure_robot_visuals() -> void:
 			rv.setup(rid, sim)
 			rv.set_anthro_view_mode(anthro_view_mode)
 			rv.set_visual_asset_tier(cur_v_tier, shared_lib, cur_q_tier)
+			rv.apply_robot_state(sim.robots.get_robot(rid), shared_lib)
 			robot_visuals[rid] = rv
+			changed = true
+
+	if changed and anthro_bridge != null:
+		anthro_bridge.bind_robot_visuals(robot_visuals)
 
 
 func get_robot_visual(robot_id: String) -> RobotVisual3D:
@@ -656,12 +678,13 @@ func get_robot_visual(robot_id: String) -> RobotVisual3D:
 func sync_robot_visuals() -> void:
 	if sim == null:
 		return
+	_ensure_robot_visuals()
+	var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
 	for rid in robot_visuals.keys():
 		var rv := robot_visuals[rid] as RobotVisual3D
 		var r := sim.robots.get_robot(str(rid))
 		if rv != null and is_instance_valid(rv) and not r.is_empty():
-			if r.get("installed_parts", null) is Dictionary:
-				rv.sync_installed_parts(r["installed_parts"])
+			rv.apply_robot_state(r, shared_lib)
 	_push_js_bridge_state()
 
 
@@ -810,13 +833,143 @@ func set_visual_asset_tier(tier: String) -> Dictionary:
 
 func set_robot_covering(robot_id: String, covering: String) -> Dictionary:
 	if sim == null:
-		return {"ok": false, "reason": "sim_unavailable", "covering": ""}
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable", "covering": ""}
 	var res := sim.robots.set_robot_covering(robot_id, covering)
 	if bool(res.get("ok", false)):
 		var rv := get_robot_visual(robot_id)
 		var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
 		if rv != null:
-			rv.set_covering(str(res.get("covering", "none")), shared_lib)
+			rv.apply_robot_state(sim.robots.get_robot(robot_id), shared_lib)
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func set_robot_covering_opacity(robot_id: String, opacity: float) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable", "covering_opacity": RobotFleetSim.DEFAULT_COVERING_OPACITY}
+	var res := sim.set_robot_covering_opacity(robot_id, opacity)
+	if bool(res.get("ok", false)):
+		var rv := get_robot_visual(robot_id)
+		if rv != null:
+			rv.set_covering_opacity(float(res.get("covering_opacity", opacity)))
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func fabricate_covering(covering_id: String) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var res := sim.fabricate_covering(covering_id)
+	if bool(res.get("ok", false)):
+		if consequence_vfx != null:
+			consequence_vfx.update_from_sim(0.016)
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+static func _normalize_role_focus_alias(role_focus: String) -> String:
+	var clean := role_focus.strip_edges().to_lower()
+	match clean:
+		"bio_lab", "bio", "bioprinting":
+			return "bioprinting_assist"
+		"agriculture", "grow", "grow_room", "hydroponics":
+			return "grow_room_tending"
+		"fabrication", "drone", "drone_lab":
+			return "drone_fabrication"
+		_:
+			return clean
+
+
+func fabricate_humanoid(
+	display_name: String = "",
+	archetype: String = "standard_anthro",
+	role_focus: String = "general"
+) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable", "robot_id": ""}
+	var resolved_role := _normalize_role_focus_alias(role_focus)
+	var res := sim.fabricate_humanoid(display_name, archetype, resolved_role)
+	if bool(res.get("ok", false)):
+		_ensure_robot_visuals()
+		var new_rid := str(res.get("robot_id", ""))
+		var new_rv := get_robot_visual(new_rid)
+		if new_rv != null:
+			new_rv.reconcile_to_sim()
+		if consequence_vfx != null:
+			consequence_vfx.update_from_sim(0.016)
+		if hud != null:
+			hud.rebuild_fleet_selectors(true)
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func decommission_humanoid(robot_id: String) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable", "robot_id": robot_id}
+	var res := sim.decommission_humanoid(robot_id)
+	if bool(res.get("ok", false)):
+		_ensure_robot_visuals()
+		if consequence_vfx != null:
+			consequence_vfx.update_from_sim(0.016)
+		if hud != null:
+			hud.rebuild_fleet_selectors(true)
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func get_fleet_summary() -> Dictionary:
+	if sim == null:
+		return {
+			"count": 0,
+			"max_fleet": RobotFleetSim.MAX_ROBOT_FLEET,
+			"robot_ids": [],
+			"robot_visual_ids": [],
+			"covering_inventory": {},
+			"fabricated_coverings_total": {},
+			"bioprinted_skin_batches_count": 0,
+			"robots": {},
+		}
+	var out := sim.robots.get_fleet_summary()
+	var vis_ids: Array[String] = []
+	for k in robot_visuals.keys():
+		if is_instance_valid(robot_visuals[k]):
+			vis_ids.append(str(k))
+	vis_ids.sort()
+	out["robot_visual_ids"] = vis_ids
+	var per_robot: Dictionary = {}
+	for rid in sim.robots.get_robot_ids():
+		var r := sim.robots.get_robot(rid)
+		var sm: Variant = r.get("skin_metrics", {})
+		per_robot[rid] = {
+			"id": rid,
+			"name": str(r.get("name", rid)),
+			"archetype": str(r.get("archetype", "standard_anthro")),
+			"role_focus": str(r.get("role_focus", "general")),
+			"fabricated": bool(r.get("fabricated", false)),
+			"zone": str(r.get("zone", "")),
+			"covering": sim.robots.get_robot_covering(rid),
+			"covering_opacity": sim.robots.get_robot_covering_opacity(rid),
+			"skin_metrics": (sm as Dictionary).duplicate(true) if sm is Dictionary else {},
+		}
+	out["robots"] = per_robot
+	return out
+
+
+func start_anthro_skin_print() -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var res := sim.bio_labs.start_bioprint_batch(BioLabsSim.BIOPRINT_CONSTRUCT_ANTHRO_SKIN)
+	if bool(res.get("ok", false)):
+		if consequence_vfx != null:
+			consequence_vfx.update_from_sim(0.016)
 		if hud != null:
 			hud.refresh_hud()
 		_push_js_bridge_state()
@@ -1407,10 +1560,8 @@ func load_save_json(raw_json: String) -> Dictionary:
 		for rid in robot_visuals.keys():
 			var rv := robot_visuals[rid] as RobotVisual3D
 			if rv != null and is_instance_valid(rv):
-				var saved_cov := sim.robots.get_robot_covering(str(rid))
 				rv.set_anthro_view_mode(anthro_view_mode)
-				if rv.covering != saved_cov:
-					rv.set_covering(saved_cov, shared_lib)
+				rv.apply_robot_state(sim.robots.get_robot(str(rid)), shared_lib)
 				rv.set_visual_asset_tier(sim.visual_asset_tier, shared_lib, cur_q_tier)
 		reconcile_all_robots()
 		if voice_bridge != null:
@@ -1998,6 +2149,7 @@ func get_bridge_state() -> Dictionary:
 
 	var robot_states_out: Dictionary = {}
 	var robot_coverings_out: Dictionary = {}
+	var robot_opacities_out: Dictionary = {}
 	if sim != null:
 		for rid in sim.robots.get_robot_ids():
 			var r := sim.robots.get_robot(rid)
@@ -2005,8 +2157,12 @@ func get_bridge_state() -> Dictionary:
 			if r.get("installed_parts", null) is Dictionary:
 				parts = (r["installed_parts"] as Dictionary).duplicate(true)
 			var cov := sim.robots.get_robot_covering(rid)
+			var cov_op := sim.robots.get_robot_covering_opacity(rid)
+			var sm: Variant = r.get("skin_metrics", {})
 			robot_coverings_out[rid] = cov
+			robot_opacities_out[rid] = cov_op
 			robot_states_out[rid] = {
+				"name": str(r.get("name", rid)),
 				"zone": str(r.get("zone", "")),
 				"current_task": str(r.get("current_task", "idle")),
 				"state": str(r.get("state", "idle")),
@@ -2014,6 +2170,11 @@ func get_bridge_state() -> Dictionary:
 				"path_blocked": bool(r.get("path_blocked", false)),
 				"installed_parts": parts,
 				"covering": cov,
+				"covering_opacity": cov_op,
+				"archetype": str(r.get("archetype", "standard_anthro")),
+				"role_focus": str(r.get("role_focus", "general")),
+				"fabricated": bool(r.get("fabricated", false)),
+				"skin_metrics": (sm as Dictionary).duplicate(true) if sm is Dictionary else {},
 			}
 
 	var p_pos := Vector3(0.0, -7.9, 2.0)
@@ -2072,6 +2233,9 @@ func get_bridge_state() -> Dictionary:
 		"activeHazards": active_hazards_out,
 		"robotStates": robot_states_out,
 		"robotCoverings": robot_coverings_out,
+		"robotCoveringOpacities": robot_opacities_out,
+		"coveringInventory": sim.robots.covering_inventory.duplicate(true) if sim != null else {},
+		"fleetSummary": get_fleet_summary(),
 		"anthroViewMode": anthro_view_mode,
 		"anthroLoaded": bool(anthro_st.get("anthroLoaded", false)),
 		"anthroMode": str(anthro_st.get("anthroMode", "kinematic_preview")),
@@ -2432,10 +2596,35 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			var vtier := _arg_str(args, 0, "tier1")
 			result = set_visual_asset_tier(vtier)
 
-		"setRobotCovering":
+		"setRobotCovering", "equipRobotCovering":
 			var cov_rid := _arg_str(args, 0, "atlas-01")
 			var cov_val := _arg_str(args, 1, "none")
 			result = set_robot_covering(cov_rid, cov_val)
+
+		"setCoveringOpacity":
+			var op_rid := _arg_str(args, 0, "atlas-01")
+			var op_val := _arg_float_preserving_nonfinite(args, 1, RobotFleetSim.DEFAULT_COVERING_OPACITY)
+			result = set_robot_covering_opacity(op_rid, op_val)
+
+		"fabricateCovering":
+			var fab_cov_id := _arg_str(args, 0, "printed_polymer")
+			result = fabricate_covering(fab_cov_id)
+
+		"fabricateHumanoid":
+			var fh_name := _arg_str(args, 0, "")
+			var fh_arch := _arg_str(args, 1, "standard_anthro")
+			var fh_role := _arg_str(args, 2, "general")
+			result = fabricate_humanoid(fh_name, fh_arch, fh_role)
+
+		"decommissionHumanoid":
+			var dec_rid := _arg_str(args, 0, "")
+			result = decommission_humanoid(dec_rid)
+
+		"getFleetSummary":
+			result = get_fleet_summary()
+
+		"startAnthroSkinPrint":
+			result = start_anthro_skin_print()
 
 		"setAnthroViewMode":
 			var view_val := _arg_str(args, 0, "all")

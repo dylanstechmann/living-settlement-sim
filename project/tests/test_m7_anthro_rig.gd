@@ -271,11 +271,11 @@ func _test_coverings_toggles_leaks_and_isolated_skull_overheat(t: TestHarness) -
 	t.assert_true(atlas_pivot != null and is_equal_approx(atlas_pivot.scale.y, 1.0), "Atlas-01 AnthroPivot scale == 1.0")
 	t.assert_true(pp_pivot != null and absf(pp_pivot.scale.y - (1.44 / 1.68867)) < 1e-4, "PocketPal-02 AnthroPivot uniform scale == 1.44/1.68867")
 
-	# Locked future coverings are rejected cleanly with "requires fabrication" and keep current covering
+	# Locked future coverings are rejected cleanly with "requires_fabrication" and keep current covering
 	for locked_cov in RobotVisual3D.LOCKED_COVERINGS:
 		var rej := atlas.set_covering(locked_cov, lib)
 		t.assert_false(bool(rej.get("ok", true)), "locked covering rejected: " + locked_cov)
-		t.assert_eq(str(rej.get("reason", "")), "requires fabrication", "locked covering reason == 'requires fabrication'")
+		t.assert_eq(str(rej.get("reason", "")), "requires_fabrication", "locked covering reason == 'requires_fabrication'")
 		t.assert_eq(atlas.covering, "none", "locked covering preserves current covering == none")
 		var sim_rej := sim.robots.set_robot_covering("atlas-01", locked_cov)
 		t.assert_false(bool(sim_rej.get("ok", true)), "RobotFleetSim rejects locked covering: " + locked_cov)
