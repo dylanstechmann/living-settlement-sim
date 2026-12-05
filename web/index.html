@@ -515,6 +515,7 @@
   </div>
 
   <div id="runtime-mode-pill" aria-hidden="true"></div>
+  <input id="anthro-policy-file-input" type="file" accept=".json,application/json" style="display:none">
 
   <div id="hub-workbench-overlay" role="dialog" aria-modal="true" aria-label="Lab Workbench" tabindex="-1">
     <div id="hub-wb-topbar">
@@ -931,6 +932,7 @@
               msg.type === 'anthroLoaded' ||
               msg.type === 'anthroKinematics' ||
               msg.type === 'policyLoaded' ||
+              msg.type === 'policyRegistered' ||
               msg.type === 'policyCheck' ||
               msg.type === 'anthroPhysics' ||
               msg.type === 'anthroReset' ||
@@ -1130,13 +1132,32 @@
       };
       window.__LIVING_SETTLEMENT_MUJOCO__ = mujocoBridge;
 
-      // Dedicated Milestone 7 Anthro-01 bridge sharing the lazy mujoco-worker.js instance.
+      // Dedicated Milestone 7/8 Anthro-01 bridge sharing the lazy mujoco-worker.js instance.
+      const ANTHRO_MAX_POLICY_JSON_BYTES = 16 * 1024 * 1024;
+      const anthroPolicyFileInputEl = document.getElementById('anthro-policy-file-input');
+
+      function derivePolicyIdFromFilename(fileName) {
+        const stem = String(fileName || '')
+          .replace(/\.json$/i, '')
+          .replace(/[^A-Za-z0-9_.-]+/g, '_')
+          .replace(/^[._-]+|[._-]+$/g, '')
+          .slice(0, 56);
+        let clean = stem || 'uploaded_policy';
+        const low = clean.toLowerCase();
+        if (low === 'manual' || low === 'smoke_untrained') {
+          clean = ('uploaded_' + clean).slice(0, 64);
+        }
+        return clean;
+      }
+
       const anthroBridge = {
         available: Boolean(typeof Worker !== 'undefined' && typeof WebAssembly === 'object'),
+        maxPolicyJsonBytes: 16 * 1024 * 1024,
         workerStarted: false,
         workerFailed: false,
         anthroLoaded: false,
         policyLoaded: false,
+        activePolicyId: '',
         mujocoVersion: '4.1.0',
         lastSha256: '',
         lastWrapPoints: 0,
@@ -1146,11 +1167,15 @@
         lastAllFinite: true,
         lastJointAngles: {},
         lastError: '',
+        lastHubAnthroUpdate: null,
         tendonNames: [],
+        _uploadedPolicies: Object.create(null),
         _onAnthroLoaded: null,
         _onAnthroKinematics: null,
         _onAnthroPhysics: null,
         _onPolicyLoaded: null,
+        _onPolicyRegistered: null,
+        _onPolicyUploadResult: null,
         _onAnthroError: null,
 
         setCallbacks(onLoaded, onKinematics, onPhysics, onPolicyLoaded, onError) {
@@ -1269,22 +1294,39 @@
 
           if (msg.type === 'policyLoaded') {
             this.policyLoaded = true;
+            this.activePolicyId = String(msg.policyId || this.activePolicyId || '');
             this.lastError = '';
             if (this._onPolicyLoaded) {
               safeMujocoCallback(
                 this._onPolicyLoaded,
                 JSON.stringify({
                   ok: true,
+                  policyId: this.activePolicyId,
                   schema: msg.schema,
                   robotId: msg.robotId,
                   task: msg.task,
                   quality: msg.quality,
                   trainingSteps: msg.trainingSteps,
+                  isUntrained: Boolean(msg.isUntrained),
+                  simulationOnly: true,
                   obsDim: msg.obsDim,
                   actionDim: msg.actionDim,
                   physicsXmlSha256: msg.physicsXmlSha256,
                 })
               );
+            }
+            if (pending) pending.resolve(msg);
+            return;
+          }
+
+          if (msg.type === 'policyRegistered') {
+            if (msg.ok) {
+              this.policyLoaded = true;
+              this.activePolicyId = String(msg.policyId || '');
+              this.lastError = '';
+            }
+            if (this._onPolicyRegistered) {
+              safeMujocoCallback(this._onPolicyRegistered, JSON.stringify(msg));
             }
             if (pending) pending.resolve(msg);
             return;
@@ -1362,10 +1404,29 @@
           });
         },
 
-        loadPolicy(policyJsonOrObj) {
-          return this._postRequest({
+        loadPolicy(policyJsonOrObj, policyId, expectedPhysicsSha256) {
+          const payload = {
             type: 'loadPolicy',
             policyJson: policyJsonOrObj,
+          };
+          if (typeof policyId === 'string' && policyId.trim()) {
+            payload.policyId = policyId.trim();
+          }
+          if (typeof expectedPhysicsSha256 === 'string' && expectedPhysicsSha256.trim()) {
+            payload.expectedPhysicsSha256 = expectedPhysicsSha256.trim().toLowerCase();
+          }
+          return this._postRequest(payload);
+        },
+
+        registerUploadedPolicy(policyId, policyJsonOrObj, expectedPhysicsSha256, activate) {
+          return this._postRequest({
+            type: 'registerUploadedPolicy',
+            policyId: String(policyId == null ? '' : policyId).trim(),
+            policyJson: policyJsonOrObj,
+            expectedPhysicsSha256: String(expectedPhysicsSha256 || this.lastSha256 || '')
+              .trim()
+              .toLowerCase(),
+            activate: activate !== false,
           });
         },
 
@@ -1388,6 +1449,7 @@
             groupExcitations: cfg.groupExcitations || null,
             flatCtrl: cfg.flatCtrl || null,
             usePolicy: Boolean(cfg.usePolicy),
+            policyId: cfg.policyId ? String(cfg.policyId) : '',
             pelvisWeld: cfg.pelvisWeld !== false,
             phase: cfg.phase != null ? Number(cfg.phase) : 0.0,
             resetToStanding: Boolean(cfg.resetToStanding),
@@ -1434,10 +1496,100 @@
           return true;
         },
 
-        requestLoadPolicy(policyJson) {
+        requestLoadPolicy(policyJson, policyId, expectedPhysicsSha256) {
           if (!this.available || mujocoWorkerFailed) return false;
-          this.loadPolicy(String(policyJson || '')).catch(() => {});
+          const cleanId = typeof policyId === 'string' ? policyId.trim() : '';
+          const rawText =
+            policyJson != null && String(policyJson).length > 0
+              ? String(policyJson)
+              : cleanId && typeof this._uploadedPolicies[cleanId] === 'string'
+                ? this._uploadedPolicies[cleanId]
+                : '';
+          if (!rawText && !cleanId) return false;
+          this.loadPolicy(rawText || undefined, cleanId, expectedPhysicsSha256 || this.lastSha256).catch(
+            () => {}
+          );
           return true;
+        },
+
+        requestRegisterUploadedPolicy(policyId, policyJson, expectedPhysicsSha256) {
+          const cleanId = String(policyId == null ? '' : policyId).trim();
+          const rawText = String(policyJson == null ? '' : policyJson);
+          if (!cleanId || !rawText || rawText.length > ANTHRO_MAX_POLICY_JSON_BYTES) {
+            return false;
+          }
+          const byteLen = new TextEncoder().encode(rawText).byteLength;
+          if (byteLen > ANTHRO_MAX_POLICY_JSON_BYTES) {
+            return false;
+          }
+          this._uploadedPolicies[cleanId] = rawText;
+          // Preserve strictly lazy worker startup: only push to worker if already active.
+          if (mujocoWorker && !mujocoWorkerFailed) {
+            this.registerUploadedPolicy(
+              cleanId,
+              rawText,
+              expectedPhysicsSha256 || this.lastSha256,
+              true
+            ).catch(() => {});
+          }
+          return true;
+        },
+
+        openPolicyFilePicker() {
+          if (!anthroPolicyFileInputEl) {
+            return false;
+          }
+          try {
+            anthroPolicyFileInputEl.value = '';
+            anthroPolicyFileInputEl.click();
+            return true;
+          } catch (_) {
+            return false;
+          }
+        },
+
+        loadUploadedPolicyJson(policyId, jsonText) {
+          const cleanId = String(policyId == null ? '' : policyId).trim();
+          const rawText = typeof jsonText === 'string' ? jsonText : '';
+          if (rawText.length === 0) {
+            return {
+              ok: false,
+              policy_id: cleanId,
+              reason: 'empty_policy_json',
+              error: 'Policy JSON is empty',
+            };
+          }
+          if (
+            rawText.length > ANTHRO_MAX_POLICY_JSON_BYTES ||
+            new TextEncoder().encode(rawText).byteLength > ANTHRO_MAX_POLICY_JSON_BYTES
+          ) {
+            return {
+              ok: false,
+              policy_id: cleanId,
+              reason: 'policy_too_large',
+              error: 'Policy JSON exceeds 16 MiB limit',
+            };
+          }
+          if (!rawText.trim()) {
+            return {
+              ok: false,
+              policy_id: cleanId,
+              reason: 'empty_policy_json',
+              error: 'Policy JSON is empty',
+            };
+          }
+          const simBridge = window.__LIVING_SETTLEMENT__;
+          if (simBridge && typeof simBridge.loadUploadedPolicyJson === 'function') {
+            return simBridge.loadUploadedPolicyJson(cleanId, rawText);
+          }
+          return this.registerUploadedPolicy(cleanId, rawText, this.lastSha256, true);
+        },
+
+        notifyHubAnthroUpdate(payload) {
+          if (!payload || typeof payload !== 'object') {
+            return;
+          }
+          this.lastHubAnthroUpdate = payload;
         },
 
         requestPhysics(optsJson) {
@@ -1462,6 +1614,84 @@
         },
       };
       window.__LIVING_SETTLEMENT_ANTHRO__ = anthroBridge;
+
+      if (anthroPolicyFileInputEl) {
+        anthroPolicyFileInputEl.addEventListener('change', () => {
+          const files = anthroPolicyFileInputEl.files;
+          const file = files && files.length > 0 ? files[0] : null;
+          anthroPolicyFileInputEl.value = '';
+          if (!file) {
+            return;
+          }
+          const derivedId = derivePolicyIdFromFilename(file.name);
+          if (file.size <= 0) {
+            safeMujocoCallback(
+              anthroBridge._onPolicyUploadResult,
+              JSON.stringify({
+                ok: false,
+                policy_id: derivedId,
+                reason: 'empty_policy_json',
+                error: 'Selected policy file is empty',
+              })
+            );
+            return;
+          }
+          if (file.size > ANTHRO_MAX_POLICY_JSON_BYTES) {
+            safeMujocoCallback(
+              anthroBridge._onPolicyUploadResult,
+              JSON.stringify({
+                ok: false,
+                policy_id: derivedId,
+                reason: 'policy_too_large',
+                error: 'Selected policy file exceeds 16 MiB limit',
+              })
+            );
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = () => {
+            const text = typeof reader.result === 'string' ? reader.result : '';
+            const res = anthroBridge.loadUploadedPolicyJson(derivedId, text);
+            if (res && typeof res.then === 'function') {
+              res
+                .then((resolved) => {
+                  safeMujocoCallback(
+                    anthroBridge._onPolicyUploadResult,
+                    JSON.stringify(resolved || { ok: false, reason: 'upload_failed' })
+                  );
+                })
+                .catch((err) => {
+                  safeMujocoCallback(
+                    anthroBridge._onPolicyUploadResult,
+                    JSON.stringify({
+                      ok: false,
+                      policy_id: derivedId,
+                      reason: 'upload_failed',
+                      error: err && err.message ? String(err.message) : 'Policy upload failed',
+                    })
+                  );
+                });
+            } else {
+              safeMujocoCallback(
+                anthroBridge._onPolicyUploadResult,
+                JSON.stringify(res || { ok: false, reason: 'upload_failed' })
+              );
+            }
+          };
+          reader.onerror = () => {
+            safeMujocoCallback(
+              anthroBridge._onPolicyUploadResult,
+              JSON.stringify({
+                ok: false,
+                policy_id: derivedId,
+                reason: 'file_read_error',
+                error: 'Failed to read selected policy file locally',
+              })
+            );
+          };
+          reader.readAsText(file, 'utf-8');
+        });
+      }
 
       // Strictly lazy-loaded client-side WebGPU / Tool-Calling LLM Web Worker bridge.
       // NEVER spawns a Worker during page boot (workerStarted stays false until routeIntent).
@@ -1748,6 +1978,7 @@
         _onEvent: null,
         _onWorkbench: null,
         _onSaveSync: null,
+        _onActionResult: null,
 
         get hubState() {
           return this.state;
@@ -2081,6 +2312,7 @@
               } else if (evType === 'repo.merged') {
                 this.lastMergeResult = msg;
               } else if (evType === 'anthro.model_updated') {
+                anthroBridge.notifyHubAnthroUpdate(msg);
                 this.fetchFeeds();
               }
               safeHubCallback(this._onEvent, JSON.stringify(msg));
@@ -2210,12 +2442,34 @@
               wbActionOutEl.style.display = 'block';
               wbActionOutEl.textContent = lines.join('\n');
             }
+            safeHubCallback(
+              this._onActionResult,
+              JSON.stringify({
+                ok: true,
+                status: Number(res.status || 200),
+                repo_id: rid,
+                action_id: aid,
+                error: '',
+                data: res.data,
+              })
+            );
             return { ok: true, data: res.data };
           }
           if (wbActionOutEl) {
             wbActionOutEl.style.display = 'block';
             wbActionOutEl.textContent = 'Action failed (' + String(res.status) + '): ' + String(res.error);
           }
+          safeHubCallback(
+            this._onActionResult,
+            JSON.stringify({
+              ok: false,
+              status: Number(res.status || 0),
+              repo_id: rid,
+              action_id: aid,
+              error: String(res.error || 'action_failed'),
+              data: res.data || null,
+            })
+          );
           return res;
         },
 

@@ -35,6 +35,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     anthroPeakForceN: 0,
     anthroAllFinite: true,
     motorLabOpen: false,
+    motorLabPolicies: [],
     anthroState: {},
     hubState: "offline_static",
     hubRepoCount: 0,
@@ -189,6 +190,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         anthroPeakForceN: this.anthroPeakForceN,
         anthroAllFinite: this.anthroAllFinite,
         motorLabOpen: this.motorLabOpen,
+        motorLabPolicies: this.motorLabPolicies,
         anthroState: this.anthroState,
         hubState: this.hubState,
         hubRepoCount: this.hubRepoCount,
@@ -282,6 +284,10 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     },
     resetMotorLabStand: function() { return this._call("resetMotorLabStand", []); },
     setAnthroPolicy: function(policyId) { return this._call("setAnthroPolicy", [policyId]); },
+    loadUploadedPolicyJson: function(policyId, jsonText) {
+      return this._call("loadUploadedPolicyJson", [policyId, jsonText]);
+    },
+    getMotorLabPolicies: function() { return this._call("getMotorLabPolicies", []); },
     setAnthroMuscleGroup: function(groupName) { return this._call("setAnthroMuscleGroup", [groupName]); },
     setAnthroExcitation: function(val) { return this._call("setAnthroExcitation", [val]); },
     getAnthroState: function() { return this._call("getAnthroState", []); },
@@ -319,6 +325,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     },
     closeLabWorkbench: function() { return this._call("closeLabWorkbench", []); },
     getHubSnapshot: function() { return this._call("getHubSnapshot", []); },
+    dispatchLabExperiment: function(labKey) { return this._call("dispatchLabExperiment", [labKey]); },
+    getLabExperimentState: function(labKey) { return this._call("getLabExperimentState", [labKey]); },
     setWorkbenchOverlayOpen: function(isOpen, repoId) {
       return arguments.length >= 2
         ? this._call("setWorkbenchOverlayOpen", [isOpen, repoId])
@@ -545,6 +553,10 @@ func _connect_signals() -> void:
 			anthro_bridge.state_changed.connect(_on_anthro_state_changed)
 		if not anthro_bridge.twitch_completed.is_connected(_on_anthro_state_changed):
 			anthro_bridge.twitch_completed.connect(_on_anthro_state_changed)
+		if not anthro_bridge.policies_changed.is_connected(_on_anthro_policies_changed):
+			anthro_bridge.policies_changed.connect(_on_anthro_policies_changed)
+		if not anthro_bridge.policy_upload_completed.is_connected(_on_anthro_policy_upload_completed):
+			anthro_bridge.policy_upload_completed.connect(_on_anthro_policy_upload_completed)
 
 	if hub_client != null:
 		if not hub_client.connection_changed.is_connected(_on_hub_connection_changed):
@@ -563,6 +575,8 @@ func _connect_signals() -> void:
 			hub_client.workbench_overlay_changed.connect(_on_hub_workbench_overlay_changed)
 		if not hub_client.save_sync_completed.is_connected(_on_hub_save_sync_completed):
 			hub_client.save_sync_completed.connect(_on_hub_save_sync_completed)
+		if not hub_client.lab_experiment_updated.is_connected(_on_hub_lab_experiment_updated):
+			hub_client.lab_experiment_updated.connect(_on_hub_lab_experiment_updated)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1076,6 +1090,28 @@ func set_anthro_policy(policy_id: String) -> Dictionary:
 		hud.refresh_hud()
 	_push_js_bridge_state()
 	return res
+
+
+func load_uploaded_policy_json(policy_id: String, json_text: String) -> Dictionary:
+	if anthro_bridge == null:
+		return {
+			"ok": false,
+			"policy_id": policy_id,
+			"reason": "anthro_bridge_unavailable",
+			"error": "AnthroBridge unavailable",
+		}
+	var res := anthro_bridge.register_uploaded_policy_json(policy_id, json_text, true)
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func get_motor_lab_policies() -> Array[Dictionary]:
+	if anthro_bridge == null:
+		return []
+	return anthro_bridge.get_available_policies()
 
 
 func set_anthro_muscle_group(group_name: String) -> Dictionary:
@@ -1793,6 +1829,35 @@ func get_hub_snapshot() -> Dictionary:
 	}
 
 
+func dispatch_lab_experiment(lab_key: String, params: Dictionary = {}) -> Dictionary:
+	if hub_client == null:
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"error": "hub_offline",
+			"lab_key": lab_key,
+			"message": HubClient.OFFLINE_EXPERIMENT_HINT,
+		}
+	var res := hub_client.dispatch_lab_experiment(lab_key, params)
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func get_lab_experiment_state(lab_key: String) -> Dictionary:
+	if hub_client == null:
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"lab_key": lab_key,
+			"status": "idle",
+			"connected": false,
+			"owner_authenticated": false,
+		}
+	return hub_client.get_lab_experiment_state(lab_key)
+
+
 func sync_save_slot_to_hub(slot: String = "slot1", raw_json: String = "") -> Dictionary:
 	if hub_client == null:
 		return {"ok": false, "local_only": true, "reason": "hub_unavailable"}
@@ -1913,6 +1978,22 @@ func _on_anthro_state_changed(_state: Dictionary) -> void:
 	_push_js_bridge_state()
 
 
+func _on_anthro_policies_changed(_policies: Array) -> void:
+	_hud_dirty = true
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_anthro_policy_upload_completed(_result: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
 func _on_hub_connection_changed(_state: String, _role: String) -> void:
 	_hud_dirty = true
 	if hud != null:
@@ -1976,6 +2057,13 @@ func _on_hub_save_sync_completed(slot: String, ok: bool, info: Dictionary) -> vo
 		var ver := int(info.get("version", 0))
 		hud.show_toast("Synced save '%s' to Local Hub (v%d)." % [slot, ver], false)
 	_hud_dirty = true
+	_push_js_bridge_state()
+
+
+func _on_hub_lab_experiment_updated(_lab_key: String, _exp_state: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
 	_push_js_bridge_state()
 
 
@@ -2258,6 +2346,7 @@ func get_bridge_state() -> Dictionary:
 		"anthroPeakForceN": float(anthro_st.get("anthroPeakForceN", 0.0)),
 		"anthroAllFinite": bool(anthro_st.get("anthroAllFinite", true)),
 		"motorLabOpen": bool(anthro_st.get("motorLabOpen", false)),
+		"motorLabPolicies": get_motor_lab_policies(),
 		"anthroState": anthro_st,
 		"hubState": str(hub_snap.get("connection_state", "offline_static")),
 		"hubRepoCount": int(hub_snap.get("repo_count", 0)),
@@ -2663,6 +2752,14 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			var pol_id := _arg_str(args, 0, "manual")
 			result = set_anthro_policy(pol_id)
 
+		"loadUploadedPolicyJson":
+			var up_pol_id := _arg_str(args, 0, "")
+			var up_pol_json := _arg_str(args, 1, "")
+			result = load_uploaded_policy_json(up_pol_id, up_pol_json)
+
+		"getMotorLabPolicies":
+			result = get_motor_lab_policies()
+
 		"setAnthroMuscleGroup":
 			var mg_name := _arg_str(args, 0, "")
 			result = set_anthro_muscle_group(mg_name)
@@ -2737,6 +2834,14 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 
 		"getHubSnapshot":
 			result = get_hub_snapshot()
+
+		"dispatchLabExperiment":
+			var exp_lab_key := _arg_str(args, 0, "")
+			result = dispatch_lab_experiment(exp_lab_key)
+
+		"getLabExperimentState":
+			var st_lab_key := _arg_str(args, 0, "")
+			result = get_lab_experiment_state(st_lab_key)
 
 		"setWorkbenchOverlayOpen":
 			var wb_open := _arg_bool(args, 0, false)

@@ -11,12 +11,47 @@ signal feeds_updated(feeds_by_id: Dictionary)
 signal anthro_model_updated(payload: Dictionary)
 signal save_sync_completed(slot: String, ok: bool, info: Dictionary)
 signal workbench_overlay_changed(is_open: bool, repo_id: String)
+signal lab_experiment_updated(lab_key: String, state: Dictionary)
 
 const DEFAULT_CFG_PATH := "user://hub.cfg"
 const DEFAULT_HUB_URL := "http://127.0.0.1:8700"
 const LOCAL_HUB_QUICKSTART_CMD := "uv run hub/settlement_hub.py --workspace .. --open"
 const OFFLINE_WORKBENCH_HINT := "Run the local hub to open live workbenches"
+const OFFLINE_EXPERIMENT_HINT := "Local Settlement Hub offline -- run hub/start-hub.ps1 or uv run hub/settlement_hub.py"
+const OWNER_AUTH_EXPERIMENT_HINT := "Owner sign-in required for repo experiments"
 const LAB_PROXIMITY_RADIUS_M := 9.0
+
+## Explicit allowlisted lab-to-hub experiment specs mirroring hub/registry.default.json.
+const LAB_EXPERIMENT_SPECS: Dictionary = {
+	"bioprinting": {
+		"lab_key": "bioprinting",
+		"repo_id": "bioprinting-workbench",
+		"action_id": "check_readiness",
+		"label": "Check Fabrication Readiness",
+		"zone_id": "bioprinting_lab",
+	},
+	"regen": {
+		"lab_key": "regen",
+		"repo_id": "regen-workbench",
+		"action_id": "compare_progress",
+		"label": "Compare Research Progress",
+		"zone_id": "regen_lab",
+	},
+	"grow": {
+		"lab_key": "grow",
+		"repo_id": "rural-florida-agriculture",
+		"action_id": "run_tests",
+		"label": "Run Pytest Suite",
+		"zone_id": "grow_room",
+	},
+	"motor_lab": {
+		"lab_key": "motor_lab",
+		"repo_id": "humanoid-robotics",
+		"action_id": "run_anthro_tests",
+		"label": "Run Anthro-01 Unit Tests",
+		"zone_id": "robot_workshop",
+	},
+}
 
 const VALID_STATES: Array[String] = [
 	"offline_static",
@@ -206,6 +241,7 @@ var workbench_repo_id: String = ""
 var last_action_result: Dictionary = {}
 var last_merge_result: Dictionary = {}
 var last_save_sync_info: Dictionary = {}
+var lab_experiments: Dictionary = {}
 
 # Private token stored in memory only; never logged or serialized.
 var _auth_token: String = ""
@@ -232,6 +268,7 @@ func _exit_tree() -> void:
 			hub_js._onEvent = null
 			hub_js._onWorkbench = null
 			hub_js._onSaveSync = null
+			hub_js._onActionResult = null
 	_js_callbacks.clear()
 	_js_wired = false
 	_close_native_ws()
@@ -551,6 +588,12 @@ func _set_connection_state(next_state: String, next_role: String = "") -> void:
 		if anthro_bridge != null:
 			anthro_bridge.clear_live_anthro_metadata()
 		feeds_by_id.clear()
+		for lk in lab_experiments.keys():
+			if lab_experiments[lk] is Dictionary:
+				var entry := lab_experiments[lk] as Dictionary
+				if bool(entry.get("running", false)):
+					entry["running"] = false
+					entry["status"] = "idle"
 		if clean_state == "offline_static" and _using_live_repos:
 			_seed_static_repos()
 	if changed:
@@ -767,6 +810,233 @@ func refresh_all() -> Dictionary:
 	return {"ok": false, "error": "not_connected"}
 
 
+func is_hub_connected() -> bool:
+	return connection_state == "connected" and authenticated
+
+
+func is_owner_authenticated() -> bool:
+	return connection_state == "connected" and authenticated and role == "owner"
+
+
+func get_lab_experiment_spec(lab_key: String) -> Dictionary:
+	var clean_key := lab_key.strip_edges().to_lower()
+	if LAB_EXPERIMENT_SPECS.has(clean_key):
+		return (LAB_EXPERIMENT_SPECS[clean_key] as Dictionary).duplicate(true)
+	return {}
+
+
+func _ensure_lab_experiment_entry(lab_key: String) -> Dictionary:
+	var clean_key := lab_key.strip_edges().to_lower()
+	if not LAB_EXPERIMENT_SPECS.has(clean_key):
+		return {}
+	if not lab_experiments.has(clean_key) or not (lab_experiments[clean_key] is Dictionary):
+		var spec := LAB_EXPERIMENT_SPECS[clean_key] as Dictionary
+		lab_experiments[clean_key] = {
+			"lab_key": clean_key,
+			"repo_id": str(spec["repo_id"]),
+			"action_id": str(spec["action_id"]),
+			"label": str(spec["label"]),
+			"zone_id": str(spec["zone_id"]),
+			"status": "idle",
+			"running": false,
+			"commit_sha": "",
+			"exit_code": -1,
+			"output_excerpt": "",
+			"timestamp": "",
+			"error": "",
+		}
+	return lab_experiments[clean_key] as Dictionary
+
+
+func _find_lab_keys_for_action(repo_id: String, action_id: String) -> Array[String]:
+	var clean_repo := repo_id.strip_edges()
+	var clean_act := action_id.strip_edges()
+	var out: Array[String] = []
+	for lk in LAB_EXPERIMENT_SPECS.keys():
+		var spec := LAB_EXPERIMENT_SPECS[lk] as Dictionary
+		if str(spec["repo_id"]) == clean_repo:
+			if clean_act.is_empty() or str(spec["action_id"]) == clean_act:
+				out.append(str(lk))
+	return out
+
+
+static func _trim_output_excerpt(raw_text: String, max_chars: int = 180) -> String:
+	var collapsed := raw_text.replace("\r\n", "\n").replace("\r", "\n").strip_edges()
+	if collapsed.is_empty():
+		return ""
+	var lines := collapsed.split("\n", false)
+	var clean_parts: PackedStringArray = []
+	for ln in lines:
+		var t := ln.strip_edges()
+		if not t.is_empty():
+			clean_parts.append(t)
+		if clean_parts.size() >= 3:
+			break
+	var joined := " | ".join(clean_parts)
+	if joined.length() > max_chars:
+		return joined.left(max_chars - 3) + "..."
+	return joined
+
+
+func get_lab_experiment_state(lab_key: String) -> Dictionary:
+	var clean_key := lab_key.strip_edges().to_lower()
+	if not LAB_EXPERIMENT_SPECS.has(clean_key):
+		return {
+			"ok": false,
+			"reason": "unknown_lab",
+			"error": "unknown_lab",
+			"lab_key": clean_key,
+		}
+	var entry := _ensure_lab_experiment_entry(clean_key).duplicate(true)
+	entry["ok"] = true
+	entry["connected"] = is_hub_connected()
+	entry["owner_authenticated"] = is_owner_authenticated()
+	entry["connection_state"] = connection_state
+	entry["role"] = role
+	entry["can_dispatch"] = is_owner_authenticated() and not bool(entry.get("running", false))
+	return entry
+
+
+func record_lab_experiment_result(lab_key: String, payload: Dictionary) -> Dictionary:
+	var clean_key := lab_key.strip_edges().to_lower()
+	if not LAB_EXPERIMENT_SPECS.has(clean_key):
+		return {"ok": false, "reason": "unknown_lab", "lab_key": clean_key}
+	var entry := _ensure_lab_experiment_entry(clean_key)
+	var run_d: Dictionary = {}
+	if payload.get("run", null) is Dictionary:
+		run_d = payload["run"] as Dictionary
+
+	var err_text := str(payload.get("error", "")).strip_edges()
+	var exit_code := -1
+	if run_d.has("exit_code") and run_d["exit_code"] != null:
+		exit_code = int(run_d["exit_code"])
+	elif payload.has("exit_code") and payload["exit_code"] != null:
+		exit_code = int(payload["exit_code"])
+	elif bool(payload.get("ok", false)) and err_text.is_empty():
+		exit_code = 0
+
+	var status_str := str(run_d.get("status", payload.get("status", ""))).strip_edges().to_lower()
+	if status_str.is_empty():
+		if not err_text.is_empty():
+			status_str = "error"
+		elif exit_code == 0:
+			status_str = "ok"
+		else:
+			status_str = "failed"
+
+	var commit_sha := str(run_d.get("commit_sha", payload.get("commit_sha", ""))).strip_edges()
+	var ts_str := str(
+		run_d.get("finished_at", run_d.get("started_at", payload.get("timestamp", payload.get("ts", ""))))
+	).strip_edges()
+
+	var raw_out := str(payload.get("output_excerpt", ""))
+	if raw_out.strip_edges().is_empty():
+		raw_out = str(payload.get("stdout", ""))
+	if raw_out.strip_edges().is_empty():
+		raw_out = str(payload.get("stderr", ""))
+	if raw_out.strip_edges().is_empty() and run_d.get("summary", null) is Dictionary:
+		var sum_d := run_d["summary"] as Dictionary
+		raw_out = str(sum_d.get("stdout_preview", ""))
+		if raw_out.strip_edges().is_empty():
+			raw_out = str(sum_d.get("stderr_preview", ""))
+
+	entry["status"] = status_str
+	entry["running"] = false
+	entry["commit_sha"] = commit_sha
+	entry["exit_code"] = exit_code
+	entry["output_excerpt"] = _trim_output_excerpt(raw_out)
+	entry["timestamp"] = ts_str
+	entry["error"] = err_text
+
+	var snapshot := get_lab_experiment_state(clean_key)
+	lab_experiment_updated.emit(clean_key, snapshot)
+	return snapshot
+
+
+func _sync_lab_experiments_from_action(repo_id: String, action_id: String, payload: Dictionary) -> void:
+	var keys := _find_lab_keys_for_action(repo_id, action_id)
+	for lk in keys:
+		record_lab_experiment_result(lk, payload)
+
+
+func dispatch_lab_experiment(lab_key: String, params: Dictionary = {}) -> Dictionary:
+	_ensure_initialized()
+	var clean_key := lab_key.strip_edges().to_lower()
+	var spec := get_lab_experiment_spec(clean_key)
+	if spec.is_empty():
+		return {
+			"ok": false,
+			"reason": "unknown_lab",
+			"error": "unknown_lab",
+			"lab_key": clean_key,
+			"message": "Unknown lab experiment key: %s" % clean_key,
+		}
+
+	var repo_id := str(spec["repo_id"])
+	var action_id := str(spec["action_id"])
+
+	# Strictly zero network or JS bridge calls when hub is offline.
+	if connection_state == "offline_static" or connection_state == "connecting" or connection_state == "reconnecting":
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"error": "hub_offline",
+			"lab_key": clean_key,
+			"repo_id": repo_id,
+			"action_id": action_id,
+			"message": OFFLINE_EXPERIMENT_HINT,
+		}
+
+	# Strictly zero outbound POSTs when unauthenticated or spectator role.
+	if not is_owner_authenticated():
+		return {
+			"ok": false,
+			"reason": "owner_auth_required",
+			"error": "owner_auth_required",
+			"lab_key": clean_key,
+			"repo_id": repo_id,
+			"action_id": action_id,
+			"message": OWNER_AUTH_EXPERIMENT_HINT,
+		}
+
+	var entry := _ensure_lab_experiment_entry(clean_key)
+	entry["status"] = "running"
+	entry["running"] = true
+	entry["error"] = ""
+	lab_experiment_updated.emit(clean_key, get_lab_experiment_state(clean_key))
+
+	var res := trigger_action(repo_id, action_id, params)
+	if not bool(res.get("ok", false)):
+		var err_str := str(res.get("error", "action_failed"))
+		record_lab_experiment_result(clean_key, {
+			"ok": false,
+			"status": "error",
+			"exit_code": -1,
+			"error": err_str,
+		})
+		return {
+			"ok": false,
+			"reason": err_str,
+			"error": err_str,
+			"lab_key": clean_key,
+			"repo_id": repo_id,
+			"action_id": action_id,
+			"experiment": get_lab_experiment_state(clean_key),
+		}
+
+	var out := {
+		"ok": true,
+		"lab_key": clean_key,
+		"repo_id": repo_id,
+		"action_id": action_id,
+		"async_pending": bool(res.get("async_pending", false)),
+		"experiment": get_lab_experiment_state(clean_key),
+	}
+	if res.has("result"):
+		out["result"] = res["result"]
+	return out
+
+
 func trigger_action(repo_id: String, action_id: String, params: Dictionary = {}) -> Dictionary:
 	var clean_repo := repo_id.strip_edges()
 	var clean_act := action_id.strip_edges()
@@ -783,6 +1053,7 @@ func trigger_action(repo_id: String, action_id: String, params: Dictionary = {})
 			last_action_result = payload.duplicate(true)
 			if payload.get("repo", null) is Dictionary:
 				_apply_single_repo(payload["repo"] as Dictionary)
+			_sync_lab_experiments_from_action(clean_repo, clean_act, payload)
 			action_completed.emit(clean_repo, payload)
 			return {"ok": true, "result": payload}
 		return {"ok": false, "status": int(res.get("status", 0)), "error": str(res.get("error", "action_failed"))}
@@ -801,9 +1072,12 @@ func trigger_action(repo_id: String, action_id: String, params: Dictionary = {})
 				last_action_result = payload.duplicate(true)
 				if payload.get("repo", null) is Dictionary:
 					_apply_single_repo(payload["repo"] as Dictionary)
+				_sync_lab_experiments_from_action(clean_repo, clean_act, payload)
 				action_completed.emit(clean_repo, payload)
 			else:
-				action_completed.emit(clean_repo, {"ok": false, "status": status, "error": err_msg})
+				var fail := {"ok": false, "status": status, "error": err_msg}
+				_sync_lab_experiments_from_action(clean_repo, clean_act, fail)
+				action_completed.emit(clean_repo, fail)
 		)
 		return {"ok": true, "async_pending": true}
 
@@ -1183,7 +1457,15 @@ func get_hub_snapshot() -> Dictionary:
 		"workbench_open": workbench_open,
 		"workbench_repo_id": workbench_repo_id,
 		"repos": repo_summaries,
+		"lab_experiments": _build_lab_experiments_snapshot(),
 	}
+
+
+func _build_lab_experiments_snapshot() -> Dictionary:
+	var out: Dictionary = {}
+	for lk in LAB_EXPERIMENT_SPECS.keys():
+		out[str(lk)] = get_lab_experiment_state(str(lk))
+	return out
 
 
 # ==============================================================================
@@ -1252,8 +1534,10 @@ func _handle_ws_event(event_dict: Dictionary) -> void:
 
 		"repo.action_completed":
 			var repo_id := str(event_dict.get("repo_id", ""))
+			var action_id := str(event_dict.get("action_id", ""))
 			last_action_result = event_dict.duplicate(true)
 			if not repo_id.is_empty():
+				_sync_lab_experiments_from_action(repo_id, action_id, event_dict)
 				action_completed.emit(repo_id, event_dict.duplicate(true))
 
 		"repo.merged":
@@ -1396,6 +1680,7 @@ func _wire_web_hub_callbacks() -> void:
 	var cb_event := JavaScriptBridge.create_callback(_on_js_hub_event)
 	var cb_wb := JavaScriptBridge.create_callback(_on_js_workbench_state)
 	var cb_save := JavaScriptBridge.create_callback(_on_js_save_sync)
+	var cb_act := JavaScriptBridge.create_callback(_on_js_hub_action_result)
 
 	_js_callbacks.append(cb_state)
 	_js_callbacks.append(cb_repos)
@@ -1403,6 +1688,7 @@ func _wire_web_hub_callbacks() -> void:
 	_js_callbacks.append(cb_event)
 	_js_callbacks.append(cb_wb)
 	_js_callbacks.append(cb_save)
+	_js_callbacks.append(cb_act)
 
 	hub_js._onState = cb_state
 	hub_js._onRepos = cb_repos
@@ -1410,6 +1696,7 @@ func _wire_web_hub_callbacks() -> void:
 	hub_js._onEvent = cb_event
 	hub_js._onWorkbench = cb_wb
 	hub_js._onSaveSync = cb_save
+	hub_js._onActionResult = cb_act
 	_js_wired = true
 
 
@@ -1477,6 +1764,36 @@ func _on_js_save_sync(js_args: Array) -> void:
 	var ok := bool(d.get("ok", false))
 	last_save_sync_info = d.duplicate(true)
 	save_sync_completed.emit(slot, ok, d)
+
+
+func _on_js_hub_action_result(js_args: Array) -> void:
+	if js_args.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(str(js_args[0]))
+	if not (parsed is Dictionary):
+		return
+	var d := parsed as Dictionary
+	var repo_id := str(d.get("repo_id", "")).strip_edges()
+	var action_id := str(d.get("action_id", "")).strip_edges()
+	var ok := bool(d.get("ok", false))
+	if ok and d.get("data", null) is Dictionary:
+		var payload := (d["data"] as Dictionary).duplicate(true)
+		last_action_result = payload.duplicate(true)
+		if payload.get("repo", null) is Dictionary:
+			_apply_single_repo(payload["repo"] as Dictionary)
+		_sync_lab_experiments_from_action(repo_id, action_id, payload)
+		if not repo_id.is_empty():
+			action_completed.emit(repo_id, payload)
+	else:
+		var fail := {
+			"ok": false,
+			"status": int(d.get("status", 0)),
+			"error": str(d.get("error", "action_failed")),
+		}
+		last_action_result = fail.duplicate(true)
+		_sync_lab_experiments_from_action(repo_id, action_id, fail)
+		if not repo_id.is_empty():
+			action_completed.emit(repo_id, fail)
 
 
 # ==============================================================================

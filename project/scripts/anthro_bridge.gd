@@ -3,6 +3,8 @@ extends Node
 
 signal state_changed(state: Dictionary)
 signal twitch_completed(summary: Dictionary)
+signal policies_changed(policies: Array)
+signal policy_upload_completed(result: Dictionary)
 
 const PIN_PATH := "res://data/anthro/anthro-model-pin.json"
 const RIG_MANIFEST_PATH := "res://data/anthro/rig-manifest.json"
@@ -19,7 +21,17 @@ const DEFAULT_DT_S := 0.002
 const TWITCH_CHUNK_STEPS := 100
 const DEFAULT_SIDECAR_URL := "http://127.0.0.1:8766"
 
+const MAX_POLICY_JSON_BYTES := 16 * 1024 * 1024
+const POLICY_SCHEMA := "humanoid-robotics/anthro-policy/1"
+const POLICY_OBS_DIM := 1515
+const POLICY_ACTION_DIM := 416
+const POLICY_MIN_TRAINED_STEPS := 100000
+const MAX_UPLOADED_POLICIES := 16
+const VALID_POLICY_ACTIVATIONS: Array[String] = ["tanh", "relu", "linear"]
+const VALID_POLICY_SQUASHES: Array[String] = ["clip_0_1", "none"]
+const RESERVED_POLICY_IDS: Array[String] = ["manual", "smoke_untrained"]
 const VALID_POLICIES: Array[String] = ["manual", "smoke_untrained"]
+const SMOKE_POLICY_LABEL := "smoke_untrained (2,000 steps - untrained pipeline check)"
 const SMOKE_POLICY_WARNING := "WARNING: smoke_untrained (2,000 steps) is a pipeline check only, NOT a walking policy."
 
 const KEY_JOINT_MAP := {
@@ -72,6 +84,8 @@ var live_policies: Array[Dictionary] = []
 var live_physics_xml_url: String = ""
 var live_physics_sha256: String = ""
 var live_hot_reload_count: int = 0
+var available_policies: Array[Dictionary] = []
+var last_policy_upload_result: Dictionary = {}
 
 var _data_loaded: bool = false
 var _muscle_groups_ordered: Array[String] = []
@@ -83,6 +97,8 @@ var _joint_qposadr_by_name: Dictionary = {}
 var _standing_qpos: PackedFloat64Array = PackedFloat64Array()
 var _smoke_policy_raw_json: String = ""
 var _smoke_policy_meta: Dictionary = {}
+var _uploaded_policy_raw_json: Dictionary = {}
+var _loaded_worker_policy_id: String = ""
 
 var _js_callbacks: Array = []
 var _js_wired: bool = false
@@ -117,6 +133,8 @@ func _exit_tree() -> void:
 			a_obj._onAnthroKinematics = null
 			a_obj._onAnthroPhysics = null
 			a_obj._onPolicyLoaded = null
+			a_obj._onPolicyRegistered = null
+			a_obj._onPolicyUploadResult = null
 			a_obj._onAnthroError = null
 	_js_callbacks.clear()
 	_js_wired = false
@@ -239,9 +257,672 @@ func ensure_data_loaded() -> bool:
 				"disclaimer": str(pd.get("disclaimer", "")),
 			}
 
+	_seed_default_available_policies()
 	last_joint_angles = _extract_key_joint_angles_from_qpos(_standing_qpos)
 	_data_loaded = true
 	return true
+
+
+func _seed_default_available_policies() -> void:
+	if not available_policies.is_empty():
+		return
+	var smoke_steps := int(_smoke_policy_meta.get("training_steps", 2000))
+	var smoke_quality := str(_smoke_policy_meta.get("quality", "smoke_untrained"))
+	var smoke_sha := str(_smoke_policy_meta.get("physics_xml_sha256", expected_physics_sha256)).strip_edges().to_lower()
+	available_policies.append({
+		"id": "smoke_untrained",
+		"label": SMOKE_POLICY_LABEL,
+		"quality": smoke_quality,
+		"training_steps": smoke_steps,
+		"task": str(_smoke_policy_meta.get("task", "stand_balance")),
+		"source": "bundled",
+		"is_untrained": true,
+		"simulation_only": true,
+		"physics_xml_sha256": smoke_sha,
+		"disclaimer": str(_smoke_policy_meta.get("disclaimer", "")),
+	})
+
+
+func get_available_policies() -> Array[Dictionary]:
+	ensure_data_loaded()
+	var out: Array[Dictionary] = []
+	for entry in available_policies:
+		out.append(entry.duplicate(true))
+	return out
+
+
+func get_active_policy_info() -> Dictionary:
+	ensure_data_loaded()
+	if anthro_policy == "manual":
+		return {
+			"id": "manual",
+			"label": "Manual Muscle Excitation",
+			"quality": "manual",
+			"training_steps": 0,
+			"task": "manual",
+			"source": "builtin",
+			"is_untrained": false,
+			"simulation_only": true,
+			"physics_xml_sha256": "",
+		}
+	for entry in available_policies:
+		if str(entry.get("id", "")) == anthro_policy:
+			return entry.duplicate(true)
+	return {}
+
+
+static func is_valid_policy_id(policy_id: String) -> bool:
+	var clean := policy_id.strip_edges()
+	if clean.is_empty() or clean.length() > 64:
+		return false
+	for i in range(clean.length()):
+		var c := clean.unicode_at(i)
+		var ok := (
+			(c >= 48 and c <= 57)
+			or (c >= 65 and c <= 90)
+			or (c >= 97 and c <= 122)
+			or c == 45
+			or c == 46
+			or c == 95
+		)
+		if not ok:
+			return false
+	return true
+
+
+static func _is_pure_ascii_str(text: String) -> bool:
+	for i in range(text.length()):
+		var c := text.unicode_at(i)
+		if c < 32 or c > 126:
+			return false
+	return true
+
+
+static func _is_strict_json_number(val: Variant) -> bool:
+	var tv := typeof(val)
+	if tv != TYPE_INT and tv != TYPE_FLOAT:
+		return false
+	var f := float(val)
+	return not is_nan(f) and not is_inf(f)
+
+
+static func _is_strict_json_int(val: Variant) -> bool:
+	var tv := typeof(val)
+	if tv == TYPE_INT:
+		return true
+	if tv == TYPE_FLOAT:
+		var f := float(val)
+		if is_nan(f) or is_inf(f):
+			return false
+		return f == floor(f)
+	return false
+
+
+static func _is_valid_strict_base64(raw: String) -> bool:
+	var clean := raw.strip_edges()
+	var n := clean.length()
+	if n == 0 or (n % 4) != 0:
+		return false
+	var pad_count := 0
+	for i in range(n):
+		var c := clean.unicode_at(i)
+		if c == 61: # '='
+			pad_count += 1
+			if pad_count > 2 or i < n - 2:
+				return false
+			continue
+		if pad_count > 0:
+			return false
+		var ok := (
+			(c >= 65 and c <= 90)
+			or (c >= 97 and c <= 122)
+			or (c >= 48 and c <= 57)
+			or c == 43
+			or c == 47
+		)
+		if not ok:
+			return false
+	return true
+
+
+static func _validate_strict_float_array(
+	arr_var: Variant,
+	expected_len: int,
+	field_name: String,
+	reason_code: String,
+	has_min: bool = false,
+	min_val: float = 0.0,
+	strict_gt: bool = false
+) -> Dictionary:
+	if not (arr_var is Array):
+		return {
+			"ok": false,
+			"reason": reason_code,
+			"error": "Policy %s must be an array of length %d" % [field_name, expected_len],
+		}
+	var arr := arr_var as Array
+	if arr.size() != expected_len:
+		return {
+			"ok": false,
+			"reason": reason_code,
+			"error": "Policy %s length %d != %d" % [field_name, arr.size(), expected_len],
+		}
+	for i in range(expected_len):
+		var item: Variant = arr[i]
+		if not _is_strict_json_number(item):
+			return {
+				"ok": false,
+				"reason": reason_code,
+				"error": "Policy %s[%d] must be a finite number" % [field_name, i],
+			}
+		var fv := float(item)
+		if has_min:
+			if (strict_gt and fv <= min_val) or (not strict_gt and fv < min_val):
+				return {
+					"ok": false,
+					"reason": reason_code,
+					"error": "Policy %s[%d]=%s violates lower bound %s" % [field_name, i, str(fv), str(min_val)],
+				}
+	return {"ok": true}
+
+
+static func _validate_nested_numeric_array(arr_var: Variant, field_name: String, reason_code: String) -> Dictionary:
+	if not (arr_var is Array):
+		return {"ok": false, "reason": reason_code, "error": "Policy %s must be an array" % field_name}
+	var arr := arr_var as Array
+	for i in range(arr.size()):
+		var item: Variant = arr[i]
+		if item is Array:
+			var sub := _validate_nested_numeric_array(item, "%s[%d]" % [field_name, i], reason_code)
+			if not bool(sub.get("ok", false)):
+				return sub
+		elif not _is_strict_json_number(item):
+			return {
+				"ok": false,
+				"reason": reason_code,
+				"error": "Policy %s[%d] contains non-numeric or non-finite entry" % [field_name, i],
+			}
+	return {"ok": true}
+
+
+static func _compute_policy_is_untrained(quality: String, training_steps: int) -> bool:
+	var q_low := quality.strip_edges().to_lower()
+	return q_low.contains("untrained") or q_low.contains("smoke") or training_steps < POLICY_MIN_TRAINED_STEPS
+
+
+static func _format_steps_commas(steps: int) -> String:
+	var s := str(maxi(0, steps))
+	var out := ""
+	var count := 0
+	for i in range(s.length() - 1, -1, -1):
+		if count > 0 and (count % 3) == 0:
+			out = "," + out
+		out = s.substr(i, 1) + out
+		count += 1
+	return out
+
+
+static func format_policy_label(entry: Dictionary) -> String:
+	var pid := str(entry.get("id", ""))
+	if pid == "smoke_untrained":
+		return SMOKE_POLICY_LABEL
+	var qual := str(entry.get("quality", "custom_uploaded"))
+	var steps := int(entry.get("training_steps", 0))
+	var untrained := bool(entry.get("is_untrained", _compute_policy_is_untrained(qual, steps)))
+	if untrained:
+		return "%s (%s | %s steps - UNTRAINED)" % [pid, qual, _format_steps_commas(steps)]
+	return "%s (%s | %s steps | sim-only)" % [pid, qual, _format_steps_commas(steps)]
+
+
+func _active_expected_physics_sha256() -> String:
+	ensure_data_loaded()
+	if not loaded_physics_sha256.is_empty():
+		return loaded_physics_sha256.strip_edges().to_lower()
+	return expected_physics_sha256.strip_edges().to_lower()
+
+
+func validate_policy_json(json_text: String, expected_sha_override: String = "") -> Dictionary:
+	ensure_data_loaded()
+	if json_text.is_empty():
+		return {"ok": false, "reason": "empty_policy_json", "error": "Policy JSON is empty"}
+	if json_text.length() > MAX_POLICY_JSON_BYTES:
+		return {
+			"ok": false,
+			"reason": "policy_too_large",
+			"error": "Policy JSON exceeds %d byte limit" % MAX_POLICY_JSON_BYTES,
+		}
+	var utf8_bytes := json_text.to_utf8_buffer()
+	if utf8_bytes.size() > MAX_POLICY_JSON_BYTES:
+		return {
+			"ok": false,
+			"reason": "policy_too_large",
+			"error": "Policy JSON size (%d bytes) exceeds %d byte limit" % [utf8_bytes.size(), MAX_POLICY_JSON_BYTES],
+		}
+	if json_text.strip_edges().is_empty():
+		return {"ok": false, "reason": "empty_policy_json", "error": "Policy JSON is empty"}
+
+	# Use JSON.new().parse() so invalid JSON fails closed without emitting engine errors to stderr.
+	var parser := JSON.new()
+	var parse_err := parser.parse(json_text)
+	if parse_err != OK:
+		return {
+			"ok": false,
+			"reason": "invalid_json",
+			"error": "Policy JSON parse failed at line %d: %s" % [parser.get_error_line(), parser.get_error_message()],
+		}
+	if not (parser.data is Dictionary):
+		return {
+			"ok": false,
+			"reason": "invalid_policy_root",
+			"error": "Policy JSON root must be an object",
+		}
+	var obj := parser.data as Dictionary
+
+	var schema_val: Variant = obj.get("schema", null)
+	if typeof(schema_val) != TYPE_STRING or str(schema_val) != POLICY_SCHEMA:
+		return {
+			"ok": false,
+			"reason": "invalid_schema",
+			"error": "Unsupported policy schema: %s (expected %s)" % [str(schema_val), POLICY_SCHEMA],
+		}
+
+	var robot_id_str := "anthro-01"
+	if obj.has("robot_id") and obj["robot_id"] != null and not str(obj["robot_id"]).strip_edges().is_empty():
+		if typeof(obj["robot_id"]) != TYPE_STRING or str(obj["robot_id"]).strip_edges() != "anthro-01":
+			return {
+				"ok": false,
+				"reason": "invalid_robot_id",
+				"error": "Unsupported policy robot_id: %s" % str(obj["robot_id"]),
+			}
+		robot_id_str = "anthro-01"
+
+	var obs_dim_raw: Variant = obj.get("obs_dim", null)
+	if not _is_strict_json_int(obs_dim_raw) or int(obs_dim_raw) != POLICY_OBS_DIM:
+		return {
+			"ok": false,
+			"reason": "invalid_obs_dim",
+			"error": "Expected obs_dim=%d, got %s" % [POLICY_OBS_DIM, str(obs_dim_raw)],
+		}
+
+	var act_dim_raw: Variant = obj.get("action_dim", null)
+	if not _is_strict_json_int(act_dim_raw) or int(act_dim_raw) != POLICY_ACTION_DIM:
+		return {
+			"ok": false,
+			"reason": "invalid_action_dim",
+			"error": "Expected action_dim=%d, got %s" % [POLICY_ACTION_DIM, str(act_dim_raw)],
+		}
+
+	var training_steps_int := 0
+	if obj.has("training_steps"):
+		var ts_raw: Variant = obj["training_steps"]
+		if not _is_strict_json_int(ts_raw) or int(ts_raw) < 0:
+			return {
+				"ok": false,
+				"reason": "invalid_training_steps",
+				"error": "Policy training_steps must be a non-negative integer",
+			}
+		training_steps_int = int(ts_raw)
+
+	var quality_str := "custom_uploaded"
+	if obj.has("quality"):
+		var q_raw: Variant = obj["quality"]
+		if typeof(q_raw) != TYPE_STRING:
+			return {"ok": false, "reason": "invalid_quality", "error": "Policy quality must be a string"}
+		var q_clean := str(q_raw).strip_edges()
+		if q_clean.is_empty() or q_clean.length() > 64 or not _is_pure_ascii_str(q_clean):
+			return {
+				"ok": false,
+				"reason": "invalid_quality",
+				"error": "Policy quality must be 1..64 printable ASCII characters",
+			}
+		quality_str = q_clean
+
+	var task_str := "stand_balance"
+	if obj.has("task") and obj["task"] != null:
+		if typeof(obj["task"]) != TYPE_STRING:
+			return {"ok": false, "reason": "invalid_task", "error": "Policy task must be a string"}
+		var t_clean := str(obj["task"]).strip_edges()
+		if not t_clean.is_empty() and t_clean.length() <= 64 and _is_pure_ascii_str(t_clean):
+			task_str = t_clean
+
+	var pol_sha := ""
+	if obj.has("physics_xml_sha256") and obj["physics_xml_sha256"] != null and not (typeof(obj["physics_xml_sha256"]) == TYPE_STRING and str(obj["physics_xml_sha256"]).strip_edges().is_empty()):
+		if typeof(obj["physics_xml_sha256"]) != TYPE_STRING:
+			return {
+				"ok": false,
+				"reason": "invalid_physics_sha256",
+				"error": "Policy physics_xml_sha256 must be a 64-char hex string",
+			}
+		pol_sha = str(obj["physics_xml_sha256"]).strip_edges().to_lower()
+		if not _is_valid_sha256_hex(pol_sha):
+			return {
+				"ok": false,
+				"reason": "invalid_physics_sha256",
+				"error": "Policy physics_xml_sha256 is not a valid 64-char lowercase SHA-256",
+			}
+		var active_sha := expected_sha_override.strip_edges().to_lower() if not expected_sha_override.strip_edges().is_empty() else _active_expected_physics_sha256()
+		if not active_sha.is_empty() and pol_sha != active_sha:
+			return {
+				"ok": false,
+				"reason": "physics_hash_mismatch",
+				"error": "Policy physics_xml_sha256 (%s) mismatches active physics XML (%s)" % [pol_sha.left(12), active_sha.left(12)],
+			}
+
+	var mean_check := _validate_strict_float_array(obj.get("obs_mean", null), POLICY_OBS_DIM, "obs_mean", "invalid_obs_mean")
+	if not bool(mean_check.get("ok", false)):
+		return mean_check
+
+	var std_check := _validate_strict_float_array(obj.get("obs_std", null), POLICY_OBS_DIM, "obs_std", "invalid_obs_std", true, 0.0, true)
+	if not bool(std_check.get("ok", false)):
+		return std_check
+
+	if obj.has("obs_var"):
+		var var_check := _validate_strict_float_array(obj["obs_var"], POLICY_OBS_DIM, "obs_var", "invalid_obs_var", true, 0.0, false)
+		if not bool(var_check.get("ok", false)):
+			return var_check
+
+	if obj.has("obs_rms"):
+		var rms_raw: Variant = obj["obs_rms"]
+		if rms_raw is Array:
+			var rms_arr_check := _validate_strict_float_array(rms_raw, POLICY_OBS_DIM, "obs_rms", "invalid_obs_rms", true, 0.0, false)
+			if not bool(rms_arr_check.get("ok", false)):
+				return rms_arr_check
+		elif rms_raw is Dictionary:
+			var rms_d := rms_raw as Dictionary
+			if rms_d.has("mean"):
+				var rm_chk := _validate_strict_float_array(rms_d["mean"], POLICY_OBS_DIM, "obs_rms.mean", "invalid_obs_rms")
+				if not bool(rm_chk.get("ok", false)):
+					return rm_chk
+			if rms_d.has("var"):
+				var rv_chk := _validate_strict_float_array(rms_d["var"], POLICY_OBS_DIM, "obs_rms.var", "invalid_obs_rms", true, 0.0, false)
+				if not bool(rv_chk.get("ok", false)):
+					return rv_chk
+			if rms_d.has("std"):
+				var rs_chk := _validate_strict_float_array(rms_d["std"], POLICY_OBS_DIM, "obs_rms.std", "invalid_obs_rms", true, 0.0, true)
+				if not bool(rs_chk.get("ok", false)):
+					return rs_chk
+			if rms_d.has("count"):
+				if not _is_strict_json_number(rms_d["count"]) or float(rms_d["count"]) < 0.0:
+					return {"ok": false, "reason": "invalid_obs_rms", "error": "Policy obs_rms.count must be a finite number >= 0"}
+		else:
+			return {"ok": false, "reason": "invalid_obs_rms", "error": "Policy obs_rms must be an array or object"}
+
+	if obj.has("obs_clip"):
+		if not _is_strict_json_number(obj["obs_clip"]) or float(obj["obs_clip"]) <= 0.0:
+			return {"ok": false, "reason": "invalid_obs_clip", "error": "Policy obs_clip must be a finite number > 0"}
+
+	if obj.has("action_squash") and obj["action_squash"] != null:
+		if typeof(obj["action_squash"]) != TYPE_STRING:
+			return {"ok": false, "reason": "invalid_action_squash", "error": "Policy action_squash must be a string"}
+		var clean_sq := str(obj["action_squash"]).strip_edges().to_lower()
+		if not VALID_POLICY_SQUASHES.has(clean_sq):
+			return {
+				"ok": false,
+				"reason": "invalid_action_squash",
+				"error": "Unsupported action_squash: %s" % str(obj["action_squash"]),
+			}
+
+	var layers_raw: Variant = obj.get("layers", null)
+	if not (layers_raw is Array):
+		return {"ok": false, "reason": "missing_layers", "error": "Policy missing layers array"}
+	var layers_arr := layers_raw as Array
+	if layers_arr.is_empty() or layers_arr.size() > 32:
+		return {"ok": false, "reason": "missing_layers", "error": "Policy must contain 1..32 MLP layers"}
+
+	var expected_in := POLICY_OBS_DIM
+	for l_idx in range(layers_arr.size()):
+		var layer_var: Variant = layers_arr[l_idx]
+		if not (layer_var is Dictionary):
+			return {"ok": false, "reason": "invalid_layer", "error": "Policy layer %d must be an object" % l_idx}
+		var layer := layer_var as Dictionary
+		if not _is_strict_json_int(layer.get("in_dim", null)) or not _is_strict_json_int(layer.get("out_dim", null)):
+			return {
+				"ok": false,
+				"reason": "layer_dim_mismatch",
+				"error": "Policy layer %d in_dim/out_dim must be integers" % l_idx,
+			}
+		var in_dim := int(layer["in_dim"])
+		var out_dim := int(layer["out_dim"])
+		if in_dim != expected_in or out_dim <= 0:
+			return {
+				"ok": false,
+				"reason": "layer_dim_mismatch",
+				"error": "Policy layer %d dim mismatch %d->%d (expected in=%d)" % [l_idx, in_dim, out_dim, expected_in],
+			}
+
+		var act_raw: Variant = layer.get("activation", null)
+		if typeof(act_raw) != TYPE_STRING:
+			return {
+				"ok": false,
+				"reason": "unsupported_activation",
+				"error": "Policy layer %d missing activation string" % l_idx,
+			}
+		var act_clean := str(act_raw).strip_edges().to_lower()
+		if not VALID_POLICY_ACTIVATIONS.has(act_clean):
+			return {
+				"ok": false,
+				"reason": "unsupported_activation",
+				"error": "Policy layer %d unsupported activation: %s" % [l_idx, str(act_raw)],
+			}
+
+		if layer.has("weight"):
+			var rw_chk := _validate_nested_numeric_array(layer["weight"], "layers[%d].weight" % l_idx, "invalid_layer_weights")
+			if not bool(rw_chk.get("ok", false)):
+				return rw_chk
+		if layer.has("weights"):
+			var rws_chk := _validate_nested_numeric_array(layer["weights"], "layers[%d].weights" % l_idx, "invalid_layer_weights")
+			if not bool(rws_chk.get("ok", false)):
+				return rws_chk
+		if layer.has("bias"):
+			var rb_chk := _validate_nested_numeric_array(layer["bias"], "layers[%d].bias" % l_idx, "invalid_layer_biases")
+			if not bool(rb_chk.get("ok", false)):
+				return rb_chk
+		if layer.has("biases"):
+			var rbs_chk := _validate_nested_numeric_array(layer["biases"], "layers[%d].biases" % l_idx, "invalid_layer_biases")
+			if not bool(rbs_chk.get("ok", false)):
+				return rbs_chk
+
+		var w_b64_raw: Variant = layer.get("weight_f32_b64", null)
+		var b_b64_raw: Variant = layer.get("bias_f32_b64", null)
+		if typeof(w_b64_raw) != TYPE_STRING or not _is_valid_strict_base64(str(w_b64_raw)):
+			return {
+				"ok": false,
+				"reason": "invalid_layer_weights",
+				"error": "Policy layer %d has missing or invalid base64 weight_f32_b64" % l_idx,
+			}
+		if typeof(b_b64_raw) != TYPE_STRING or not _is_valid_strict_base64(str(b_b64_raw)):
+			return {
+				"ok": false,
+				"reason": "invalid_layer_biases",
+				"error": "Policy layer %d has missing or invalid base64 bias_f32_b64" % l_idx,
+			}
+
+		var w_bytes := Marshalls.base64_to_raw(str(w_b64_raw).strip_edges())
+		var expected_w_bytes := out_dim * in_dim * 4
+		if w_bytes.size() != expected_w_bytes:
+			return {
+				"ok": false,
+				"reason": "invalid_layer_weights",
+				"error": "Policy layer %d weight bytes %d != %d" % [l_idx, w_bytes.size(), expected_w_bytes],
+			}
+		var b_bytes := Marshalls.base64_to_raw(str(b_b64_raw).strip_edges())
+		var expected_b_bytes := out_dim * 4
+		if b_bytes.size() != expected_b_bytes:
+			return {
+				"ok": false,
+				"reason": "invalid_layer_biases",
+				"error": "Policy layer %d bias bytes %d != %d" % [l_idx, b_bytes.size(), expected_b_bytes],
+			}
+
+		var w_floats := w_bytes.to_float32_array()
+		for wi in range(w_floats.size()):
+			var wv := w_floats[wi]
+			if is_nan(wv) or is_inf(wv):
+				return {
+					"ok": false,
+					"reason": "non_finite_weights",
+					"error": "Policy layer %d contains non-finite weight at index %d" % [l_idx, wi],
+				}
+		var b_floats := b_bytes.to_float32_array()
+		for bi in range(b_floats.size()):
+			var bv := b_floats[bi]
+			if is_nan(bv) or is_inf(bv):
+				return {
+					"ok": false,
+					"reason": "non_finite_biases",
+					"error": "Policy layer %d contains non-finite bias at index %d" % [l_idx, bi],
+				}
+		expected_in = out_dim
+
+	if expected_in != POLICY_ACTION_DIM:
+		return {
+			"ok": false,
+			"reason": "layer_dim_mismatch",
+			"error": "Policy final layer out_dim %d != action_dim %d" % [expected_in, POLICY_ACTION_DIM],
+		}
+
+	var is_untrained := _compute_policy_is_untrained(quality_str, training_steps_int)
+	var disclaimer_str := str(obj.get("disclaimer", "")) if typeof(obj.get("disclaimer", "")) == TYPE_STRING else ""
+	return {
+		"ok": true,
+		"reason": "",
+		"error": "",
+		"schema": POLICY_SCHEMA,
+		"robot_id": robot_id_str,
+		"task": task_str,
+		"quality": quality_str,
+		"training_steps": training_steps_int,
+		"obs_dim": POLICY_OBS_DIM,
+		"action_dim": POLICY_ACTION_DIM,
+		"physics_xml_sha256": pol_sha,
+		"layer_count": layers_arr.size(),
+		"is_untrained": is_untrained,
+		"simulation_only": true,
+		"disclaimer": disclaimer_str,
+	}
+
+
+func register_uploaded_policy_json(
+	policy_id: String,
+	json_text: String,
+	auto_select: bool = true
+) -> Dictionary:
+	ensure_data_loaded()
+	var clean_id := policy_id.strip_edges()
+	if not is_valid_policy_id(clean_id):
+		var bad_id_res := {
+			"ok": false,
+			"policy_id": clean_id,
+			"reason": "invalid_policy_id",
+			"error": "Policy ID must be 1..64 ASCII characters matching [A-Za-z0-9_.-]",
+		}
+		last_policy_upload_result = bad_id_res.duplicate(true)
+		policy_upload_completed.emit(bad_id_res.duplicate(true))
+		return bad_id_res
+
+	if RESERVED_POLICY_IDS.has(clean_id.to_lower()):
+		var resv_res := {
+			"ok": false,
+			"policy_id": clean_id,
+			"reason": "reserved_policy_id",
+			"error": "Policy ID '%s' is reserved for built-in modes" % clean_id,
+		}
+		last_policy_upload_result = resv_res.duplicate(true)
+		policy_upload_completed.emit(resv_res.duplicate(true))
+		return resv_res
+
+	var val := validate_policy_json(json_text)
+	if not bool(val.get("ok", false)):
+		var fail_res := {
+			"ok": false,
+			"policy_id": clean_id,
+			"reason": str(val.get("reason", "invalid_policy")),
+			"error": str(val.get("error", "Policy validation failed")),
+		}
+		last_policy_upload_result = fail_res.duplicate(true)
+		policy_upload_completed.emit(fail_res.duplicate(true))
+		return fail_res
+
+	var already_exists := _uploaded_policy_raw_json.has(clean_id)
+	if not already_exists and _uploaded_policy_raw_json.size() >= MAX_UPLOADED_POLICIES:
+		var cap_res := {
+			"ok": false,
+			"policy_id": clean_id,
+			"reason": "too_many_uploaded_policies",
+			"error": "Maximum %d uploaded policies reached" % MAX_UPLOADED_POLICIES,
+		}
+		last_policy_upload_result = cap_res.duplicate(true)
+		policy_upload_completed.emit(cap_res.duplicate(true))
+		return cap_res
+
+	var entry := {
+		"id": clean_id,
+		"label": "",
+		"quality": str(val["quality"]),
+		"training_steps": int(val["training_steps"]),
+		"task": str(val["task"]),
+		"source": "client_upload",
+		"is_untrained": bool(val["is_untrained"]),
+		"simulation_only": true,
+		"physics_xml_sha256": str(val["physics_xml_sha256"]),
+		"layer_count": int(val["layer_count"]),
+		"disclaimer": str(val["disclaimer"]),
+	}
+	entry["label"] = format_policy_label(entry)
+
+	var replaced := false
+	for i in range(available_policies.size()):
+		if str(available_policies[i].get("id", "")) == clean_id:
+			available_policies[i] = entry
+			replaced = true
+			break
+	if not replaced:
+		available_policies.append(entry)
+
+	_uploaded_policy_raw_json[clean_id] = json_text
+	if _loaded_worker_policy_id == clean_id:
+		policy_loaded_in_worker = false
+		_loaded_worker_policy_id = ""
+
+	if OS.has_feature("web") and not _web_worker_failed:
+		_refresh_web_capability()
+		var a_obj: Variant = _get_web_anthro_interface()
+		if a_obj != null:
+			a_obj.requestRegisterUploadedPolicy(clean_id, json_text, _active_expected_physics_sha256())
+
+	if auto_select:
+		select_policy(clean_id, true)
+
+	var ok_res := {
+		"ok": true,
+		"policy_id": clean_id,
+		"label": str(entry["label"]),
+		"quality": str(entry["quality"]),
+		"training_steps": int(entry["training_steps"]),
+		"task": str(entry["task"]),
+		"source": "client_upload",
+		"is_untrained": bool(entry["is_untrained"]),
+		"simulation_only": true,
+		"physics_xml_sha256": str(entry["physics_xml_sha256"]),
+		"layer_count": int(entry["layer_count"]),
+		"reason": "",
+		"error": "",
+	}
+	last_policy_upload_result = ok_res.duplicate(true)
+	policies_changed.emit(get_available_policies())
+	policy_upload_completed.emit(ok_res.duplicate(true))
+	state_changed.emit(get_state())
+	return ok_res
+
+
+func open_web_policy_file_picker() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	_refresh_web_capability()
+	var a_obj: Variant = _get_web_anthro_interface()
+	if a_obj == null:
+		return false
+	return _js_call_succeeded(a_obj.openPolicyFilePicker())
 
 
 func get_muscle_groups() -> Array[String]:
@@ -837,25 +1518,75 @@ func set_excitation(val: float) -> float:
 	return excitation
 
 
-func select_policy(policy_id: String) -> Dictionary:
+func _get_policy_raw_json(policy_id: String) -> String:
+	if policy_id == "smoke_untrained":
+		return _smoke_policy_raw_json
+	if _uploaded_policy_raw_json.has(policy_id):
+		return str(_uploaded_policy_raw_json[policy_id])
+	return ""
+
+
+func _find_available_policy(policy_id: String) -> Dictionary:
+	for entry in available_policies:
+		if str(entry.get("id", "")) == policy_id:
+			return entry
+	return {}
+
+
+func select_policy(policy_id: String, skip_worker_load: bool = false) -> Dictionary:
 	ensure_data_loaded()
-	var clean := policy_id.strip_edges().to_lower()
-	if not VALID_POLICIES.has(clean):
+	var raw_clean := policy_id.strip_edges()
+	var low_clean := raw_clean.to_lower()
+	var resolved_id := ""
+	var matched_entry: Dictionary = {}
+
+	if low_clean == "manual":
+		resolved_id = "manual"
+	elif low_clean == "smoke_untrained":
+		resolved_id = "smoke_untrained"
+		matched_entry = _find_available_policy("smoke_untrained")
+	else:
+		matched_entry = _find_available_policy(raw_clean)
+		if matched_entry.is_empty():
+			matched_entry = _find_available_policy(low_clean)
+		if not matched_entry.is_empty():
+			resolved_id = str(matched_entry.get("id", ""))
+
+	if resolved_id.is_empty():
 		return {
 			"ok": false,
 			"reason": "unknown_policy",
 			"anthro_policy": anthro_policy,
 		}
 
-	anthro_policy = clean
-	policy_is_untrained = (anthro_policy == "smoke_untrained")
-	policy_warning_text = SMOKE_POLICY_WARNING if policy_is_untrained else ""
+	anthro_policy = resolved_id
+	if anthro_policy == "manual":
+		policy_is_untrained = false
+		policy_warning_text = ""
+	elif anthro_policy == "smoke_untrained":
+		policy_is_untrained = true
+		policy_warning_text = SMOKE_POLICY_WARNING
+	else:
+		var qual := str(matched_entry.get("quality", "custom_uploaded"))
+		var steps := int(matched_entry.get("training_steps", 0))
+		policy_is_untrained = bool(matched_entry.get("is_untrained", _compute_policy_is_untrained(qual, steps)))
+		if policy_is_untrained:
+			policy_warning_text = "WARNING: %s (%s, %s steps) is untrained/short-run and simulation_only: true." % [
+				anthro_policy,
+				qual,
+				_format_steps_commas(steps),
+			]
+		else:
+			policy_warning_text = ""
 
-	if policy_is_untrained and OS.has_feature("web") and not _web_worker_failed:
-		_refresh_web_capability()
-		var a_obj: Variant = _get_web_anthro_interface()
-		if a_obj != null and not _smoke_policy_raw_json.is_empty() and not policy_loaded_in_worker:
-			a_obj.requestLoadPolicy(_smoke_policy_raw_json)
+	if anthro_policy != "manual":
+		policy_loaded_in_worker = (_loaded_worker_policy_id == anthro_policy)
+		if not skip_worker_load and (anthro_loaded or anthro_loading) and OS.has_feature("web") and not _web_worker_failed and not policy_loaded_in_worker:
+			_refresh_web_capability()
+			var a_obj: Variant = _get_web_anthro_interface()
+			var raw_json := _get_policy_raw_json(anthro_policy)
+			if a_obj != null and not raw_json.is_empty():
+				a_obj.requestLoadPolicy(raw_json, anthro_policy, _active_expected_physics_sha256())
 
 	var state := get_state()
 	state["ok"] = true
@@ -935,8 +1666,10 @@ func run_twitch_test(
 				state_changed.emit(loading_state)
 				return loading_state
 
-			if anthro_policy == "smoke_untrained" and not policy_loaded_in_worker and not _smoke_policy_raw_json.is_empty():
-				a_obj.requestLoadPolicy(_smoke_policy_raw_json)
+			if anthro_policy != "manual" and _loaded_worker_policy_id != anthro_policy:
+				var pol_raw := _get_policy_raw_json(anthro_policy)
+				if not pol_raw.is_empty():
+					a_obj.requestLoadPolicy(pol_raw, anthro_policy, _active_expected_physics_sha256())
 
 			_dispatch_next_wasm_physics_chunk(true)
 			var pending_state := get_state()
@@ -1182,6 +1915,9 @@ func get_state() -> Dictionary:
 		"live_anthro_digest": live_anthro_digest,
 		"live_policy_count": live_policies.size(),
 		"live_hot_reload_count": live_hot_reload_count,
+		"available_policies": get_available_policies(),
+		"active_policy_info": get_active_policy_info(),
+		"last_policy_upload_result": last_policy_upload_result.duplicate(true),
 		"sidecar_url": sidecar_url,
 		"status_message": status_message,
 	}
@@ -1200,8 +1936,8 @@ func _run_deterministic_fallback_twitch(duration_s: float, total_steps: int) -> 
 
 	var peak_f := 0.0
 	var eff_exc := clampf(excitation, 0.0, 1.0)
-	if anthro_policy == "smoke_untrained":
-		# Deterministic untrained policy pipeline preview across all 416 muscles
+	if anthro_policy != "manual":
+		# Deterministic policy pipeline preview across all 416 muscles
 		for i in range(n_m):
 			var a := clampf(0.06 + 0.14 * absf(sin(float(i + 1) * 0.37 + duration_s)), 0.0, 1.0)
 			acts[i] = a
@@ -1232,7 +1968,7 @@ func _run_deterministic_fallback_twitch(duration_s: float, total_steps: int) -> 
 	twitch_steps_done = total_steps
 	last_joint_angles = _extract_key_joint_angles_from_qpos(qpos)
 	status_message = "Motor Lab Kinematic Fallback (%s | Peak %.1f N)" % [
-		selected_muscle_group if not policy_is_untrained else "smoke_untrained",
+		selected_muscle_group if anthro_policy == "manual" else anthro_policy,
 		anthro_peak_force_n,
 	]
 
@@ -1299,7 +2035,7 @@ func _dispatch_next_wasm_physics_chunk(reset_standing: bool) -> void:
 		twitch_running = false
 		return
 	var chunk := mini(TWITCH_CHUNK_STEPS, remaining)
-	var use_pol := (anthro_policy == "smoke_untrained")
+	var use_pol := (anthro_policy != "manual")
 	var grp_exc: Dictionary = {}
 	if not use_pol:
 		grp_exc[selected_muscle_group] = excitation
@@ -1307,6 +2043,7 @@ func _dispatch_next_wasm_physics_chunk(reset_standing: bool) -> void:
 		"steps": chunk,
 		"groupExcitations": grp_exc,
 		"usePolicy": use_pol,
+		"policyId": anthro_policy if use_pol else "",
 		"pelvisWeld": pelvis_weld,
 		"phase": 0.0,
 		"resetToStanding": reset_standing,
@@ -1447,6 +2184,8 @@ func _wire_web_callbacks() -> void:
 	var cb_kin := JavaScriptBridge.create_callback(_on_js_anthro_kinematics)
 	var cb_phys := JavaScriptBridge.create_callback(_on_js_anthro_physics)
 	var cb_pol := JavaScriptBridge.create_callback(_on_js_policy_loaded)
+	var cb_pol_reg := JavaScriptBridge.create_callback(_on_js_policy_registered)
+	var cb_pol_up := JavaScriptBridge.create_callback(_on_js_policy_upload_result)
 	var cb_err := JavaScriptBridge.create_callback(_on_js_anthro_error)
 
 	# Retain all callback references on self so GDScript GC never frees them.
@@ -1454,12 +2193,16 @@ func _wire_web_callbacks() -> void:
 	_js_callbacks.append(cb_kin)
 	_js_callbacks.append(cb_phys)
 	_js_callbacks.append(cb_pol)
+	_js_callbacks.append(cb_pol_reg)
+	_js_callbacks.append(cb_pol_up)
 	_js_callbacks.append(cb_err)
 
 	a_obj._onAnthroLoaded = cb_loaded
 	a_obj._onAnthroKinematics = cb_kin
 	a_obj._onAnthroPhysics = cb_phys
 	a_obj._onPolicyLoaded = cb_pol
+	a_obj._onPolicyRegistered = cb_pol_reg
+	a_obj._onPolicyUploadResult = cb_pol_up
 	a_obj._onAnthroError = cb_err
 	_js_wired = true
 
@@ -1495,8 +2238,10 @@ func _on_js_anthro_loaded(js_args: Array) -> void:
 		if _pending_twitch_after_load and motor_lab_open:
 			_pending_twitch_after_load = false
 			var a_obj: Variant = _get_web_anthro_interface()
-			if a_obj != null and anthro_policy == "smoke_untrained" and not policy_loaded_in_worker and not _smoke_policy_raw_json.is_empty():
-				a_obj.requestLoadPolicy(_smoke_policy_raw_json)
+			if a_obj != null and anthro_policy != "manual" and _loaded_worker_policy_id != anthro_policy:
+				var pol_raw := _get_policy_raw_json(anthro_policy)
+				if not pol_raw.is_empty():
+					a_obj.requestLoadPolicy(pol_raw, anthro_policy, _active_expected_physics_sha256())
 			_dispatch_next_wasm_physics_chunk(true)
 		else:
 			_pending_twitch_after_load = false
@@ -1558,8 +2303,39 @@ func _on_js_policy_loaded(js_args: Array) -> void:
 		return
 	var parsed: Variant = JSON.parse_string(str(js_args[0]))
 	if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+		var d := parsed as Dictionary
 		policy_loaded_in_worker = true
+		var pid := str(d.get("policyId", "")).strip_edges()
+		if not pid.is_empty():
+			_loaded_worker_policy_id = pid
 		state_changed.emit(get_state())
+
+
+func _on_js_policy_registered(js_args: Array) -> void:
+	if js_args.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(str(js_args[0]))
+	if not (parsed is Dictionary):
+		return
+	var d := parsed as Dictionary
+	if bool(d.get("ok", false)):
+		policy_loaded_in_worker = true
+		var pid := str(d.get("policyId", "")).strip_edges()
+		if not pid.is_empty():
+			_loaded_worker_policy_id = pid
+	state_changed.emit(get_state())
+
+
+func _on_js_policy_upload_result(js_args: Array) -> void:
+	if js_args.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(str(js_args[0]))
+	if not (parsed is Dictionary):
+		return
+	var d := parsed as Dictionary
+	last_policy_upload_result = d.duplicate(true)
+	policy_upload_completed.emit(d.duplicate(true))
+	state_changed.emit(get_state())
 
 
 func _on_js_anthro_error(js_args: Array) -> void:

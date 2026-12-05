@@ -376,14 +376,25 @@ var _ml_group_ids: Array[String] = []
 var _ml_exc_slider: HSlider = null
 var _ml_exc_spin: SpinBox = null
 var _ml_policy_opt: OptionButton = null
+var _ml_policy_ids: Array[String] = []
+var _last_ml_policy_sig: String = ""
+var _ml_load_policy_btn: Button = null
+var _ml_policy_badge_panel: PanelContainer = null
+var _ml_policy_badge_label: Label = null
 var _ml_policy_warning_panel: PanelContainer = null
 var _ml_policy_warning_label: Label = null
+var _ml_policy_upload_status_label: Label = null
+var _ml_policy_file_dialog: FileDialog = null
 var _ml_weld_check: CheckBox = null
 var _ml_twitch_btn: Button = null
 var _ml_reset_btn: Button = null
 var _ml_telemetry_label: Label = null
 var _ml_joints_label: Label = null
 var _ml_status_label: Label = null
+
+# In-game live repo experiment strips across Bioprinting, Regen, Grow Room, and Motor Lab
+var _lab_exp_buttons: Dictionary = {}
+var _lab_exp_status_labels: Dictionary = {}
 
 # Lab Workbench / Hub drawer controls (Offline static hint + Native desktop workbench)
 var _selected_workbench_repo_id: String = "humanoid-robotics"
@@ -2228,6 +2239,7 @@ func refresh_hud() -> void:
 	_refresh_hazard_ticker()
 	_refresh_interact_prompt()
 	_refresh_build_bar()
+	_refresh_all_lab_experiment_strips()
 
 	match active_panel:
 		"grow":
@@ -2493,6 +2505,7 @@ func _refresh_grow_console_readouts() -> void:
 			_grow_warnings_label.text = "[color=#22c55e]No active grow-room hazards. All parameters editable without safety lockouts.[/color]"
 		else:
 			_grow_warnings_label.text = "\n".join(lines)
+	_refresh_lab_experiment_strip("grow")
 
 
 func _refresh_chat_drawer() -> void:
@@ -3296,6 +3309,8 @@ func _refresh_bio_labs_panel() -> void:
 			["diaper_"],
 			"No active mechanical bench faults. Zero artificial safety lockouts."
 		)
+	_refresh_lab_experiment_strip("bioprinting")
+	_refresh_lab_experiment_strip("regen")
 
 
 func _refresh_kitchen_panel() -> void:
@@ -4448,6 +4463,8 @@ func _build_grow_console_modal() -> void:
 	_grow_warnings_label.scroll_active = false
 	warn_card.add_child(_grow_warnings_label)
 
+	_build_lab_experiment_card(content, "grow", "GrowLabRunExperimentBtn", "GrowLabExperimentStatusLabel")
+
 
 func _add_slider_spin_row(grid: GridContainer, label_text: String, min_v: float, max_v: float, step_v: float, init_v: float) -> Dictionary:
 	var lbl := Label.new()
@@ -5554,6 +5571,8 @@ func _build_bio_labs_modal() -> void:
 	_bp_warnings_label.scroll_active = false
 	bp_wc.add_child(_bp_warnings_label)
 
+	_build_lab_experiment_card(bp_box, "bioprinting", "BioLabRunExperimentBtn", "BioLabExperimentStatusLabel")
+
 	# --- Tab 1: Regen / Virtual Cell ---
 	var rg_scroll := ScrollContainer.new()
 	rg_scroll.name = "RegenTab"
@@ -5643,6 +5662,8 @@ func _build_bio_labs_modal() -> void:
 	_regen_warnings_label.fit_content = true
 	_regen_warnings_label.scroll_active = false
 	rg_wc.add_child(_regen_warnings_label)
+
+	_build_lab_experiment_card(rg_box, "regen", "RegenLabRunExperimentBtn", "RegenLabExperimentStatusLabel")
 
 	# --- Tab 2: Artificial Womb (Synthetic Failover & Hysteresis Bench) ---
 	var wb_scroll := ScrollContainer.new()
@@ -8292,13 +8313,10 @@ func _build_motor_lab_modal() -> void:
 	_ml_policy_opt.fit_to_longest_item = false
 	_ml_policy_opt.clip_text = true
 	_ml_policy_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	for pi in range(ML_POLICY_IDS.size()):
-		_ml_policy_opt.add_item(ML_POLICY_LABELS[pi])
-	_ml_policy_opt.select(0)
 	_ml_policy_opt.item_selected.connect(func(idx: int) -> void:
-		if _syncing_ui or idx < 0 or idx >= ML_POLICY_IDS.size():
+		if _syncing_ui or idx < 0 or idx >= _ml_policy_ids.size():
 			return
-		var pol_id := ML_POLICY_IDS[idx]
+		var pol_id := _ml_policy_ids[idx]
 		if main_ref != null and main_ref.has_method("set_anthro_policy"):
 			main_ref.call("set_anthro_policy", pol_id)
 		elif anthro_bridge != null:
@@ -8306,6 +8324,43 @@ func _build_motor_lab_modal() -> void:
 		_refresh_motor_lab_panel()
 	)
 	pol_vb.add_child(_ml_policy_opt)
+
+	var pol_upload_row := HBoxContainer.new()
+	pol_upload_row.add_theme_constant_override("separation", 6)
+	pol_vb.add_child(pol_upload_row)
+
+	_ml_load_policy_btn = Button.new()
+	_ml_load_policy_btn.name = "MotorLabLoadPolicyBtn"
+	_ml_load_policy_btn.text = "Load Policy JSON..."
+	_ml_load_policy_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_chip_button(_ml_load_policy_btn, COL_CYAN, false)
+	_ml_load_policy_btn.pressed.connect(_on_ml_load_policy_pressed)
+	pol_upload_row.add_child(_ml_load_policy_btn)
+
+	_ml_policy_upload_status_label = Label.new()
+	_ml_policy_upload_status_label.name = "MotorLabPolicyUploadStatusLabel"
+	_ml_policy_upload_status_label.text = "Client-side policy JSON drop-in (humanoid-robotics/anthro-policy/1, <= 16 MiB)."
+	_ml_policy_upload_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ml_policy_upload_status_label.add_theme_font_size_override("font_size", 11)
+	_ml_policy_upload_status_label.add_theme_color_override("font_color", COL_MUTED)
+	pol_vb.add_child(_ml_policy_upload_status_label)
+
+	_ml_policy_badge_panel = PanelContainer.new()
+	_ml_policy_badge_panel.name = "MotorLabPolicyBadgePanel"
+	_ml_policy_badge_panel.visible = false
+	_ml_policy_badge_panel.add_theme_stylebox_override(
+		"panel",
+		_make_panel_style(Color(0.06, 0.18, 0.14, 0.94), COL_EMERALD, 6, 1, 8, 5)
+	)
+	pol_vb.add_child(_ml_policy_badge_panel)
+
+	_ml_policy_badge_label = Label.new()
+	_ml_policy_badge_label.name = "MotorLabPolicyBadgeLabel"
+	_ml_policy_badge_label.text = ""
+	_ml_policy_badge_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ml_policy_badge_label.add_theme_font_size_override("font_size", 11)
+	_ml_policy_badge_label.add_theme_color_override("font_color", COL_EMERALD)
+	_ml_policy_badge_panel.add_child(_ml_policy_badge_label)
 
 	_ml_policy_warning_panel = PanelContainer.new()
 	_ml_policy_warning_panel.name = "MotorLabPolicyWarningPanel"
@@ -8502,6 +8557,8 @@ func _build_motor_lab_modal() -> void:
 	_ml_joints_label.add_theme_color_override("font_color", COL_MUTED)
 	tel_vb.add_child(_ml_joints_label)
 
+	_build_lab_experiment_card(body, "motor_lab", "MotorLabRunExperimentBtn", "MotorLabExperimentStatusLabel")
+
 	_ml_status_label = Label.new()
 	_ml_status_label.name = "MotorLabStatusLabel"
 	_ml_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -8510,6 +8567,280 @@ func _build_motor_lab_modal() -> void:
 	outer.add_child(_ml_status_label)
 
 	_populate_motor_lab_muscle_groups()
+	_populate_motor_lab_policies()
+	_refresh_all_lab_experiment_strips()
+
+
+func _build_lab_experiment_card(
+	parent_box: VBoxContainer,
+	lab_key: String,
+	btn_name: String,
+	status_name: String
+) -> void:
+	var card := PanelContainer.new()
+	card.name = "%sCard" % btn_name
+	card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	parent_box.add_child(card)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 4)
+	card.add_child(vb)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	vb.add_child(row)
+
+	var hdr := Label.new()
+	hdr.text = "LIVE REPO EXPERIMENT (LOCAL HUB)"
+	hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_theme_font_size_override("font_size", 11)
+	hdr.add_theme_color_override("font_color", COL_CYAN)
+	row.add_child(hdr)
+
+	var btn := Button.new()
+	btn.name = btn_name
+	btn.text = "Run Live Repo Experiment"
+	btn.disabled = true
+	_style_chip_button(btn, COL_EMERALD, false)
+	btn.pressed.connect(func() -> void:
+		_on_run_lab_experiment_pressed(lab_key)
+	)
+	row.add_child(btn)
+
+	var status_lbl := Label.new()
+	status_lbl.name = status_name
+	status_lbl.text = HubClient.OFFLINE_EXPERIMENT_HINT
+	status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	status_lbl.add_theme_font_size_override("font_size", 11)
+	status_lbl.add_theme_color_override("font_color", COL_MUTED)
+	vb.add_child(status_lbl)
+
+	_lab_exp_buttons[lab_key] = btn
+	_lab_exp_status_labels[lab_key] = status_lbl
+
+
+func _on_run_lab_experiment_pressed(lab_key: String) -> void:
+	var res: Dictionary = {"ok": false, "reason": "hub_offline", "message": HubClient.OFFLINE_EXPERIMENT_HINT}
+	if main_ref != null and main_ref.has_method("dispatch_lab_experiment"):
+		var raw_ret: Variant = main_ref.call("dispatch_lab_experiment", lab_key)
+		if raw_ret is Dictionary:
+			res = raw_ret as Dictionary
+	elif hub_client != null:
+		res = hub_client.dispatch_lab_experiment(lab_key)
+	_refresh_lab_experiment_strip(lab_key)
+	if not bool(res.get("ok", false)):
+		show_toast(str(res.get("message", res.get("error", "Experiment unavailable"))), true)
+	else:
+		show_toast("Dispatched live repo experiment for %s." % lab_key, false)
+
+
+func _refresh_all_lab_experiment_strips() -> void:
+	for lk in _lab_exp_buttons.keys():
+		_refresh_lab_experiment_strip(str(lk))
+
+
+func _refresh_lab_experiment_strip(lab_key: String) -> void:
+	var clean_key := lab_key.strip_edges().to_lower()
+	var btn := _lab_exp_buttons.get(clean_key, null) as Button
+	var lbl := _lab_exp_status_labels.get(clean_key, null) as Label
+	if btn == null and lbl == null:
+		return
+
+	var exp: Dictionary = {}
+	if hub_client != null:
+		exp = hub_client.get_lab_experiment_state(clean_key)
+	else:
+		var spec: Dictionary = HubClient.LAB_EXPERIMENT_SPECS.get(clean_key, {}) as Dictionary
+		exp = {
+			"ok": true,
+			"lab_key": clean_key,
+			"repo_id": str(spec.get("repo_id", "")),
+			"action_id": str(spec.get("action_id", "")),
+			"status": "idle",
+			"running": false,
+			"commit_sha": "",
+			"exit_code": -1,
+			"output_excerpt": "",
+			"error": "",
+			"connection_state": "offline_static",
+			"connected": false,
+			"owner_authenticated": false,
+			"can_dispatch": false,
+		}
+
+	var conn_state := str(exp.get("connection_state", "offline_static"))
+	var owner_ok := bool(exp.get("owner_authenticated", false))
+	var running := bool(exp.get("running", false))
+	var status_str := str(exp.get("status", "idle"))
+	var repo_id := str(exp.get("repo_id", ""))
+	var action_id := str(exp.get("action_id", ""))
+
+	if btn != null:
+		btn.disabled = (not owner_ok) or running
+		btn.text = "Running Experiment..." if running else "Run Live Repo Experiment"
+
+	if lbl != null:
+		if status_str != "idle":
+			if status_str == "running":
+				lbl.text = "Running %s / %s in isolated worktree..." % [repo_id, action_id]
+				lbl.add_theme_color_override("font_color", COL_CYAN)
+			else:
+				var exit_code := int(exp.get("exit_code", -1))
+				var sha := str(exp.get("commit_sha", "")).strip_edges()
+				var short_sha := sha.left(8) if not sha.is_empty() else "-"
+				var excerpt := str(exp.get("output_excerpt", "")).strip_edges()
+				var err_txt := str(exp.get("error", "")).strip_edges()
+				var tail := excerpt if not excerpt.is_empty() else err_txt
+				var tail_suffix := (" | " + tail) if not tail.is_empty() else ""
+				var passed := (status_str == "ok" or (exit_code == 0 and err_txt.is_empty()))
+				lbl.text = "[%s] %s/%s | exit %d | commit %s%s" % [
+					"OK" if passed else status_str.to_upper(),
+					repo_id,
+					action_id,
+					exit_code,
+					short_sha,
+					tail_suffix,
+				]
+				lbl.add_theme_color_override("font_color", COL_EMERALD if passed else COL_RED)
+		elif conn_state == "offline_static" or conn_state == "connecting" or conn_state == "reconnecting":
+			lbl.text = HubClient.OFFLINE_EXPERIMENT_HINT
+			lbl.add_theme_color_override("font_color", COL_MUTED)
+		elif not owner_ok:
+			lbl.text = HubClient.OWNER_AUTH_EXPERIMENT_HINT
+			lbl.add_theme_color_override("font_color", COL_AMBER)
+		else:
+			lbl.text = "Ready: %s / %s (isolated settlement-sim/live worktree)" % [repo_id, action_id]
+			lbl.add_theme_color_override("font_color", COL_CYAN)
+
+
+func _derive_policy_id_from_path(file_path: String) -> String:
+	var base := file_path.get_file().get_basename()
+	var clean := ""
+	for i in range(base.length()):
+		var c := base.unicode_at(i)
+		var ok := (
+			(c >= 48 and c <= 57)
+			or (c >= 65 and c <= 90)
+			or (c >= 97 and c <= 122)
+			or c == 45
+			or c == 46
+			or c == 95
+		)
+		clean += char(c) if ok else "_"
+	clean = clean.strip_edges().left(56)
+	if clean.is_empty():
+		clean = "uploaded_policy"
+	if AnthroBridge.RESERVED_POLICY_IDS.has(clean.to_lower()):
+		clean = ("uploaded_" + clean).left(64)
+	return clean
+
+
+func _on_ml_load_policy_pressed() -> void:
+	if OS.has_feature("web"):
+		if anthro_bridge != null and anthro_bridge.open_web_policy_file_picker():
+			return
+		show_toast("Browser policy file picker unavailable.", true)
+		return
+	if DisplayServer.get_name() == "headless":
+		return
+	if _ml_policy_file_dialog == null or not is_instance_valid(_ml_policy_file_dialog):
+		_ml_policy_file_dialog = FileDialog.new()
+		_ml_policy_file_dialog.name = "MotorLabPolicyFileDialog"
+		_ml_policy_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		_ml_policy_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_ml_policy_file_dialog.title = "Load Anthro-01 Policy JSON (<= 16 MiB)"
+		_ml_policy_file_dialog.filters = PackedStringArray(["*.json ; Anthro-01 Policy JSON"])
+		_ml_policy_file_dialog.file_selected.connect(load_policy_json_from_file)
+		add_child(_ml_policy_file_dialog)
+	_ml_policy_file_dialog.popup_centered_ratio(0.6)
+
+
+func load_policy_json_from_file(file_path: String) -> Dictionary:
+	var derived_id := _derive_policy_id_from_path(file_path)
+	if not FileAccess.file_exists(file_path):
+		var nf := {"ok": false, "policy_id": derived_id, "reason": "file_not_found", "error": "Policy file not found"}
+		if anthro_bridge != null:
+			anthro_bridge.last_policy_upload_result = nf.duplicate(true)
+		_refresh_motor_lab_panel()
+		return nf
+	var fh := FileAccess.open(file_path, FileAccess.READ)
+	if fh == null:
+		var rd_err := {"ok": false, "policy_id": derived_id, "reason": "file_read_error", "error": "Failed to open policy file"}
+		if anthro_bridge != null:
+			anthro_bridge.last_policy_upload_result = rd_err.duplicate(true)
+		_refresh_motor_lab_panel()
+		return rd_err
+	if fh.get_length() > AnthroBridge.MAX_POLICY_JSON_BYTES:
+		fh.close()
+		var big := {
+			"ok": false,
+			"policy_id": derived_id,
+			"reason": "policy_too_large",
+			"error": "Policy file exceeds 16 MiB limit",
+		}
+		if anthro_bridge != null:
+			anthro_bridge.last_policy_upload_result = big.duplicate(true)
+		_refresh_motor_lab_panel()
+		return big
+	var raw_text := fh.get_as_text()
+	fh.close()
+	var res: Dictionary = {"ok": false, "reason": "anthro_bridge_unavailable", "error": "AnthroBridge unavailable"}
+	if main_ref != null and main_ref.has_method("load_uploaded_policy_json"):
+		var ret: Variant = main_ref.call("load_uploaded_policy_json", derived_id, raw_text)
+		if ret is Dictionary:
+			res = ret as Dictionary
+	elif anthro_bridge != null:
+		res = anthro_bridge.register_uploaded_policy_json(derived_id, raw_text, true)
+	sync_motor_lab_controls_from_bridge()
+	_refresh_motor_lab_panel()
+	return res
+
+
+func _populate_motor_lab_policies() -> void:
+	if _ml_policy_opt == null:
+		return
+	var entries: Array[Dictionary] = []
+	if anthro_bridge != null:
+		entries = anthro_bridge.get_available_policies()
+	else:
+		entries.append({
+			"id": "smoke_untrained",
+			"label": AnthroBridge.SMOKE_POLICY_LABEL,
+			"quality": "smoke_untrained",
+			"training_steps": 2000,
+			"is_untrained": true,
+		})
+
+	var ids: Array[String] = ["manual"]
+	var labels: Array[String] = ["Manual Muscle Excitation"]
+	var sig_parts: PackedStringArray = ["manual"]
+	for entry in entries:
+		var pid := str(entry.get("id", "")).strip_edges()
+		if pid.is_empty() or pid == "manual":
+			continue
+		var lbl := str(entry.get("label", AnthroBridge.format_policy_label(entry)))
+		ids.append(pid)
+		labels.append(lbl)
+		sig_parts.append("%s=%s" % [pid, lbl])
+
+	var sig := "|".join(sig_parts)
+	if sig == _last_ml_policy_sig and _ml_policy_opt.item_count == ids.size():
+		return
+
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	_ml_policy_opt.clear()
+	_ml_policy_ids = ids
+	for lbl in labels:
+		_ml_policy_opt.add_item(lbl)
+	_last_ml_policy_sig = sig
+	var cur_pol := anthro_bridge.anthro_policy if anthro_bridge != null else "manual"
+	var sel_idx := _ml_policy_ids.find(cur_pol)
+	if sel_idx < 0:
+		sel_idx = 0
+	if sel_idx < _ml_policy_opt.item_count:
+		_ml_policy_opt.select(sel_idx)
+	_syncing_ui = prev_sync
 
 
 func _populate_motor_lab_muscle_groups() -> void:
@@ -8547,6 +8878,7 @@ func _populate_motor_lab_muscle_groups() -> void:
 func sync_motor_lab_controls_from_bridge() -> void:
 	_ensure_ui_built()
 	_populate_motor_lab_muscle_groups()
+	_populate_motor_lab_policies()
 	if anthro_bridge == null:
 		return
 	var prev_sync := _syncing_ui
@@ -8560,8 +8892,8 @@ func sync_motor_lab_controls_from_bridge() -> void:
 		_ml_exc_slider.value = anthro_bridge.excitation
 	if _ml_exc_spin != null:
 		_ml_exc_spin.value = anthro_bridge.excitation
-	if _ml_policy_opt != null:
-		var p_idx := ML_POLICY_IDS.find(anthro_bridge.anthro_policy)
+	if _ml_policy_opt != null and not _ml_policy_ids.is_empty():
+		var p_idx := _ml_policy_ids.find(anthro_bridge.anthro_policy)
 		if p_idx >= 0 and p_idx < _ml_policy_opt.item_count:
 			_ml_policy_opt.select(p_idx)
 	if _ml_weld_check != null:
@@ -8571,6 +8903,7 @@ func sync_motor_lab_controls_from_bridge() -> void:
 
 func _refresh_motor_lab_panel() -> void:
 	_populate_motor_lab_muscle_groups()
+	_populate_motor_lab_policies()
 	var st: Dictionary = anthro_bridge.get_state() if anthro_bridge != null else {
 		"backend_label": "kinematic_preview",
 		"anthro_mode": "kinematic_preview",
@@ -8579,6 +8912,8 @@ func _refresh_motor_lab_panel() -> void:
 		"anthro_policy": "manual",
 		"policy_is_untrained": false,
 		"policy_warning_text": "",
+		"active_policy_info": {},
+		"last_policy_upload_result": {},
 		"anthro_realtime_ratio": 0.0,
 		"anthro_peak_force_n": 0.0,
 		"anthro_mean_activation": 0.0,
@@ -8596,6 +8931,15 @@ func _refresh_motor_lab_panel() -> void:
 			var sel := (str(rid) == _selected_motor_lab_robot)
 			_style_chip_button(btn, COL_CYAN if sel else COL_BORDER, sel)
 
+	if _ml_policy_opt != null and not _ml_policy_ids.is_empty():
+		var cur_pol := str(st.get("anthro_policy", "manual"))
+		var p_idx := _ml_policy_ids.find(cur_pol)
+		if p_idx >= 0 and p_idx < _ml_policy_opt.item_count and _ml_policy_opt.selected != p_idx:
+			var prev_s := _syncing_ui
+			_syncing_ui = true
+			_ml_policy_opt.select(p_idx)
+			_syncing_ui = prev_s
+
 	var backend_lbl := str(st.get("backend_label", "kinematic_preview"))
 	var is_wasm := backend_lbl.begins_with("mujoco_wasm")
 	if _ml_backend_label != null:
@@ -8608,10 +8952,43 @@ func _refresh_motor_lab_panel() -> void:
 		)
 
 	var is_untrained := bool(st.get("policy_is_untrained", false))
+	var active_pol_id := str(st.get("anthro_policy", "manual"))
 	if _ml_policy_warning_panel != null:
 		_ml_policy_warning_panel.visible = is_untrained
 	if _ml_policy_warning_label != null and is_untrained:
 		_ml_policy_warning_label.text = str(st.get("policy_warning_text", AnthroBridge.SMOKE_POLICY_WARNING))
+
+	var show_trained_badge := (active_pol_id != "manual" and not is_untrained)
+	if _ml_policy_badge_panel != null:
+		_ml_policy_badge_panel.visible = show_trained_badge
+	if _ml_policy_badge_label != null and show_trained_badge:
+		var pinfo: Dictionary = st.get("active_policy_info", {}) as Dictionary
+		_ml_policy_badge_label.text = "Policy: %s | Quality: %s | %s steps | simulation_only: true" % [
+			str(pinfo.get("id", active_pol_id)),
+			str(pinfo.get("quality", "custom_uploaded")),
+			AnthroBridge._format_steps_commas(int(pinfo.get("training_steps", 0))),
+		]
+
+	if _ml_policy_upload_status_label != null:
+		var up_res: Variant = st.get("last_policy_upload_result", {})
+		if up_res is Dictionary and not (up_res as Dictionary).is_empty():
+			var ud := up_res as Dictionary
+			if bool(ud.get("ok", false)):
+				_ml_policy_upload_status_label.text = "Loaded '%s' (%s | %s steps | simulation_only: true)" % [
+					str(ud.get("policy_id", "")),
+					str(ud.get("quality", "custom_uploaded")),
+					AnthroBridge._format_steps_commas(int(ud.get("training_steps", 0))),
+				]
+				_ml_policy_upload_status_label.add_theme_color_override("font_color", COL_EMERALD)
+			else:
+				_ml_policy_upload_status_label.text = "Rejected policy (%s): %s" % [
+					str(ud.get("reason", "invalid_policy")),
+					str(ud.get("error", "Validation failed")),
+				]
+				_ml_policy_upload_status_label.add_theme_color_override("font_color", COL_RED)
+		else:
+			_ml_policy_upload_status_label.text = "Client-side policy JSON drop-in (humanoid-robotics/anthro-policy/1, <= 16 MiB)."
+			_ml_policy_upload_status_label.add_theme_color_override("font_color", COL_MUTED)
 
 	if _ml_twitch_btn != null:
 		var running := bool(st.get("twitch_running", false))
@@ -8660,6 +9037,7 @@ func _refresh_motor_lab_panel() -> void:
 
 	if _ml_status_label != null:
 		_ml_status_label.text = str(st.get("status_message", ""))
+	_refresh_lab_experiment_strip("motor_lab")
 
 
 # ==============================================================================
