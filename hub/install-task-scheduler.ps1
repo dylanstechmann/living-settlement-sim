@@ -65,7 +65,10 @@ $ErrorActionPreference = "Stop"
 
 function Quote-PsArgument {
     param([string]$Value)
-    $escaped = $Value.Replace('"', '\"')
+    if ($null -eq $Value) {
+        return '""'
+    }
+    $escaped = ($Value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1'
     return '"' + $escaped + '"'
 }
 

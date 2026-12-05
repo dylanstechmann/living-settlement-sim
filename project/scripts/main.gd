@@ -285,7 +285,25 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     resetMotorLabStand: function() { return this._call("resetMotorLabStand", []); },
     setAnthroPolicy: function(policyId) { return this._call("setAnthroPolicy", [policyId]); },
     loadUploadedPolicyJson: function(policyId, jsonText) {
-      return this._call("loadUploadedPolicyJson", [policyId, jsonText]);
+      var raw = typeof jsonText === "string" ? jsonText : "";
+      var maxBytes = 16 * 1024 * 1024;
+      if (raw.length > maxBytes) {
+        return {
+          ok: false,
+          policy_id: String(policyId == null ? "" : policyId),
+          reason: "policy_too_large",
+          error: "Policy JSON exceeds 16 MiB limit"
+        };
+      }
+      if (typeof TextEncoder === "function" && new TextEncoder().encode(raw).byteLength > maxBytes) {
+        return {
+          ok: false,
+          policy_id: String(policyId == null ? "" : policyId),
+          reason: "policy_too_large",
+          error: "Policy JSON exceeds 16 MiB limit"
+        };
+      }
+      return this._call("loadUploadedPolicyJson", [policyId, raw]);
     },
     getMotorLabPolicies: function() { return this._call("getMotorLabPolicies", []); },
     setAnthroMuscleGroup: function(groupName) { return this._call("setAnthroMuscleGroup", [groupName]); },
@@ -1997,6 +2015,7 @@ func _on_anthro_policy_upload_completed(_result: Dictionary) -> void:
 func _on_hub_connection_changed(_state: String, _role: String) -> void:
 	_hud_dirty = true
 	if hud != null:
+		hud.refresh_lab_experiment_strips()
 		hud.refresh_hud()
 	_push_js_bridge_state()
 
@@ -2063,6 +2082,7 @@ func _on_hub_save_sync_completed(slot: String, ok: bool, info: Dictionary) -> vo
 func _on_hub_lab_experiment_updated(_lab_key: String, _exp_state: Dictionary) -> void:
 	_hud_dirty = true
 	if hud != null:
+		hud.refresh_lab_experiment_strips()
 		hud.refresh_hud()
 	_push_js_bridge_state()
 

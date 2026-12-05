@@ -27,9 +27,13 @@ const POLICY_OBS_DIM := 1515
 const POLICY_ACTION_DIM := 416
 const POLICY_MIN_TRAINED_STEPS := 100000
 const MAX_UPLOADED_POLICIES := 16
+const MAX_LAYER_DIM := 16384
+const MAX_NESTED_ARRAY_DEPTH := 4
+const FLOAT32_MAX_FINITE := 3.4028234e38
 const VALID_POLICY_ACTIVATIONS: Array[String] = ["tanh", "relu", "linear"]
 const VALID_POLICY_SQUASHES: Array[String] = ["clip_0_1", "none"]
-const RESERVED_POLICY_IDS: Array[String] = ["manual", "smoke_untrained"]
+const RESERVED_POLICY_IDS: Array[String] = ["manual", "smoke_untrained", "__proto__", "constructor", "prototype"]
+const FORBIDDEN_POLICY_KEYS: Array[String] = ["__proto__", "constructor", "prototype"]
 const VALID_POLICIES: Array[String] = ["manual", "smoke_untrained"]
 const SMOKE_POLICY_LABEL := "smoke_untrained (2,000 steps - untrained pipeline check)"
 const SMOKE_POLICY_WARNING := "WARNING: smoke_untrained (2,000 steps) is a pipeline check only, NOT a walking policy."
@@ -134,6 +138,7 @@ func _exit_tree() -> void:
 			a_obj._onAnthroPhysics = null
 			a_obj._onPolicyLoaded = null
 			a_obj._onPolicyRegistered = null
+			a_obj._onPolicyRejected = null
 			a_obj._onPolicyUploadResult = null
 			a_obj._onAnthroError = null
 	_js_callbacks.clear()
@@ -338,12 +343,26 @@ static func _is_pure_ascii_str(text: String) -> bool:
 	return true
 
 
+static func _find_forbidden_policy_key(dict: Dictionary) -> String:
+	for k in FORBIDDEN_POLICY_KEYS:
+		if dict.has(k):
+			return k
+	return ""
+
+
 static func _is_strict_json_number(val: Variant) -> bool:
 	var tv := typeof(val)
 	if tv != TYPE_INT and tv != TYPE_FLOAT:
 		return false
 	var f := float(val)
 	return not is_nan(f) and not is_inf(f)
+
+
+static func _is_strict_float32_json_number(val: Variant) -> bool:
+	if not _is_strict_json_number(val):
+		return false
+	var f := float(val)
+	return absf(f) <= FLOAT32_MAX_FINITE
 
 
 static func _is_strict_json_int(val: Variant) -> bool:
@@ -409,11 +428,11 @@ static func _validate_strict_float_array(
 		}
 	for i in range(expected_len):
 		var item: Variant = arr[i]
-		if not _is_strict_json_number(item):
+		if not _is_strict_float32_json_number(item):
 			return {
 				"ok": false,
 				"reason": reason_code,
-				"error": "Policy %s[%d] must be a finite number" % [field_name, i],
+				"error": "Policy %s[%d] must be a finite Float32 number" % [field_name, i],
 			}
 		var fv := float(item)
 		if has_min:
@@ -426,21 +445,32 @@ static func _validate_strict_float_array(
 	return {"ok": true}
 
 
-static func _validate_nested_numeric_array(arr_var: Variant, field_name: String, reason_code: String) -> Dictionary:
+static func _validate_nested_numeric_array(
+	arr_var: Variant,
+	field_name: String,
+	reason_code: String,
+	depth: int = 0
+) -> Dictionary:
+	if depth > MAX_NESTED_ARRAY_DEPTH:
+		return {
+			"ok": false,
+			"reason": reason_code,
+			"error": "Policy %s exceeds max nesting depth %d" % [field_name, MAX_NESTED_ARRAY_DEPTH],
+		}
 	if not (arr_var is Array):
 		return {"ok": false, "reason": reason_code, "error": "Policy %s must be an array" % field_name}
 	var arr := arr_var as Array
 	for i in range(arr.size()):
 		var item: Variant = arr[i]
 		if item is Array:
-			var sub := _validate_nested_numeric_array(item, "%s[%d]" % [field_name, i], reason_code)
+			var sub := _validate_nested_numeric_array(item, "%s[%d]" % [field_name, i], reason_code, depth + 1)
 			if not bool(sub.get("ok", false)):
 				return sub
-		elif not _is_strict_json_number(item):
+		elif not _is_strict_float32_json_number(item):
 			return {
 				"ok": false,
 				"reason": reason_code,
-				"error": "Policy %s[%d] contains non-numeric or non-finite entry" % [field_name, i],
+				"error": "Policy %s[%d] contains non-numeric or non-Float32-finite entry" % [field_name, i],
 			}
 	return {"ok": true}
 
@@ -450,7 +480,7 @@ static func _compute_policy_is_untrained(quality: String, training_steps: int) -
 	return q_low.contains("untrained") or q_low.contains("smoke") or training_steps < POLICY_MIN_TRAINED_STEPS
 
 
-static func _format_steps_commas(steps: int) -> String:
+static func format_steps_commas(steps: int) -> String:
 	var s := str(maxi(0, steps))
 	var out := ""
 	var count := 0
@@ -470,8 +500,8 @@ static func format_policy_label(entry: Dictionary) -> String:
 	var steps := int(entry.get("training_steps", 0))
 	var untrained := bool(entry.get("is_untrained", _compute_policy_is_untrained(qual, steps)))
 	if untrained:
-		return "%s (%s | %s steps - UNTRAINED)" % [pid, qual, _format_steps_commas(steps)]
-	return "%s (%s | %s steps | sim-only)" % [pid, qual, _format_steps_commas(steps)]
+		return "%s (%s | %s steps - UNTRAINED)" % [pid, qual, format_steps_commas(steps)]
+	return "%s (%s | %s steps | sim-only)" % [pid, qual, format_steps_commas(steps)]
 
 
 func _active_expected_physics_sha256() -> String:
@@ -517,6 +547,13 @@ func validate_policy_json(json_text: String, expected_sha_override: String = "")
 			"error": "Policy JSON root must be an object",
 		}
 	var obj := parser.data as Dictionary
+	var bad_root_key := _find_forbidden_policy_key(obj)
+	if not bad_root_key.is_empty():
+		return {
+			"ok": false,
+			"reason": "invalid_policy_key",
+			"error": "Policy root contains forbidden key '%s'" % bad_root_key,
+		}
 
 	var schema_val: Variant = obj.get("schema", null)
 	if typeof(schema_val) != TYPE_STRING or str(schema_val) != POLICY_SCHEMA:
@@ -527,7 +564,7 @@ func validate_policy_json(json_text: String, expected_sha_override: String = "")
 		}
 
 	var robot_id_str := "anthro-01"
-	if obj.has("robot_id") and obj["robot_id"] != null and not str(obj["robot_id"]).strip_edges().is_empty():
+	if obj.has("robot_id") and obj["robot_id"] != null and not (typeof(obj["robot_id"]) == TYPE_STRING and str(obj["robot_id"]).is_empty()):
 		if typeof(obj["robot_id"]) != TYPE_STRING or str(obj["robot_id"]).strip_edges() != "anthro-01":
 			return {
 				"ok": false,
@@ -586,7 +623,7 @@ func validate_policy_json(json_text: String, expected_sha_override: String = "")
 			task_str = t_clean
 
 	var pol_sha := ""
-	if obj.has("physics_xml_sha256") and obj["physics_xml_sha256"] != null and not (typeof(obj["physics_xml_sha256"]) == TYPE_STRING and str(obj["physics_xml_sha256"]).strip_edges().is_empty()):
+	if obj.has("physics_xml_sha256") and obj["physics_xml_sha256"] != null and not (typeof(obj["physics_xml_sha256"]) == TYPE_STRING and str(obj["physics_xml_sha256"]).is_empty()):
 		if typeof(obj["physics_xml_sha256"]) != TYPE_STRING:
 			return {
 				"ok": false,
@@ -629,6 +666,13 @@ func validate_policy_json(json_text: String, expected_sha_override: String = "")
 				return rms_arr_check
 		elif rms_raw is Dictionary:
 			var rms_d := rms_raw as Dictionary
+			var bad_rms_key := _find_forbidden_policy_key(rms_d)
+			if not bad_rms_key.is_empty():
+				return {
+					"ok": false,
+					"reason": "invalid_policy_key",
+					"error": "Policy obs_rms contains forbidden key '%s'" % bad_rms_key,
+				}
 			if rms_d.has("mean"):
 				var rm_chk := _validate_strict_float_array(rms_d["mean"], POLICY_OBS_DIM, "obs_rms.mean", "invalid_obs_rms")
 				if not bool(rm_chk.get("ok", false)):
@@ -642,14 +686,14 @@ func validate_policy_json(json_text: String, expected_sha_override: String = "")
 				if not bool(rs_chk.get("ok", false)):
 					return rs_chk
 			if rms_d.has("count"):
-				if not _is_strict_json_number(rms_d["count"]) or float(rms_d["count"]) < 0.0:
-					return {"ok": false, "reason": "invalid_obs_rms", "error": "Policy obs_rms.count must be a finite number >= 0"}
+				if not _is_strict_float32_json_number(rms_d["count"]) or float(rms_d["count"]) < 0.0:
+					return {"ok": false, "reason": "invalid_obs_rms", "error": "Policy obs_rms.count must be a finite Float32 >= 0"}
 		else:
 			return {"ok": false, "reason": "invalid_obs_rms", "error": "Policy obs_rms must be an array or object"}
 
 	if obj.has("obs_clip"):
-		if not _is_strict_json_number(obj["obs_clip"]) or float(obj["obs_clip"]) <= 0.0:
-			return {"ok": false, "reason": "invalid_obs_clip", "error": "Policy obs_clip must be a finite number > 0"}
+		if not _is_strict_float32_json_number(obj["obs_clip"]) or float(obj["obs_clip"]) <= 0.0:
+			return {"ok": false, "reason": "invalid_obs_clip", "error": "Policy obs_clip must be a finite Float32 > 0"}
 
 	if obj.has("action_squash") and obj["action_squash"] != null:
 		if typeof(obj["action_squash"]) != TYPE_STRING:
@@ -675,6 +719,13 @@ func validate_policy_json(json_text: String, expected_sha_override: String = "")
 		if not (layer_var is Dictionary):
 			return {"ok": false, "reason": "invalid_layer", "error": "Policy layer %d must be an object" % l_idx}
 		var layer := layer_var as Dictionary
+		var bad_layer_key := _find_forbidden_policy_key(layer)
+		if not bad_layer_key.is_empty():
+			return {
+				"ok": false,
+				"reason": "invalid_policy_key",
+				"error": "Policy layer %d contains forbidden key '%s'" % [l_idx, bad_layer_key],
+			}
 		if not _is_strict_json_int(layer.get("in_dim", null)) or not _is_strict_json_int(layer.get("out_dim", null)):
 			return {
 				"ok": false,
@@ -683,11 +734,11 @@ func validate_policy_json(json_text: String, expected_sha_override: String = "")
 			}
 		var in_dim := int(layer["in_dim"])
 		var out_dim := int(layer["out_dim"])
-		if in_dim != expected_in or out_dim <= 0:
+		if in_dim != expected_in or in_dim <= 0 or in_dim > MAX_LAYER_DIM or out_dim <= 0 or out_dim > MAX_LAYER_DIM:
 			return {
 				"ok": false,
 				"reason": "layer_dim_mismatch",
-				"error": "Policy layer %d dim mismatch %d->%d (expected in=%d)" % [l_idx, in_dim, out_dim, expected_in],
+				"error": "Policy layer %d dim mismatch or out of range %d->%d (expected in=%d, max=%d)" % [l_idx, in_dim, out_dim, expected_in, MAX_LAYER_DIM],
 			}
 
 		var act_raw: Variant = layer.get("activation", null)
@@ -888,7 +939,7 @@ func register_uploaded_policy_json(
 		_refresh_web_capability()
 		var a_obj: Variant = _get_web_anthro_interface()
 		if a_obj != null:
-			a_obj.requestRegisterUploadedPolicy(clean_id, json_text, _active_expected_physics_sha256())
+			a_obj.requestRegisterUploadedPolicy(clean_id, json_text, _active_expected_physics_sha256(), auto_select)
 
 	if auto_select:
 		select_policy(clean_id, true)
@@ -1574,7 +1625,7 @@ func select_policy(policy_id: String, skip_worker_load: bool = false) -> Diction
 			policy_warning_text = "WARNING: %s (%s, %s steps) is untrained/short-run and simulation_only: true." % [
 				anthro_policy,
 				qual,
-				_format_steps_commas(steps),
+				format_steps_commas(steps),
 			]
 		else:
 			policy_warning_text = ""
@@ -2185,6 +2236,7 @@ func _wire_web_callbacks() -> void:
 	var cb_phys := JavaScriptBridge.create_callback(_on_js_anthro_physics)
 	var cb_pol := JavaScriptBridge.create_callback(_on_js_policy_loaded)
 	var cb_pol_reg := JavaScriptBridge.create_callback(_on_js_policy_registered)
+	var cb_pol_rej := JavaScriptBridge.create_callback(_on_js_policy_rejected)
 	var cb_pol_up := JavaScriptBridge.create_callback(_on_js_policy_upload_result)
 	var cb_err := JavaScriptBridge.create_callback(_on_js_anthro_error)
 
@@ -2194,6 +2246,7 @@ func _wire_web_callbacks() -> void:
 	_js_callbacks.append(cb_phys)
 	_js_callbacks.append(cb_pol)
 	_js_callbacks.append(cb_pol_reg)
+	_js_callbacks.append(cb_pol_rej)
 	_js_callbacks.append(cb_pol_up)
 	_js_callbacks.append(cb_err)
 
@@ -2202,6 +2255,7 @@ func _wire_web_callbacks() -> void:
 	a_obj._onAnthroPhysics = cb_phys
 	a_obj._onPolicyLoaded = cb_pol
 	a_obj._onPolicyRegistered = cb_pol_reg
+	a_obj._onPolicyRejected = cb_pol_rej
 	a_obj._onPolicyUploadResult = cb_pol_up
 	a_obj._onAnthroError = cb_err
 	_js_wired = true
@@ -2215,6 +2269,7 @@ func _on_js_anthro_loaded(js_args: Array) -> void:
 	if not (parsed is Dictionary):
 		return
 	var d := parsed as Dictionary
+	var prev_loaded_sha := loaded_physics_sha256
 	anthro_loaded = bool(d.get("ok", false))
 	loaded_physics_sha256 = str(d.get("sha256", "")).strip_edges().to_lower()
 	if d.has("mujocoVersion"):
@@ -2226,6 +2281,15 @@ func _on_js_anthro_loaded(js_args: Array) -> void:
 				last_joint_angles[k] = float((ja as Dictionary)[k])
 
 	if anthro_loaded:
+		var xml_sha_changed := bool(d.get("xmlShaChanged", false)) or (
+			not prev_loaded_sha.is_empty()
+			and not loaded_physics_sha256.is_empty()
+			and prev_loaded_sha != loaded_physics_sha256
+		)
+		if xml_sha_changed:
+			policy_loaded_in_worker = false
+			_loaded_worker_policy_id = ""
+
 		if motor_lab_open:
 			anthro_mode = "motor_lab_wasm"
 			anthro_wrap_points = int(d.get("totalWrapPoints", 0))
@@ -2235,13 +2299,32 @@ func _on_js_anthro_loaded(js_args: Array) -> void:
 			anthro_wrap_points = 0
 			status_message = "Anthro-01 Kinematic Preview"
 
-		if _pending_twitch_after_load and motor_lab_open:
-			_pending_twitch_after_load = false
-			var a_obj: Variant = _get_web_anthro_interface()
-			if a_obj != null and anthro_policy != "manual" and _loaded_worker_policy_id != anthro_policy:
+		# Always synchronize cached client-uploaded policies and any selected non-manual policy
+		# into the newly loaded worker (even when not triggered by a pending twitch).
+		var a_obj: Variant = _get_web_anthro_interface()
+		if a_obj != null:
+			var active_sha := _active_expected_physics_sha256()
+			var uploaded_synced_active := false
+			for pid_var in _uploaded_policy_raw_json.keys():
+				var pid := str(pid_var)
+				var raw_up := str(_uploaded_policy_raw_json[pid])
+				if raw_up.is_empty():
+					continue
+				var entry := _find_available_policy(pid)
+				var entry_sha := str(entry.get("physics_xml_sha256", "")).strip_edges().to_lower()
+				if not active_sha.is_empty() and not entry_sha.is_empty() and entry_sha != active_sha:
+					continue
+				var activate_now := (pid == anthro_policy)
+				a_obj.requestRegisterUploadedPolicy(pid, raw_up, active_sha, activate_now)
+				if activate_now:
+					uploaded_synced_active = true
+			if not uploaded_synced_active and anthro_policy != "manual" and _loaded_worker_policy_id != anthro_policy:
 				var pol_raw := _get_policy_raw_json(anthro_policy)
 				if not pol_raw.is_empty():
-					a_obj.requestLoadPolicy(pol_raw, anthro_policy, _active_expected_physics_sha256())
+					a_obj.requestLoadPolicy(pol_raw, anthro_policy, active_sha)
+
+		if _pending_twitch_after_load and motor_lab_open:
+			_pending_twitch_after_load = false
 			_dispatch_next_wasm_physics_chunk(true)
 		else:
 			_pending_twitch_after_load = false
@@ -2318,11 +2401,30 @@ func _on_js_policy_registered(js_args: Array) -> void:
 	if not (parsed is Dictionary):
 		return
 	var d := parsed as Dictionary
-	if bool(d.get("ok", false)):
+	if bool(d.get("ok", false)) and bool(d.get("activated", true)):
 		policy_loaded_in_worker = true
 		var pid := str(d.get("policyId", "")).strip_edges()
 		if not pid.is_empty():
 			_loaded_worker_policy_id = pid
+	state_changed.emit(get_state())
+
+
+func _on_js_policy_rejected(js_args: Array) -> void:
+	if js_args.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(str(js_args[0]))
+	if not (parsed is Dictionary):
+		return
+	var d := parsed as Dictionary
+	var rej := {
+		"ok": false,
+		"policy_id": str(d.get("policyId", "")).strip_edges(),
+		"reason": str(d.get("reason", "invalid_policy")),
+		"error": str(d.get("error", "Worker rejected policy")),
+	}
+	# Non-destructive: preserve active worker / Motor Lab state without falling back.
+	last_policy_upload_result = rej.duplicate(true)
+	policy_upload_completed.emit(rej.duplicate(true))
 	state_changed.emit(get_state())
 
 

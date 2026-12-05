@@ -1,0 +1,547 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * Node parity and fail-closed verification suite for web/mujoco-worker.js.
+ *
+ * Loads web/mujoco-worker.js directly in a sandboxed VM context with a minimal
+ * MuJoCo WASM stub and real SubtleCrypto SHA-256 so every message handler
+ * (loadAnthro, loadPolicy, registerUploadedPolicy, anthroPhysics) is exercised
+ * end-to-end against the real bundled smoke_untrained.json fixture.
+ */
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+const WORKER_PATH = path.join(REPO_ROOT, 'web', 'mujoco-worker.js');
+const SMOKE_POLICY_PATH = path.join(
+  REPO_ROOT,
+  'project',
+  'data',
+  'anthro',
+  'policies',
+  'smoke_untrained.json'
+);
+
+function sha256Hex(text) {
+  return crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
+}
+
+function createFakeMujoco() {
+  const NQ = 129;
+  const NV = 128;
+  const NU = 416;
+  const NTENDON = 416;
+  const NBODY = 4;
+
+  class FakeMjModel {
+    constructor(xmlText) {
+      this.xmlText = xmlText;
+      this.nq = NQ;
+      this.nv = NV;
+      this.nu = NU;
+      this.ntendon = NTENDON;
+      this.nbody = NBODY;
+      this.opt = { timestep: 0.002 };
+      this.qpos0 = new Float64Array(NQ);
+      this.qpos0[3] = 1.0;
+      this.body_mass = new Float64Array([0, 70, 1, 1]);
+      this.jnt_qposadr = new Int32Array(32);
+      this.sensor_adr = new Int32Array(16);
+      this.actuator_forcerange = new Float64Array(NU * 2);
+      for (let i = 0; i < NU; i += 1) {
+        this.actuator_forcerange[i * 2] = -200;
+        this.actuator_forcerange[i * 2 + 1] = 200;
+      }
+      this.deleted = false;
+    }
+    delete() {
+      this.deleted = true;
+    }
+    static from_xml_string(xmlText) {
+      return new FakeMjModel(xmlText);
+    }
+  }
+
+  class FakeMjData {
+    constructor(m) {
+      this.qpos = new Float64Array(m.nq);
+      this.qpos[3] = 1.0;
+      this.qvel = new Float64Array(m.nv);
+      this.act = new Float64Array(m.nu);
+      this.ctrl = new Float64Array(m.nu);
+      this.actuator_length = new Float64Array(m.nu);
+      this.actuator_velocity = new Float64Array(m.nu);
+      this.actuator_force = new Float64Array(m.nu);
+      this.ten_wrapadr = new Int32Array(m.ntendon);
+      this.ten_wrapnum = new Int32Array(m.ntendon);
+      this.wrap_xpos = new Float64Array(m.ntendon * 3);
+      this.subtree_com = new Float64Array(m.nbody * 3);
+      this.subtree_com[5] = 0.95;
+      this.xpos = new Float64Array(m.nbody * 3);
+      this.xipos = new Float64Array(m.nbody * 3);
+      this.cvel = new Float64Array(m.nbody * 6);
+      this.sensordata = new Float64Array(400);
+      this.time = 0.0;
+      this.deleted = false;
+    }
+    delete() {
+      this.deleted = true;
+    }
+  }
+
+  return {
+    MjModel: FakeMjModel,
+    MjData: FakeMjData,
+    mjtObj: {
+      mjOBJ_BODY: 1,
+      mjOBJ_JOINT: 3,
+      mjOBJ_TENDON: 18,
+      mjOBJ_ACTUATOR: 19,
+      mjOBJ_SENSOR: 20,
+    },
+    mj_versionString() {
+      return '4.1.0-stub';
+    },
+    mj_resetData(m, d) {
+      d.qpos.set(m.qpos0);
+      d.qvel.fill(0);
+      d.act.fill(0);
+      d.ctrl.fill(0);
+      d.time = 0.0;
+    },
+    mj_forward(_m, _d) {},
+    mj_fwdPosition(_m, _d) {},
+    mj_step(m, d) {
+      for (let i = 0; i < m.nu; i += 1) {
+        d.act[i] = d.ctrl[i];
+        d.actuator_force[i] = -10.0 * d.act[i];
+      }
+      d.time += m.opt.timestep;
+    },
+    mj_id2name(_m, _type, id) {
+      return `item_${id}`;
+    },
+    mj_name2id(_m, _type, _name) {
+      return 1;
+    },
+  };
+}
+
+function createWorkerHarness(xmlMap) {
+  const rawSrc = fs.readFileSync(WORKER_PATH, 'utf8');
+  const importLine = "import loadMujoco from './vendor/mujoco/mujoco.js';";
+  assert.ok(rawSrc.includes(importLine), 'mujoco-worker.js must contain expected loadMujoco import');
+
+  const patchedSrc =
+    rawSrc
+      .replace(importLine, 'const loadMujoco = globalThis.__stubLoadMujoco;')
+      .replace(/import\.meta\.url/g, "'http://127.0.0.1:8700/mujoco-worker.js'") +
+    '\n;globalThis.__workerExports = { parseAnthroPolicy, PolicyValidationError };\n';
+
+  const messages = [];
+  let reqSeq = 1;
+  const fakeMujoco = createFakeMujoco();
+
+  const selfObj = {
+    location: { href: 'http://127.0.0.1:8700/index.html', origin: 'http://127.0.0.1:8700' },
+    postMessage(msg) {
+      messages.push(msg);
+    },
+    onmessage: null,
+  };
+
+  const context = vm.createContext({
+    self: selfObj,
+    globalThis: null,
+    location: selfObj.location,
+    URL,
+    TextEncoder,
+    TextDecoder,
+    atob,
+    btoa,
+    crypto: crypto.webcrypto,
+    performance,
+    console,
+    setTimeout,
+    clearTimeout,
+    Float32Array,
+    Float64Array,
+    Int32Array,
+    Uint8Array,
+    DataView,
+    ArrayBuffer,
+    Map,
+    Set,
+    Promise,
+    Error,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Object,
+    Array,
+    JSON,
+    RegExp,
+    __stubLoadMujoco: async () => fakeMujoco,
+    fetch: async (url) => {
+      const key = new URL(String(url)).pathname;
+      if (!Object.prototype.hasOwnProperty.call(xmlMap, key)) {
+        return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
+      }
+      const buf = Buffer.from(xmlMap[key], 'utf8');
+      const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => ab,
+      };
+    },
+  });
+  context.globalThis = context;
+
+  vm.runInContext(patchedSrc, context, { filename: 'web/mujoco-worker.js' });
+  assert.equal(typeof selfObj.onmessage, 'function', 'worker registered self.onmessage');
+
+  async function send(msg) {
+    const reqId = reqSeq++;
+    const beforeLen = messages.length;
+    selfObj.onmessage({ data: { ...msg, reqId } });
+    // Flush microtask queue until worker posts reply for reqId
+    for (let spin = 0; spin < 200; spin += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      for (let i = beforeLen; i < messages.length; i += 1) {
+        if (messages[i] && messages[i].reqId === reqId) {
+          return messages[i];
+        }
+      }
+    }
+    throw new Error(`Timed out waiting for worker response to ${msg.type} (reqId=${reqId})`);
+  }
+
+  return {
+    send,
+    messages,
+    exports: context.__workerExports,
+  };
+}
+
+function clonePolicy(baseObj) {
+  return JSON.parse(JSON.stringify(baseObj));
+}
+
+async function runTests() {
+  let passed = 0;
+  function ok(cond, label) {
+    assert.ok(cond, label);
+    passed += 1;
+  }
+
+  const smokeRaw = fs.readFileSync(SMOKE_POLICY_PATH, 'utf8');
+  const smokeObj = JSON.parse(smokeRaw);
+  const xmlA = '<mujoco model="anthro_a"><worldbody/></mujoco>';
+  const xmlB = '<mujoco model="anthro_b"><worldbody/></mujoco>';
+  const shaA = sha256Hex(xmlA);
+  const shaB = sha256Hex(xmlB);
+
+  const harness = createWorkerHarness({
+    '/anthro/anthro01_physics.xml': xmlA,
+    '/anthro/anthro01_physics_b.xml': xmlB,
+  });
+
+  // 1. Load initial Anthro XML A
+  const loadA = await harness.send({
+    type: 'loadAnthro',
+    xmlUrl: './anthro/anthro01_physics.xml',
+    expectedSha256: shaA,
+  });
+  ok(loadA.type === 'anthroLoaded' && loadA.ok === true, 'loadAnthro succeeds for XML A');
+  ok(loadA.sha256 === shaA, 'loadAnthro reports exact shaA');
+  ok(loadA.xmlShaChanged === false, 'initial loadAnthro sets xmlShaChanged=false');
+
+  // 2. Register valid trained policy with activate=true
+  const trainedA = clonePolicy(smokeObj);
+  trainedA.quality = 'trained_rtx3080';
+  trainedA.training_steps = 2000000;
+  trainedA.physics_xml_sha256 = shaA;
+  const trainedAJson = JSON.stringify(trainedA);
+
+  const reg1 = await harness.send({
+    type: 'registerUploadedPolicy',
+    policyId: 'rtx3080_stand_v1',
+    policyJson: trainedAJson,
+    expectedPhysicsSha256: shaA,
+    activate: true,
+  });
+  ok(reg1.type === 'policyRegistered' && reg1.ok === true, 'valid policy registration succeeds');
+  ok(reg1.activated === true, 'activate=true echoes activated=true');
+  ok(reg1.isUntrained === false, '2M-step policy has isUntrained=false');
+  ok(reg1.simulationOnly === true, 'simulationOnly stays true');
+
+  // 3. Register second policy with activate=false -> active policy must stay rtx3080_stand_v1!
+  const bgPolicy = clonePolicy(trainedA);
+  bgPolicy.quality = 'trained_bg';
+  const regBg = await harness.send({
+    type: 'registerUploadedPolicy',
+    policyId: 'bg_policy_v2',
+    policyJson: JSON.stringify(bgPolicy),
+    expectedPhysicsSha256: shaA,
+    activate: false,
+  });
+  ok(regBg.type === 'policyRegistered' && regBg.ok === true, 'activate=false registration succeeds');
+  ok(regBg.activated === false, 'activate=false echoes activated=false');
+
+  // Step without policyId -> must execute currently active policy rtx3080_stand_v1 (NOT bg_policy_v2!)
+  const physActive = await harness.send({
+    type: 'anthroPhysics',
+    steps: 5,
+    usePolicy: true,
+    resetToStanding: true,
+    epoch: 1,
+  });
+  ok(physActive.type === 'anthroPhysics' && physActive.ok === true, 'anthroPhysics runs active policy');
+  ok(
+    physActive.policyId === 'rtx3080_stand_v1',
+    'activate=false preserved rtx3080_stand_v1 as active policy'
+  );
+
+  // 4. Fail-closed on unknown requested policyId in anthroPhysics (must NOT silently run stale weights!)
+  const physMissing = await harness.send({
+    type: 'anthroPhysics',
+    steps: 5,
+    usePolicy: true,
+    policyId: 'never_loaded_policy',
+    epoch: 2,
+  });
+  ok(
+    physMissing.type === 'anthroError' && physMissing.message.includes('never_loaded_policy'),
+    'anthroPhysics fails closed when requested policyId is not loaded'
+  );
+
+  // 5. Prototype pollution policy IDs rejected
+  for (const badId of ['__proto__', 'constructor', 'prototype', 'manual', 'smoke_untrained']) {
+    const res = await harness.send({
+      type: 'registerUploadedPolicy',
+      policyId: badId,
+      policyJson: trainedAJson,
+      expectedPhysicsSha256: shaA,
+    });
+    ok(
+      res.type === 'policyRegistered' && res.ok === false && res.reason === 'reserved_policy_id',
+      `rejects reserved/prototype policyId '${badId}'`
+    );
+  }
+
+  // 6. Forbidden own keys inside JSON (__proto__, constructor, prototype) rejected
+  for (const badKey of ['__proto__', 'constructor', 'prototype']) {
+    const rawWithKey = trainedAJson.replace('{', `{"${badKey}": {"evil": true}, `);
+    const res = await harness.send({
+      type: 'registerUploadedPolicy',
+      policyId: `bad_key_${badKey.replace(/_/g, 'x')}`,
+      policyJson: rawWithKey,
+      expectedPhysicsSha256: shaA,
+    });
+    ok(
+      res.type === 'policyRegistered' && res.ok === false && res.reason === 'invalid_policy_key',
+      `rejects forbidden own key '${badKey}' inside policy JSON`
+    );
+  }
+
+  // 7. Float32 overflow (1e300) rejected across obs_mean, obs_std, obs_var, obs_rms, obs_clip, raw weight
+  const f32Cases = [
+    ['obs_mean', (p) => { p.obs_mean[0] = 1e300; }, 'invalid_obs_mean'],
+    ['obs_std', (p) => { p.obs_std[0] = 1e300; }, 'invalid_obs_std'],
+    ['obs_var', (p) => { p.obs_var = new Array(1515).fill(1.0); p.obs_var[5] = 1e300; }, 'invalid_obs_var'],
+    ['obs_rms.var', (p) => { p.obs_rms = { var: new Array(1515).fill(1.0) }; p.obs_rms.var[3] = 1e300; }, 'invalid_obs_rms'],
+    ['obs_clip', (p) => { p.obs_clip = 1e300; }, 'invalid_obs_clip'],
+    ['layers[0].weight', (p) => { p.layers[0].weight = [[1e300]]; }, 'invalid_layer_weights'],
+  ];
+  for (const [label, mutate, expectedReason] of f32Cases) {
+    const bad = clonePolicy(trainedA);
+    mutate(bad);
+    const res = await harness.send({
+      type: 'registerUploadedPolicy',
+      policyId: 'bad_f32_overflow',
+      policyJson: JSON.stringify(bad),
+      expectedPhysicsSha256: shaA,
+    });
+    ok(
+      res.type === 'policyRegistered' && res.ok === false && res.reason === expectedReason,
+      `rejects Float32 overflow 1e300 in ${label} (${expectedReason})`
+    );
+  }
+
+  // 8. Whitespace physics_xml_sha256, hash mismatch, layer dim overflow, excessive nested array depth
+  const wsSha = clonePolicy(trainedA);
+  wsSha.physics_xml_sha256 = '   ';
+  const resWsSha = await harness.send({
+    type: 'registerUploadedPolicy',
+    policyId: 'bad_ws_sha',
+    policyJson: JSON.stringify(wsSha),
+    expectedPhysicsSha256: shaA,
+  });
+  ok(
+    resWsSha.ok === false && resWsSha.reason === 'invalid_physics_sha256',
+    'rejects whitespace-only physics_xml_sha256'
+  );
+
+  const wrongSha = clonePolicy(trainedA);
+  wrongSha.physics_xml_sha256 = shaB;
+  const resWrongSha = await harness.send({
+    type: 'registerUploadedPolicy',
+    policyId: 'bad_wrong_sha',
+    policyJson: JSON.stringify(wrongSha),
+    expectedPhysicsSha256: shaA,
+  });
+  ok(
+    resWrongSha.ok === false && resWrongSha.reason === 'physics_hash_mismatch',
+    'rejects mismatched physics_xml_sha256'
+  );
+
+  const hugeDim = clonePolicy(trainedA);
+  hugeDim.layers[0].out_dim = 999999999;
+  const resHugeDim = await harness.send({
+    type: 'registerUploadedPolicy',
+    policyId: 'bad_huge_dim',
+    policyJson: JSON.stringify(hugeDim),
+    expectedPhysicsSha256: shaA,
+  });
+  ok(
+    resHugeDim.ok === false && resHugeDim.reason === 'layer_dim_mismatch',
+    'rejects out_dim > 16384 before byte multiplication'
+  );
+
+  const deepArr = clonePolicy(trainedA);
+  deepArr.layers[0].weight = [[[[[[1.0]]]]]];
+  const resDeepArr = await harness.send({
+    type: 'registerUploadedPolicy',
+    policyId: 'bad_deep_arr',
+    policyJson: JSON.stringify(deepArr),
+    expectedPhysicsSha256: shaA,
+  });
+  ok(
+    resDeepArr.ok === false && resDeepArr.reason === 'invalid_layer_weights',
+    'rejects raw weight nested deeper than depth 4'
+  );
+
+  // 9. handleLoadPolicy non-destructive rejection -> emits policyRejected (NOT anthroError) & preserves active policy!
+  const badLoadPol = await harness.send({
+    type: 'loadPolicy',
+    policyId: 'broken_policy',
+    policyJson: '{malformed json',
+    expectedPhysicsSha256: shaA,
+  });
+  ok(
+    badLoadPol.type === 'policyRejected' && badLoadPol.ok === false && badLoadPol.reason === 'invalid_json',
+    'handleLoadPolicy emits non-destructive policyRejected on invalid JSON'
+  );
+  const physStillActive = await harness.send({
+    type: 'anthroPhysics',
+    steps: 5,
+    usePolicy: true,
+    epoch: 3,
+  });
+  ok(
+    physStillActive.type === 'anthroPhysics' &&
+      physStillActive.ok === true &&
+      physStillActive.policyId === 'rtx3080_stand_v1',
+    'active policy preserved and executable after handleLoadPolicy rejection'
+  );
+
+  // 10. MAX_UPLOADED_POLICIES = 16 cap (2 already registered: rtx3080_stand_v1, bg_policy_v2)
+  // Also include 1 hash-less policy to test selective purge on XML SHA change later.
+  const noShaPolicy = clonePolicy(trainedA);
+  delete noShaPolicy.physics_xml_sha256;
+  const regNoSha = await harness.send({
+    type: 'registerUploadedPolicy',
+    policyId: 'universal_policy_nosha',
+    policyJson: JSON.stringify(noShaPolicy),
+    expectedPhysicsSha256: shaA,
+    activate: false,
+  });
+  ok(regNoSha.ok === true, 'hash-less policy registers cleanly');
+
+  for (let i = 4; i <= 16; i += 1) {
+    const r = await harness.send({
+      type: 'registerUploadedPolicy',
+      policyId: `cap_slot_${String(i).padStart(2, '0')}`,
+      policyJson: trainedAJson,
+      expectedPhysicsSha256: shaA,
+      activate: false,
+    });
+    ok(r.ok === true, `cap slot ${i}/16 registers cleanly`);
+  }
+  const overCap = await harness.send({
+    type: 'registerUploadedPolicy',
+    policyId: 'cap_slot_17_overflow',
+    policyJson: trainedAJson,
+    expectedPhysicsSha256: shaA,
+    activate: false,
+  });
+  ok(
+    overCap.type === 'policyRegistered' &&
+      overCap.ok === false &&
+      overCap.reason === 'too_many_uploaded_policies',
+    '17th uploaded policy fails closed with too_many_uploaded_policies'
+  );
+
+  // 11. handleLoadAnthro XML SHA change invalidates active policy and purges mismatched uploaded policies
+  const loadB = await harness.send({
+    type: 'loadAnthro',
+    xmlUrl: './anthro/anthro01_physics_b.xml',
+    expectedSha256: shaB,
+  });
+  ok(loadB.type === 'anthroLoaded' && loadB.ok === true, 'loadAnthro succeeds for XML B');
+  ok(loadB.xmlShaChanged === true, 'loadAnthro reports xmlShaChanged=true when SHA changes');
+
+  // Old shaA policy must be purged and fail closed
+  const physOldPurged = await harness.send({
+    type: 'anthroPhysics',
+    steps: 5,
+    usePolicy: true,
+    policyId: 'rtx3080_stand_v1',
+    epoch: 4,
+  });
+  ok(
+    physOldPurged.type === 'anthroError',
+    'purged shaA policy fails closed after XML B hot-reload'
+  );
+
+  // Active policy without policyId must also fail closed (anthroPolicy was invalidated!)
+  const physNoActive = await harness.send({
+    type: 'anthroPhysics',
+    steps: 5,
+    usePolicy: true,
+    epoch: 5,
+  });
+  ok(
+    physNoActive.type === 'anthroError',
+    'invalidated active policy fails closed after XML B hot-reload'
+  );
+
+  // Hash-less policy survives XML SHA change and can be selected cleanly
+  const physUniversal = await harness.send({
+    type: 'anthroPhysics',
+    steps: 5,
+    usePolicy: true,
+    policyId: 'universal_policy_nosha',
+    epoch: 6,
+  });
+  ok(
+    physUniversal.type === 'anthroPhysics' &&
+      physUniversal.ok === true &&
+      physUniversal.policyId === 'universal_policy_nosha',
+    'hash-less uploaded policy remains selectable after XML hot-reload'
+  );
+
+  console.log(`PASS tools/test_policy_worker_parity.cjs (${passed} assertions)`);
+}
+
+runTests().catch((err) => {
+  console.error('FAIL tools/test_policy_worker_parity.cjs:', err);
+  process.exit(1);
+});

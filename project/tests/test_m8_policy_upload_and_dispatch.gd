@@ -255,14 +255,67 @@ func _test_policy_validator_accepts_and_fails_closed(t: TestHarness) -> void:
 	t.assert_false(bool(r_bad_sha.get("ok", true)), "rejects malformed physics_xml_sha256")
 	t.assert_eq(str(r_bad_sha.get("reason", "")), "invalid_physics_sha256", "invalid_physics_sha256 reason")
 
-	# 2i. Reserved and invalid policy IDs
-	var r_resv := bridge.register_uploaded_policy_json("smoke_untrained", trained_json)
-	t.assert_false(bool(r_resv.get("ok", true)), "rejects overwriting reserved smoke_untrained ID")
-	t.assert_eq(str(r_resv.get("reason", "")), "reserved_policy_id", "reserved policy ID reason")
+	# 2i. Reserved, prototype-pollution, and invalid policy IDs
+	for bad_resv_id in ["smoke_untrained", "manual", "__proto__", "constructor", "prototype"]:
+		var r_resv := bridge.register_uploaded_policy_json(bad_resv_id, trained_json)
+		t.assert_false(bool(r_resv.get("ok", true)), "rejects reserved/prototype policy ID '%s'" % bad_resv_id)
+		t.assert_eq(str(r_resv.get("reason", "")), "reserved_policy_id", "reserved policy ID reason for '%s'" % bad_resv_id)
 
 	var r_bad_id := bridge.register_uploaded_policy_json("../evil path", trained_json)
 	t.assert_false(bool(r_bad_id.get("ok", true)), "rejects unsafe policy ID")
 	t.assert_eq(str(r_bad_id.get("reason", "")), "invalid_policy_id", "invalid policy ID reason")
+
+	# 2j. Forbidden prototype-pollution keys inside parsed policy JSON (root, obs_rms, layer)
+	for bad_key in ["__proto__", "constructor", "prototype"]:
+		var d_key := _clone_smoke_policy_dict(bridge)
+		d_key[bad_key] = {"polluted": true}
+		var r_key := bridge.register_uploaded_policy_json("bad_key_" + bad_key.replace("_", "x"), JSON.stringify(d_key))
+		t.assert_false(bool(r_key.get("ok", true)), "rejects forbidden root key '%s'" % bad_key)
+		t.assert_eq(str(r_key.get("reason", "")), "invalid_policy_key", "forbidden root key reason for '%s'" % bad_key)
+
+	var d_layer_key := _clone_smoke_policy_dict(bridge)
+	(d_layer_key["layers"][0] as Dictionary)["constructor"] = "evil"
+	var r_layer_key := bridge.register_uploaded_policy_json("bad_layer_key", JSON.stringify(d_layer_key))
+	t.assert_false(bool(r_layer_key.get("ok", true)), "rejects forbidden key inside layer")
+	t.assert_eq(str(r_layer_key.get("reason", "")), "invalid_policy_key", "forbidden layer key reason")
+
+	# 2k. Float32 overflow (1e300 finite in float64, overflows IEEE-754 float32!)
+	var d_f32_mean := _clone_smoke_policy_dict(bridge)
+	(d_f32_mean["obs_mean"] as Array)[0] = 1.0e300
+	var r_f32_mean := bridge.register_uploaded_policy_json("bad_f32_mean", JSON.stringify(d_f32_mean))
+	t.assert_false(bool(r_f32_mean.get("ok", true)), "rejects Float32 overflow 1e300 in obs_mean")
+	t.assert_eq(str(r_f32_mean.get("reason", "")), "invalid_obs_mean", "Float32 overflow obs_mean reason")
+
+	var d_f32_std := _clone_smoke_policy_dict(bridge)
+	(d_f32_std["obs_std"] as Array)[2] = 1.0e300
+	var r_f32_std := bridge.register_uploaded_policy_json("bad_f32_std", JSON.stringify(d_f32_std))
+	t.assert_false(bool(r_f32_std.get("ok", true)), "rejects Float32 overflow 1e300 in obs_std")
+	t.assert_eq(str(r_f32_std.get("reason", "")), "invalid_obs_std", "Float32 overflow obs_std reason")
+
+	var d_f32_raw_w := _clone_smoke_policy_dict(bridge)
+	(d_f32_raw_w["layers"][0] as Dictionary)["weight"] = [[1.0e300]]
+	var r_f32_raw_w := bridge.register_uploaded_policy_json("bad_f32_raw_w", JSON.stringify(d_f32_raw_w))
+	t.assert_false(bool(r_f32_raw_w.get("ok", true)), "rejects Float32 overflow 1e300 in raw layer weight")
+	t.assert_eq(str(r_f32_raw_w.get("reason", "")), "invalid_layer_weights", "Float32 overflow raw weight reason")
+
+	# 2l. Whitespace-only physics_xml_sha256, huge out_dim, excessive nested array depth
+	var d_ws_sha := _clone_smoke_policy_dict(bridge)
+	d_ws_sha["physics_xml_sha256"] = "   "
+	var r_ws_sha := bridge.register_uploaded_policy_json("bad_ws_sha", JSON.stringify(d_ws_sha))
+	t.assert_false(bool(r_ws_sha.get("ok", true)), "rejects whitespace-only physics_xml_sha256")
+	t.assert_eq(str(r_ws_sha.get("reason", "")), "invalid_physics_sha256", "whitespace physics_xml_sha256 reason")
+
+	var d_huge_dim := _clone_smoke_policy_dict(bridge)
+	(d_huge_dim["layers"][0] as Dictionary)["out_dim"] = 999999999
+	var r_huge_dim := bridge.register_uploaded_policy_json("bad_huge_dim", JSON.stringify(d_huge_dim))
+	t.assert_false(bool(r_huge_dim.get("ok", true)), "rejects out_dim > MAX_LAYER_DIM")
+	t.assert_eq(str(r_huge_dim.get("reason", "")), "layer_dim_mismatch", "huge out_dim reason")
+
+	var d_deep_arr := _clone_smoke_policy_dict(bridge)
+	(d_deep_arr["layers"][0] as Dictionary)["weight"] = [[[[[[1.0]]]]]]
+	var r_deep_arr := bridge.register_uploaded_policy_json("bad_deep_arr", JSON.stringify(d_deep_arr))
+	t.assert_false(bool(r_deep_arr.get("ok", true)), "rejects raw weight nested deeper than MAX_NESTED_ARRAY_DEPTH")
+	t.assert_eq(str(r_deep_arr.get("reason", "")), "invalid_layer_weights", "excessive depth reason")
 
 	# Verify zero state corruption after all rejections
 	t.assert_eq(
@@ -275,6 +328,35 @@ func _test_policy_validator_accepts_and_fails_closed(t: TestHarness) -> void:
 		baseline_active,
 		"fail-closed rejections preserve active policy selection"
 	)
+
+	# 3. auto_select = false preserves active policy while registering into available_policies
+	var r_no_sel := bridge.register_uploaded_policy_json("background_policy_v1", trained_json, false)
+	t.assert_true(bool(r_no_sel.get("ok", false)), "auto_select=false registration succeeds")
+	t.assert_eq(bridge.anthro_policy, baseline_active, "auto_select=false preserves current active policy")
+	t.assert_eq(
+		bridge.get_available_policies().size(),
+		baseline_count + 1,
+		"auto_select=false adds policy to available_policies"
+	)
+
+	# 4. MAX_UPLOADED_POLICIES cap (16 uploaded policies max; 17th fails closed)
+	# Currently 3 uploaded policies are registered (rtx3080_stand_v1, short_run_check, background_policy_v1).
+	for slot_i in range(4, AnthroBridge.MAX_UPLOADED_POLICIES + 1):
+		var slot_res := bridge.register_uploaded_policy_json("cap_policy_%02d" % slot_i, trained_json, false)
+		t.assert_true(bool(slot_res.get("ok", false)), "cap slot %d/%d registers cleanly" % [slot_i, AnthroBridge.MAX_UPLOADED_POLICIES])
+	var r_over_cap := bridge.register_uploaded_policy_json("cap_policy_overflow", trained_json, false)
+	t.assert_false(bool(r_over_cap.get("ok", true)), "17th uploaded policy fails closed at MAX_UPLOADED_POLICIES")
+	t.assert_eq(
+		str(r_over_cap.get("reason", "")),
+		"too_many_uploaded_policies",
+		"17th uploaded policy reason is too_many_uploaded_policies"
+	)
+	t.assert_eq(
+		bridge.get_available_policies().size(),
+		1 + AnthroBridge.MAX_UPLOADED_POLICIES,
+		"available_policies stays capped at smoke_untrained + MAX_UPLOADED_POLICIES"
+	)
+
 	var tw := bridge.run_twitch_test(1.0)
 	t.assert_true(bool(tw.get("ok", false)), "active trained policy still runs twitch test cleanly after rejections")
 	t.assert_true(bridge.anthro_all_finite, "anthro_all_finite stays true after twitch test")
@@ -374,7 +456,7 @@ func _test_hub_client_lab_experiment_specs_and_dispatch(t: TestHarness) -> void:
 					"run_id": "run_%s" % lab_key,
 					"repo_id": repo_id,
 					"action_id": act_id,
-					"status": "ok",
+					"status": "succeeded",
 					"exit_code": 0,
 					"commit_sha": "abcdef1234567890abcdef1234567890abcdef12",
 					"finished_at": "2026-12-05T10:00:00Z",
@@ -386,7 +468,8 @@ func _test_hub_client_lab_experiment_specs_and_dispatch(t: TestHarness) -> void:
 		var d_res := hub.dispatch_lab_experiment(str(lab_key))
 		t.assert_true(bool(d_res.get("ok", false)), "owner dispatch succeeds for %s" % lab_key)
 		var est := hub.get_lab_experiment_state(str(lab_key))
-		t.assert_eq(str(est.get("status", "")), "ok", "%s tracked status is ok" % lab_key)
+		t.assert_eq(str(est.get("status", "")), "succeeded", "%s tracked status is succeeded" % lab_key)
+		t.assert_false(bool(est.get("running", true)), "%s running flag cleared after completion" % lab_key)
 		t.assert_eq(int(est.get("exit_code", -1)), 0, "%s tracked exit_code is 0" % lab_key)
 		t.assert_eq(
 			str(est.get("commit_sha", "")),
@@ -400,6 +483,55 @@ func _test_hub_client_lab_experiment_specs_and_dispatch(t: TestHarness) -> void:
 
 	t.assert_eq(spy.calls.size(), 4, "owner dispatch made exact 4 POST requests")
 	t.assert_true(updated_events.size() >= 4, "lab_experiment_updated signal emitted for lab runs")
+
+	# 7. Concurrent dispatch guard while running == true -> returns experiment_already_running, zero extra POSTs
+	var bio_entry := hub._ensure_lab_experiment_entry("bioprinting")
+	bio_entry["running"] = true
+	bio_entry["status"] = "running"
+	var r_dup := hub.dispatch_lab_experiment("bioprinting")
+	t.assert_false(bool(r_dup.get("ok", true)), "concurrent dispatch fails closed while running")
+	t.assert_eq(
+		str(r_dup.get("reason", "")),
+		"experiment_already_running",
+		"concurrent dispatch reason is experiment_already_running"
+	)
+	t.assert_eq(spy.calls.size(), 4, "concurrent dispatch makes ZERO duplicate POST requests")
+	t.assert_true(
+		bool(hub.get_lab_experiment_state("bioprinting").get("running", false)),
+		"concurrent rejection does not prematurely clear in-flight running flag"
+	)
+
+	# 8. Numeric HTTP error status codes (409, 500, 0) normalize to status == "error" and clear running
+	for http_code in [409, 500, 0]:
+		var err_snap := hub.record_lab_experiment_result("bioprinting", {
+			"ok": false,
+			"status": http_code,
+			"error": "http_err_%d" % http_code,
+		})
+		t.assert_eq(
+			str(err_snap.get("status", "")),
+			"error",
+			"numeric HTTP status %d normalizes to status == 'error'" % http_code
+		)
+		t.assert_eq(int(err_snap.get("http_status", -1)), http_code, "http_status preserves %d" % http_code)
+		t.assert_false(bool(err_snap.get("running", true)), "HTTP error %d clears running flag" % http_code)
+
+	# Also test _on_js_hub_action_result early-rejection / HTTP error callback path directly
+	var motor_entry := hub._ensure_lab_experiment_entry("motor_lab")
+	motor_entry["running"] = true
+	motor_entry["status"] = "running"
+	hub._on_js_hub_action_result([JSON.stringify({
+		"ok": false,
+		"status": 0,
+		"http_status": 0,
+		"repo_id": "humanoid-robotics",
+		"action_id": "run_anthro_tests",
+		"error": "action_in_progress",
+	})])
+	var motor_after_rej := hub.get_lab_experiment_state("motor_lab")
+	t.assert_false(bool(motor_after_rej.get("running", true)), "web early rejection clears running flag")
+	t.assert_eq(str(motor_after_rej.get("status", "")), "error", "web early rejection sets status == 'error'")
+	t.assert_eq(str(motor_after_rej.get("error", "")), "action_in_progress", "web early rejection preserves error")
 
 	hub.free()
 
@@ -474,10 +606,32 @@ func _test_hud_and_main_policy_upload_and_lab_experiment_ui(t: TestHarness) -> v
 	t.assert_true(status_lbl.text.contains("Rejected policy"), "upload status displays rejection reason")
 	_assert_pure_ascii(t, status_lbl.text, "MotorLabPolicyUploadStatusLabel error")
 
-	# Native missing file path fails closed cleanly
+	# Native missing file path fails closed cleanly and emits policy_upload_completed
+	var pre_read_signals: Array[Dictionary] = []
+	main.anthro_bridge.policy_upload_completed.connect(func(res: Dictionary) -> void:
+		pre_read_signals.append(res)
+	)
 	var miss_res := main.hud.load_policy_json_from_file("/nonexistent_policy_file_xyz.json")
 	t.assert_false(bool(miss_res.get("ok", true)), "load_policy_json_from_file fails closed on missing file")
 	t.assert_eq(str(miss_res.get("reason", "")), "file_not_found", "missing file returns file_not_found")
+	t.assert_eq(pre_read_signals.size(), 1, "missing file emits policy_upload_completed")
+
+	# Native oversized (> 16 MiB) file fails closed before loading into memory
+	var big_path := "user://_test_m8_oversized_policy.json"
+	var big_fh := FileAccess.open(big_path, FileAccess.WRITE)
+	t.assert_true(big_fh != null, "created temporary oversized policy test file")
+	if big_fh != null:
+		var chunk := PackedByteArray()
+		chunk.resize(1024 * 1024)
+		chunk.fill(32)
+		for _mb in range(17):
+			big_fh.store_buffer(chunk)
+		big_fh.close()
+		var big_file_res := main.hud.load_policy_json_from_file(big_path)
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(big_path))
+		t.assert_false(bool(big_file_res.get("ok", true)), "load_policy_json_from_file rejects >16 MiB file")
+		t.assert_eq(str(big_file_res.get("reason", "")), "policy_too_large", "oversized file returns policy_too_large")
+		t.assert_eq(pre_read_signals.size(), 2, "oversized file emits policy_upload_completed")
 
 	# 2. All 4 Run Live Repo Experiment buttons & status labels (offline-safe + synthetic result display)
 	var exp_controls := {
@@ -487,6 +641,7 @@ func _test_hud_and_main_policy_upload_and_lab_experiment_ui(t: TestHarness) -> v
 		"motor_lab": ["MotorLabRunExperimentBtn", "MotorLabExperimentStatusLabel"],
 	}
 
+	main.hud.refresh_lab_experiment_strips()
 	main.hud.refresh_hud()
 	for lab_key in exp_controls.keys():
 		var btn_name := str(exp_controls[lab_key][0])
@@ -497,6 +652,7 @@ func _test_hud_and_main_policy_upload_and_lab_experiment_ui(t: TestHarness) -> v
 		t.assert_true(lbl != null, "%s exists in HUD" % lbl_name)
 		if btn != null:
 			t.assert_true(btn.disabled, "%s is disabled when Local Hub is offline" % btn_name)
+			t.assert_eq(btn.tooltip_text, HubClient.OFFLINE_EXPERIMENT_HINT, "%s offline tooltip set" % btn_name)
 			_assert_pure_ascii(t, btn.text, btn_name)
 		if lbl != null:
 			t.assert_eq(lbl.text, HubClient.OFFLINE_EXPERIMENT_HINT, "%s shows quiet offline hint" % lbl_name)
@@ -506,18 +662,23 @@ func _test_hud_and_main_policy_upload_and_lab_experiment_ui(t: TestHarness) -> v
 		t.assert_false(bool(off_dispatch.get("ok", true)), "JS dispatchLabExperiment(%s) inert offline" % lab_key)
 		t.assert_eq(str(off_dispatch.get("reason", "")), "hub_offline", "JS dispatchLabExperiment(%s) reports hub_offline" % lab_key)
 
-		# Feed synthetic experiment result and verify live status readout
+		# Feed synthetic experiment result with real hub status "succeeded" and verify green [OK] readout
 		main.hub_client.record_lab_experiment_result(str(lab_key), {
 			"run": {
-				"status": "ok",
+				"status": "succeeded",
 				"exit_code": 0,
 				"commit_sha": "1234567890abcdef1234567890abcdef12345678",
 				"finished_at": "2026-12-05T10:05:00Z",
 			},
 			"stdout": "Synthetic %s verification PASS\n" % lab_key,
 		})
-		main.hud.refresh_hud()
 		if lbl != null:
+			t.assert_true(lbl.text.begins_with("[OK]"), "%s renders 'succeeded' as [OK] badge" % lbl_name)
+			t.assert_eq(
+				lbl.get_theme_color("font_color"),
+				HudController.COL_EMERALD,
+				"%s renders 'succeeded' with emerald color" % lbl_name
+			)
 			t.assert_true(lbl.text.contains("12345678"), "%s displays short commit SHA" % lbl_name)
 			t.assert_true(lbl.text.contains("exit 0"), "%s displays exit code 0" % lbl_name)
 			t.assert_true(lbl.text.contains("Synthetic %s" % lab_key), "%s displays trimmed output excerpt" % lbl_name)
@@ -525,6 +686,34 @@ func _test_hud_and_main_policy_upload_and_lab_experiment_ui(t: TestHarness) -> v
 
 		var state_res: Dictionary = main.invoke_bridge_method("getLabExperimentState", [str(lab_key)])
 		t.assert_true(bool(state_res.get("ok", false)), "JS getLabExperimentState(%s) succeeds" % lab_key)
-		t.assert_eq(str(state_res.get("status", "")), "ok", "JS getLabExperimentState(%s) reflects ok status" % lab_key)
+		t.assert_eq(str(state_res.get("status", "")), "succeeded", "JS getLabExperimentState(%s) reflects succeeded status" % lab_key)
+
+	# Verify error result renders [ERROR] in red and clears running state
+	main.hub_client.record_lab_experiment_result("motor_lab", {
+		"ok": false,
+		"http_status": 500,
+		"status": "error",
+		"exit_code": -1,
+		"error": "http_500",
+	})
+	var motor_lbl := main.hud.find_child("MotorLabExperimentStatusLabel", true, false) as Label
+	if motor_lbl != null:
+		t.assert_true(motor_lbl.text.begins_with("[ERROR]"), "MotorLabExperimentStatusLabel renders [ERROR]")
+		t.assert_eq(
+			motor_lbl.get_theme_color("font_color"),
+			HudController.COL_RED,
+			"MotorLabExperimentStatusLabel renders error in red"
+		)
+
+	# Verify owner-auth & ready tooltips when connection state changes
+	main.hub_client._set_connection_state("unauthenticated", "")
+	var motor_btn := main.hud.find_child("MotorLabRunExperimentBtn", true, false) as Button
+	if motor_btn != null:
+		t.assert_true(motor_btn.disabled, "MotorLabRunExperimentBtn disabled when unauthenticated")
+		t.assert_eq(motor_btn.tooltip_text, HubClient.OWNER_AUTH_EXPERIMENT_HINT, "unauthenticated tooltip set")
+	main.hub_client._set_connection_state("connected", "owner")
+	if motor_btn != null:
+		t.assert_false(motor_btn.disabled, "MotorLabRunExperimentBtn enabled when owner connected")
+		t.assert_true(motor_btn.tooltip_text.contains("humanoid-robotics"), "owner ready tooltip names repo")
 
 	main.free()

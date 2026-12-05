@@ -214,10 +214,22 @@ def test_start_hub_ps1_security_defaults_and_runners() -> None:
     assert '[string]$DataDir = ""' in text
     assert "[switch]$DryRun" in text
 
-    # Runner fallback chain: uv -> .venv\Scripts\python.exe -> python
-    assert 'Get-Command -Name "uv"' in text
+    # Runner fallback chain: uv -> .venv\Scripts\python.exe -> python -> py -3
+    # Uses -CommandType Application and skips WindowsApps Store python.exe stub.
+    assert 'Get-Command -Name "uv" -CommandType Application' in text
     assert '"python.exe"' in text
-    assert 'Get-Command -Name "python"' in text
+    assert 'Get-Command -Name "python" -CommandType Application' in text
+    assert 'Get-Command -Name "py" -CommandType Application' in text
+    assert r"*\Microsoft\WindowsApps\python.exe" in text
+
+    # Native process invocation must isolate PS 5.1 stderr termination under ErrorActionPreference="Stop"
+    assert '$ErrorActionPreference = "Continue"' in text
+    assert "& $Runner.Executable @AllArgs" in text
+    assert 'finally {' in text
+
+    # CommandLineToArgvW trailing-backslash escaping & IPv6 host bracketing
+    assert r"-replace '(\\+)$', '$1$1'" in text
+    assert "Format-HostForUrl" in text
 
     # Prints expected owner.token path without reading contents
     assert 'Join-Path $ExpectedDataDir "owner.token"' in text
@@ -247,3 +259,5 @@ def test_install_task_scheduler_ps1_contract() -> None:
     assert "-RunLevel Limited" in text
     assert "Register-ScheduledTask" in text
     assert "Unregister-ScheduledTask" in text
+    assert r"-replace '(\\+)$', '$1$1'" in text
+    assert r"""-replace '(\\*)"', '$1$1\"'""" in text

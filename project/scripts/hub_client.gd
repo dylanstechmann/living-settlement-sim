@@ -838,6 +838,7 @@ func _ensure_lab_experiment_entry(lab_key: String) -> Dictionary:
 			"label": str(spec["label"]),
 			"zone_id": str(spec["zone_id"]),
 			"status": "idle",
+			"http_status": 0,
 			"running": false,
 			"commit_sha": "",
 			"exit_code": -1,
@@ -915,7 +916,11 @@ func record_lab_experiment_result(lab_key: String, payload: Dictionary) -> Dicti
 	elif bool(payload.get("ok", false)) and err_text.is_empty():
 		exit_code = 0
 
-	var status_str := str(run_d.get("status", payload.get("status", ""))).strip_edges().to_lower()
+	var status_str := ""
+	if run_d.has("status") and typeof(run_d["status"]) == TYPE_STRING:
+		status_str = str(run_d["status"]).strip_edges().to_lower()
+	elif payload.has("status") and typeof(payload["status"]) == TYPE_STRING:
+		status_str = str(payload["status"]).strip_edges().to_lower()
 	if status_str.is_empty():
 		if not err_text.is_empty():
 			status_str = "error"
@@ -923,6 +928,12 @@ func record_lab_experiment_result(lab_key: String, payload: Dictionary) -> Dicti
 			status_str = "ok"
 		else:
 			status_str = "failed"
+
+	var http_status := 0
+	if payload.has("http_status") and (typeof(payload["http_status"]) == TYPE_INT or typeof(payload["http_status"]) == TYPE_FLOAT):
+		http_status = int(payload["http_status"])
+	elif payload.has("status") and (typeof(payload["status"]) == TYPE_INT or typeof(payload["status"]) == TYPE_FLOAT):
+		http_status = int(payload["status"])
 
 	var commit_sha := str(run_d.get("commit_sha", payload.get("commit_sha", ""))).strip_edges()
 	var ts_str := str(
@@ -941,6 +952,7 @@ func record_lab_experiment_result(lab_key: String, payload: Dictionary) -> Dicti
 			raw_out = str(sum_d.get("stderr_preview", ""))
 
 	entry["status"] = status_str
+	entry["http_status"] = http_status
 	entry["running"] = false
 	entry["commit_sha"] = commit_sha
 	entry["exit_code"] = exit_code
@@ -1000,7 +1012,19 @@ func dispatch_lab_experiment(lab_key: String, params: Dictionary = {}) -> Dictio
 		}
 
 	var entry := _ensure_lab_experiment_entry(clean_key)
+	if bool(entry.get("running", false)):
+		return {
+			"ok": false,
+			"reason": "experiment_already_running",
+			"error": "experiment_already_running",
+			"lab_key": clean_key,
+			"repo_id": repo_id,
+			"action_id": action_id,
+			"message": "Experiment already running for %s (%s / %s)" % [clean_key, repo_id, action_id],
+			"experiment": get_lab_experiment_state(clean_key),
+		}
 	entry["status"] = "running"
+	entry["http_status"] = 0
 	entry["running"] = true
 	entry["error"] = ""
 	lab_experiment_updated.emit(clean_key, get_lab_experiment_state(clean_key))
@@ -1008,8 +1032,12 @@ func dispatch_lab_experiment(lab_key: String, params: Dictionary = {}) -> Dictio
 	var res := trigger_action(repo_id, action_id, params)
 	if not bool(res.get("ok", false)):
 		var err_str := str(res.get("error", "action_failed"))
+		var http_code := int(res.get("http_status", res.get("status", 0))) if (
+			typeof(res.get("http_status", 0)) == TYPE_INT or typeof(res.get("status", 0)) == TYPE_INT
+		) else 0
 		record_lab_experiment_result(clean_key, {
 			"ok": false,
+			"http_status": http_code,
 			"status": "error",
 			"exit_code": -1,
 			"error": err_str,
@@ -1056,7 +1084,12 @@ func trigger_action(repo_id: String, action_id: String, params: Dictionary = {})
 			_sync_lab_experiments_from_action(clean_repo, clean_act, payload)
 			action_completed.emit(clean_repo, payload)
 			return {"ok": true, "result": payload}
-		return {"ok": false, "status": int(res.get("status", 0)), "error": str(res.get("error", "action_failed"))}
+		return {
+			"ok": false,
+			"http_status": int(res.get("status", 0)),
+			"status": "error",
+			"error": str(res.get("error", "action_failed")),
+		}
 
 	if OS.has_feature("web"):
 		var hub_js: Variant = _get_web_hub_bridge()
@@ -1075,10 +1108,10 @@ func trigger_action(repo_id: String, action_id: String, params: Dictionary = {})
 				_sync_lab_experiments_from_action(clean_repo, clean_act, payload)
 				action_completed.emit(clean_repo, payload)
 			else:
-				var fail := {"ok": false, "status": status, "error": err_msg}
+				var fail := {"ok": false, "http_status": status, "status": "error", "error": err_msg}
 				_sync_lab_experiments_from_action(clean_repo, clean_act, fail)
 				action_completed.emit(clean_repo, fail)
-		)
+		, 125.0)
 		return {"ok": true, "async_pending": true}
 
 	return {"ok": false, "error": "not_connected"}
@@ -1785,9 +1818,15 @@ func _on_js_hub_action_result(js_args: Array) -> void:
 		if not repo_id.is_empty():
 			action_completed.emit(repo_id, payload)
 	else:
+		var http_code := 0
+		if d.has("http_status") and (typeof(d["http_status"]) == TYPE_INT or typeof(d["http_status"]) == TYPE_FLOAT):
+			http_code = int(d["http_status"])
+		elif d.has("status") and (typeof(d["status"]) == TYPE_INT or typeof(d["status"]) == TYPE_FLOAT):
+			http_code = int(d["status"])
 		var fail := {
 			"ok": false,
-			"status": int(d.get("status", 0)),
+			"http_status": http_code,
+			"status": "error",
 			"error": str(d.get("error", "action_failed")),
 		}
 		last_action_result = fail.duplicate(true)
@@ -1884,12 +1923,18 @@ func _on_native_feeds_response(ok: bool, _status: int, data: Variant, _err: Stri
 		_apply_feeds_payload(data as Dictionary)
 
 
-func _native_fetch_json(method: String, path: String, body: Variant, callback: Callable) -> void:
+func _native_fetch_json(
+	method: String,
+	path: String,
+	body: Variant,
+	callback: Callable,
+	timeout_sec: float = 15.0
+) -> void:
 	if hub_base_url.is_empty() or not is_inside_tree():
 		callback.call(false, 0, null, "hub_not_ready")
 		return
 	var req := HTTPRequest.new()
-	req.timeout = 15.0
+	req.timeout = maxf(1.0, timeout_sec)
 	add_child(req)
 
 	var headers := PackedStringArray(["Accept: application/json", "Origin: %s" % hub_base_url])

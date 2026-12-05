@@ -933,6 +933,7 @@
               msg.type === 'anthroKinematics' ||
               msg.type === 'policyLoaded' ||
               msg.type === 'policyRegistered' ||
+              msg.type === 'policyRejected' ||
               msg.type === 'policyCheck' ||
               msg.type === 'anthroPhysics' ||
               msg.type === 'anthroReset' ||
@@ -1128,12 +1129,21 @@
           anthroBridge.workerFailed = Boolean(mujocoWorkerFailed);
           anthroBridge.anthroLoaded = false;
           anthroBridge.policyLoaded = false;
+          anthroBridge.activePolicyId = '';
         },
       };
       window.__LIVING_SETTLEMENT_MUJOCO__ = mujocoBridge;
 
       // Dedicated Milestone 7/8 Anthro-01 bridge sharing the lazy mujoco-worker.js instance.
       const ANTHRO_MAX_POLICY_JSON_BYTES = 16 * 1024 * 1024;
+      const ANTHRO_MAX_UPLOADED_POLICIES = 16;
+      const ANTHRO_RESERVED_POLICY_IDS = new Set([
+        'manual',
+        'smoke_untrained',
+        '__proto__',
+        'constructor',
+        'prototype',
+      ]);
       const anthroPolicyFileInputEl = document.getElementById('anthro-policy-file-input');
 
       function derivePolicyIdFromFilename(fileName) {
@@ -1144,7 +1154,7 @@
           .slice(0, 56);
         let clean = stem || 'uploaded_policy';
         const low = clean.toLowerCase();
-        if (low === 'manual' || low === 'smoke_untrained') {
+        if (ANTHRO_RESERVED_POLICY_IDS.has(low)) {
           clean = ('uploaded_' + clean).slice(0, 64);
         }
         return clean;
@@ -1175,6 +1185,7 @@
         _onAnthroPhysics: null,
         _onPolicyLoaded: null,
         _onPolicyRegistered: null,
+        _onPolicyRejected: null,
         _onPolicyUploadResult: null,
         _onAnthroError: null,
 
@@ -1238,6 +1249,10 @@
           if (msg.type === 'anthroLoaded') {
             this.anthroLoaded = true;
             this.lastError = '';
+            if (msg.xmlShaChanged) {
+              this.policyLoaded = false;
+              this.activePolicyId = '';
+            }
             this.lastSha256 = String(msg.sha256 || '');
             this.lastWrapPoints = Number(msg.totalWrapPoints || 0);
             if (msg.mujocoVersion) {
@@ -1320,13 +1335,21 @@
           }
 
           if (msg.type === 'policyRegistered') {
-            if (msg.ok) {
+            if (msg.ok && msg.activated !== false) {
               this.policyLoaded = true;
               this.activePolicyId = String(msg.policyId || '');
               this.lastError = '';
             }
             if (this._onPolicyRegistered) {
               safeMujocoCallback(this._onPolicyRegistered, JSON.stringify(msg));
+            }
+            if (pending) pending.resolve(msg);
+            return;
+          }
+
+          if (msg.type === 'policyRejected') {
+            if (this._onPolicyRejected) {
+              safeMujocoCallback(this._onPolicyRejected, JSON.stringify(msg));
             }
             if (pending) pending.resolve(msg);
             return;
@@ -1379,6 +1402,7 @@
           if (msg.type === 'anthroDisposed') {
             this.anthroLoaded = false;
             this.policyLoaded = false;
+            this.activePolicyId = '';
             this.lastWrapPoints = 0;
             if (pending) pending.resolve(msg);
           }
@@ -1512,14 +1536,23 @@
           return true;
         },
 
-        requestRegisterUploadedPolicy(policyId, policyJson, expectedPhysicsSha256) {
+        requestRegisterUploadedPolicy(policyId, policyJson, expectedPhysicsSha256, activate) {
           const cleanId = String(policyId == null ? '' : policyId).trim();
           const rawText = String(policyJson == null ? '' : policyJson);
-          if (!cleanId || !rawText || rawText.length > ANTHRO_MAX_POLICY_JSON_BYTES) {
+          if (
+            !cleanId ||
+            ANTHRO_RESERVED_POLICY_IDS.has(cleanId.toLowerCase()) ||
+            !rawText ||
+            rawText.length > ANTHRO_MAX_POLICY_JSON_BYTES
+          ) {
             return false;
           }
           const byteLen = new TextEncoder().encode(rawText).byteLength;
           if (byteLen > ANTHRO_MAX_POLICY_JSON_BYTES) {
+            return false;
+          }
+          const exists = Object.prototype.hasOwnProperty.call(this._uploadedPolicies, cleanId);
+          if (!exists && Object.keys(this._uploadedPolicies).length >= ANTHRO_MAX_UPLOADED_POLICIES) {
             return false;
           }
           this._uploadedPolicies[cleanId] = rawText;
@@ -1529,7 +1562,7 @@
               cleanId,
               rawText,
               expectedPhysicsSha256 || this.lastSha256,
-              true
+              activate !== false
             ).catch(() => {});
           }
           return true;
@@ -1651,6 +1684,10 @@
           const reader = new FileReader();
           reader.onload = () => {
             const text = typeof reader.result === 'string' ? reader.result : '';
+            const simBridge = window.__LIVING_SETTLEMENT__;
+            const godotHandlesUpload = Boolean(
+              simBridge && typeof simBridge.loadUploadedPolicyJson === 'function'
+            );
             const res = anthroBridge.loadUploadedPolicyJson(derivedId, text);
             if (res && typeof res.then === 'function') {
               res
@@ -1671,7 +1708,8 @@
                     })
                   );
                 });
-            } else {
+            } else if (!godotHandlesUpload || (res && (res.reason === 'empty_policy_json' || res.reason === 'policy_too_large'))) {
+              // Only fire JS callback when Godot's loadUploadedPolicyJson did NOT already handle & emit it.
               safeMujocoCallback(
                 anthroBridge._onPolicyUploadResult,
                 JSON.stringify(res || { ok: false, reason: 'upload_failed' })
@@ -2386,12 +2424,27 @@
         async triggerAction(repoId, actionId, paramsJsonOrObj) {
           const rid = String(repoId || this.workbenchRepoId || '').trim();
           const aid = String(actionId || '').trim();
-          if (!rid || !aid) return { ok: false, error: 'invalid_action' };
+          const emitEarlyRejection = (errCode) => {
+            safeHubCallback(
+              this._onActionResult,
+              JSON.stringify({
+                ok: false,
+                status: 0,
+                http_status: 0,
+                repo_id: rid,
+                action_id: aid,
+                error: errCode,
+                data: null,
+              })
+            );
+            return { ok: false, error: errCode };
+          };
+          if (!rid || !aid) return emitEarlyRejection('invalid_action');
           if (!this.authenticated || this.role !== 'owner') {
-            return { ok: false, error: 'owner_role_required' };
+            return emitEarlyRejection('owner_role_required');
           }
           if (this.actionRunning) {
-            return { ok: false, error: 'action_in_progress' };
+            return emitEarlyRejection('action_in_progress');
           }
           let paramsObj = {};
           if (paramsJsonOrObj && typeof paramsJsonOrObj === 'object') {
@@ -2447,6 +2500,7 @@
               JSON.stringify({
                 ok: true,
                 status: Number(res.status || 200),
+                http_status: Number(res.status || 200),
                 repo_id: rid,
                 action_id: aid,
                 error: '',
@@ -2464,6 +2518,7 @@
             JSON.stringify({
               ok: false,
               status: Number(res.status || 0),
+              http_status: Number(res.status || 0),
               repo_id: rid,
               action_id: aid,
               error: String(res.error || 'action_failed'),

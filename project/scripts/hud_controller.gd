@@ -360,11 +360,6 @@ const WS_ROLE_FOCUS_LABELS := {
 }
 const WS_ANTHRO_VIEW_IDS: Array[String] = ["all", "bones", "muscles", "tendons"]
 const WS_ANTHRO_VIEW_LABELS: Array[String] = ["All", "Bones", "Muscles", "Tendons"]
-const ML_POLICY_IDS: Array[String] = ["manual", "smoke_untrained"]
-const ML_POLICY_LABELS: Array[String] = [
-	"Manual Muscle Excitation",
-	"smoke_untrained (2k steps - UNTRAINED)",
-]
 
 # Motor Lab controls (Anthro-01 Physics Test Stand)
 var _ml_robot_selector_box: HFlowContainer = null
@@ -1124,6 +1119,8 @@ func close_all_panels() -> void:
 		anthro_bridge.close_motor_lab()
 	if prev_panel == "lab_workbench" and hub_client != null and hub_client.workbench_open:
 		hub_client.set_workbench_state(false, hub_client.workbench_repo_id)
+	if _ml_policy_file_dialog != null and is_instance_valid(_ml_policy_file_dialog):
+		_ml_policy_file_dialog.hide()
 
 	if _modal_backdrop != null:
 		_modal_backdrop.visible = false
@@ -2239,7 +2236,6 @@ func refresh_hud() -> void:
 	_refresh_hazard_ticker()
 	_refresh_interact_prompt()
 	_refresh_build_bar()
-	_refresh_all_lab_experiment_strips()
 
 	match active_panel:
 		"grow":
@@ -8600,6 +8596,7 @@ func _build_lab_experiment_card(
 	var btn := Button.new()
 	btn.name = btn_name
 	btn.text = "Run Live Repo Experiment"
+	btn.tooltip_text = HubClient.OFFLINE_EXPERIMENT_HINT
 	btn.disabled = true
 	_style_chip_button(btn, COL_EMERALD, false)
 	btn.pressed.connect(func() -> void:
@@ -8632,6 +8629,10 @@ func _on_run_lab_experiment_pressed(lab_key: String) -> void:
 		show_toast(str(res.get("message", res.get("error", "Experiment unavailable"))), true)
 	else:
 		show_toast("Dispatched live repo experiment for %s." % lab_key, false)
+
+
+func refresh_lab_experiment_strips() -> void:
+	_refresh_all_lab_experiment_strips()
 
 
 func _refresh_all_lab_experiment_strips() -> void:
@@ -8678,6 +8679,14 @@ func _refresh_lab_experiment_strip(lab_key: String) -> void:
 	if btn != null:
 		btn.disabled = (not owner_ok) or running
 		btn.text = "Running Experiment..." if running else "Run Live Repo Experiment"
+		if running:
+			btn.tooltip_text = "Running %s / %s in isolated worktree..." % [repo_id, action_id]
+		elif conn_state == "offline_static" or conn_state == "connecting" or conn_state == "reconnecting":
+			btn.tooltip_text = HubClient.OFFLINE_EXPERIMENT_HINT
+		elif not owner_ok:
+			btn.tooltip_text = HubClient.OWNER_AUTH_EXPERIMENT_HINT
+		else:
+			btn.tooltip_text = "Run %s / %s in isolated settlement-sim/live worktree" % [repo_id, action_id]
 
 	if lbl != null:
 		if status_str != "idle":
@@ -8692,9 +8701,19 @@ func _refresh_lab_experiment_strip(lab_key: String) -> void:
 				var err_txt := str(exp.get("error", "")).strip_edges()
 				var tail := excerpt if not excerpt.is_empty() else err_txt
 				var tail_suffix := (" | " + tail) if not tail.is_empty() else ""
-				var passed := (status_str == "ok" or (exit_code == 0 and err_txt.is_empty()))
+				var status_low := status_str.strip_edges().to_lower()
+				var passed := (
+					status_low == "ok"
+					or status_low == "succeeded"
+					or (
+						exit_code == 0
+						and err_txt.is_empty()
+						and status_low != "error"
+						and status_low != "failed"
+					)
+				)
 				lbl.text = "[%s] %s/%s | exit %d | commit %s%s" % [
-					"OK" if passed else status_str.to_upper(),
+					"OK" if passed else status_low.to_upper(),
 					repo_id,
 					action_id,
 					exit_code,
@@ -8761,6 +8780,8 @@ func load_policy_json_from_file(file_path: String) -> Dictionary:
 		var nf := {"ok": false, "policy_id": derived_id, "reason": "file_not_found", "error": "Policy file not found"}
 		if anthro_bridge != null:
 			anthro_bridge.last_policy_upload_result = nf.duplicate(true)
+			anthro_bridge.policy_upload_completed.emit(nf.duplicate(true))
+			anthro_bridge.state_changed.emit(anthro_bridge.get_state())
 		_refresh_motor_lab_panel()
 		return nf
 	var fh := FileAccess.open(file_path, FileAccess.READ)
@@ -8768,6 +8789,8 @@ func load_policy_json_from_file(file_path: String) -> Dictionary:
 		var rd_err := {"ok": false, "policy_id": derived_id, "reason": "file_read_error", "error": "Failed to open policy file"}
 		if anthro_bridge != null:
 			anthro_bridge.last_policy_upload_result = rd_err.duplicate(true)
+			anthro_bridge.policy_upload_completed.emit(rd_err.duplicate(true))
+			anthro_bridge.state_changed.emit(anthro_bridge.get_state())
 		_refresh_motor_lab_panel()
 		return rd_err
 	if fh.get_length() > AnthroBridge.MAX_POLICY_JSON_BYTES:
@@ -8780,6 +8803,8 @@ func load_policy_json_from_file(file_path: String) -> Dictionary:
 		}
 		if anthro_bridge != null:
 			anthro_bridge.last_policy_upload_result = big.duplicate(true)
+			anthro_bridge.policy_upload_completed.emit(big.duplicate(true))
+			anthro_bridge.state_changed.emit(anthro_bridge.get_state())
 		_refresh_motor_lab_panel()
 		return big
 	var raw_text := fh.get_as_text()
@@ -8966,7 +8991,7 @@ func _refresh_motor_lab_panel() -> void:
 		_ml_policy_badge_label.text = "Policy: %s | Quality: %s | %s steps | simulation_only: true" % [
 			str(pinfo.get("id", active_pol_id)),
 			str(pinfo.get("quality", "custom_uploaded")),
-			AnthroBridge._format_steps_commas(int(pinfo.get("training_steps", 0))),
+			AnthroBridge.format_steps_commas(int(pinfo.get("training_steps", 0))),
 		]
 
 	if _ml_policy_upload_status_label != null:
@@ -8977,7 +9002,7 @@ func _refresh_motor_lab_panel() -> void:
 				_ml_policy_upload_status_label.text = "Loaded '%s' (%s | %s steps | simulation_only: true)" % [
 					str(ud.get("policy_id", "")),
 					str(ud.get("quality", "custom_uploaded")),
-					AnthroBridge._format_steps_commas(int(ud.get("training_steps", 0))),
+					AnthroBridge.format_steps_commas(int(ud.get("training_steps", 0))),
 				]
 				_ml_policy_upload_status_label.add_theme_color_override("font_color", COL_EMERALD)
 			else:

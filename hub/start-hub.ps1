@@ -85,10 +85,19 @@ function Format-ArgForDisplay {
         return '""'
     }
     if ($Arg.Length -eq 0 -or $Arg -match '[\s"''<>&|;,]') {
-        $escaped = $Arg.Replace('"', '\"')
+        $escaped = ($Arg -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1'
         return '"' + $escaped + '"'
     }
     return $Arg
+}
+
+function Format-HostForUrl {
+    param([string]$HostName)
+    $clean = $HostName.Trim()
+    if ($clean.Contains(":") -and -not ($clean.StartsWith("[") -and $clean.EndsWith("]"))) {
+        return "[" + $clean + "]"
+    }
+    return $clean
 }
 
 function Format-CommandLine {
@@ -127,8 +136,8 @@ function Resolve-ExpectedDataDir {
 function Resolve-HubRunner {
     param([string]$RepoRoot)
 
-    $uvCmd = Get-Command -Name "uv" -ErrorAction SilentlyContinue
-    if ($null -ne $uvCmd) {
+    $uvCmd = Get-Command -Name "uv" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $uvCmd -and -not [string]::IsNullOrWhiteSpace($uvCmd.Source)) {
         return [PSCustomObject]@{
             Kind       = "uv"
             Executable = $uvCmd.Source
@@ -160,8 +169,14 @@ function Resolve-HubRunner {
         }
     }
 
-    $pyCmd = Get-Command -Name "python" -ErrorAction SilentlyContinue
-    if ($null -ne $pyCmd) {
+    $pyCandidates = @(Get-Command -Name "python" -CommandType Application -All -ErrorAction SilentlyContinue)
+    foreach ($pyCmd in $pyCandidates) {
+        if ($null -eq $pyCmd -or [string]::IsNullOrWhiteSpace($pyCmd.Source)) {
+            continue
+        }
+        if ($pyCmd.Source -like '*\Microsoft\WindowsApps\python.exe') {
+            continue
+        }
         return [PSCustomObject]@{
             Kind       = "python"
             Executable = $pyCmd.Source
@@ -170,8 +185,8 @@ function Resolve-HubRunner {
         }
     }
 
-    $pyLauncher = Get-Command -Name "py" -ErrorAction SilentlyContinue
-    if ($null -ne $pyLauncher) {
+    $pyLauncher = Get-Command -Name "py" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $pyLauncher -and -not [string]::IsNullOrWhiteSpace($pyLauncher.Source)) {
         return [PSCustomObject]@{
             Kind       = "py"
             Executable = $pyLauncher.Source
@@ -268,10 +283,13 @@ if (-not [string]::IsNullOrWhiteSpace($DataDir)) {
 
 $Runner = Resolve-HubRunner -RepoRoot $RepoRoot
 
+$DisplayBindUrlHost = Format-HostForUrl -HostName $DisplayBindHost
+$DisplayBrowseUrlHost = Format-HostForUrl -HostName $DisplayBrowseHost
+
 Write-Host "=== Living Settlement Hub (Windows Launcher) ==="
 Write-Host "Repo root        : $RepoRoot"
 Write-Host "Workspace        : $ResolvedWorkspace"
-Write-Host "Bind address     : http://${DisplayBindHost}:${Port}/ (browse: http://${DisplayBrowseHost}:${Port}/)"
+Write-Host "Bind address     : http://${DisplayBindUrlHost}:${Port}/ (browse: http://${DisplayBrowseUrlHost}:${Port}/)"
 Write-Host "Security mode    : Lan=$($Lan.IsPresent) Spectators=$($Spectators.IsPresent) Push=$($Push.IsPresent)"
 Write-Host "Owner token path : $OwnerTokenPath (never printed by launcher)"
 if ($Spectators) {
@@ -302,5 +320,14 @@ if ($DryRun) {
 
 Write-Host ""
 Write-Host "Starting Local Settlement Hub... Press Ctrl+C to stop."
-& $Runner.Executable @AllArgs
-exit $LASTEXITCODE
+try {
+    $ErrorActionPreference = "Continue"
+    & $Runner.Executable @AllArgs
+} finally {
+    $ErrorActionPreference = "Stop"
+}
+$exitCode = 0
+if ($null -ne $LASTEXITCODE) {
+    $exitCode = [int]$LASTEXITCODE
+}
+exit $exitCode

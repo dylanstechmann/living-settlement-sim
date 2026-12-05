@@ -57,9 +57,19 @@ const ANTHRO_OBS_STD_FLOOR = 1e-6;
 const ANTHRO_CONTACT_THRESHOLD_N = 1.0;
 const ANTHRO_POLICY_FRAME_SKIP = 5;
 const MAX_POLICY_JSON_BYTES = 16 * 1024 * 1024;
+const MAX_UPLOADED_POLICIES = 16;
+const MAX_LAYER_DIM = 16384;
+const MAX_NESTED_ARRAY_DEPTH = 4;
 const ANTHRO_POLICY_SCHEMA = 'humanoid-robotics/anthro-policy/1';
 const ANTHRO_MIN_TRAINED_STEPS = 100000;
-const RESERVED_POLICY_IDS = new Set(['manual', 'smoke_untrained']);
+const RESERVED_POLICY_IDS = new Set([
+  'manual',
+  'smoke_untrained',
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const FORBIDDEN_POLICY_OBJ_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const POLICY_ID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const BASE64_STRICT_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -825,8 +835,40 @@ class PolicyValidationError extends Error {
   }
 }
 
-function isStrictFiniteNumber(val) {
-  return typeof val === 'number' && Number.isFinite(val);
+function hasOwn(obj, key) {
+  return obj !== null && obj !== undefined && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function assertNoForbiddenKeys(obj, label) {
+  if (!obj || typeof obj !== 'object') {
+    return;
+  }
+  const keys = Object.keys(obj);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (FORBIDDEN_POLICY_OBJ_KEYS.has(keys[i])) {
+      throw new PolicyValidationError(
+        'invalid_policy_key',
+        `Policy ${label} contains forbidden key '${keys[i]}'`
+      );
+    }
+  }
+}
+
+function isPrintableAscii(str) {
+  if (typeof str !== 'string') {
+    return false;
+  }
+  for (let i = 0; i < str.length; i += 1) {
+    const c = str.charCodeAt(i);
+    if (c < 32 || c > 126) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isStrictFiniteFloat32(val) {
+  return typeof val === 'number' && Number.isFinite(val) && Number.isFinite(Math.fround(val));
 }
 
 function isStrictInt(val) {
@@ -876,10 +918,10 @@ function validateStrictFloatArray(arr, expectedLen, fieldName, reasonCode, minVa
   }
   for (let i = 0; i < expectedLen; i += 1) {
     const v = arr[i];
-    if (!isStrictFiniteNumber(v)) {
+    if (!isStrictFiniteFloat32(v)) {
       throw new PolicyValidationError(
         reasonCode,
-        `Policy ${fieldName}[${i}] must be a finite number`
+        `Policy ${fieldName}[${i}] must be a finite Float32 number`
       );
     }
     if (minVal !== null && minVal !== undefined) {
@@ -893,18 +935,25 @@ function validateStrictFloatArray(arr, expectedLen, fieldName, reasonCode, minVa
   }
 }
 
-function validateNestedNumericArray(rawArr, fieldName, reasonCode) {
+function validateNestedNumericArray(rawArr, fieldName, reasonCode, depth) {
+  const curDepth = typeof depth === 'number' ? depth : 0;
+  if (curDepth > MAX_NESTED_ARRAY_DEPTH) {
+    throw new PolicyValidationError(
+      reasonCode,
+      `Policy ${fieldName} exceeds max nesting depth ${MAX_NESTED_ARRAY_DEPTH}`
+    );
+  }
   if (!Array.isArray(rawArr)) {
     throw new PolicyValidationError(reasonCode, `Policy ${fieldName} must be an array`);
   }
   for (let i = 0; i < rawArr.length; i += 1) {
     const item = rawArr[i];
     if (Array.isArray(item)) {
-      validateNestedNumericArray(item, `${fieldName}[${i}]`, reasonCode);
-    } else if (!isStrictFiniteNumber(item)) {
+      validateNestedNumericArray(item, `${fieldName}[${i}]`, reasonCode, curDepth + 1);
+    } else if (!isStrictFiniteFloat32(item)) {
       throw new PolicyValidationError(
         reasonCode,
-        `Policy ${fieldName}[${i}] contains non-numeric or non-finite value`
+        `Policy ${fieldName}[${i}] contains non-numeric or non-Float32-finite value`
       );
     }
   }
@@ -953,13 +1002,15 @@ function parseAnthroPolicy(policyInput, opts) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
     throw new PolicyValidationError('invalid_policy_root', 'Policy root must be a JSON object');
   }
-  if (typeof obj.schema !== 'string' || obj.schema !== ANTHRO_POLICY_SCHEMA) {
+  assertNoForbiddenKeys(obj, 'root');
+
+  if (!hasOwn(obj, 'schema') || typeof obj.schema !== 'string' || obj.schema !== ANTHRO_POLICY_SCHEMA) {
     throw new PolicyValidationError(
       'invalid_schema',
-      `Unsupported policy schema: ${String(obj.schema || '')}`
+      `Unsupported policy schema: ${String(hasOwn(obj, 'schema') ? obj.schema : '')}`
     );
   }
-  if (obj.robot_id !== undefined && obj.robot_id !== null && String(obj.robot_id).trim() !== '') {
+  if (hasOwn(obj, 'robot_id') && obj.robot_id !== null && obj.robot_id !== undefined && obj.robot_id !== '') {
     if (typeof obj.robot_id !== 'string' || obj.robot_id.trim() !== 'anthro-01') {
       throw new PolicyValidationError(
         'invalid_robot_id',
@@ -967,23 +1018,23 @@ function parseAnthroPolicy(policyInput, opts) {
       );
     }
   }
-  if (!isStrictInt(obj.obs_dim) || obj.obs_dim !== ANTHRO_OBS_DIM) {
+  if (!hasOwn(obj, 'obs_dim') || !isStrictInt(obj.obs_dim) || obj.obs_dim !== ANTHRO_OBS_DIM) {
     throw new PolicyValidationError(
       'invalid_obs_dim',
-      `Expected obs_dim=${ANTHRO_OBS_DIM}, got ${String(obj.obs_dim)}`
+      `Expected obs_dim=${ANTHRO_OBS_DIM}, got ${String(hasOwn(obj, 'obs_dim') ? obj.obs_dim : undefined)}`
     );
   }
-  if (!isStrictInt(obj.action_dim) || obj.action_dim !== ANTHRO_ACTION_DIM) {
+  if (!hasOwn(obj, 'action_dim') || !isStrictInt(obj.action_dim) || obj.action_dim !== ANTHRO_ACTION_DIM) {
     throw new PolicyValidationError(
       'invalid_action_dim',
-      `Expected action_dim=${ANTHRO_ACTION_DIM}, got ${String(obj.action_dim)}`
+      `Expected action_dim=${ANTHRO_ACTION_DIM}, got ${String(hasOwn(obj, 'action_dim') ? obj.action_dim : undefined)}`
     );
   }
   const obsDim = obj.obs_dim;
   const actionDim = obj.action_dim;
 
   let trainingSteps = 0;
-  if (obj.training_steps !== undefined) {
+  if (hasOwn(obj, 'training_steps')) {
     if (!isStrictInt(obj.training_steps) || obj.training_steps < 0) {
       throw new PolicyValidationError(
         'invalid_training_steps',
@@ -994,15 +1045,33 @@ function parseAnthroPolicy(policyInput, opts) {
   }
 
   let quality = String(cfg.defaultQuality || 'custom_uploaded');
-  if (obj.quality !== undefined) {
-    if (typeof obj.quality !== 'string' || obj.quality.trim().length === 0 || obj.quality.trim().length > 64) {
-      throw new PolicyValidationError('invalid_quality', 'Policy quality must be a non-empty string (<= 64 chars)');
+  if (hasOwn(obj, 'quality')) {
+    if (typeof obj.quality !== 'string') {
+      throw new PolicyValidationError('invalid_quality', 'Policy quality must be a string');
     }
-    quality = obj.quality.trim();
+    const qClean = obj.quality.trim();
+    if (qClean.length === 0 || qClean.length > 64 || !isPrintableAscii(qClean)) {
+      throw new PolicyValidationError(
+        'invalid_quality',
+        'Policy quality must be 1..64 printable ASCII characters'
+      );
+    }
+    quality = qClean;
+  }
+
+  let task = 'stand_balance';
+  if (hasOwn(obj, 'task') && obj.task !== null && obj.task !== undefined) {
+    if (typeof obj.task !== 'string') {
+      throw new PolicyValidationError('invalid_task', 'Policy task must be a string');
+    }
+    const tClean = obj.task.trim();
+    if (tClean.length > 0 && tClean.length <= 64 && isPrintableAscii(tClean)) {
+      task = tClean;
+    }
   }
 
   let physicsXmlSha256 = '';
-  if (obj.physics_xml_sha256 !== undefined && obj.physics_xml_sha256 !== null && obj.physics_xml_sha256 !== '') {
+  if (hasOwn(obj, 'physics_xml_sha256') && obj.physics_xml_sha256 !== null && obj.physics_xml_sha256 !== undefined && obj.physics_xml_sha256 !== '') {
     if (typeof obj.physics_xml_sha256 !== 'string') {
       throw new PolicyValidationError('invalid_physics_sha256', 'Policy physics_xml_sha256 must be a string');
     }
@@ -1022,35 +1091,37 @@ function parseAnthroPolicy(policyInput, opts) {
     }
   }
 
-  validateStrictFloatArray(obj.obs_mean, obsDim, 'obs_mean', 'invalid_obs_mean', null, false);
-  validateStrictFloatArray(obj.obs_std, obsDim, 'obs_std', 'invalid_obs_std', 0.0, true);
+  validateStrictFloatArray(hasOwn(obj, 'obs_mean') ? obj.obs_mean : null, obsDim, 'obs_mean', 'invalid_obs_mean', null, false);
+  validateStrictFloatArray(hasOwn(obj, 'obs_std') ? obj.obs_std : null, obsDim, 'obs_std', 'invalid_obs_std', 0.0, true);
 
-  if (obj.obs_var !== undefined) {
+  if (hasOwn(obj, 'obs_var')) {
     validateStrictFloatArray(obj.obs_var, obsDim, 'obs_var', 'invalid_obs_var', 0.0, false);
   }
-  if (obj.obs_rms !== undefined) {
+  if (hasOwn(obj, 'obs_rms')) {
     if (Array.isArray(obj.obs_rms)) {
       validateStrictFloatArray(obj.obs_rms, obsDim, 'obs_rms', 'invalid_obs_rms', 0.0, false);
     } else if (obj.obs_rms && typeof obj.obs_rms === 'object') {
       const rms = obj.obs_rms;
-      if (rms.mean !== undefined) {
+      assertNoForbiddenKeys(rms, 'obs_rms');
+      if (hasOwn(rms, 'mean')) {
         validateStrictFloatArray(rms.mean, obsDim, 'obs_rms.mean', 'invalid_obs_rms', null, false);
       }
-      if (rms.var !== undefined) {
+      if (hasOwn(rms, 'var')) {
         validateStrictFloatArray(rms.var, obsDim, 'obs_rms.var', 'invalid_obs_rms', 0.0, false);
       }
-      if (rms.std !== undefined) {
+      if (hasOwn(rms, 'std')) {
         validateStrictFloatArray(rms.std, obsDim, 'obs_rms.std', 'invalid_obs_rms', 0.0, true);
       }
-      if (rms.count !== undefined && (!isStrictFiniteNumber(rms.count) || rms.count < 0.0)) {
-        throw new PolicyValidationError('invalid_obs_rms', 'Policy obs_rms.count must be a finite number >= 0');
+      if (hasOwn(rms, 'count') && (!isStrictFiniteFloat32(rms.count) || rms.count < 0.0)) {
+        throw new PolicyValidationError('invalid_obs_rms', 'Policy obs_rms.count must be a finite Float32 >= 0');
       }
     } else {
       throw new PolicyValidationError('invalid_obs_rms', 'Policy obs_rms must be an array or object');
     }
   }
 
-  if (!Array.isArray(obj.layers) || obj.layers.length === 0 || obj.layers.length > 32) {
+  const rawLayers = hasOwn(obj, 'layers') ? obj.layers : null;
+  if (!Array.isArray(rawLayers) || rawLayers.length === 0 || rawLayers.length > 32) {
     throw new PolicyValidationError('missing_layers', 'Policy must contain 1..32 MLP layers');
   }
 
@@ -1062,15 +1133,15 @@ function parseAnthroPolicy(policyInput, opts) {
   }
 
   let obsClip = 10.0;
-  if (obj.obs_clip !== undefined) {
-    if (!isStrictFiniteNumber(obj.obs_clip) || obj.obs_clip <= 0.0) {
-      throw new PolicyValidationError('invalid_obs_clip', 'Policy obs_clip must be a finite number > 0');
+  if (hasOwn(obj, 'obs_clip')) {
+    if (!isStrictFiniteFloat32(obj.obs_clip) || obj.obs_clip <= 0.0) {
+      throw new PolicyValidationError('invalid_obs_clip', 'Policy obs_clip must be a finite Float32 > 0');
     }
     obsClip = obj.obs_clip;
   }
 
   let actionSquash = 'none';
-  if (obj.action_squash !== null && obj.action_squash !== undefined) {
+  if (hasOwn(obj, 'action_squash') && obj.action_squash !== null && obj.action_squash !== undefined) {
     if (typeof obj.action_squash !== 'string') {
       throw new PolicyValidationError(
         'invalid_action_squash',
@@ -1089,17 +1160,23 @@ function parseAnthroPolicy(policyInput, opts) {
 
   const layers = [];
   let expectedIn = obsDim;
-  for (let l = 0; l < obj.layers.length; l += 1) {
-    const rawLayer = obj.layers[l];
+  for (let l = 0; l < rawLayers.length; l += 1) {
+    const rawLayer = rawLayers[l];
     if (!rawLayer || typeof rawLayer !== 'object' || Array.isArray(rawLayer)) {
       throw new PolicyValidationError('invalid_layer', `Policy layer ${l} must be an object`);
     }
-    if (!isStrictInt(rawLayer.in_dim) || !isStrictInt(rawLayer.out_dim)) {
+    assertNoForbiddenKeys(rawLayer, `layers[${l}]`);
+    if (
+      !hasOwn(rawLayer, 'in_dim') ||
+      !hasOwn(rawLayer, 'out_dim') ||
+      !isStrictInt(rawLayer.in_dim) ||
+      !isStrictInt(rawLayer.out_dim)
+    ) {
       throw new PolicyValidationError('layer_dim_mismatch', `Policy layer ${l} in_dim/out_dim must be integers`);
     }
     const inDim = rawLayer.in_dim;
     const outDim = rawLayer.out_dim;
-    if (typeof rawLayer.activation !== 'string') {
+    if (!hasOwn(rawLayer, 'activation') || typeof rawLayer.activation !== 'string') {
       throw new PolicyValidationError('unsupported_activation', `Policy layer ${l} missing activation`);
     }
     const activation = rawLayer.activation.trim().toLowerCase();
@@ -1109,26 +1186,32 @@ function parseAnthroPolicy(policyInput, opts) {
         `Policy layer ${l} unsupported activation: ${rawLayer.activation}`
       );
     }
-    if (inDim !== expectedIn || outDim <= 0) {
+    if (inDim !== expectedIn || inDim <= 0 || inDim > MAX_LAYER_DIM || outDim <= 0 || outDim > MAX_LAYER_DIM) {
       throw new PolicyValidationError(
         'layer_dim_mismatch',
-        `Policy layer ${l} dimension mismatch: ${inDim}->${outDim} (expected in=${expectedIn})`
+        `Policy layer ${l} dimension mismatch or out of range: ${inDim}->${outDim} (expected in=${expectedIn}, max=${MAX_LAYER_DIM})`
       );
     }
-    if (rawLayer.weight !== undefined) {
-      validateNestedNumericArray(rawLayer.weight, `layers[${l}].weight`, 'invalid_layer_weights');
+    if (hasOwn(rawLayer, 'weight')) {
+      validateNestedNumericArray(rawLayer.weight, `layers[${l}].weight`, 'invalid_layer_weights', 0);
     }
-    if (rawLayer.weights !== undefined) {
-      validateNestedNumericArray(rawLayer.weights, `layers[${l}].weights`, 'invalid_layer_weights');
+    if (hasOwn(rawLayer, 'weights')) {
+      validateNestedNumericArray(rawLayer.weights, `layers[${l}].weights`, 'invalid_layer_weights', 0);
     }
-    if (rawLayer.bias !== undefined) {
-      validateNestedNumericArray(rawLayer.bias, `layers[${l}].bias`, 'invalid_layer_biases');
+    if (hasOwn(rawLayer, 'bias')) {
+      validateNestedNumericArray(rawLayer.bias, `layers[${l}].bias`, 'invalid_layer_biases', 0);
     }
-    if (rawLayer.biases !== undefined) {
-      validateNestedNumericArray(rawLayer.biases, `layers[${l}].biases`, 'invalid_layer_biases');
+    if (hasOwn(rawLayer, 'biases')) {
+      validateNestedNumericArray(rawLayer.biases, `layers[${l}].biases`, 'invalid_layer_biases', 0);
     }
-    const weight = decodeFloat32Base64(rawLayer.weight_f32_b64, 'invalid_layer_weights');
-    const bias = decodeFloat32Base64(rawLayer.bias_f32_b64, 'invalid_layer_biases');
+    const weight = decodeFloat32Base64(
+      hasOwn(rawLayer, 'weight_f32_b64') ? rawLayer.weight_f32_b64 : null,
+      'invalid_layer_weights'
+    );
+    const bias = decodeFloat32Base64(
+      hasOwn(rawLayer, 'bias_f32_b64') ? rawLayer.bias_f32_b64 : null,
+      'invalid_layer_biases'
+    );
     if (weight.length !== outDim * inDim) {
       throw new PolicyValidationError(
         'invalid_layer_weights',
@@ -1148,7 +1231,7 @@ function parseAnthroPolicy(policyInput, opts) {
       throw new PolicyValidationError('non_finite_biases', `Policy layer ${l} contains non-finite biases`);
     }
     layers.push({
-      name: String(rawLayer.name || `layer_${l}`),
+      name: hasOwn(rawLayer, 'name') ? String(rawLayer.name || `layer_${l}`) : `layer_${l}`,
       inDim,
       outDim,
       activation,
@@ -1170,14 +1253,14 @@ function parseAnthroPolicy(policyInput, opts) {
 
   return {
     schema: String(obj.schema),
-    robotId: String(obj.robot_id || 'anthro-01'),
-    task: String(obj.task || 'stand_balance'),
+    robotId: hasOwn(obj, 'robot_id') && obj.robot_id ? String(obj.robot_id) : 'anthro-01',
+    task,
     quality,
     trainingSteps,
     isUntrained,
     simulationOnly: true,
     physicsXmlSha256,
-    disclaimer: String(obj.disclaimer || ''),
+    disclaimer: hasOwn(obj, 'disclaimer') && typeof obj.disclaimer === 'string' ? obj.disclaimer : '',
     obsDim,
     actionDim,
     obsClip,
@@ -1397,10 +1480,22 @@ async function handleLoadAnthro(msg) {
     throw err;
   }
 
+  const prevXmlSha = anthroXmlSha256;
   disposeAnthroState();
   anthroModel = compiledModel;
   anthroData = compiledData;
   anthroXmlSha256 = actualSha;
+
+  const xmlShaChanged = Boolean(prevXmlSha && prevXmlSha !== actualSha);
+  if (xmlShaChanged) {
+    anthroPolicy = null;
+    anthroActivePolicyId = '';
+    for (const [pid, pol] of Array.from(anthroUploadedPolicies.entries())) {
+      if (pol && pol.physicsXmlSha256 && pol.physicsXmlSha256 !== actualSha) {
+        anthroUploadedPolicies.delete(pid);
+      }
+    }
+  }
 
   const objBody = getObjTypeValue(mod.mjtObj && mod.mjtObj.mjOBJ_BODY, 1);
   const objJoint = getObjTypeValue(mod.mjtObj && mod.mjtObj.mjOBJ_JOINT, 3);
@@ -1499,6 +1594,7 @@ async function handleLoadAnthro(msg) {
     nwrapMax: Number(anthroModel.nwrap || 0),
     totalWrapPoints,
     sha256: actualSha,
+    xmlShaChanged,
     mujocoVersion,
     tendonNames: anthroTendonNames,
     jointAngles: extractAnthroKeyJointAngles(anthroData),
@@ -1547,44 +1643,68 @@ async function handleAnthroKinematics(msg) {
 async function handleLoadPolicy(msg) {
   const reqId = Number(msg.reqId || 0);
   const reqPolicyId = typeof msg.policyId === 'string' ? msg.policyId.trim() : '';
-  let parsed = null;
-  if (
-    reqPolicyId &&
-    msg.policyJson === undefined &&
-    msg.policy === undefined &&
-    anthroUploadedPolicies.has(reqPolicyId)
-  ) {
-    parsed = anthroUploadedPolicies.get(reqPolicyId);
-  } else {
-    parsed = parseAnthroPolicy(msg.policyJson !== undefined ? msg.policyJson : msg.policy, {
-      expectedPhysicsSha256: msg.expectedPhysicsSha256 || anthroXmlSha256,
-      defaultQuality: reqPolicyId === 'smoke_untrained' ? 'smoke_untrained' : 'custom_uploaded',
+  try {
+    let parsed = null;
+    if (
+      reqPolicyId &&
+      msg.policyJson === undefined &&
+      msg.policy === undefined &&
+      anthroUploadedPolicies.has(reqPolicyId)
+    ) {
+      parsed = anthroUploadedPolicies.get(reqPolicyId);
+      if (parsed && parsed.physicsXmlSha256 && anthroXmlSha256 && parsed.physicsXmlSha256 !== anthroXmlSha256) {
+        throw new PolicyValidationError(
+          'physics_hash_mismatch',
+          `Cached policy '${reqPolicyId}' physics_xml_sha256 mismatches active XML`
+        );
+      }
+    } else {
+      parsed = parseAnthroPolicy(msg.policyJson !== undefined ? msg.policyJson : msg.policy, {
+        expectedPhysicsSha256: msg.expectedPhysicsSha256 || anthroXmlSha256,
+        defaultQuality: reqPolicyId === 'smoke_untrained' ? 'smoke_untrained' : 'custom_uploaded',
+      });
+    }
+    anthroPolicy = parsed;
+    anthroActivePolicyId = reqPolicyId || parsed.quality;
+    self.postMessage({
+      type: 'policyLoaded',
+      reqId,
+      ok: true,
+      policyId: anthroActivePolicyId,
+      schema: parsed.schema,
+      robotId: parsed.robotId,
+      task: parsed.task,
+      quality: parsed.quality,
+      trainingSteps: parsed.trainingSteps,
+      isUntrained: Boolean(parsed.isUntrained),
+      simulationOnly: true,
+      obsDim: parsed.obsDim,
+      actionDim: parsed.actionDim,
+      physicsXmlSha256: parsed.physicsXmlSha256,
+      layerCount: parsed.layers.length,
+    });
+  } catch (err) {
+    // Non-destructive failure: never mutate active policy or drop Motor Lab to fallback.
+    const reason =
+      err && typeof err === 'object' && typeof err.reason === 'string'
+        ? err.reason
+        : 'invalid_policy';
+    const errMsg = err && err.message ? String(err.message) : String(err || 'invalid_policy');
+    self.postMessage({
+      type: 'policyRejected',
+      reqId,
+      ok: false,
+      policyId: reqPolicyId,
+      reason,
+      error: errMsg,
     });
   }
-  anthroPolicy = parsed;
-  anthroActivePolicyId = reqPolicyId || parsed.quality;
-  self.postMessage({
-    type: 'policyLoaded',
-    reqId,
-    ok: true,
-    policyId: anthroActivePolicyId,
-    schema: parsed.schema,
-    robotId: parsed.robotId,
-    task: parsed.task,
-    quality: parsed.quality,
-    trainingSteps: parsed.trainingSteps,
-    isUntrained: Boolean(parsed.isUntrained),
-    simulationOnly: true,
-    obsDim: parsed.obsDim,
-    actionDim: parsed.actionDim,
-    physicsXmlSha256: parsed.physicsXmlSha256,
-    layerCount: parsed.layers.length,
-  });
 }
 
 async function handleRegisterUploadedPolicy(msg) {
   const reqId = Number(msg.reqId || 0);
   const cleanId = typeof msg.policyId === 'string' ? msg.policyId.trim() : '';
+  const activate = msg.activate !== false;
   try {
     if (!POLICY_ID_RE.test(cleanId)) {
       throw new PolicyValidationError(
@@ -1598,6 +1718,12 @@ async function handleRegisterUploadedPolicy(msg) {
         `Policy ID '${cleanId}' is reserved for built-in modes`
       );
     }
+    if (!anthroUploadedPolicies.has(cleanId) && anthroUploadedPolicies.size >= MAX_UPLOADED_POLICIES) {
+      throw new PolicyValidationError(
+        'too_many_uploaded_policies',
+        `Maximum ${MAX_UPLOADED_POLICIES} uploaded policies reached`
+      );
+    }
     const rawInput = msg.policyJson !== undefined ? msg.policyJson : msg.policy;
     const parsed = parseAnthroPolicy(rawInput, {
       expectedPhysicsSha256: msg.expectedPhysicsSha256 || anthroXmlSha256,
@@ -1605,7 +1731,7 @@ async function handleRegisterUploadedPolicy(msg) {
     });
     // Fail-closed: only mutate uploaded policy registry after every validation check succeeds.
     anthroUploadedPolicies.set(cleanId, parsed);
-    if (msg.activate !== false) {
+    if (activate) {
       anthroPolicy = parsed;
       anthroActivePolicyId = cleanId;
     }
@@ -1613,6 +1739,7 @@ async function handleRegisterUploadedPolicy(msg) {
       type: 'policyRegistered',
       reqId,
       ok: true,
+      activated: activate,
       policyId: cleanId,
       schema: parsed.schema,
       robotId: parsed.robotId,
@@ -1637,6 +1764,7 @@ async function handleRegisterUploadedPolicy(msg) {
       type: 'policyRegistered',
       reqId,
       ok: false,
+      activated: false,
       policyId: cleanId,
       reason,
       error: errMsg,
@@ -1686,13 +1814,20 @@ async function handleAnthroPhysics(msg) {
   const basePhase = finiteOr(msg.phase, 0.0);
 
   const reqPolicyId = typeof msg.policyId === 'string' ? msg.policyId.trim() : '';
-  if (usePolicy && reqPolicyId && anthroUploadedPolicies.has(reqPolicyId)) {
-    anthroPolicy = anthroUploadedPolicies.get(reqPolicyId);
-    anthroActivePolicyId = reqPolicyId;
-  }
-
-  if (usePolicy && !anthroPolicy) {
-    throw new Error('anthroPhysics with usePolicy=true called before loadPolicy');
+  if (usePolicy) {
+    if (reqPolicyId) {
+      if (anthroUploadedPolicies.has(reqPolicyId)) {
+        anthroPolicy = anthroUploadedPolicies.get(reqPolicyId);
+        anthroActivePolicyId = reqPolicyId;
+      } else if (reqPolicyId !== anthroActivePolicyId) {
+        throw new Error(
+          `anthroPhysics requested policy '${reqPolicyId}' is not loaded (active='${anthroActivePolicyId}')`
+        );
+      }
+    }
+    if (!anthroPolicy) {
+      throw new Error('anthroPhysics with usePolicy=true called before loadPolicy');
+    }
   }
 
   if (resetToStanding) {
@@ -1836,6 +1971,7 @@ async function handleAnthroPhysics(msg) {
       nu,
       totalWrapPoints,
       mujocoVersion,
+      policyId: usePolicy ? anthroActivePolicyId : '',
       qpos,
       activations,
       wrapPoints,
@@ -1896,6 +2032,7 @@ async function handleResetAnthro(msg) {
       nu,
       totalWrapPoints,
       mujocoVersion,
+      policyId: usePolicy ? anthroActivePolicyId : '',
       qpos,
       activations,
       wrapPoints,
