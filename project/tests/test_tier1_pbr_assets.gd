@@ -227,6 +227,35 @@ func run(t: TestHarness) -> void:
 						t.assert_near(center.x, 0.0, 0.06, "LOD0_High centered on X on " + asset_id)
 						t.assert_near(center.z, 0.0, 0.06, "LOD0_High centered on Z on " + asset_id)
 
+						# Verify LOD1_Medium and LOD2_Low preserve LOD0_High bounding envelope (0.80x..1.15x per axis, grounded within +/-0.08 m)
+						for sub_pair in [["LOD1_Medium", lod1], ["LOD2_Low", lod2]]:
+							var sub_lbl := str(sub_pair[0])
+							var sub_mi := sub_pair[1] as MeshInstance3D
+							if sub_mi != null and sub_mi.mesh != null:
+								var sub_aabb := _transformed_aabb(root_3d, sub_mi)
+								t.assert_near(
+									sub_aabb.position.y,
+									0.0,
+									0.08,
+									"%s grounded within +/-0.08 m on %s" % [sub_lbl, asset_id]
+								)
+								for ax_pair in [
+									["x", aabb.size.x, sub_aabb.size.x],
+									["y", aabb.size.y, sub_aabb.size.y],
+									["z", aabb.size.z, sub_aabb.size.z],
+								]:
+									var ax_name := str(ax_pair[0])
+									var d0 := float(ax_pair[1])
+									var dk := float(ax_pair[2])
+									if d0 > 0.01:
+										var r_ax := dk / d0
+										t.assert_true(
+											r_ax >= 0.80 and r_ax <= 1.15,
+											"%s AABB.%s ratio %.3f (%.3f vs LOD0 %.3f) within [0.80, 1.15] on %s" % [
+												sub_lbl, ax_name, r_ax, dk, d0, asset_id
+											]
+										)
+
 						var tier0: Dictionary = entry.get("tier0_procedural", {})
 						var sz_arr: Array = tier0.get("size_m", [])
 						if sz_arr.size() == 3:

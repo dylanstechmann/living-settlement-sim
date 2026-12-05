@@ -68,6 +68,7 @@ var _ug_wall_material: StandardMaterial3D = null
 var _ug_ceiling_material: StandardMaterial3D = null
 var _surface_ground_material: StandardMaterial3D = null
 var _surface_title_label: Label3D = null
+var _hatch_house_sign_label: Label3D = null
 var _earth_foliage_nodes: Array[Node3D] = []
 var _offworld_beacon_material: StandardMaterial3D = null
 var _active_biome_cfg: Dictionary = {}
@@ -318,6 +319,7 @@ func set_visual_asset_tier(tier: String, layout: CampusLayoutModel = null) -> in
 		sync_dynamic_buildables(layout)
 
 	_apply_architectural_pbr_textures()
+	_sync_surface_hatch_visibility()
 	return _recount_tier1_visuals()
 
 
@@ -512,6 +514,7 @@ func _clear_built_world() -> void:
 	_ug_ceiling_material = null
 	_surface_ground_material = null
 	_surface_title_label = null
+	_hatch_house_sign_label = null
 	_earth_foliage_nodes.clear()
 	_active_biome_cfg.clear()
 	_dynamic_nodes.clear()
@@ -1011,12 +1014,12 @@ func _build_drone_lab() -> void:
 		0.0
 	)
 
-	var test_rig := _add_static_box(parent, "Drone_TestRig_East", Vector3(3.8, 0.55, -2.0), Vector3(1.3, 1.1, 3.4), Color.html("#52606e"), 0.46, 0.40, true)
+	var test_rig := _add_static_box(parent, "Drone_TestRig_East", Vector3(3.8, 0.55, -2.0), Vector3(0.76, 1.1, 1.62), Color.html("#52606e"), 0.46, 0.40, true)
 	_register_tier1_slot(
 		test_rig,
 		"lab_workbench",
 		Vector3(0.0, -0.55, 0.0),
-		Vector3(3.4, 1.1, 1.3),
+		Vector3(1.62, 1.1, 0.76),
 		[_mesh_of(test_rig)],
 		-PI * 0.5
 	)
@@ -1073,21 +1076,21 @@ func _build_bio_wing() -> void:
 	bp_bench.name = "BioprintingBench"
 	bp_bench.position = Vector3(-2.4, 0.0, -4.4)
 	bioprint_anchor.add_child(bp_bench)
-	var bp_base := _add_static_box(bp_bench, "Bioprint_Base", Vector3(0.0, 0.46, 0.0), Vector3(2.4, 0.92, 1.1), bp_col, float(bp_spec["roughness"]), float(bp_spec["ao_strength"]), true)
-	var bp_hood_back := _add_static_box(bp_bench, "Bioprint_HoodBack", Vector3(0.0, 1.32, -0.46), Vector3(2.3, 0.80, 0.14), Color.html("#b8c8d6"), 0.36, 0.32, false)
-	var bp_hood_top := _add_static_box(bp_bench, "Bioprint_HoodTop", Vector3(0.0, 1.72, -0.05), Vector3(2.36, 0.14, 0.96), Color.html("#98b2c7"), 0.32, 0.30, false)
-	var bp_gantry := _add_visual_box(bp_bench, "Bioprint_GantryRail", Vector3(0.0, 1.34, 0.02), Vector3(1.8, 0.10, 0.16), Color.html("#4c6478"), 0.30, 0.25)
-	var bp_nozzle := _add_visual_box(bp_bench, "Bioprint_NozzleHead", Vector3(0.0, 1.18, 0.02), Vector3(0.24, 0.28, 0.24), Color.html("#2f7e9c"), 0.26, 0.22)
+	var bp_base := _add_static_box(bp_bench, "Bioprint_Base", Vector3(0.0, 0.46, 0.0), Vector3(1.24, 0.92, 0.66), bp_col, float(bp_spec["roughness"]), float(bp_spec["ao_strength"]), true)
+	var bp_hood_back := _add_static_box(bp_bench, "Bioprint_HoodBack", Vector3(0.0, 1.14, -0.26), Vector3(1.18, 0.44, 0.12), Color.html("#b8c8d6"), 0.36, 0.32, false)
+	var bp_hood_top := _add_static_box(bp_bench, "Bioprint_HoodTop", Vector3(0.0, 1.34, -0.02), Vector3(1.20, 0.08, 0.58), Color.html("#98b2c7"), 0.32, 0.30, false)
+	var bp_gantry := _add_visual_box(bp_bench, "Bioprint_GantryRail", Vector3(0.0, 1.18, 0.02), Vector3(1.0, 0.08, 0.12), Color.html("#4c6478"), 0.30, 0.25)
+	var bp_nozzle := _add_visual_box(bp_bench, "Bioprint_NozzleHead", Vector3(0.0, 1.04, 0.02), Vector3(0.22, 0.24, 0.22), Color.html("#2f7e9c"), 0.26, 0.22)
 	_register_tier1_slot(
 		bp_bench,
 		"bioprinting_bench",
 		Vector3.ZERO,
-		Vector3(2.4, 1.35, 1.1),
+		Vector3(1.24, 1.35, 0.66),
 		[_mesh_of(bp_base), _mesh_of(bp_hood_back), _mesh_of(bp_hood_top), bp_gantry, bp_nozzle],
 		0.0
 	)
-	_add_status_led_strip(bp_bench, "Bioprint_StatusLed", Vector3(0.0, 1.72, 0.45), Vector3(1.4, 0.09, 0.06), bio_bench_materials["bioprinting_lab"])
-	_add_sign(bp_bench, "Sign_BioprintBench", Vector3(0.0, 2.08, 0.0), "BIOPRINTING WORKBENCH", 0.17, Color(0.68, 0.97, 1.0))
+	_add_status_led_strip(bp_bench, "Bioprint_StatusLed", Vector3(0.0, 1.39, 0.28), Vector3(0.95, 0.08, 0.06), bio_bench_materials["bioprinting_lab"])
+	_add_sign(bp_bench, "Sign_BioprintBench", Vector3(0.0, 1.76, 0.0), "BIOPRINTING WORKBENCH", 0.17, Color(0.68, 0.97, 1.0))
 	_register_interactable(
 		bioprint_anchor,
 		"bioprint_bench",
@@ -1108,20 +1111,20 @@ func _build_bio_wing() -> void:
 	womb_bench.name = "ArtificialWombBench"
 	womb_bench.position = Vector3(-6.4, 0.0, 4.2)
 	parent.add_child(womb_bench)
-	var womb_base := _add_static_box(womb_bench, "Womb_Base", Vector3(0.0, 0.46, 0.0), Vector3(2.4, 0.92, 1.2), womb_col, float(womb_spec["roughness"]), float(womb_spec["ao_strength"]), true)
-	var womb_chamber := _add_static_box(womb_bench, "Womb_Chamber", Vector3(0.0, 1.24, 0.0), Vector3(1.25, 0.64, 0.78), Color.html("#78aec4"), 0.24, 0.30, false)
-	var womb_bus_a := _add_visual_box(womb_bench, "Womb_BusA", Vector3(-0.92, 1.22, 0.0), Vector3(0.32, 0.60, 0.56), Color.html("#3f6078"), 0.40, 0.34)
-	var womb_bus_b := _add_visual_box(womb_bench, "Womb_BusB", Vector3(0.92, 1.22, 0.0), Vector3(0.32, 0.60, 0.56), Color.html("#3f6078"), 0.40, 0.34)
+	var womb_base := _add_static_box(womb_bench, "Womb_Base", Vector3(0.0, 0.46, 0.0), Vector3(1.66, 0.92, 0.84), womb_col, float(womb_spec["roughness"]), float(womb_spec["ao_strength"]), true)
+	var womb_chamber := _add_static_box(womb_bench, "Womb_Chamber", Vector3(0.0, 1.20, 0.0), Vector3(1.08, 0.56, 0.68), Color.html("#78aec4"), 0.24, 0.30, false)
+	var womb_bus_a := _add_visual_box(womb_bench, "Womb_BusA", Vector3(-0.64, 1.18, 0.0), Vector3(0.28, 0.52, 0.52), Color.html("#3f6078"), 0.40, 0.34)
+	var womb_bus_b := _add_visual_box(womb_bench, "Womb_BusB", Vector3(0.64, 1.18, 0.0), Vector3(0.28, 0.52, 0.52), Color.html("#3f6078"), 0.40, 0.34)
 	_register_tier1_slot(
 		womb_bench,
 		"artificial_womb_bench",
 		Vector3.ZERO,
-		Vector3(2.6, 1.5, 1.2),
+		Vector3(1.66, 1.5, 0.84),
 		[_mesh_of(womb_base), _mesh_of(womb_chamber), womb_bus_a, womb_bus_b],
 		PI
 	)
-	_add_status_led_strip(womb_bench, "Womb_StatusLed", Vector3(0.0, 1.60, -0.40), Vector3(1.4, 0.09, 0.06), bio_bench_materials["womb_bench"])
-	_add_sign(womb_bench, "Sign_WombBench", Vector3(0.0, 2.02, 0.0), "ARTIFICIAL WOMB FAILOVER BENCH", 0.16, Color(0.78, 0.94, 1.0), Vector3(0.0, 180.0, 0.0))
+	_add_status_led_strip(womb_bench, "Womb_StatusLed", Vector3(0.0, 1.54, -0.36), Vector3(1.15, 0.08, 0.06), bio_bench_materials["womb_bench"])
+	_add_sign(womb_bench, "Sign_WombBench", Vector3(0.0, 1.92, 0.0), "ARTIFICIAL WOMB FAILOVER BENCH", 0.16, Color(0.78, 0.94, 1.0), Vector3(0.0, 180.0, 0.0))
 	_register_interactable(
 		parent,
 		"womb_bench",
@@ -1142,19 +1145,19 @@ func _build_bio_wing() -> void:
 	regen_bench.name = "RegenIncubatorBench"
 	regen_bench.position = Vector3(2.4, 0.0, -4.4)
 	regen_anchor.add_child(regen_bench)
-	var regen_base := _add_static_box(regen_bench, "Regen_Base", Vector3(0.0, 0.46, 0.0), Vector3(2.2, 0.92, 1.0), regen_col, float(regen_spec["roughness"]), float(regen_spec["ao_strength"]), true)
-	var regen_inc := _add_static_box(regen_bench, "Regen_Incubator", Vector3(-0.35, 1.24, -0.05), Vector3(1.15, 0.64, 0.78), Color.html("#8ec2b4"), 0.30, 0.32, false)
-	var regen_mon := _add_visual_box(regen_bench, "Regen_AssayMonitor", Vector3(0.65, 1.22, -0.10), Vector3(0.58, 0.44, 0.12), Color.html("#264a54"), 0.24, 0.22)
+	var regen_base := _add_static_box(regen_bench, "Regen_Base", Vector3(0.0, 0.46, 0.0), Vector3(1.28, 0.92, 0.62), regen_col, float(regen_spec["roughness"]), float(regen_spec["ao_strength"]), true)
+	var regen_inc := _add_static_box(regen_bench, "Regen_Incubator", Vector3(-0.20, 1.18, -0.02), Vector3(0.74, 0.52, 0.52), Color.html("#8ec2b4"), 0.30, 0.32, false)
+	var regen_mon := _add_visual_box(regen_bench, "Regen_AssayMonitor", Vector3(0.36, 1.18, -0.06), Vector3(0.42, 0.40, 0.12), Color.html("#264a54"), 0.24, 0.22)
 	_register_tier1_slot(
 		regen_bench,
 		"regen_incubator_bench",
 		Vector3.ZERO,
-		Vector3(2.2, 1.45, 1.0),
+		Vector3(1.28, 1.45, 0.62),
 		[_mesh_of(regen_base), _mesh_of(regen_inc), regen_mon],
 		0.0
 	)
-	_add_status_led_strip(regen_bench, "Regen_StatusLed", Vector3(0.0, 1.60, 0.36), Vector3(1.3, 0.09, 0.06), bio_bench_materials["regen_lab"])
-	_add_sign(regen_bench, "Sign_RegenBench", Vector3(0.0, 2.02, 0.0), "REGEN & VIRTUAL-CELL BENCH", 0.17, Color(0.72, 1.0, 0.90))
+	_add_status_led_strip(regen_bench, "Regen_StatusLed", Vector3(0.0, 1.49, 0.26), Vector3(0.95, 0.08, 0.06), bio_bench_materials["regen_lab"])
+	_add_sign(regen_bench, "Sign_RegenBench", Vector3(0.0, 1.86, 0.0), "REGEN & VIRTUAL-CELL BENCH", 0.17, Color(0.72, 1.0, 0.90))
 	_register_interactable(
 		regen_anchor,
 		"regen_bench",
@@ -1175,21 +1178,21 @@ func _build_bio_wing() -> void:
 	diaper_bench.name = "DiaperMachineBench"
 	diaper_bench.position = Vector3(6.4, 0.0, 4.2)
 	parent.add_child(diaper_bench)
-	var diaper_base := _add_static_box(diaper_bench, "Diaper_Base", Vector3(0.0, 0.46, 0.0), Vector3(1.8, 0.92, 1.0), diaper_col, float(diaper_spec["roughness"]), float(diaper_spec["ao_strength"]), true)
-	var diaper_gl := _add_visual_box(diaper_bench, "Diaper_GantryL", Vector3(-0.75, 1.24, 0.0), Vector3(0.12, 0.64, 0.12), Color.html("#596673"), 0.42, 0.34)
-	var diaper_gr := _add_visual_box(diaper_bench, "Diaper_GantryR", Vector3(0.75, 1.24, 0.0), Vector3(0.12, 0.64, 0.12), Color.html("#596673"), 0.42, 0.34)
-	var diaper_beam := _add_visual_box(diaper_bench, "Diaper_GantryBeam", Vector3(0.0, 1.54, 0.0), Vector3(1.66, 0.12, 0.18), Color.html("#7c8c99"), 0.36, 0.30)
-	var diaper_bin := _add_visual_box(diaper_bench, "Diaper_CartridgeBin", Vector3(0.52, 1.08, 0.20), Vector3(0.46, 0.32, 0.38), Color.html("#a4b8c4"), 0.44, 0.32)
+	var diaper_base := _add_static_box(diaper_bench, "Diaper_Base", Vector3(0.0, 0.46, 0.0), Vector3(1.38, 0.92, 1.06), diaper_col, float(diaper_spec["roughness"]), float(diaper_spec["ao_strength"]), true)
+	var diaper_gl := _add_visual_box(diaper_bench, "Diaper_GantryL", Vector3(-0.58, 1.12, 0.0), Vector3(0.12, 0.40, 0.12), Color.html("#596673"), 0.42, 0.34)
+	var diaper_gr := _add_visual_box(diaper_bench, "Diaper_GantryR", Vector3(0.58, 1.12, 0.0), Vector3(0.12, 0.40, 0.12), Color.html("#596673"), 0.42, 0.34)
+	var diaper_beam := _add_visual_box(diaper_bench, "Diaper_GantryBeam", Vector3(0.0, 1.28, 0.0), Vector3(1.28, 0.10, 0.16), Color.html("#7c8c99"), 0.36, 0.30)
+	var diaper_bin := _add_visual_box(diaper_bench, "Diaper_CartridgeBin", Vector3(0.38, 1.06, 0.20), Vector3(0.42, 0.28, 0.36), Color.html("#a4b8c4"), 0.44, 0.32)
 	_register_tier1_slot(
 		diaper_bench,
 		"diaper_machine_m01_gantry",
 		Vector3.ZERO,
-		Vector3(1.8, 1.3, 1.0),
+		Vector3(1.38, 1.3, 1.06),
 		[_mesh_of(diaper_base), diaper_gl, diaper_gr, diaper_beam, diaper_bin],
 		PI
 	)
-	_add_status_led_strip(diaper_bench, "Diaper_StatusLed", Vector3(0.0, 1.64, -0.06), Vector3(1.2, 0.09, 0.06), bio_bench_materials["diaper_bench"])
-	_add_sign(diaper_bench, "Sign_DiaperBench", Vector3(0.0, 2.02, 0.0), "DIAPER MACHINE PROTOTYPE BENCH", 0.16, Color(0.88, 0.96, 1.0), Vector3(0.0, 180.0, 0.0))
+	_add_status_led_strip(diaper_bench, "Diaper_StatusLed", Vector3(0.0, 1.34, -0.44), Vector3(1.05, 0.08, 0.06), bio_bench_materials["diaper_bench"])
+	_add_sign(diaper_bench, "Sign_DiaperBench", Vector3(0.0, 1.72, 0.0), "DIAPER MACHINE PROTOTYPE BENCH", 0.16, Color(0.88, 0.96, 1.0), Vector3(0.0, 180.0, 0.0))
 	_register_interactable(
 		parent,
 		"diaper_bench",
@@ -1243,14 +1246,14 @@ func _build_kitchen_quarters() -> void:
 	var galley := Node3D.new()
 	galley.name = "KitchenGalley"
 	parent.add_child(galley)
-	var kitchen_counter := _add_static_box(galley, "Kitchen_Counter", Vector3(-3.8, 0.46, 3.5), Vector3(3.6, 0.92, 0.9), Color.html("#c9baa5"), 0.48, 0.36, true)
-	var kitchen_prep_top := _add_visual_box(galley, "Kitchen_PrepTop", Vector3(-3.8, 0.94, 3.5), Vector3(3.5, 0.05, 0.84), Color.html(str(galley_spec["albedo_hex"])), float(galley_spec["roughness"]), 0.24)
-	var kitchen_hob := _add_visual_box(galley, "Kitchen_InductionHob", Vector3(-2.7, 0.98, 3.5), Vector3(0.85, 0.04, 0.58), Color.html("#2d353d"), 0.26, 0.18)
+	var kitchen_counter := _add_static_box(galley, "Kitchen_Counter", Vector3(-3.8, 0.46, 3.5), Vector3(2.00, 0.92, 0.66), Color.html("#c9baa5"), 0.48, 0.36, true)
+	var kitchen_prep_top := _add_visual_box(galley, "Kitchen_PrepTop", Vector3(-3.8, 0.94, 3.5), Vector3(1.94, 0.05, 0.62), Color.html(str(galley_spec["albedo_hex"])), float(galley_spec["roughness"]), 0.24)
+	var kitchen_hob := _add_visual_box(galley, "Kitchen_InductionHob", Vector3(-3.3, 0.98, 3.5), Vector3(0.68, 0.04, 0.48), Color.html("#2d353d"), 0.26, 0.18)
 	_register_tier1_slot(
 		galley,
 		"kitchen_galley",
 		Vector3(-3.8, 0.0, 3.5),
-		Vector3(3.6, 1.1, 0.9),
+		Vector3(2.00, 1.1, 0.66),
 		[_mesh_of(kitchen_counter), kitchen_prep_top, kitchen_hob],
 		PI
 	)
@@ -1499,23 +1502,23 @@ func _build_surface_parcel() -> void:
 	# Gravel access drive leading south from hatch house to Gig Gate at (0, 0, 32)
 	_add_static_box(yard, "GravelDriveway", Vector3(0.0, 0.02, 13.0), Vector3(4.2, 0.04, 22.0), gravel_col, 0.90, 0.20, false)
 
-	# Concealed Hatch House sheltering (0, 0, 8) with open north entry so player steps out cleanly at z = 5.9
+	# Concealed Hatch House sheltering (0, 0, 8) with carved open north doorway (-Z) & open central shaft floor
 	var shed_col := Color.html("#5c6b57")
 	var roof_col := Color.html("#465242")
-	var hh_west := _add_static_box(yard, "HatchHouse_West", Vector3(-2.1, 1.5, 0.0), Vector3(0.28, 3.0, 4.4), shed_col, 0.78, 0.42, true)
-	var hh_east := _add_static_box(yard, "HatchHouse_East", Vector3(2.1, 1.5, 0.0), Vector3(0.28, 3.0, 4.4), shed_col, 0.78, 0.42, true)
-	var hh_south := _add_static_box(yard, "HatchHouse_South", Vector3(0.0, 1.5, 2.1), Vector3(4.4, 3.0, 0.28), shed_col, 0.78, 0.42, true)
-	var hh_roof := _add_static_box(yard, "HatchHouse_Roof", Vector3(0.0, 3.12, 0.0), Vector3(4.8, 0.24, 4.8), roof_col, 0.74, 0.36, true)
+	var hh_west := _add_static_box(yard, "HatchHouse_West", Vector3(-1.82, 1.5, 0.0), Vector3(0.32, 3.0, 3.88), shed_col, 0.78, 0.42, true)
+	var hh_east := _add_static_box(yard, "HatchHouse_East", Vector3(1.82, 1.5, 0.0), Vector3(0.32, 3.0, 3.88), shed_col, 0.78, 0.42, true)
+	var hh_south := _add_static_box(yard, "HatchHouse_South", Vector3(0.0, 1.5, 1.80), Vector3(3.96, 3.0, 0.32), shed_col, 0.78, 0.42, true)
+	var hh_roof := _add_static_box(yard, "HatchHouse_Roof", Vector3(0.0, 3.12, 0.0), Vector3(4.56, 0.24, 4.08), roof_col, 0.74, 0.36, true)
 	_register_tier1_slot(
 		yard,
 		"surface_hatch_house",
 		Vector3.ZERO,
-		Vector3(4.2, 3.2, 4.2),
+		Vector3(4.54, 3.2, 4.07),
 		[_mesh_of(hh_west), _mesh_of(hh_east), _mesh_of(hh_south), _mesh_of(hh_roof)],
 		0.0
 	)
-	_add_sign(yard, "Sign_HatchHouse", Vector3(0.0, 2.65, -2.25), "CONCEALED HATCH HOUSE (TO LAB)", 0.20, Color(0.92, 0.96, 0.88), Vector3(0.0, 180.0, 0.0))
-	_surface_title_label = _add_sign(yard, "SurfaceTitle", Vector3(0.0, 3.88, -2.68), str(earth_cfg.get("surface_title", "CONCEALED FLORIDA SURFACE PARCEL")), 0.24, Color(0.92, 0.98, 0.94), Vector3(0.0, 180.0, 0.0))
+	_hatch_house_sign_label = _add_sign(yard, "Sign_HatchHouse", Vector3(0.0, 2.86, -2.14), "CONCEALED HATCH HOUSE (TO LAB)", 0.20, Color(0.92, 0.96, 0.88), Vector3(0.0, 180.0, 0.0))
+	_surface_title_label = _add_sign(yard, "SurfaceTitle", Vector3(0.0, 3.88, -2.72), str(earth_cfg.get("surface_title", "CONCEALED FLORIDA SURFACE PARCEL")), 0.24, Color(0.92, 0.98, 0.94), Vector3(0.0, 180.0, 0.0))
 
 	# Climbable Surface Utility Shed at world (-7.5, 0.0, -3.0) -> yard local (-7.5, 0.0, -11.0)
 	var shed_pos := Vector3(-7.5, 0.0, -11.0)
@@ -1708,14 +1711,14 @@ func _build_surface_gym_rack() -> void:
 	# Interactive WeightliftingRig3D occupies world (14, 0, 12) -> local (0, 0, 2)
 	var parent: Node3D = _zone_anchors["gym_rack"]
 	_add_static_box(parent, "Gym_RubberMat", Vector3(0.0, 0.03, 0.8), Vector3(5.6, 0.06, 5.6), Color.html("#2f343a"), 0.82, 0.26, true)
-	var gym_l := _add_static_box(parent, "Gym_PowerRack_L", Vector3(-1.1, 1.15, -1.5), Vector3(0.14, 2.3, 1.2), Color.html("#363d45"), 0.46, 0.40, true)
-	var gym_r := _add_static_box(parent, "Gym_PowerRack_R", Vector3(1.1, 1.15, -1.5), Vector3(0.14, 2.3, 1.2), Color.html("#363d45"), 0.46, 0.40, true)
-	var gym_bar := _add_static_box(parent, "Gym_Barbell", Vector3(0.0, 1.35, -1.5), Vector3(2.4, 0.08, 0.08), Color.html("#c4cbd4"), 0.30, 0.20, false)
+	var gym_l := _add_static_box(parent, "Gym_PowerRack_L", Vector3(-1.02, 1.16, -1.15), Vector3(0.14, 2.2, 1.44), Color.html("#363d45"), 0.46, 0.40, true)
+	var gym_r := _add_static_box(parent, "Gym_PowerRack_R", Vector3(1.02, 1.16, -1.15), Vector3(0.14, 2.2, 1.44), Color.html("#363d45"), 0.46, 0.40, true)
+	var gym_bar := _add_static_box(parent, "Gym_Barbell", Vector3(0.0, 1.35, -1.15), Vector3(2.14, 0.08, 0.08), Color.html("#c4cbd4"), 0.30, 0.20, false)
 	_register_tier1_slot(
 		parent,
 		"weightlifting_rack",
-		Vector3(0.0, 0.06, -1.5),
-		Vector3(2.2, 2.2, 1.3),
+		Vector3(0.0, 0.06, -1.15),
+		Vector3(2.14, 2.2, 1.49),
 		[_mesh_of(gym_l), _mesh_of(gym_r), _mesh_of(gym_bar)],
 		0.0
 	)
@@ -1871,7 +1874,7 @@ func _build_offworld_surface_rig() -> void:
 		[al_west, al_east, al_header, al_trim, al_dome],
 		0.0
 	)
-	_add_sign(airlock, "Label_AirlockCollar", Vector3(0.0, 4.28, -2.68), "PRESSURIZED AIRLOCK COLLAR (101.3 kPa)", 0.18, Color(0.72, 0.94, 1.0), Vector3(0.0, 180.0, 0.0))
+	_add_sign(airlock, "Label_AirlockCollar", Vector3(0.0, 4.28, -2.72), "PRESSURIZED AIRLOCK COLLAR (101.3 kPa)", 0.18, Color(0.72, 0.94, 1.0), Vector3(0.0, 180.0, 0.0))
 
 	# 2) 43 kWe Surface Fission Reactor Pod in open north-west bay of the surface yard at world (-3.5, 0.0, -17.8)
 	#    Clear of ClimbableUtilityShed, Surface_BatteryShelter, WaterCistern, SolarPanel rows, AnimalPen, SportsCourt, and GymRack
@@ -1975,6 +1978,7 @@ func apply_biome_visuals(p_biome_id: String, catalog: Dictionary = {}) -> Dictio
 
 	if offworld_surface_rig != null and is_instance_valid(offworld_surface_rig):
 		offworld_surface_rig.visible = is_pressurized
+	_sync_surface_hatch_visibility()
 
 	var show_foliage := (not is_pressurized) and (active_quality_tier != "low")
 	for foliage in _earth_foliage_nodes:
@@ -1987,6 +1991,21 @@ func apply_biome_visuals(p_biome_id: String, catalog: Dictionary = {}) -> Dictio
 		"pressurized_habitat": is_pressurized,
 		"gravity_scale": float(cfg.get("gravity_scale", 1.0)),
 	}
+
+
+func _sync_surface_hatch_visibility() -> void:
+	# On pressurized off-world biomes (Lunar/Mars/Orbital), OffWorldSurfaceRig displays the carved
+	# titanium offworld_airlock_collar dome around (0, 0, 8); hide the Earth corrugated shed visual
+	# & Earth hatch sign so olive roof corners never clip through the titanium dome while keeping
+	# HatchHouse_West/East/South/Roof StaticBody3D colliders active.
+	var is_pressurized := bool(_active_biome_cfg.get("pressurized_habitat", false))
+	var yard: Node3D = _zone_anchors.get("surface_yard", null)
+	if yard != null and is_instance_valid(yard):
+		var hatch_vis := yard.get_node_or_null("Tier1Visual_surface_hatch_house") as Node3D
+		if hatch_vis != null and is_instance_valid(hatch_vis):
+			hatch_vis.visible = not is_pressurized
+	if _hatch_house_sign_label != null and is_instance_valid(_hatch_house_sign_label):
+		_hatch_house_sign_label.visible = not is_pressurized
 
 
 func _apply_architectural_pbr_textures() -> void:
@@ -2151,7 +2170,7 @@ func _build_hazard_beacons() -> void:
 		{"zone": "regen_lab", "pos": Vector3(2.4, 3.2, -6.1)},
 		{"zone": "kitchen", "pos": Vector3(0.0, 3.2, 4.6)},
 		{"zone": "utility_core", "pos": Vector3(0.0, 3.2, 4.6)},
-		{"zone": "surface_yard", "pos": Vector3(0.0, 2.7, -2.0)},
+		{"zone": "surface_yard", "pos": Vector3(0.0, 2.58, -2.28)},
 		{"zone": "animal_pen", "pos": Vector3(0.0, 2.5, -4.3)},
 		{"zone": "gym_rack", "pos": Vector3(0.0, 2.6, -1.8)},
 	]

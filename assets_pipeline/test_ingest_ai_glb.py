@@ -610,6 +610,21 @@ def assert_ingested_glb_contract(
     assert abs(center_z) <= 0.02, f"center_z={center_z:.4f} exceeds 0.02m"
     assert abs(height - expected_height_m) <= 0.05, f"height={height:.4f}m != {expected_height_m:.4f}m"
 
+    # Verify LOD1_Medium and LOD2_Low preserve LOD0_High bounding envelope (0.80x..1.15x per axis, |min_y| <= 0.08m)
+    dims0 = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]]
+    for lod_name in ("LOD1_Medium", "LOD2_Low"):
+        ln_idx, lm_idx = lod_nodes[lod_name]
+        l_lo, l_hi = mesh_world_aabb(gltf, bin_chunk, lm_idx, wmats[ln_idx])
+        assert abs(l_lo[1]) <= 0.08, f"{lod_name} min_y={l_lo[1]:.4f} exceeds +/-0.08m"
+        l_dims = [l_hi[0] - l_lo[0], l_hi[1] - l_lo[1], l_hi[2] - l_lo[2]]
+        for ax_i, ax_lbl in ((0, "x"), (1, "y"), (2, "z")):
+            if dims0[ax_i] > 1e-4:
+                ratio = l_dims[ax_i] / dims0[ax_i]
+                assert 0.80 <= ratio <= 1.15, (
+                    f"{ingested_glb.name} {lod_name} axis {ax_lbl} AABB ratio={ratio:.3f} "
+                    f"({l_dims[ax_i]:.4f} vs LOD0 {dims0[ax_i]:.4f}) outside [0.80, 1.15]"
+                )
+
     return {
         "bytes": size_bytes,
         "sha256": sha256_file(ingested_glb),
@@ -1023,6 +1038,7 @@ bpy.ops.export_scene.gltf(
 
     nodes = gltf.get("nodes", [])
     meshes = gltf.get("meshes", [])
+    accessors = gltf.get("accessors", [])
     lod_mesh_idx: dict[str, int] = {}
     for node in nodes:
         if "mesh" not in node:
@@ -1033,18 +1049,123 @@ bpy.ops.export_scene.gltf(
                 lod_mesh_idx[lod_name] = mi
     for lod_name in ("LOD0_High", "LOD1_Medium", "LOD2_Low"):
         mi = lod_mesh_idx[lod_name]
-        lod_mats = {
-            mats[int(p["material"])]
-            for p in meshes[mi].get("primitives", [])
-            if "material" in p and 0 <= int(p["material"]) < len(mats)
-        }
-        assert "PBR_foliage_green" in lod_mats, f"{lod_name} missing PBR_foliage_green (found {lod_mats})"
-        assert "PBR_led_grow_emissive" in lod_mats, f"{lod_name} missing PBR_led_grow_emissive (found {lod_mats})"
+        slot_tris: dict[str, int] = {"PBR_foliage_green": 0, "PBR_led_grow_emissive": 0}
+        for p in meshes[mi].get("primitives", []):
+            if "material" not in p:
+                continue
+            m_i = int(p["material"])
+            if 0 <= m_i < len(mats) and mats[m_i] in slot_tris:
+                if "indices" in p:
+                    ptris = int(accessors[int(p["indices"])]["count"]) // 3
+                elif "POSITION" in p.get("attributes", {}):
+                    ptris = int(accessors[int(p["attributes"]["POSITION"])]["count"]) // 3
+                else:
+                    ptris = 0
+                slot_tris[mats[m_i]] += ptris
+        assert slot_tris["PBR_foliage_green"] > 0, f"{lod_name} PBR_foliage_green tri count == 0 ({slot_tris})"
+        assert slot_tris["PBR_led_grow_emissive"] > 0, f"{lod_name} PBR_led_grow_emissive tri count == 0 ({slot_tris})"
+
+    # Also verify committed walkthrough structures (surface_hatch_house & offworld_airlock_collar)
+    # pass strict per-LOD AABB retention (0.80x..1.15x) AND zero raycast obstructions through the
+    # open central ladder shaft (< 2.2 m) and North (-Z) entryway doorway on all 3 LODs.
+    def _vec_sub(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+        return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+    def _vec_cross(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+        return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+    def _vec_dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+    def _ray_tri(
+        o: tuple[float, float, float],
+        d: tuple[float, float, float],
+        v0: tuple[float, float, float],
+        v1: tuple[float, float, float],
+        v2: tuple[float, float, float],
+        t_lo: float,
+        t_hi: float,
+    ) -> float | None:
+        e1 = _vec_sub(v1, v0)
+        e2 = _vec_sub(v2, v0)
+        h = _vec_cross(d, e2)
+        a = _vec_dot(e1, h)
+        if -1e-7 < a < 1e-7:
+            return None
+        f = 1.0 / a
+        s = _vec_sub(o, v0)
+        u = f * _vec_dot(s, h)
+        if u < -1e-6 or u > 1.0 + 1e-6:
+            return None
+        q = _vec_cross(s, e1)
+        v = f * _vec_dot(d, q)
+        if v < -1e-6 or u + v > 1.0 + 1e-6:
+            return None
+        t = f * _vec_dot(e2, q)
+        return t if (t_lo <= t <= t_hi) else None
+
+    def _mesh_tris_world(g: dict[str, Any], b: bytes, m_i: int, wm: list[list[float]]) -> list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]]:
+        accs = g["accessors"]
+        bvs = g["bufferViews"]
+        out: list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]] = []
+        for pr in g["meshes"][m_i].get("primitives", []):
+            pa = accs[int(pr["attributes"]["POSITION"])]
+            pbv = bvs[int(pa["bufferView"])]
+            pbase = int(pbv.get("byteOffset", 0)) + int(pa.get("byteOffset", 0))
+            pstride = int(pbv.get("byteStride") or 12)
+            verts = [
+                _mat4_vec(wm, struct.unpack_from("<fff", b, pbase + vi * pstride))
+                for vi in range(int(pa["count"]))
+            ]
+            if "indices" in pr:
+                ia = accs[int(pr["indices"])]
+                ibv = bvs[int(ia["bufferView"])]
+                ibase = int(ibv.get("byteOffset", 0)) + int(ia.get("byteOffset", 0))
+                fmt_m = {5121: ("<B", 1), 5123: ("<H", 2), 5125: ("<I", 4)}
+                ifmt, isz = fmt_m[int(ia["componentType"])]
+                istride = int(ibv.get("byteStride") or isz)
+                idxs = [int(struct.unpack_from(ifmt, b, ibase + k * istride)[0]) for k in range(int(ia["count"]))]
+            else:
+                idxs = list(range(len(verts)))
+            for k in range(0, len(idxs) - 2, 3):
+                out.append((verts[idxs[k]], verts[idxs[k + 1]], verts[idxs[k + 2]]))
+        return out
+
+    probes = [
+        ("shaft_center", (0.0, -0.5, 0.0), (0.0, 1.0, 0.0), 0.0, 2.7),
+        ("ladder_col", (0.66, -0.5, 0.0), (0.0, 1.0, 0.0), 0.0, 2.7),
+        ("door_center", (0.0, 1.2, -5.0), (0.0, 0.0, 1.0), 0.0, 5.2),
+        ("door_west", (-0.45, 1.2, -5.0), (0.0, 0.0, 1.0), 0.0, 5.2),
+        ("door_east", (0.45, 1.2, -5.0), (0.0, 0.0, 1.0), 0.0, 5.2),
+    ]
+    for wt_id, wt_h in (("surface_hatch_house", 3.20), ("offworld_airlock_collar", 3.60)):
+        wt_path = REPO_ROOT / "project" / "assets" / "tier1" / f"{wt_id}.glb"
+        assert wt_path.is_file(), f"Missing committed walkthrough GLB: {wt_path.name}"
+        assert_ingested_glb_contract(wt_path, expected_height_m=wt_h, require_image=True)
+        wg, wb, _wsz = parse_glb(wt_path)
+        wwmats = compute_gltf_world_matrices(wg)
+        wnodes = wg.get("nodes", [])
+        wmeshes = wg.get("meshes", [])
+        wlods: dict[str, tuple[int, int]] = {}
+        for ni, nd in enumerate(wnodes):
+            if "mesh" not in nd:
+                continue
+            mi = int(nd["mesh"])
+            for ln in ("LOD0_High", "LOD1_Medium", "LOD2_Low"):
+                if str(nd.get("name", "")) == ln or str(wmeshes[mi].get("name", "")) == ln:
+                    wlods[ln] = (ni, mi)
+        for ln in ("LOD0_High", "LOD1_Medium", "LOD2_Low"):
+            ni, mi = wlods[ln]
+            tris = _mesh_tris_world(wg, wb, mi, wwmats[ni])
+            for plbl, po, pd, t0, t1 in probes:
+                hits = [t for v0, v1, v2 in tris if (t := _ray_tri(po, pd, v0, v1, v2, t0, t1)) is not None]
+                assert not hits, f"{wt_id}.glb {ln} probe '{plbl}' hit {len(hits)} triangle(s) (first t={min(hits):.3f})"
 
     lt = stats["lod_tris"]
     print(
-        f"      PASS: hydro_rack_4tier preserved PBR_foliage_green + PBR_led_grow_emissive across all 3 LODs "
-        f"(LODs={lt['lod0']}/{lt['lod1']}/{lt['lod2']}, {stats['bytes'] / 1024.0:.1f} KiB)."
+        f"      PASS: hydro_rack_4tier preserved PBR_foliage_green + PBR_led_grow_emissive (>0 tris) across all 3 LODs "
+        f"(LODs={lt['lod0']}/{lt['lod1']}/{lt['lod2']}, {stats['bytes'] / 1024.0:.1f} KiB) "
+        "and walkthrough raycasts passed on surface_hatch_house & offworld_airlock_collar."
     )
 
 

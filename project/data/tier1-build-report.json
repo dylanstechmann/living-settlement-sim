@@ -122,11 +122,11 @@
     },
     "artificial_womb_bench": {
       "aabb_m": [
-        1.6335,
-        1.5039,
-        0.8193
+        1.6403,
+        1.5013,
+        0.8242
       ],
-      "bytes": 378384,
+      "bytes": 443380,
       "glb_res_path": "res://assets/tier1/artificial_womb_bench.glb",
       "lod_distances_m": [
         0.0,
@@ -134,11 +134,11 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2598,
-        "lod1": 1070,
-        "lod2": 432
+        "lod0": 3056,
+        "lod1": 1222,
+        "lod2": 493
       },
-      "sha256": "efa3b32951587ebc3248900028d7cc60c140f5acd974e8ff0af3550d729fc97e",
+      "sha256": "5e82808bf59908137a41cf3f2024fa03223e6eb2f34431890fe49beac06f2d7a",
       "source_inputs": [
         "raw_ai_glb/artificial_womb_bench.glb"
       ],
@@ -211,11 +211,11 @@
     },
     "diaper_machine_m01_gantry": {
       "aabb_m": [
-        1.3424,
-        1.2991,
-        1.0437
+        1.3537,
+        1.3001,
+        1.0428
       ],
-      "bytes": 380408,
+      "bytes": 429328,
       "glb_res_path": "res://assets/tier1/diaper_machine_m01_gantry.glb",
       "lod_distances_m": [
         0.0,
@@ -223,11 +223,11 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2446,
-        "lod1": 1030,
-        "lod2": 412
+        "lod0": 3056,
+        "lod1": 1222,
+        "lod2": 496
       },
-      "sha256": "8e541654c51bf0c424dc39da14cddfbf2b1509b92a2389ab625f4aa283e8611f",
+      "sha256": "a125d75e1756311968140036f65381b5ef1be93c70b42d298de83e60755400e4",
       "source_inputs": [
         "raw_ai_glb/diaper_machine_m01_gantry.glb"
       ],
@@ -300,11 +300,11 @@
     },
     "florida_pine_tree": {
       "aabb_m": [
-        2.9406,
-        6.1889,
-        3.1598
+        2.9321,
+        6.2,
+        3.1718
       ],
-      "bytes": 354424,
+      "bytes": 448424,
       "glb_res_path": "res://assets/tier1/florida_pine_tree.glb",
       "lod_distances_m": [
         0.0,
@@ -312,11 +312,11 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2430,
-        "lod1": 855,
-        "lod2": 291
+        "lod0": 3920,
+        "lod1": 1568,
+        "lod2": 640
       },
-      "sha256": "b5098956ceabf843d4a85e842e0959776d765c2350e5a26631f5a60595f205df",
+      "sha256": "ad49535b294051608c1eca76aac46ad717f8f4e257d56565addc58354a402ca9",
       "source_inputs": [
         "assets_pipeline/raw_ai_glb/florida_pine_tree.glb"
       ],
@@ -359,11 +359,11 @@
     },
     "hydro_rack_4tier": {
       "aabb_m": [
-        1.9262,
-        2.2856,
-        0.9389
+        1.9409,
+        2.3,
+        0.9613
       ],
-      "bytes": 427008,
+      "bytes": 459580,
       "glb_res_path": "res://assets/tier1/hydro_rack_4tier.glb",
       "lod_distances_m": [
         0.0,
@@ -371,11 +371,11 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 3267,
-        "lod1": 1541,
-        "lod2": 589
+        "lod0": 3910,
+        "lod1": 1562,
+        "lod2": 414
       },
-      "sha256": "e3c28774943cecf597ecf16f15a520fb4f98a790ac1db81e34ae4fb15ff5eb4c",
+      "sha256": "443b5556075613ba6c5ccac740d58ebdafa2d6eb4090e3b50f361471c48fa4ad",
       "source_inputs": [
         "raw_ai_glb/hydro_rack_4tier.glb"
       ],
@@ -449,11 +449,11 @@
     },
     "offworld_airlock_collar": {
       "aabb_m": [
-        5.8144,
-        3.5926,
-        6.0338
+        5.8207,
+        3.6,
+        5.3308
       ],
-      "bytes": 329384,
+      "bytes": 325560,
       "glb_res_path": "res://assets/tier1/offworld_airlock_collar.glb",
       "lod_distances_m": [
         0.0,
@@ -461,11 +461,11 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 3136,
-        "lod1": 1322,
-        "lod2": 537
+        "lod0": 3920,
+        "lod1": 1568,
+        "lod2": 636
       },
-      "sha256": "e1139fe855e22711834ca287e7e4ca3438d1400d544ec8120e35a3b199383907",
+      "sha256": "75fe21d5f8eb6b593217c19f579d8b92e7d16f607e5bca91edeceda32196907d",
       "source_inputs": [
         "raw_ai_glb/offworld_airlock_collar.glb"
       ],
@@ -745,11 +745,11 @@
     },
     "surface_hatch_house": {
       "aabb_m": [
-        3.4192,
-        3.1735,
-        3.074
+        4.5323,
+        3.192,
+        4.0628
       ],
-      "bytes": 397784,
+      "bytes": 460420,
       "glb_res_path": "res://assets/tier1/surface_hatch_house.glb",
       "lod_distances_m": [
         0.0,
@@ -757,11 +757,11 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2292,
-        "lod1": 954,
-        "lod2": 339
+        "lod0": 3056,
+        "lod1": 1222,
+        "lod2": 477
       },
-      "sha256": "bcb0cd8dc200e82e3188cfd9c04bd448bf9c6a64a6aac908491747b03612e9d4",
+      "sha256": "c4c42eb70216e209bcf77346821187ead16cf128ecb8db4ad685236533ad9452",
       "source_inputs": [
         "raw_ai_glb/surface_hatch_house.glb"
       ],
@@ -833,11 +833,11 @@
     },
     "weightlifting_rack": {
       "aabb_m": [
-        2.1348,
-        2.1962,
-        1.4868
+        2.1351,
+        2.2015,
+        1.4886
       ],
-      "bytes": 407440,
+      "bytes": 440544,
       "glb_res_path": "res://assets/tier1/weightlifting_rack.glb",
       "lod_distances_m": [
         0.0,
@@ -845,11 +845,11 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 3136,
-        "lod1": 1372,
-        "lod2": 553
+        "lod0": 3920,
+        "lod1": 1568,
+        "lod2": 518
       },
-      "sha256": "63301fa7b87ec7f0ac9dc29590b59a2113d1b42214d0e1cfc5e3c206de8deff3",
+      "sha256": "a27841cf9c388eb19e5091afd4fe0ff6f989add4df9d552adc1e6898b210f974",
       "source_inputs": [
         "raw_ai_glb/weightlifting_rack.glb"
       ],
@@ -870,5 +870,5 @@
     28.0
   ],
   "schema": "living-settlement-sim/tier1-build-report/1",
-  "total_bytes": 7504748
+  "total_bytes": 7837152
 }

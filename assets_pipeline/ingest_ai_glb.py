@@ -116,6 +116,41 @@ HYDRO_RACK_SLOT_SPECS: dict[str, list[dict[str, Any]]] = {
     ],
 }
 
+# Architectural walkthrough structures that shelter the 2.4 m x 2.4 m surface access shaft
+# at world (0, 0, 8) with an open North (-Z in Godot, +Y in Blender) entryway doorway.
+WALKTHROUGH_CUTOUT_SPECS: dict[str, dict[str, Any]] = {
+    "surface_hatch_house": {
+        "scale_xy": (1.32, 1.32),
+        "recenter_min_z": 0.40,
+        "room_half_x": 1.36,
+        "room_half_y": 1.36,
+        "room_top_z": 2.46,
+        "room_taper_z": 2.46,
+        "room_top_taper": 1.0,
+        "door_half_x": 1.05,
+        "door_top_z": 2.36,
+        "door_y_max": 4.20,
+        "interior_color": (0.14, 0.16, 0.18, 1.0),
+    },
+    "offworld_airlock_collar": {
+        "scale_xy": (1.0, 1.0),
+        "recenter_min_z": 0.45,
+        "room_half_x": 1.36,
+        "room_half_y": 1.36,
+        "room_top_z": 2.46,
+        "room_taper_z": 2.00,
+        "room_top_taper": 0.92,
+        "door_half_x": 1.08,
+        "door_top_z": 2.35,
+        "door_y_max": 4.40,
+        "interior_color": (0.16, 0.19, 0.23, 1.0),
+    },
+}
+
+LOD_AABB_MIN_RATIO = 0.80
+LOD_AABB_MAX_RATIO = 1.15
+LOD_GROUND_TOL_M = 0.08
+
 FORBIDDEN_PATH_TOKENS = (
     "/" + "workspace/",
     "/" + "home/",
@@ -404,6 +439,168 @@ def _extract_mesh_world_bounds(
     return min_p, max_p
 
 
+def _read_accessor_indices(gltf: dict[str, Any], bin_chunk: bytes, acc_idx: int) -> list[int]:
+    acc = gltf["accessors"][acc_idx]
+    bv = gltf["bufferViews"][int(acc["bufferView"])]
+    base_off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+    count = int(acc["count"])
+    comp = int(acc["componentType"])
+    fmt_map = {5121: ("<B", 1), 5123: ("<H", 2), 5125: ("<I", 4)}
+    if comp not in fmt_map:
+        raise ValueError(f"Unsupported glTF index componentType={comp}")
+    fmt, elem_sz = fmt_map[comp]
+    stride = int(bv.get("byteStride") or elem_sz)
+    out: list[int] = []
+    for i in range(count):
+        out.append(int(struct.unpack_from(fmt, bin_chunk, base_off + i * stride)[0]))
+    return out
+
+
+def _extract_mesh_world_triangles(
+    gltf: dict[str, Any],
+    bin_chunk: bytes,
+    mesh_idx: int,
+    world_mat: Matrix,
+) -> list[tuple[Vector, Vector, Vector]]:
+    mesh_def = gltf["meshes"][mesh_idx]
+    accessors = gltf.get("accessors", [])
+    bviews = gltf.get("bufferViews", [])
+    tris: list[tuple[Vector, Vector, Vector]] = []
+    for prim in mesh_def.get("primitives", []):
+        if int(prim.get("mode", 4)) != 4:
+            continue
+        pos_acc_idx = prim.get("attributes", {}).get("POSITION")
+        if pos_acc_idx is None:
+            continue
+        acc = accessors[int(pos_acc_idx)]
+        bv = bviews[int(acc["bufferView"])]
+        base_off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        stride = int(bv.get("byteStride") or 12)
+        count = int(acc["count"])
+        verts: list[Vector] = []
+        for i in range(count):
+            x, y, z = struct.unpack_from("<fff", bin_chunk, base_off + i * stride)
+            verts.append(world_mat @ Vector((x, y, z)))
+        if "indices" in prim:
+            idxs = _read_accessor_indices(gltf, bin_chunk, int(prim["indices"]))
+        else:
+            idxs = list(range(len(verts)))
+        for k in range(0, len(idxs) - 2, 3):
+            tris.append((verts[idxs[k]], verts[idxs[k + 1]], verts[idxs[k + 2]]))
+    return tris
+
+
+def _ray_triangle_intersect(
+    orig: Vector,
+    direction: Vector,
+    v0: Vector,
+    v1: Vector,
+    v2: Vector,
+    t_min: float,
+    t_max: float,
+) -> float | None:
+    """Moller-Trumbore ray-triangle intersection (double-sided)."""
+    eps = 1e-7
+    e1 = v1 - v0
+    e2 = v2 - v0
+    h = direction.cross(e2)
+    a = e1.dot(h)
+    if -eps < a < eps:
+        return None
+    f = 1.0 / a
+    s = orig - v0
+    u = f * s.dot(h)
+    if u < -1e-6 or u > 1.0 + 1e-6:
+        return None
+    q = s.cross(e1)
+    v = f * direction.dot(q)
+    if v < -1e-6 or (u + v) > 1.0 + 1e-6:
+        return None
+    t = f * e2.dot(q)
+    if t_min <= t <= t_max:
+        return t
+    return None
+
+
+def _raycast_triangles(
+    tris: list[tuple[Vector, Vector, Vector]],
+    orig: tuple[float, float, float],
+    direction: tuple[float, float, float],
+    t_min: float,
+    t_max: float,
+) -> list[float]:
+    o_vec = Vector(orig)
+    d_vec = Vector(direction).normalized()
+    hits: list[float] = []
+    for v0, v1, v2 in tris:
+        t = _ray_triangle_intersect(o_vec, d_vec, v0, v1, v2, t_min, t_max)
+        if t is not None:
+            hits.append(t)
+    hits.sort()
+    return hits
+
+
+def verify_walkthrough_glb_clearances(
+    glb_path: Path,
+    gltf: dict[str, Any] | None = None,
+    bin_chunk: bytes | None = None,
+    lod_nodes: dict[str, tuple[int, int]] | None = None,
+    world_mats: dict[int, Matrix] | None = None,
+) -> dict[str, int]:
+    """Verify open shaft floor (< 2.2 m) and unobstructed North (-Z) doorway on all 3 LODs."""
+    if gltf is None or bin_chunk is None:
+        gltf, bin_chunk, _fb = parse_glb_chunks(glb_path)
+    if world_mats is None:
+        world_mats = _compute_world_matrices(gltf)
+    if lod_nodes is None:
+        nodes = gltf.get("nodes", [])
+        meshes = gltf.get("meshes", [])
+        lod_nodes = {}
+        for n_idx, node in enumerate(nodes):
+            if "mesh" not in node:
+                continue
+            name = str(node.get("name", ""))
+            m_idx = int(node["mesh"])
+            m_name = str(meshes[m_idx].get("name", ""))
+            for target_lod in ("LOD0_High", "LOD1_Medium", "LOD2_Low"):
+                if name == target_lod or m_name == target_lod:
+                    lod_nodes[target_lod] = (n_idx, m_idx)
+
+    # Rays in Godot Y-up coordinates (North doorway faces -Z, shaft at (0, _, 0), ladder at (0.66, _, 0))
+    vertical_probes = [
+        ("shaft_center", (0.0, -0.5, 0.0), (0.0, 1.0, 0.0), 0.0, 2.7),
+        ("ladder_col", (0.66, -0.5, 0.0), (0.0, 1.0, 0.0), 0.0, 2.7),
+    ]
+    doorway_probes = [
+        ("door_center", (0.0, 1.2, -5.0), (0.0, 0.0, 1.0), 0.0, 5.2),
+        ("door_west", (-0.45, 1.2, -5.0), (0.0, 0.0, 1.0), 0.0, 5.2),
+        ("door_east", (0.45, 1.2, -5.0), (0.0, 0.0, 1.0), 0.0, 5.2),
+        ("door_low", (0.0, 0.35, -5.0), (0.0, 0.0, 1.0), 0.0, 5.2),
+    ]
+
+    summary: dict[str, int] = {}
+    for lod_name in ("LOD0_High", "LOD1_Medium", "LOD2_Low"):
+        n_idx, m_idx = lod_nodes[lod_name]
+        tris = _extract_mesh_world_triangles(gltf, bin_chunk, m_idx, world_mats[n_idx])
+        total_hits = 0
+        for label, orig, direction, t0, t1 in vertical_probes + doorway_probes:
+            hits = _raycast_triangles(tris, orig, direction, t0, t1)
+            if hits:
+                total_hits += len(hits)
+                first_hit = hits[0]
+                hit_coord = (
+                    orig[0] + direction[0] * first_hit,
+                    orig[1] + direction[1] * first_hit,
+                    orig[2] + direction[2] * first_hit,
+                )
+                raise ValueError(
+                    f"{glb_path.name}: {lod_name} walkthrough raycast '{label}' hit {len(hits)} triangle(s) "
+                    f"(first hit at ({hit_coord[0]:.3f}, {hit_coord[1]:.3f}, {hit_coord[2]:.3f}))"
+                )
+        summary[lod_name] = total_hits
+    return summary
+
+
 def verify_exported_glb(
     glb_path: Path,
     expected_height_m: float,
@@ -413,6 +610,7 @@ def verify_exported_glb(
     lod1_max: int,
     lod2_max: int,
     expected_emissive_material: str | list[str] | None = None,
+    asset_id: str = "",
 ) -> dict[str, Any]:
     """Self-verify an exported .glb binary for strict Godot 4.7.2 + WebGL 2 compliance."""
     if isinstance(expected_emissive_material, str):
@@ -464,6 +662,7 @@ def verify_exported_glb(
     color0_prims = 0
     gltf_materials = gltf.get("materials", [])
     emissive_lod_counts: dict[str, dict[str, int]] = {}
+    emissive_lod_tri_counts: dict[str, dict[str, int]] = {}
     for lod_key, lod_name in (("lod0", "LOD0_High"), ("lod1", "LOD1_Medium"), ("lod2", "LOD2_Low")):
         _n_idx, m_idx = lod_nodes[lod_name]
         prims = meshes[m_idx].get("primitives", [])
@@ -471,27 +670,33 @@ def verify_exported_glb(
             raise ValueError(f"{glb_path.name}: {lod_name} has zero primitives")
         tri_sum = 0
         slot_counts_here: dict[str, int] = {req_m: 0 for req_m in required_materials}
+        slot_tris_here: dict[str, int] = {req_m: 0 for req_m in required_materials}
         for prim in prims:
             total_prims += 1
             attrs = prim.get("attributes", {})
             if "COLOR_0" in attrs:
                 color0_prims += 1
+            prim_tris = 0
             if "indices" in prim:
-                tri_sum += int(accessors[int(prim["indices"])]["count"]) // 3
+                prim_tris = int(accessors[int(prim["indices"])]["count"]) // 3
             elif "POSITION" in attrs:
-                tri_sum += int(accessors[int(attrs["POSITION"])]["count"]) // 3
+                prim_tris = int(accessors[int(attrs["POSITION"])]["count"]) // 3
+            tri_sum += prim_tris
             if required_materials and "material" in prim:
                 mat_idx = int(prim["material"])
                 if 0 <= mat_idx < len(gltf_materials):
                     m_name = str(gltf_materials[mat_idx].get("name", "")).strip()
                     if m_name in slot_counts_here:
                         slot_counts_here[m_name] += 1
+                        slot_tris_here[m_name] += prim_tris
         lod_tris[lod_key] = tri_sum
         emissive_lod_counts[lod_key] = slot_counts_here
+        emissive_lod_tri_counts[lod_key] = slot_tris_here
         for req_m, cnt_here in slot_counts_here.items():
-            if cnt_here < 1:
+            if cnt_here < 1 or slot_tris_here[req_m] < 1:
                 raise ValueError(
-                    f"{glb_path.name}: {lod_name} missing required live material slot '{req_m}'"
+                    f"{glb_path.name}: {lod_name} missing required live material slot '{req_m}' "
+                    f"(prims={cnt_here}, tris={slot_tris_here[req_m]})"
                 )
 
     if color0_prims != total_prims:
@@ -527,6 +732,39 @@ def verify_exported_glb(
             f"{glb_path.name}: LOD0_High height={height:.4f} m deviates > {height_tol:.4f} m from expected {expected_height_m:.4f} m"
         )
 
+    # Verify LOD1_Medium and LOD2_Low retain LOD0_High bounding envelope (0.80x..1.15x per axis, grounded within +/-0.08 m)
+    lod_aabbs: dict[str, list[float]] = {
+        "lod0": [round(float(dims.x), 4), round(float(dims.y), 4), round(float(dims.z), 4)],
+    }
+    for lod_key, lod_name in (("lod1", "LOD1_Medium"), ("lod2", "LOD2_Low")):
+        ln_idx, lm_idx = lod_nodes[lod_name]
+        l_min, l_max = _extract_mesh_world_bounds(gltf, bin_chunk, lm_idx, world_mats[ln_idx])
+        l_dims = l_max - l_min
+        lod_aabbs[lod_key] = [round(float(l_dims.x), 4), round(float(l_dims.y), 4), round(float(l_dims.z), 4)]
+        if abs(l_min.y) > LOD_GROUND_TOL_M:
+            raise ValueError(
+                f"{glb_path.name}: {lod_name} min_y={l_min.y:.4f} exceeds +/-{LOD_GROUND_TOL_M:.2f} m grounding tolerance"
+            )
+        for ax_lbl, d0_val, dk_val in (("x", dims.x, l_dims.x), ("y", dims.y, l_dims.y), ("z", dims.z, l_dims.z)):
+            if d0_val > 1e-4:
+                ratio = dk_val / d0_val
+                if ratio < LOD_AABB_MIN_RATIO or ratio > LOD_AABB_MAX_RATIO:
+                    raise ValueError(
+                        f"{glb_path.name}: {lod_name} axis '{ax_lbl}' AABB ratio={ratio:.3f} "
+                        f"({dk_val:.4f} vs LOD0 {d0_val:.4f}) outside [{LOD_AABB_MIN_RATIO:.2f}, {LOD_AABB_MAX_RATIO:.2f}]"
+                    )
+
+    walkthrough_hits: dict[str, int] = {}
+    resolved_aid = asset_id.strip() or glb_path.stem
+    if resolved_aid in WALKTHROUGH_CUTOUT_SPECS:
+        walkthrough_hits = verify_walkthrough_glb_clearances(
+            glb_path,
+            gltf=gltf,
+            bin_chunk=bin_chunk,
+            lod_nodes=lod_nodes,
+            world_mats=world_mats,
+        )
+
     # Verify all embedded image dimensions <= max_tex_size
     bviews = gltf.get("bufferViews", [])
     image_dims: list[tuple[int, int, str]] = []
@@ -551,7 +789,10 @@ def verify_exported_glb(
         "primitives": total_prims,
         "color0_primitives": color0_prims,
         "emissive_lod_counts": emissive_lod_counts,
+        "emissive_lod_tri_counts": emissive_lod_tri_counts,
         "aabb_m": [round(float(dims.x), 4), round(float(dims.y), 4), round(float(dims.z), 4)],
+        "lod_aabbs": lod_aabbs,
+        "walkthrough_hits": walkthrough_hits,
         "min_y": round(float(min_y), 5),
         "center_xz": [round(float(center_x), 5), round(float(center_z), 5)],
         "images": image_dims,
@@ -788,6 +1029,264 @@ def normalize_base_mesh(
     return raw_tris, expected_height, (round(final_dims.x, 4), round(final_dims.z, 4), round(final_dims.y, 4))
 
 
+def _get_or_create_interior_wall_material(rgba: tuple[float, float, float, float]) -> bpy.types.Material:
+    mat = bpy.data.materials.get("Ingest_Interior_Wall")
+    if mat is None:
+        mat = bpy.data.materials.new(name="Ingest_Interior_Wall")
+    mat.use_nodes = True
+    bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = rgba
+        bsdf.inputs["Roughness"].default_value = 0.72
+        bsdf.inputs["Metallic"].default_value = 0.26
+    return mat
+
+
+def _build_walkthrough_cutter_mesh(name: str, spec: dict[str, Any], mat: bpy.types.Material) -> bpy.types.Object:
+    """Build a single clean closed manifold T-shaped cutter (central shaft room + North +Y doorway)."""
+    rx = float(spec["room_half_x"])
+    ry = float(spec["room_half_y"])
+    r_top = float(spec["room_top_z"])
+    r_taper_z = float(spec.get("room_taper_z", r_top))
+    r_taper = float(spec.get("room_top_taper", 1.0))
+    dx = float(spec["door_half_x"])
+    d_top = float(spec["door_top_z"])
+    d_ymax = float(spec["door_y_max"])
+    z_bot = -0.55
+
+    # 1) Central interior room + open floor shaft cutter prism (optional upper dome vault taper)
+    bm_room = bmesh.new()
+    if r_taper < 0.999 and r_taper_z < r_top - 0.05:
+        v_bot = [
+            bm_room.verts.new((-rx, -ry, z_bot)),
+            bm_room.verts.new((rx, -ry, z_bot)),
+            bm_room.verts.new((rx, ry, z_bot)),
+            bm_room.verts.new((-rx, ry, z_bot)),
+        ]
+        v_mid = [
+            bm_room.verts.new((-rx, -ry, r_taper_z)),
+            bm_room.verts.new((rx, -ry, r_taper_z)),
+            bm_room.verts.new((rx, ry, r_taper_z)),
+            bm_room.verts.new((-rx, ry, r_taper_z)),
+        ]
+        tx = rx * r_taper
+        ty = ry * r_taper
+        v_top = [
+            bm_room.verts.new((-tx, -ty, r_top)),
+            bm_room.verts.new((tx, -ty, r_top)),
+            bm_room.verts.new((tx, ty, r_top)),
+            bm_room.verts.new((-tx, ty, r_top)),
+        ]
+        bm_room.faces.new((v_bot[3], v_bot[2], v_bot[1], v_bot[0]))
+        bm_room.faces.new((v_top[0], v_top[1], v_top[2], v_top[3]))
+        for i in range(4):
+            j = (i + 1) % 4
+            bm_room.faces.new((v_bot[i], v_bot[j], v_mid[j], v_mid[i]))
+            bm_room.faces.new((v_mid[i], v_mid[j], v_top[j], v_top[i]))
+    else:
+        v_bot = [
+            bm_room.verts.new((-rx, -ry, z_bot)),
+            bm_room.verts.new((rx, -ry, z_bot)),
+            bm_room.verts.new((rx, ry, z_bot)),
+            bm_room.verts.new((-rx, ry, z_bot)),
+        ]
+        v_top = [
+            bm_room.verts.new((-rx, -ry, r_top)),
+            bm_room.verts.new((rx, -ry, r_top)),
+            bm_room.verts.new((rx, ry, r_top)),
+            bm_room.verts.new((-rx, ry, r_top)),
+        ]
+        bm_room.faces.new((v_bot[3], v_bot[2], v_bot[1], v_bot[0]))
+        bm_room.faces.new((v_top[0], v_top[1], v_top[2], v_top[3]))
+        for i in range(4):
+            j = (i + 1) % 4
+            bm_room.faces.new((v_bot[i], v_bot[j], v_top[j], v_top[i]))
+    bmesh.ops.recalc_face_normals(bm_room, faces=list(bm_room.faces))
+    bmesh.ops.triangulate(bm_room, faces=list(bm_room.faces))
+    me_room = bpy.data.meshes.new(f"{name}_Room")
+    bm_room.to_mesh(me_room)
+    bm_room.free()
+    me_room.materials.append(mat)
+    o_room = bpy.data.objects.new(f"{name}_Room", me_room)
+    bpy.context.collection.objects.link(o_room)
+
+    # 2) North entryway doorway cutter (+Y in Blender = -Z North in Godot), overlapping room at y=0
+    bm_door = bmesh.new()
+    vd_bot = [
+        bm_door.verts.new((-dx, -0.25, z_bot - 0.03)),
+        bm_door.verts.new((dx, -0.25, z_bot - 0.03)),
+        bm_door.verts.new((dx, d_ymax, z_bot - 0.03)),
+        bm_door.verts.new((-dx, d_ymax, z_bot - 0.03)),
+    ]
+    vd_top = [
+        bm_door.verts.new((-dx, -0.25, d_top)),
+        bm_door.verts.new((dx, -0.25, d_top)),
+        bm_door.verts.new((dx, d_ymax, d_top)),
+        bm_door.verts.new((-dx, d_ymax, d_top)),
+    ]
+    bm_door.faces.new((vd_bot[3], vd_bot[2], vd_bot[1], vd_bot[0]))
+    bm_door.faces.new((vd_top[0], vd_top[1], vd_top[2], vd_top[3]))
+    for i in range(4):
+        j = (i + 1) % 4
+        bm_door.faces.new((vd_bot[i], vd_bot[j], vd_top[j], vd_top[i]))
+    bmesh.ops.recalc_face_normals(bm_door, faces=list(bm_door.faces))
+    bmesh.ops.triangulate(bm_door, faces=list(bm_door.faces))
+    me_door = bpy.data.meshes.new(f"{name}_Door")
+    bm_door.to_mesh(me_door)
+    bm_door.free()
+    me_door.materials.append(mat)
+    o_door = bpy.data.objects.new(f"{name}_Door", me_door)
+    bpy.context.collection.objects.link(o_door)
+
+    try:
+        mod_u = o_room.modifiers.new(name="CutterUnion", type="BOOLEAN")
+        mod_u.operation = "UNION"
+        mod_u.solver = "EXACT"
+        mod_u.object = o_door
+        bpy.ops.object.select_all(action="DESELECT")
+        o_room.select_set(True)
+        bpy.context.view_layer.objects.active = o_room
+        bpy.ops.object.modifier_apply(modifier=mod_u.name)
+    finally:
+        if o_door.name in bpy.data.objects:
+            bpy.data.objects.remove(o_door, do_unlink=True)
+        if me_door.users == 0:
+            bpy.data.meshes.remove(me_door, do_unlink=True)
+
+    for p in o_room.data.polygons:
+        p.material_index = 0
+    return o_room
+
+
+def carve_walkthrough_interior(obj: bpy.types.Object, asset_id: str) -> bool:
+    """Carve open shaft floor, interior room, and North (-Z Godot / +Y Blender) doorway on walkthrough structures."""
+    spec = WALKTHROUGH_CUTOUT_SPECS.get(asset_id)
+    if spec is None:
+        return False
+
+    sx, sy = float(spec["scale_xy"][0]), float(spec["scale_xy"][1])
+    recenter_min_z = float(spec.get("recenter_min_z", 0.40))
+
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    if abs(sx - 1.0) > 1e-4 or abs(sy - 1.0) > 1e-4:
+        bmesh.ops.transform(bm, matrix=Matrix.Diagonal((sx, sy, 1.0, 1.0)), verts=bm.verts)
+
+    # Recenter shell horizontally based on main wall/dome body (ignoring protruding low door steps)
+    # so the carved shaft sits dead-center over (0, 0) even after removing front step grates.
+    body_verts = [v.co for v in bm.verts if v.co.z >= recenter_min_z]
+    if body_verts:
+        cx_body = 0.5 * (min(v.x for v in body_verts) + max(v.x for v in body_verts))
+        cy_body = 0.5 * (min(v.y for v in body_verts) + max(v.y for v in body_verts))
+        if abs(cx_body) > 1e-4 or abs(cy_body) > 1e-4:
+            bmesh.ops.transform(bm, matrix=Matrix.Translation((-cx_body, -cy_body, 0.0)), verts=bm.verts)
+
+    boundary_edges = sum(1 for e in bm.edges if e.is_boundary)
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.validate(verbose=False, clean_customdata=False)
+
+    interior_mat = _get_or_create_interior_wall_material(tuple(spec["interior_color"]))
+    if interior_mat.name not in [m.name for m in obj.data.materials if m is not None]:
+        obj.data.materials.append(interior_mat)
+
+    # Defensive inward solidify ONLY if an input shell is non-watertight; watertight Tripo solids
+    # carve directly via Boolean DIFFERENCE with clean manifold interior walls and zero roof spikes.
+    if boundary_edges > 0:
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        sol = obj.modifiers.new(name="WalkthroughSolidify", type="SOLIDIFY")
+        sol.thickness = 0.16
+        sol.offset = -1.0
+        sol.use_rim = True
+        sol.use_even_offset = False
+        sol.material_offset = max(0, len(obj.data.materials) - 1)
+        sol.material_offset_rim = max(0, len(obj.data.materials) - 1)
+        bpy.ops.object.modifier_apply(modifier=sol.name)
+
+    cutter = _build_walkthrough_cutter_mesh(f"WalkthroughCutter_{asset_id}", spec, interior_mat)
+    try:
+        applied = False
+        for solver_name in ("EXACT", "FAST"):
+            backup = obj.data.copy()
+            try:
+                mod = obj.modifiers.new(name="WalkthroughCut", type="BOOLEAN")
+                mod.operation = "DIFFERENCE"
+                mod.solver = solver_name
+                if solver_name == "EXACT":
+                    if hasattr(mod, "use_self"):
+                        mod.use_self = True
+                    if hasattr(mod, "use_hole_tolerant"):
+                        mod.use_hole_tolerant = True
+                mod.object = cutter
+                bpy.ops.object.select_all(action="DESELECT")
+                obj.select_set(True)
+                bpy.context.view_layer.objects.active = obj
+                bpy.ops.object.modifier_apply(modifier=mod.name)
+                if len(obj.data.polygons) >= 32:
+                    bpy.data.meshes.remove(backup, do_unlink=True)
+                    applied = True
+                    break
+            except RuntimeError:
+                pass
+            bad_me = obj.data
+            obj.data = backup
+            if bad_me is not None and bad_me.users == 0:
+                bpy.data.meshes.remove(bad_me, do_unlink=True)
+        if not applied:
+            raise RuntimeError(f"Walkthrough Boolean DIFFERENCE failed for {asset_id}")
+    finally:
+        c_me = cutter.data
+        if cutter.name in bpy.data.objects:
+            bpy.data.objects.remove(cutter, do_unlink=True)
+        if c_me is not None and c_me.users == 0:
+            bpy.data.meshes.remove(c_me, do_unlink=True)
+
+    # Clean up tiny floating Boolean debris islands (< 0.02 m^2), recalc normals, triangulate, re-ground Z=0
+    bm2 = bmesh.new()
+    bm2.from_mesh(obj.data)
+    bm2.faces.ensure_lookup_table()
+    bm2.faces.index_update()
+    visited: set[int] = set()
+    debris: list[bmesh.types.BMFace] = []
+    for face in bm2.faces:
+        if face.index in visited:
+            continue
+        stack = [face]
+        visited.add(face.index)
+        comp: list[bmesh.types.BMFace] = []
+        area = 0.0
+        while stack:
+            cur = stack.pop()
+            comp.append(cur)
+            area += cur.calc_area()
+            for e in cur.edges:
+                for lf in e.link_faces:
+                    if lf.index not in visited:
+                        visited.add(lf.index)
+                        stack.append(lf)
+        if area < 0.02 and len(comp) < len(bm2.faces) // 4:
+            debris.extend(comp)
+    if debris:
+        bmesh.ops.delete(bm2, geom=debris, context="FACES")
+    loose = [v for v in bm2.verts if len(v.link_faces) == 0]
+    if loose:
+        bmesh.ops.delete(bm2, geom=loose, context="VERTS")
+    bmesh.ops.dissolve_degenerate(bm2, dist=1e-6, edges=list(bm2.edges))
+    bmesh.ops.recalc_face_normals(bm2, faces=list(bm2.faces))
+    bmesh.ops.triangulate(bm2, faces=list(bm2.faces))
+    if len(bm2.verts) > 0:
+        min_z = min(v.co.z for v in bm2.verts)
+        if abs(min_z) > 1e-6:
+            bmesh.ops.transform(bm2, matrix=Matrix.Translation((0.0, 0.0, -min_z)), verts=bm2.verts)
+    bm2.to_mesh(obj.data)
+    bm2.free()
+    obj.data.validate(verbose=False, clean_customdata=False)
+    return True
+
+
 def _find_base_color_image(mesh: bpy.types.Mesh) -> bpy.types.Image | None:
     """Locate the Base Color texture image on a mesh (Principled BSDF Base Color link or 'Color' name match)."""
     visited: set[int] = set()
@@ -939,7 +1438,14 @@ def _extract_hydro_rack_slots(
     uv_layer = mesh.uv_layers.active or (mesh.uv_layers[0] if len(mesh.uv_layers) > 0 else None)
 
     selected_by_name: dict[str, list[int]] = {str(s["material_name"]): [] for s in pending_specs}
-    claimed: set[int] = set()
+    existing_live_slot_indices = {
+        existing_by_name[str(s["material_name"])]
+        for s in slot_specs
+        if str(s["material_name"]) in existing_by_name
+    }
+    claimed: set[int] = {
+        poly.index for poly in mesh.polygons if poly.material_index in existing_live_slot_indices
+    }
 
     if base_img is not None and uv_layer is not None and int(base_img.size[0]) > 0 and int(base_img.size[1]) > 0:
         w, h = int(base_img.size[0]), int(base_img.size[1])
@@ -950,6 +1456,8 @@ def _extract_hydro_rack_slots(
 
         # Order: LED bars checked BEFORE foliage so glowing pink LED tubes never get swallowed.
         for poly in mesh.polygons:
+            if poly.index in claimed:
+                continue
             loops = poly.loop_indices
             if not loops:
                 continue
@@ -1308,6 +1816,51 @@ def _refresh_protect_vertex_group(
         if trunk_verts and len(trunk_verts) <= max(24, target_max // 3):
             protected_verts.update(trunk_verts)
 
+    # 3) Pin interior room/doorway architectural corner vertices on walkthrough structures
+    # so LOD1/LOD2 collapse never bridges a diagonal triangle across the carved shaft or North doorway.
+    if asset_id in WALKTHROUGH_CUTOUT_SPECS and target_max >= 64:
+        int_mat_idx: int | None = None
+        for idx, mat in enumerate(mesh.materials):
+            if mat is not None and mat.name.strip() == "Ingest_Interior_Wall":
+                int_mat_idx = idx
+                break
+        if int_mat_idx is not None:
+            vert_normals: dict[int, list[Vector]] = {}
+            for poly in mesh.polygons:
+                if poly.material_index == int_mat_idx:
+                    pn = poly.normal
+                    if pn.length_squared > 1e-8:
+                        pn_n = pn.normalized()
+                        for vi in poly.vertices:
+                            vert_normals.setdefault(int(vi), []).append(pn_n)
+            corner_verts: set[int] = set()
+            for vi, nlist in vert_normals.items():
+                if len(nlist) < 2:
+                    continue
+                ref_n = nlist[0]
+                for other_n in nlist[1:]:
+                    if ref_n.dot(other_n) < 0.75:
+                        corner_verts.add(vi)
+                        break
+            if corner_verts and len(corner_verts) <= max(48, target_max // 3):
+                protected_verts.update(corner_verts)
+
+    # 4) Pin the 6 axis-extreme silhouette anchor vertices (<= 6 verts total) so LOD1/LOD2 never collapse AABB envelope.
+    if target_max >= 64 and len(mesh.vertices) > 12:
+        face_vert_indices: set[int] = set()
+        for poly in mesh.polygons:
+            for vi in poly.vertices:
+                face_vert_indices.add(int(vi))
+        if face_vert_indices:
+            verts = mesh.vertices
+            ref_list = list(face_vert_indices)
+            protected_verts.add(min(ref_list, key=lambda vi: verts[vi].co.x))
+            protected_verts.add(max(ref_list, key=lambda vi: verts[vi].co.x))
+            protected_verts.add(min(ref_list, key=lambda vi: verts[vi].co.y))
+            protected_verts.add(max(ref_list, key=lambda vi: verts[vi].co.y))
+            protected_verts.add(min(ref_list, key=lambda vi: verts[vi].co.z))
+            protected_verts.add(max(ref_list, key=lambda vi: verts[vi].co.z))
+
     if not protected_verts:
         return None
 
@@ -1417,6 +1970,10 @@ def _prune_tiny_components_if_needed(
     protected = protected_mat_indices or set()
     visited: set[int] = set()
     components: list[tuple[float, bool, list[bmesh.types.BMFace]]] = []
+    min_x_all = min(v.co.x for v in bm.verts)
+    max_x_all = max(v.co.x for v in bm.verts)
+    min_y_all = min(v.co.y for v in bm.verts)
+    max_y_all = max(v.co.y for v in bm.verts)
     min_z_all = min(v.co.z for v in bm.verts)
     max_z_all = max(v.co.z for v in bm.verts)
 
@@ -1428,6 +1985,10 @@ def _prune_tiny_components_if_needed(
         comp_faces: list[bmesh.types.BMFace] = []
         area = 0.0
         has_protected = False
+        c_min_x = float("inf")
+        c_max_x = float("-inf")
+        c_min_y = float("inf")
+        c_max_y = float("-inf")
         c_min_z = float("inf")
         c_max_z = float("-inf")
         while stack:
@@ -1437,6 +1998,14 @@ def _prune_tiny_components_if_needed(
             if cur.material_index in protected:
                 has_protected = True
             for v in cur.verts:
+                if v.co.x < c_min_x:
+                    c_min_x = v.co.x
+                if v.co.x > c_max_x:
+                    c_max_x = v.co.x
+                if v.co.y < c_min_y:
+                    c_min_y = v.co.y
+                if v.co.y > c_max_y:
+                    c_max_y = v.co.y
                 if v.co.z < c_min_z:
                     c_min_z = v.co.z
                 if v.co.z > c_max_z:
@@ -1446,8 +2015,15 @@ def _prune_tiny_components_if_needed(
                     if lf.index not in visited:
                         visited.add(lf.index)
                         stack.append(lf)
-        # Preserve extreme vertical anchor components so bounding height never collapses.
-        if c_min_z <= min_z_all + 1e-4 or c_max_z >= max_z_all - 1e-4:
+        # Preserve extreme silhouette anchor components across all 3 axes so bounding envelope never collapses.
+        if (
+            c_min_x <= min_x_all + 1e-4
+            or c_max_x >= max_x_all - 1e-4
+            or c_min_y <= min_y_all + 1e-4
+            or c_max_y >= max_y_all - 1e-4
+            or c_min_z <= min_z_all + 1e-4
+            or c_max_z >= max_z_all - 1e-4
+        ):
             has_protected = True
         components.append((area, has_protected, comp_faces))
 
@@ -1507,19 +2083,17 @@ def build_decimated_lod(
         return obj
 
     stall_count = 0
+    is_walkthrough = asset_id in WALKTHROUGH_CUTOUT_SPECS
     for attempt in range(14):
         cur_tris = len(obj.data.polygons)
         if cur_tris <= target_max:
             break
-        protect_group = (
-            _refresh_protect_vertex_group(obj, asset_id, expected_emissive_material, target_max)
-            if attempt < 5
-            else None
-        )
+        # Never drop protect_group across retries (preserves AABB anchors, pine trunk, visor/LED strips).
+        protect_group = _refresh_protect_vertex_group(obj, asset_id, expected_emissive_material, target_max)
         safety = 0.98 if attempt == 0 else 0.92
         ratio = max(0.015, min(0.96, (float(target_max) * safety) / float(cur_tris)))
         prev_tris = cur_tris
-        preserve_seam = attempt < 5
+        preserve_seam = (attempt < 8) if is_walkthrough else (attempt < 5)
         ok = _apply_decimate_pass(
             obj,
             ratio,
@@ -1537,23 +2111,26 @@ def build_decimated_lod(
                 protect_group=protect_group,
             )
         new_tris = len(obj.data.polygons)
-        if new_tris > target_max and (new_tris >= prev_tris or attempt >= 7):
+        # Trigger conservative vertex welding ONLY on true decimation stalls (never unconditionally on attempt >= 7).
+        if new_tris > target_max and new_tris >= prev_tris:
             stall_count += 1
-            # Progressive weld merges high-genus foliage/lattice loops cleanly while sparing protected trunk/visor verts.
-            rel_dist = min(0.06, 0.004 * (1.45 ** (stall_count - 1)))
-            protect_group = (
-                _refresh_protect_vertex_group(obj, asset_id, expected_emissive_material, target_max)
-                if attempt < 5
-                else None
-            )
+            rel_dist = min(0.028, 0.004 * (1.38 ** (stall_count - 1)))
+            protect_group = _refresh_protect_vertex_group(obj, asset_id, expected_emissive_material, target_max)
             _weld_vertices_for_decimation(obj, rel_dist=rel_dist, protect_group=protect_group)
 
     # Fallback for high-island-count meshes (e.g., dense foliage clusters) where COLLAPSE hits component floor.
     if len(obj.data.polygons) > target_max:
         if _prune_tiny_components_if_needed(obj, target_max, protected_mat_indices=protected_mat_indices):
             if len(obj.data.polygons) > target_max:
+                protect_group = _refresh_protect_vertex_group(obj, asset_id, expected_emissive_material, target_max)
                 ratio = max(0.05, min(0.96, (float(target_max) * 0.96) / float(len(obj.data.polygons))))
-                _apply_decimate_pass(obj, ratio, min_faces=min_faces, preserve_material_seam=False)
+                _apply_decimate_pass(
+                    obj,
+                    ratio,
+                    min_faces=min_faces,
+                    preserve_material_seam=is_walkthrough,
+                    protect_group=protect_group,
+                )
 
     obj.vertex_groups.clear()
     obj.data.name = lod_name
@@ -1615,7 +2192,7 @@ def _decimate_hydro_frame(
     target_max: int,
     name: str,
 ) -> bpy.types.Object:
-    """Simplify hydro_rack_4tier structural frame + reservoir with gentle planar dissolve before collapse."""
+    """Simplify hydro_rack_4tier structural frame + reservoir with UV-delimited collapse preserving sump & rails."""
     me = src_obj.data.copy()
     me.name = name
     o = bpy.data.objects.new(name, me)
@@ -1626,7 +2203,7 @@ def _decimate_hydro_frame(
     if planar_deg > 0.0 and len(o.data.polygons) > target_max:
         mod = o.modifiers.new(name="HydroPlanar", type="DECIMATE")
         mod.decimate_type = "DISSOLVE"
-        mod.angle_limit = math.radians(planar_deg)
+        mod.angle_limit = math.radians(min(10.0, float(planar_deg)))
         mod.delimit = {"UV"}
         bpy.ops.object.select_all(action="DESELECT")
         o.select_set(True)
@@ -1638,14 +2215,45 @@ def _decimate_hydro_frame(
         bm.to_mesh(o.data)
         bm.free()
         o.data.validate(verbose=False, clean_customdata=False)
-    for _ in range(6):
+    for attempt in range(8):
         cur = len(o.data.polygons)
         if cur <= target_max:
             break
-        ratio = max(0.02, min(0.96, (float(target_max) * 0.98) / float(cur)))
-        _apply_decimate_pass(o, ratio, min_faces=4, preserve_material_seam=False, protect_group=None)
+        protect_group = _refresh_protect_vertex_group(o, "hydro_rack_4tier", None, target_max)
+        ratio = max(0.02, min(0.96, (float(target_max) * (0.98 if attempt == 0 else 0.93)) / float(cur)))
+        backup = o.data.copy()
+        mod_c = o.modifiers.new(name="HydroCollapse", type="DECIMATE")
+        mod_c.decimate_type = "COLLAPSE"
+        mod_c.ratio = ratio
+        mod_c.use_collapse_triangulate = True
+        if attempt < 4:
+            mod_c.delimit = {"UV"}
+        if protect_group and o.vertex_groups.get(protect_group) is not None:
+            mod_c.vertex_group = protect_group
+            mod_c.invert_vertex_group = True
+            mod_c.vertex_group_factor = 1.0
+        bpy.ops.object.select_all(action="DESELECT")
+        o.select_set(True)
+        bpy.context.view_layer.objects.active = o
+        bpy.ops.object.modifier_apply(modifier=mod_c.name)
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        loose = [v for v in bm.verts if len(v.link_faces) == 0]
+        if loose:
+            bmesh.ops.delete(bm, geom=loose, context="VERTS")
+        bmesh.ops.triangulate(bm, faces=list(bm.faces))
+        face_cnt = len(bm.faces)
+        bm.to_mesh(o.data)
+        bm.free()
+        o.data.validate(verbose=False, clean_customdata=False)
+        if face_cnt < 4:
+            bad = o.data
+            o.data = backup
+            bpy.data.meshes.remove(bad, do_unlink=True)
+            break
+        bpy.data.meshes.remove(backup, do_unlink=True)
     if len(o.data.polygons) > target_max:
-        fb = build_decimated_lod(o, target_max, f"{name}_fb")
+        fb = build_decimated_lod(o, target_max, f"{name}_fb", asset_id="hydro_rack_4tier")
         old_me = o.data
         bpy.data.objects.remove(o, do_unlink=True)
         if old_me is not None and old_me.users == 0:
@@ -1653,6 +2261,159 @@ def _decimate_hydro_frame(
         o = fb
         o.name = name
         o.data.name = name
+    o.vertex_groups.clear()
+    return o
+
+
+def _build_clean_hydro_frame_lod2(
+    frame_base: bpy.types.Object,
+    fol_base: bpy.types.Object,
+    name: str,
+) -> bpy.types.Object:
+    """Build a crisp shard-free architectural LOD2 cage + dark sump reservoir matching frame_base bounds & UVs."""
+    f_mesh = frame_base.data
+    xs = [v.co.x for v in f_mesh.vertices]
+    ys = [v.co.y for v in f_mesh.vertices]
+    zs = [v.co.z for v in f_mesh.vertices]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    min_z, max_z = min(zs), max(zs)
+    w_m = max(max_x - min_x, 0.1)
+    d_m = max(max_y - min_y, 0.1)
+    h_m = max(max_z - min_z, 0.1)
+    cx = 0.5 * (min_x + max_x)
+    cy = 0.5 * (min_y + max_y)
+
+    # Sample clean aluminum-rail UV and dark-sump-reservoir UV directly from frame_base's Tripo texture
+    alum_uv = (0.5, 0.5)
+    sump_uv = (0.5, 0.5)
+    base_img = _find_base_color_image(f_mesh)
+    uv_layer = f_mesh.uv_layers.active or (f_mesh.uv_layers[0] if len(f_mesh.uv_layers) > 0 else None)
+    if base_img is not None and uv_layer is not None and int(base_img.size[0]) > 0 and int(base_img.size[1]) > 0:
+        iw, ih = int(base_img.size[0]), int(base_img.size[1])
+        pix = np.empty(iw * ih * 4, dtype=np.float32)
+        base_img.pixels.foreach_get(pix)
+        pix2 = pix.reshape((ih, iw, 4))
+        uv_d = uv_layer.data
+        alum_cands: list[tuple[float, float, float]] = []
+        sump_cands: list[tuple[float, float, float]] = []
+        for poly in f_mesh.polygons:
+            loops = poly.loop_indices
+            if not loops:
+                continue
+            u = (sum(float(uv_d[li].uv.x) for li in loops) / len(loops)) % 1.0
+            v = (sum(float(uv_d[li].uv.y) for li in loops) / len(loops)) % 1.0
+            r, g, b, _a = pix2[int(max(0, min(ih - 1, round(v * (ih - 1))))), int(max(0, min(iw - 1, round(u * (iw - 1)))))]
+            lum = 0.299 * float(r) + 0.587 * float(g) + 0.114 * float(b)
+            sat = max(float(r), float(g), float(b)) - min(float(r), float(g), float(b))
+            zn = (poly.center.z - min_z) / h_m
+            if zn <= 0.28 and 0.08 <= lum <= 0.34 and sat < 0.10:
+                sump_cands.append((lum, u, v))
+            elif zn >= 0.45 and 0.62 <= lum <= 0.88 and sat < 0.12:
+                alum_cands.append((lum, u, v))
+        if alum_cands:
+            alum_cands.sort(key=lambda t: t[0])
+            mid = alum_cands[len(alum_cands) // 2]
+            alum_uv = (mid[1], mid[2])
+        if sump_cands:
+            sump_cands.sort(key=lambda t: t[0])
+            mid = sump_cands[len(sump_cands) // 2]
+            sump_uv = (mid[1], mid[2])
+
+    # Determine shelf tray Z elevations beneath the 4 foliage canopy tiers
+    tier_fracs = [0.265, 0.440, 0.618, 0.790]
+    fol_zs = sorted(p.center.z for p in fol_base.data.polygons)
+    if len(fol_zs) >= 40:
+        # Cluster foliage into 4 bands across its Z range to fit shelf bottoms cleanly under each crop bed
+        f_lo, f_hi = fol_zs[0], fol_zs[-1]
+        if f_hi - f_lo > h_m * 0.30:
+            detected: list[float] = []
+            for ti in range(4):
+                b0 = f_lo + (f_hi - f_lo) * (ti / 4.0)
+                b1 = f_lo + (f_hi - f_lo) * ((ti + 1) / 4.0)
+                band = [z for z in fol_zs if b0 <= z <= b1]
+                if band:
+                    detected.append((band[max(0, len(band) // 12)] - min_z) / h_m - 0.012)
+            if len(detected) == 4:
+                tier_fracs = detected
+
+    bm = bmesh.new()
+    uv_lay = bm.loops.layers.uv.new("UVMap")
+
+    def _add_box(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, uv_pt: tuple[float, float]) -> None:
+        vs = [
+            bm.verts.new((x0, y0, z0)),
+            bm.verts.new((x1, y0, z0)),
+            bm.verts.new((x1, y1, z0)),
+            bm.verts.new((x0, y1, z0)),
+            bm.verts.new((x0, y0, z1)),
+            bm.verts.new((x1, y0, z1)),
+            bm.verts.new((x1, y1, z1)),
+            bm.verts.new((x0, y1, z1)),
+        ]
+        quads = (
+            (vs[3], vs[2], vs[1], vs[0]),
+            (vs[4], vs[5], vs[6], vs[7]),
+            (vs[0], vs[1], vs[5], vs[4]),
+            (vs[2], vs[3], vs[7], vs[6]),
+            (vs[3], vs[0], vs[4], vs[7]),
+            (vs[1], vs[2], vs[6], vs[5]),
+        )
+        for q in quads:
+            f = bm.faces.new(q)
+            f.material_index = 0
+            for lp in f.loops:
+                lp[uv_lay].uv = uv_pt
+
+    post_t = max(0.055, min(w_m, d_m) * 0.085)
+    rail_t = post_t * 0.78
+    # 4 vertical corner posts spanning exact [min_x..max_x, min_y..max_y, min_z..max_z] -> 1.00x AABB!
+    _add_box(min_x, min_x + post_t, min_y, min_y + post_t, min_z, max_z, alum_uv)
+    _add_box(max_x - post_t, max_x, min_y, min_y + post_t, min_z, max_z, alum_uv)
+    _add_box(min_x, min_x + post_t, max_y - post_t, max_y, min_z, max_z, alum_uv)
+    _add_box(max_x - post_t, max_x, max_y - post_t, max_y, min_z, max_z, alum_uv)
+
+    # Top perimeter header bars
+    _add_box(min_x + post_t, max_x - post_t, min_y, min_y + rail_t, max_z - rail_t, max_z, alum_uv)
+    _add_box(min_x + post_t, max_x - post_t, max_y - rail_t, max_y, max_z - rail_t, max_z, alum_uv)
+    _add_box(min_x, min_x + rail_t, min_y + post_t, max_y - post_t, max_z - rail_t, max_z, alum_uv)
+    _add_box(max_x - rail_t, max_x, min_y + post_t, max_y - post_t, max_z - rail_t, max_z, alum_uv)
+
+    # 4 horizontal aluminum grow-tray decks
+    tray_h = max(0.032, h_m * 0.020)
+    for frac in tier_fracs:
+        tz = min_z + max(0.24, min(0.92, frac)) * h_m
+        _add_box(min_x + post_t * 0.5, max_x - post_t * 0.5, min_y + post_t * 0.5, max_y - post_t * 0.5, tz - tray_h, tz, alum_uv)
+
+    # 2 lower side stabilizer bars
+    tie_z = min_z + h_m * 0.08
+    _add_box(min_x, min_x + rail_t, min_y + post_t, max_y - post_t, tie_z, tie_z + rail_t, alum_uv)
+    _add_box(max_x - rail_t, max_x, min_y + post_t, max_y - post_t, tie_z, tie_z + rail_t, alum_uv)
+
+    # Dark charcoal bottom nutrient sump reservoir tub + upper rim flange
+    sump_hw = w_m * 0.415
+    sump_hd = d_m * 0.395
+    sump_z0 = min_z + h_m * 0.025
+    sump_z1 = min_z + h_m * 0.225
+    _add_box(cx - sump_hw, cx + sump_hw, cy - sump_hd, cy + sump_hd, sump_z0, sump_z1, sump_uv)
+    rim_hw = w_m * 0.435
+    rim_hd = d_m * 0.415
+    _add_box(cx - rim_hw, cx + rim_hw, cy - rim_hd, cy + rim_hd, sump_z1, sump_z1 + max(0.03, h_m * 0.018), sump_uv)
+
+    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+    bmesh.ops.triangulate(bm, faces=list(bm.faces))
+
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    for m in f_mesh.materials:
+        me.materials.append(m)
+    me.validate(verbose=False, clean_customdata=False)
+    o = bpy.data.objects.new(name, me)
+    bpy.context.collection.objects.link(o)
+    o.location = (0.0, 0.0, 0.0)
+    o.rotation_euler = (0.0, 0.0, 0.0)
+    o.scale = (1.0, 1.0, 1.0)
     return o
 
 
@@ -1746,48 +2507,90 @@ def generate_three_lods(
             use_hydro_3way = True
 
     if use_hydro_3way and led_slot_idx is not None and fol_slot_idx is not None:
-        frame_base = _clone_material_subset(base_obj, {led_slot_idx, fol_slot_idx}, invert=True, name="HydroFrameBase")
-        fol_base = _clone_material_subset(base_obj, {fol_slot_idx}, invert=False, name="HydroFolBase")
-        led_base = _clone_material_subset(base_obj, {led_slot_idx}, invert=False, name="HydroLedBase")
+        zs_h = [v.co.z for v in base_obj.data.vertices]
+        mesh_h = max((max(zs_h) - min(zs_h)) if zs_h else 2.0, 0.1)
 
-        # Proportional 3-part triangle budgets per LOD:
-        # LOD0: ~48% frame, ~46% foliage, ~6% LEDs
-        # LOD1: ~68% frame (keeps 4-tier rack + reservoir rock-solid!), ~26% lush foliage, ~6% LEDs
-        # LOD2: ~63% frame, ~29% foliage, ~8% LEDs
-        e0_cap = max(12, min(185, int(lod0_max * 0.06)))
-        e1_cap = max(8, min(e0_cap - 1, min(98, int(lod1_max * 0.065))))
-        e2_cap = max(4, min(e1_cap - 1, min(48, int(lod2_max * 0.08))))
+        temp_objs: list[bpy.types.Object] = []
+        joined_set: set[int] = set()
+        try:
+            frame_base = _clone_material_subset(base_obj, {led_slot_idx, fol_slot_idx}, invert=True, name="HydroFrameBase")
+            fol_base = _clone_material_subset(base_obj, {fol_slot_idx}, invert=False, name="HydroFolBase")
+            led_base = _clone_material_subset(base_obj, {led_slot_idx}, invert=False, name="HydroLedBase")
+            temp_objs.extend([frame_base, fol_base, led_base])
 
-        f0_cap = max(24, int((lod0_max - e0_cap) * 0.51))
-        g0_cap = max(24, lod0_max - e0_cap - f0_cap)
+            # Proportional 3-part triangle budgets per LOD:
+            # LOD0: ~48% frame, ~46% foliage, ~6% LEDs
+            # LOD1: ~68% frame (keeps 4-tier rack + reservoir rock-solid), ~26% lush foliage, ~6% LEDs
+            # LOD2: ~65% frame, ~27% foliage, ~8% LEDs
+            e0_cap = max(12, min(185, int(lod0_max * 0.06)))
+            e1_cap = max(8, min(e0_cap - 1, min(98, int(lod1_max * 0.065))))
+            e2_cap = max(4, min(e1_cap - 1, min(48, int(lod2_max * 0.08))))
 
-        f1_cap = max(16, min(f0_cap - 1, int((lod1_max - e1_cap) * 0.72)))
-        g1_cap = max(16, min(g0_cap - 1, lod1_max - e1_cap - f1_cap))
+            f0_cap = max(24, int((lod0_max - e0_cap) * 0.51))
+            g0_cap = max(24, lod0_max - e0_cap - f0_cap)
 
-        f2_cap = max(12, min(f1_cap - 1, int((lod2_max - e2_cap) * 0.68)))
-        g2_cap = max(8, min(g1_cap - 1, lod2_max - e2_cap - f2_cap))
+            f1_cap = max(16, min(f0_cap - 1, int((lod1_max - e1_cap) * 0.72)))
+            g1_cap = max(16, min(g0_cap - 1, lod1_max - e1_cap - f1_cap))
 
-        f0 = _decimate_hydro_frame(frame_base, 8.0, f0_cap, "HydroF0")
-        f1 = _decimate_hydro_frame(frame_base, 14.0, f1_cap, "HydroF1")
-        f2 = _decimate_hydro_frame(frame_base, 22.0, f2_cap, "HydroF2")
+            f2_cap = max(12, min(f1_cap - 1, int((lod2_max - e2_cap) * 0.70)))
+            g2_cap = max(8, min(g1_cap - 1, lod2_max - e2_cap - f2_cap))
 
-        g0 = _build_lush_hydro_foliage_lod(fol_base, fol_slot_idx, 0.026, 0.028, g0_cap, "HydroG0")
-        g1 = _build_lush_hydro_foliage_lod(fol_base, fol_slot_idx, 0.042, 0.036, g1_cap, "HydroG1")
-        g2 = _build_lush_hydro_foliage_lod(fol_base, fol_slot_idx, 0.066, 0.048, g2_cap, "HydroG2")
+            # Scale foliage solidify & voxel sizes relative to mesh height with voxel_size < solidify_m on all 3 LODs
+            sol0 = max(0.005, mesh_h * 0.015)
+            vox0 = sol0 * 0.82
+            sol1 = max(0.006, mesh_h * 0.022)
+            vox1 = sol1 * 0.84
+            sol2 = max(0.008, mesh_h * 0.030)
+            vox2 = sol2 * 0.86
 
-        e0 = build_decimated_lod(led_base, e0_cap, "HydroE0", asset_id=asset_id)
-        e1 = build_decimated_lod(e0, min(e1_cap, max(4, len(e0.data.polygons) - 1)), "HydroE1", asset_id=asset_id)
-        e2 = build_decimated_lod(e1, min(e2_cap, max(2, len(e1.data.polygons) - 1)), "HydroE2", asset_id=asset_id)
+            # Cascade f0 -> f1 via pure UV-delimited COLLAPSE (avoid planar dissolve N-gon shards),
+            # and build a crisp architectural cage + dark sump reservoir for f2 (LOD2_Low) on real racks.
+            f0 = _decimate_hydro_frame(frame_base, 0.0, f0_cap, "HydroF0")
+            temp_objs.append(f0)
+            g0 = _build_lush_hydro_foliage_lod(fol_base, fol_slot_idx, vox0, sol0, g0_cap, "HydroG0")
+            temp_objs.append(g0)
+            e0 = build_decimated_lod(led_base, e0_cap, "HydroE0", asset_id=asset_id)
+            temp_objs.append(e0)
 
-        for tmp_o in (frame_base, fol_base, led_base):
-            tmp_m = tmp_o.data
-            bpy.data.objects.remove(tmp_o, do_unlink=True)
-            if tmp_m is not None and tmp_m.users == 0:
-                bpy.data.meshes.remove(tmp_m, do_unlink=True)
+            f1_eff = max(8, min(f1_cap, len(f0.data.polygons) - 1))
+            g1_eff = max(8, min(g1_cap, len(g0.data.polygons) - 1))
+            e1_eff = max(4, min(e1_cap, len(e0.data.polygons) - 1))
+            f1 = _decimate_hydro_frame(f0, 0.0, f1_eff, "HydroF1")
+            temp_objs.append(f1)
+            g1 = _build_lush_hydro_foliage_lod(fol_base, fol_slot_idx, vox1, sol1, g1_eff, "HydroG1")
+            temp_objs.append(g1)
+            e1 = build_decimated_lod(e0, e1_eff, "HydroE1", asset_id=asset_id)
+            temp_objs.append(e1)
 
-        lod0 = _join_objects_list([f0, g0, e0], "LOD0_High")
-        lod1 = _join_objects_list([f1, g1, e1], "LOD1_Medium")
-        lod2 = _join_objects_list([f2, g2, e2], "LOD2_Low")
+            f2_eff = max(6, min(f2_cap, len(f1.data.polygons) - 1))
+            g2_eff = max(6, min(g2_cap, len(g1.data.polygons) - 1))
+            e2_eff = max(2, min(e2_cap, len(e1.data.polygons) - 1))
+            if len(frame_base.data.polygons) >= 400 and f2_eff >= 192:
+                f2 = _build_clean_hydro_frame_lod2(frame_base, fol_base, "HydroF2")
+            else:
+                f2 = _decimate_hydro_frame(f1, 0.0, f2_eff, "HydroF2")
+            temp_objs.append(f2)
+            g2 = _build_lush_hydro_foliage_lod(fol_base, fol_slot_idx, vox2, sol2, g2_eff, "HydroG2")
+            temp_objs.append(g2)
+            e2 = build_decimated_lod(e1, e2_eff, "HydroE2", asset_id=asset_id)
+            temp_objs.append(e2)
+
+            lod0 = _join_objects_list([f0, g0, e0], "LOD0_High")
+            lod1 = _join_objects_list([f1, g1, e1], "LOD1_Medium")
+            lod2 = _join_objects_list([f2, g2, e2], "LOD2_Low")
+            joined_set.update({lod0.as_pointer(), lod1.as_pointer(), lod2.as_pointer()})
+        finally:
+            for tmp_o in temp_objs:
+                try:
+                    if tmp_o.as_pointer() in joined_set:
+                        continue
+                    tmp_m = tmp_o.data
+                    if tmp_o.name in bpy.data.objects:
+                        bpy.data.objects.remove(tmp_o, do_unlink=True)
+                    if tmp_m is not None and tmp_m.users == 0:
+                        bpy.data.meshes.remove(tmp_m, do_unlink=True)
+                except ReferenceError:
+                    pass
 
         t0, t1, t2 = len(lod0.data.polygons), len(lod1.data.polygons), len(lod2.data.polygons)
         if not (0 < t2 < t1 < t0 and t0 <= lod0_max and t1 <= lod1_max and t2 <= lod2_max):
@@ -2466,6 +3269,7 @@ def main() -> int:
             yaw_deg=yaw_deg,
             max_footprint_ratio=float(args.max_footprint_ratio),
         )
+        carve_walkthrough_interior(base_obj, aid)
 
         live_slots: list[tuple[str, int]] = []
         if args.auto_emissive_slots:
@@ -2547,6 +3351,7 @@ def main() -> int:
             lod1_max=int(args.lod1_max),
             lod2_max=int(args.lod2_max),
             expected_emissive_material=live_mat_names or None,
+            asset_id=aid,
         )
         digest = sha256_file(out_path)
         t_size_record = (
