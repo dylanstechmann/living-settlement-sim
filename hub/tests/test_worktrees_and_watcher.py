@@ -14,7 +14,13 @@ import pytest
 from hub.registry import validate_registry_data
 from hub.storage import HubStorage
 from hub.tests.conftest import commit_file, git_run, init_temp_repo, make_repo_spec
-from hub.worktrees import OUTPUT_CAP_BYTES, SIM_BRANCH, HubOperationError, WorktreeManager
+from hub.worktrees import (
+    OUTPUT_CAP_BYTES,
+    SIM_BRANCH,
+    HubOperationError,
+    WorktreeManager,
+    _is_windows_drive_or_unc_path,
+)
 
 
 def _make_manager(
@@ -497,10 +503,14 @@ async def test_ensure_worktree_lock_free_fast_path(tmp_path: Path, monkeypatch: 
 
 @pytest.mark.asyncio
 async def test_scoped_stale_worktree_recovery_preserves_foreign_prunable_worktrees(tmp_path: Path) -> None:
-    """Tests (a) and (b): foreign prunable worktrees are NEVER pruned during hub init or stale re-attach."""
+    """Unlocked foreign stale worktrees refuse init; locked foreign stale worktrees allow init and scoped re-attach."""
     ws = tmp_path / "ws"
     ws.mkdir()
     user_repo = init_temp_repo(ws, "shared-repo", {"README.md": "# Shared\n"})
+
+    # Keep one LIVE unlocked foreign worktree (must never trigger a false-positive refusal)
+    live_foreign_wt = tmp_path / "live-foreign-worktree"
+    git_run(user_repo, "worktree", "add", "-b", "live-foreign-branch", str(live_foreign_wt), "HEAD")
 
     # (a) Create a foreign worktree on a different branch and delete its directory so git marks it `prunable`.
     foreign_wt = tmp_path / "foreign-host-worktree"
@@ -524,8 +534,34 @@ async def test_scoped_stale_worktree_recovery_preserves_foreign_prunable_worktre
     )
     mgr, storage, _events = _make_manager(tmp_path, ws, [spec])
     try:
-        # Initial hub startup must NOT prune the foreign prunable worktree.
+        # Phase 1: UNLOCKED foreign deleted-dir worktree must refuse hub init with needs_attention.
         await mgr.initialize()
+        st_unlocked = mgr.get_repo("shared-repo")
+        assert st_unlocked["sync_state"] == "needs_attention"
+        assert st_unlocked["worktree_ready"] is False
+        assert st_unlocked["last_error"] is not None
+        assert "foreign-host-worktree" in st_unlocked["last_error"]
+        assert "lock" in st_unlocked["last_error"].lower()
+        assert "other os" in st_unlocked["last_error"].lower()
+        assert await mgr.ensure_worktree("shared-repo") is None
+
+        hub_wt = mgr.get_worktree_path("shared-repo")
+        assert not hub_wt.exists()
+        assert git_run(user_repo, "show-ref", "--verify", "--quiet", f"refs/heads/{SIM_BRANCH}", check=False).returncode != 0
+
+        # Foreign unlocked entry MUST remain registered untouched in git worktree list.
+        wt_list_after_refusal = git_run(user_repo, "worktree", "list", "--porcelain").stdout
+        assert str(foreign_wt.resolve()) in wt_list_after_refusal
+        assert "branch refs/heads/foreign-feature" in wt_list_after_refusal
+
+        # Phase 2: LOCK the foreign deleted-dir worktree -> hub initializes, commits, and recovers cleanly.
+        git_run(user_repo, "worktree", "lock", str(foreign_wt))
+        await mgr.initialize()
+        st_locked = mgr.get_repo("shared-repo")
+        assert st_locked["worktree_ready"] is True
+        assert st_locked["sync_state"] == "synced"
+        assert st_locked["last_error"] is None
+
         wt_list_after_init = git_run(user_repo, "worktree", "list", "--porcelain").stdout
         assert str(foreign_wt.resolve()) in wt_list_after_init
         assert "branch refs/heads/foreign-feature" in wt_list_after_init
@@ -536,7 +572,6 @@ async def test_scoped_stale_worktree_recovery_preserves_foreign_prunable_worktre
         assert sim_commit is not None
 
         # (b) Delete ONLY the hub's own worktree dir under worktrees_root, then re-attach via ensure_worktree().
-        hub_wt = mgr.get_worktree_path("shared-repo")
         shutil.rmtree(hub_wt)
         assert not hub_wt.exists()
 
@@ -546,10 +581,11 @@ async def test_scoped_stale_worktree_recovery_preserves_foreign_prunable_worktre
         # Prior sim commit on settlement-sim/live MUST be preserved!
         assert git_run(hub_wt, "rev-parse", "HEAD").stdout.strip() == sim_commit
 
-        # Foreign prunable worktree MUST STILL be registered in git worktree list!
+        # Foreign locked worktree (and live foreign worktree) MUST STILL be registered in git worktree list!
         wt_list_after_reattach = git_run(user_repo, "worktree", "list", "--porcelain").stdout
         assert str(foreign_wt.resolve()) in wt_list_after_reattach
         assert "branch refs/heads/foreign-feature" in wt_list_after_reattach
+        assert str(live_foreign_wt.resolve()) in wt_list_after_reattach
         assert str(hub_wt.resolve()) in wt_list_after_reattach
         assert f"branch refs/heads/{SIM_BRANCH}" in wt_list_after_reattach
     finally:
@@ -593,18 +629,49 @@ async def test_stale_sim_branch_worktree_outside_hub_root_is_never_deleted(tmp_p
 
 @pytest.mark.asyncio
 async def test_windows_style_foreign_worktree_gitdir_preserved_during_hub_reattach(tmp_path: Path) -> None:
-    """Simulated Windows-host prunable admin entry (drive-letter gitdir) is untouched during scoped cleanup."""
+    """Unlocked Windows-host drive-letter/UNC and empty/missing gitdir entries refuse hub init without pruning."""
+    assert _is_windows_drive_or_unc_path("D:/SharedProjects/host-wt/win-host-wt/.git") is True
+    assert _is_windows_drive_or_unc_path("C:\\SharedProjects\\win-bs-wt\\.git") is True
+    assert _is_windows_drive_or_unc_path("//fileserver/share/unc-host-wt/.git") is True
+    assert _is_windows_drive_or_unc_path("\\\\fileserver\\share\\unc-host-wt\\.git") is True
+    assert _is_windows_drive_or_unc_path("/tmp/posix-wt/.git") is False
+    assert _is_windows_drive_or_unc_path("../relative-wt/.git") is False
+    assert _is_windows_drive_or_unc_path("///triple-slash/.git") is False
+
     ws = tmp_path / "ws"
     ws.mkdir()
     user_repo = init_temp_repo(ws, "cross-os-repo", {"README.md": "# Cross OS\n"})
     head_sha = git_run(user_repo, "rev-parse", "HEAD").stdout.strip()
 
-    # Synthesize a Windows-host linked worktree admin entry matching a shared host/container checkout.
+    # Synthesize unlocked Windows-host drive-letter, backslash, UNC, and empty/missing gitdir admin entries.
     win_admin = user_repo / ".git" / "worktrees" / "win-host-wt"
     win_admin.mkdir(parents=True, exist_ok=True)
     (win_admin / "commondir").write_text("../..\n", encoding="ascii")
     (win_admin / "HEAD").write_text(head_sha + "\n", encoding="ascii")
     (win_admin / "gitdir").write_text("D:/SharedProjects/host-wt/win-host-wt/.git\n", encoding="ascii")
+
+    win_bs_admin = user_repo / ".git" / "worktrees" / "win-bs-wt"
+    win_bs_admin.mkdir(parents=True, exist_ok=True)
+    (win_bs_admin / "commondir").write_text("../..\n", encoding="ascii")
+    (win_bs_admin / "HEAD").write_text(head_sha + "\n", encoding="ascii")
+    (win_bs_admin / "gitdir").write_text("C:\\SharedProjects\\win-bs-wt\\.git\n", encoding="ascii")
+
+    unc_admin = user_repo / ".git" / "worktrees" / "unc-host-wt"
+    unc_admin.mkdir(parents=True, exist_ok=True)
+    (unc_admin / "commondir").write_text("../..\n", encoding="ascii")
+    (unc_admin / "HEAD").write_text(head_sha + "\n", encoding="ascii")
+    (unc_admin / "gitdir").write_text("//fileserver/share/unc-host-wt/.git\n", encoding="ascii")
+
+    empty_admin = user_repo / ".git" / "worktrees" / "empty-gitdir-wt"
+    empty_admin.mkdir(parents=True, exist_ok=True)
+    (empty_admin / "commondir").write_text("../..\n", encoding="ascii")
+    (empty_admin / "HEAD").write_text(head_sha + "\n", encoding="ascii")
+    (empty_admin / "gitdir").write_text("\n", encoding="ascii")
+
+    missing_admin = user_repo / ".git" / "worktrees" / "missing-gitdir-wt"
+    missing_admin.mkdir(parents=True, exist_ok=True)
+    (missing_admin / "commondir").write_text("../..\n", encoding="ascii")
+    (missing_admin / "HEAD").write_text(head_sha + "\n", encoding="ascii")
 
     assert "win-host-wt" in git_run(user_repo, "worktree", "list", "--porcelain").stdout
 
@@ -612,18 +679,92 @@ async def test_windows_style_foreign_worktree_gitdir_preserved_during_hub_reatta
     mgr, storage, _events = _make_manager(tmp_path, ws, [spec])
     try:
         await mgr.initialize()
+        status = mgr.get_repo("cross-os-repo")
+        assert status["sync_state"] == "needs_attention"
+        assert status["worktree_ready"] is False
+        assert status["last_error"] is not None
+        for expected_name in ("empty-gitdir-wt", "missing-gitdir-wt", "unc-host-wt", "win-bs-wt", "win-host-wt"):
+            assert expected_name in status["last_error"]
+        assert "lock" in status["last_error"].lower()
+        assert "other os" in status["last_error"].lower()
+        assert await mgr.ensure_worktree("cross-os-repo") is None
+
+        # No hub worktree or SIM_BRANCH should be created when unlocked foreign entries are present.
         hub_wt = mgr.get_worktree_path("cross-os-repo")
+        assert not hub_wt.exists()
+        assert git_run(user_repo, "show-ref", "--verify", "--quiet", f"refs/heads/{SIM_BRANCH}", check=False).returncode != 0
+
+        # Simulated Windows-host admin dirs and gitdir files MUST remain 100% intact!
+        assert win_admin.is_dir()
+        assert (win_admin / "gitdir").read_text(encoding="ascii").strip() == "D:/SharedProjects/host-wt/win-host-wt/.git"
+        assert win_bs_admin.is_dir()
+        assert (win_bs_admin / "gitdir").read_text(encoding="ascii").strip() == "C:\\SharedProjects\\win-bs-wt\\.git"
+        assert unc_admin.is_dir()
+        assert (unc_admin / "gitdir").read_text(encoding="ascii").strip() == "//fileserver/share/unc-host-wt/.git"
+        assert empty_admin.is_dir()
+        assert missing_admin.is_dir()
+        wt_list = git_run(user_repo, "worktree", "list", "--porcelain").stdout
+        assert "win-host-wt" in wt_list
+        assert "unc-host-wt" in wt_list
+    finally:
+        storage.close()
+
+
+@pytest.mark.asyncio
+async def test_locked_windows_style_foreign_worktree_allows_hub_init_and_reattach(tmp_path: Path) -> None:
+    """Locked Windows-host admin entry lets hub init, commit, and re-attach cleanly while staying 100% intact."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    user_repo = init_temp_repo(ws, "cross-os-locked-repo", {"README.md": "# Cross OS Locked\n"})
+    head_sha = git_run(user_repo, "rev-parse", "HEAD").stdout.strip()
+
+    win_admin = user_repo / ".git" / "worktrees" / "win-host-wt"
+    win_admin.mkdir(parents=True, exist_ok=True)
+    (win_admin / "commondir").write_text("../..\n", encoding="ascii")
+    (win_admin / "HEAD").write_text(head_sha + "\n", encoding="ascii")
+    (win_admin / "gitdir").write_text("D:/SharedProjects/host-wt/win-host-wt/.git\n", encoding="ascii")
+    (win_admin / "locked").write_text("Owned by Windows host\n", encoding="ascii")
+
+    spec = make_repo_spec("cross-os-locked-repo")
+    mgr, storage, _events = _make_manager(tmp_path, ws, [spec])
+    try:
+        await mgr.initialize()
+        status = mgr.get_repo("cross-os-locked-repo")
+        assert status["worktree_ready"] is True
+        assert status["sync_state"] == "synced"
+        assert status["last_error"] is None
+
+        hub_wt = mgr.get_worktree_path("cross-os-locked-repo")
+        # Bare git commit on settlement-sim/live (without maintenance.auto=false) still preserves locked entry!
         sim_sha = commit_file(hub_wt, "sim_note.txt", "kept\n", "sim note")
 
-        # Delete hub worktree dir and recover via scoped cleanup
+        # Delete hub worktree dir and recover via scoped cleanup -> prior sim commit preserved!
         shutil.rmtree(hub_wt)
-        recovered = await mgr.ensure_worktree("cross-os-repo")
+        recovered = await mgr.ensure_worktree("cross-os-locked-repo")
         assert recovered == hub_wt
         assert git_run(hub_wt, "rev-parse", "HEAD").stdout.strip() == sim_sha
 
-        # Simulated Windows-host admin dir and worktree entry MUST still exist untouched!
         assert win_admin.is_dir()
+        assert (win_admin / "locked").is_file()
         assert (win_admin / "gitdir").read_text(encoding="ascii").strip() == "D:/SharedProjects/host-wt/win-host-wt/.git"
         assert "win-host-wt" in git_run(user_repo, "worktree", "list", "--porcelain").stdout
+
+        # If the foreign entry later becomes unlocked before a hub re-attach, re-attach MUST refuse!
+        shutil.rmtree(hub_wt)
+        (win_admin / "locked").unlink()
+        assert await mgr.ensure_worktree("cross-os-locked-repo") is None
+        blocked = mgr.get_repo("cross-os-locked-repo")
+        assert blocked["sync_state"] == "needs_attention"
+        assert blocked["worktree_ready"] is False
+        assert blocked["last_error"] is not None and "win-host-wt" in blocked["last_error"]
+        assert not hub_wt.exists()
+        assert win_admin.is_dir()
+
+        # Re-locking allows scoped re-attach to proceed and still preserves prior sim_sha!
+        (win_admin / "locked").write_text("Re-locked on host\n", encoding="ascii")
+        recovered2 = await mgr.ensure_worktree("cross-os-locked-repo")
+        assert recovered2 == hub_wt
+        assert git_run(hub_wt, "rev-parse", "HEAD").stdout.strip() == sim_sha
+        assert win_admin.is_dir()
     finally:
         storage.close()

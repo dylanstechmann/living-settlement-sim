@@ -92,8 +92,15 @@ function resolveChromiumExecutable(pw) {
       return defaultExec;
     }
   }
-  const cacheDir = path.join(os.homedir(), '.cache', 'ms-playwright');
-  if (fs.existsSync(cacheDir)) {
+  const cacheDirs = [];
+  if (process.env.PLAYWRIGHT_BROWSERS_PATH && process.env.PLAYWRIGHT_BROWSERS_PATH !== '0') {
+    cacheDirs.push(process.env.PLAYWRIGHT_BROWSERS_PATH);
+  }
+  cacheDirs.push(path.join(os.homedir(), '.cache', 'ms-playwright'));
+  for (const cacheDir of cacheDirs) {
+    if (!fs.existsSync(cacheDir)) {
+      continue;
+    }
     const entries = fs
       .readdirSync(cacheDir)
       .filter((d) => d.startsWith('chromium-'))

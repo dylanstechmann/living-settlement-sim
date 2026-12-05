@@ -243,12 +243,29 @@ async def _run_subprocess(
 async def _run_git(repo_dir: Path, args: list[str], *, timeout_sec: float = 60.0) -> _CmdResult:
     env = _build_env(GIT_ENV_ALLOWLIST, {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
     return await _run_subprocess(
-        ["git", "-C", str(repo_dir), *args],
+        ["git", "-C", str(repo_dir), "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args],
         cwd=repo_dir,
         env=env,
         timeout_sec=timeout_sec,
         cap_bytes=GIT_OUTPUT_CAP_BYTES,
     )
+
+
+def _is_windows_drive_or_unc_path(raw_path: str) -> bool:
+    """Return True if `raw_path` uses Windows drive-letter (C:/, D:\\) or UNC (//server, \\\\server) syntax."""
+    if (
+        len(raw_path) >= 3
+        and raw_path[0].isascii()
+        and raw_path[0].isalpha()
+        and raw_path[1] == ":"
+        and raw_path[2] in ("/", "\\")
+    ):
+        return True
+    if raw_path.startswith("\\\\"):
+        return True
+    if raw_path.startswith("//") and len(raw_path) > 2 and raw_path[2] != "/":
+        return True
+    return False
 
 
 def _sanitize_argv_for_meta(argv: list[str]) -> list[str]:
@@ -379,8 +396,8 @@ class WorktreeManager:
             ):
                 state.worktree_ready = True
                 return wt_path
-            if wt_path.exists() and not (wt_path / ".git").exists():
-                shutil.rmtree(wt_path)
+
+            existing_wt_resolved: Path | None = None
             if existing_wt is not None:
                 worktrees_root_real = self.worktrees_root.resolve()
                 try:
@@ -410,6 +427,13 @@ class WorktreeManager:
                     state.last_error = f"branch {SIM_BRANCH} points to a stale worktree outside hub data dir"
                     return None
 
+            if not await self._guard_unlocked_foreign_stale_worktrees(user_repo, state):
+                return None
+
+            if wt_path.exists() and not (wt_path / ".git").exists():
+                shutil.rmtree(wt_path)
+
+            if existing_wt is not None:
                 # Remove ONLY the matching stale hub worktree admin entry; never run unscoped `git worktree prune`.
                 assert existing_wt_resolved is not None
                 removed = await self._remove_scoped_stale_worktree_admin(user_repo, existing_wt_resolved)
@@ -418,8 +442,11 @@ class WorktreeManager:
                     state.worktree_ready = False
                     state.last_error = f"unable to locate stale worktree admin entry for {SIM_BRANCH}"
                     return None
+
             add_res = await _run_git(user_repo, ["worktree", "add", str(wt_path), SIM_BRANCH])
         else:
+            if not await self._guard_unlocked_foreign_stale_worktrees(user_repo, state):
+                return None
             if wt_path.exists():
                 shutil.rmtree(wt_path)
             user_head_res = await _run_git(user_repo, ["rev-parse", "HEAD"])
@@ -437,29 +464,126 @@ class WorktreeManager:
             return None
 
         state.worktree_ready = True
+        state.last_error = None
         return wt_path
 
-    async def _remove_scoped_stale_worktree_admin(self, user_repo: Path, stale_wt_path: Path) -> bool:
-        """Remove ONLY the single stale `.git/worktrees/<name>` admin dir for `stale_wt_path`.
-
-        Never runs unscoped `git worktree prune`, preserving foreign/cross-OS worktrees.
-        """
+    async def _resolve_git_worktrees_admin_root(self, user_repo: Path) -> Path | None:
         common_res = await _run_git(user_repo, ["rev-parse", "--git-common-dir"])
         if common_res.returncode != 0:
-            return False
+            return None
         raw_common = common_res.stdout_text.strip()
         if not raw_common:
-            return False
+            return None
         common_dir = Path(raw_common)
         if not common_dir.is_absolute():
             common_dir = user_repo / common_dir
         try:
             common_dir_real = common_dir.resolve()
         except (RuntimeError, OSError):
-            return False
+            return None
+        worktrees_admin_root = common_dir_real / "worktrees"
+        if worktrees_admin_root.is_symlink() or not worktrees_admin_root.is_dir():
+            return None
+        try:
+            return worktrees_admin_root.resolve()
+        except (RuntimeError, OSError):
+            return None
 
-        worktrees_admin_root = (common_dir_real / "worktrees").resolve()
-        if not worktrees_admin_root.is_dir():
+    async def _find_unlocked_foreign_stale_worktrees(self, user_repo: Path) -> list[str]:
+        """Return names of unlocked stale worktree admin entries outside `self.worktrees_root`.
+
+        Git 2.56+ runs `maintenance.worktree-prune.auto` during commit/merge/worktree
+        operations and can automatically delete unlocked stale worktree metadata
+        (including cross-OS worktrees whose gitdir paths do not exist on this OS).
+        """
+        worktrees_admin_root = await self._resolve_git_worktrees_admin_root(user_repo)
+        if worktrees_admin_root is None:
+            return []
+
+        worktrees_root_real = self.worktrees_root.resolve()
+        stale_names: list[str] = []
+
+        for admin_dir in sorted(worktrees_admin_root.iterdir(), key=lambda p: p.name):
+            if admin_dir.is_symlink() or not admin_dir.is_dir():
+                continue
+            try:
+                admin_dir_real = admin_dir.resolve()
+            except (RuntimeError, OSError):
+                continue
+            if admin_dir_real.parent != worktrees_admin_root:
+                continue
+
+            # Locked entries are never pruned by Git (`worktree.c:should_prune_worktree`).
+            if (admin_dir_real / "locked").exists():
+                continue
+
+            gitdir_file = admin_dir_real / "gitdir"
+            if gitdir_file.is_symlink() or not gitdir_file.is_file():
+                stale_names.append(admin_dir.name)
+                continue
+            try:
+                raw_gitdir = gitdir_file.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                stale_names.append(admin_dir.name)
+                continue
+            if not raw_gitdir:
+                stale_names.append(admin_dir.name)
+                continue
+
+            # On POSIX, Windows drive-letter or UNC paths are always foreign and non-existent here.
+            if os.name != "nt" and _is_windows_drive_or_unc_path(raw_gitdir):
+                stale_names.append(admin_dir.name)
+                continue
+
+            recorded = Path(raw_gitdir)
+            if not recorded.is_absolute():
+                recorded = admin_dir_real / recorded
+            try:
+                recorded_resolved = recorded.resolve(strict=False)
+            except (RuntimeError, OSError):
+                stale_names.append(admin_dir.name)
+                continue
+
+            # Skip entries belonging to this hub's own `worktrees_root`.
+            if (
+                recorded_resolved.is_relative_to(worktrees_root_real)
+                and recorded_resolved != worktrees_root_real
+            ):
+                continue
+
+            if not recorded_resolved.exists():
+                stale_names.append(admin_dir.name)
+
+        return stale_names
+
+    async def _guard_unlocked_foreign_stale_worktrees(
+        self, user_repo: Path, state: RepoRuntimeState
+    ) -> bool:
+        """Return True when safe to run `git worktree add`; otherwise mark `needs_attention` and return False."""
+        unlocked_foreign = await self._find_unlocked_foreign_stale_worktrees(user_repo)
+        if not unlocked_foreign:
+            return True
+        names_preview = ", ".join(unlocked_foreign[:5])
+        if len(unlocked_foreign) > 5:
+            names_preview += f" (+{len(unlocked_foreign) - 5} more)"
+        state.sync_state = "needs_attention"
+        state.worktree_ready = False
+        state.last_error = (
+            f"Refusing to initialize worktree: repository has unlocked stale worktree metadata "
+            f"from another OS or a deleted checkout ({names_preview}). "
+            f"Git 2.56+ auto-maintenance can prune unlocked stale worktrees during commit, merge, "
+            f"or worktree operations. Run the hub on the OS that owns those worktrees, or lock "
+            f"them first with `git worktree lock <path>`."
+        )
+        return False
+
+    async def _remove_scoped_stale_worktree_admin(self, user_repo: Path, stale_wt_path: Path) -> bool:
+        """Remove ONLY the single stale `.git/worktrees/<name>` admin dir for `stale_wt_path`.
+
+        Never runs unscoped `git worktree prune`, preserving foreign/cross-OS worktrees.
+        """
+        worktrees_admin_root = await self._resolve_git_worktrees_admin_root(user_repo)
+        if worktrees_admin_root is None:
             return False
 
         expected_gitdir = (stale_wt_path / ".git").resolve(strict=False)
@@ -484,6 +608,8 @@ class WorktreeManager:
             except OSError:
                 continue
             if not raw_gitdir:
+                continue
+            if os.name != "nt" and _is_windows_drive_or_unc_path(raw_gitdir):
                 continue
 
             recorded = Path(raw_gitdir)

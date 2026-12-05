@@ -113,6 +113,8 @@ Repeat for any registered repositories you initialized, then remove `<data_dir>`
 
 Git stores absolute filesystem paths inside `.git/worktrees/<name>/gitdir`. Worktrees created inside a Linux dev container record Linux paths, while worktrees created on Windows record Windows paths. Run the hub consistently from one OS environment per worktree directory, or specify a separate `--data-dir` for each environment.
 
+If a repository has unlocked stale worktree entries from another OS (such as Windows drive-letter or UNC worktrees viewed from Linux) or from a deleted checkout, the hub intentionally refuses to initialize or re-attach a worktree for that repository and sets `sync_state: "needs_attention"`. Git `2.56+` auto-maintenance (`maintenance.worktree-prune.auto`) can automatically prune unlocked stale worktrees during commit, merge, or worktree operations; as defense in depth, the hub also passes `-c maintenance.auto=false -c gc.auto=0` on every git command. To clear `needs_attention`, run the hub on the OS that owns those worktrees or lock them first with `git worktree lock <path>` (locked entries are never pruned by Git).
+
 ## 24/7 Hosting & Optional Remote Access (No Cloud Compute Required)
 
 The hub is designed to run locally on a personal laptop or workstation with zero paid cloud infrastructure:
@@ -127,7 +129,7 @@ The hub is designed to run locally on a personal laptop or workstation with zero
 ## Running Hub Tests
 
 ```bash
-# Hub Python unit & integration tests (56 tests)
+# Hub Python unit & integration tests (57 tests)
 uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
 # Playwright live hub + Godot web E2E test (isolated temporary git repos)
