@@ -67,6 +67,11 @@ var _muscle_mat: StandardMaterial3D = null
 var _joint_caps_mm_instance: MultiMeshInstance3D = null
 var _joint_caps_mm: MultiMesh = null
 var _joint_caps_mat: StandardMaterial3D = null
+var _use_web_batch_mesh: bool = false
+var _muscle_batch_instance: MeshInstance3D = null
+var _muscle_batch_mesh: ArrayMesh = null
+var _joint_caps_batch_instance: MeshInstance3D = null
+var _joint_caps_batch_mesh: ArrayMesh = null
 
 var _mat_titanium: StandardMaterial3D = null
 var _mat_carbon: StandardMaterial3D = null
@@ -91,6 +96,8 @@ var _mm_buffer: PackedFloat32Array = PackedFloat32Array()
 var _caps_buffer: PackedFloat32Array = PackedFloat32Array()
 var _muscle_update_accum: float = 0.0
 var _muscle_dirty: bool = true
+var _sites_dirty: bool = true
+var _pending_activation_dt: float = 0.0
 var _muscle_refresh_count: int = 0
 var _last_active_muscle_count: int = 0
 var _last_muscle_instance_count: int = 0
@@ -171,8 +178,8 @@ static func ensure_static_data_loaded() -> bool:
 		if loaded is PackedScene:
 			_endo_scene = loaded as PackedScene
 
-	_unit_cyl_mesh = _build_unit_cylinder_mesh(6)
-	_bearing_cap_mesh = _build_unit_cylinder_mesh(8)
+	_unit_cyl_mesh = _build_unit_cylinder_mesh(5, false)
+	_bearing_cap_mesh = _build_unit_cylinder_mesh(6, true)
 
 	_parse_rig_manifest_tables()
 	_static_ready = true
@@ -180,7 +187,7 @@ static func ensure_static_data_loaded() -> bool:
 	return true
 
 
-static func _build_unit_cylinder_mesh(sides: int) -> ArrayMesh:
+static func _build_unit_cylinder_mesh(sides: int, include_caps: bool = true) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var white := Color(1.0, 1.0, 1.0, 1.0)
@@ -189,6 +196,8 @@ static func _build_unit_cylinder_mesh(sides: int) -> ArrayMesh:
 
 	# Smooth side wall quads (Godot 4 CW front-face winding)
 	for i in range(sides):
+		var u0 := float(i) / float(sides)
+		var u1 := float(i + 1) / float(sides)
 		var a0 := step * float(i)
 		var a1 := step * float((i + 1) % sides)
 		var n0 := Vector3(cos(a0), 0.0, sin(a0))
@@ -199,56 +208,72 @@ static func _build_unit_cylinder_mesh(sides: int) -> ArrayMesh:
 		var t1 := Vector3(n1.x, half_h, n1.z)
 
 		st.set_color(white)
+		st.set_uv(Vector2(u0, 0.0))
 		st.set_normal(n0)
 		st.add_vertex(b0)
 		st.set_color(white)
+		st.set_uv(Vector2(u1, 1.0))
 		st.set_normal(n1)
 		st.add_vertex(t1)
 		st.set_color(white)
+		st.set_uv(Vector2(u0, 1.0))
 		st.set_normal(n0)
 		st.add_vertex(t0)
 
 		st.set_color(white)
+		st.set_uv(Vector2(u0, 0.0))
 		st.set_normal(n0)
 		st.add_vertex(b0)
 		st.set_color(white)
+		st.set_uv(Vector2(u1, 0.0))
 		st.set_normal(n1)
 		st.add_vertex(b1)
 		st.set_color(white)
+		st.set_uv(Vector2(u1, 1.0))
 		st.set_normal(n1)
 		st.add_vertex(t1)
 
 	# Top and bottom flat caps (Godot 4 CW front-face winding)
-	var top_center := Vector3(0.0, half_h, 0.0)
-	var bot_center := Vector3(0.0, -half_h, 0.0)
-	for i in range(sides):
-		var a0 := step * float(i)
-		var a1 := step * float((i + 1) % sides)
-		var t0 := Vector3(cos(a0), half_h, sin(a0))
-		var t1 := Vector3(cos(a1), half_h, sin(a1))
-		var b0 := Vector3(cos(a0), -half_h, sin(a0))
-		var b1 := Vector3(cos(a1), -half_h, sin(a1))
+	if include_caps:
+		var top_center := Vector3(0.0, half_h, 0.0)
+		var bot_center := Vector3(0.0, -half_h, 0.0)
+		for i in range(sides):
+			var a0 := step * float(i)
+			var a1 := step * float((i + 1) % sides)
+			var t0 := Vector3(cos(a0), half_h, sin(a0))
+			var t1 := Vector3(cos(a1), half_h, sin(a1))
+			var b0 := Vector3(cos(a0), -half_h, sin(a0))
+			var b1 := Vector3(cos(a1), -half_h, sin(a1))
 
-		st.set_color(white)
-		st.set_normal(Vector3.UP)
-		st.add_vertex(top_center)
-		st.set_color(white)
-		st.set_normal(Vector3.UP)
-		st.add_vertex(t0)
-		st.set_color(white)
-		st.set_normal(Vector3.UP)
-		st.add_vertex(t1)
+			st.set_color(white)
+			st.set_uv(Vector2(0.5, 0.5))
+			st.set_normal(Vector3.UP)
+			st.add_vertex(top_center)
+			st.set_color(white)
+			st.set_uv(Vector2(0.5 + 0.5 * cos(a0), 0.5 + 0.5 * sin(a0)))
+			st.set_normal(Vector3.UP)
+			st.add_vertex(t0)
+			st.set_color(white)
+			st.set_uv(Vector2(0.5 + 0.5 * cos(a1), 0.5 + 0.5 * sin(a1)))
+			st.set_normal(Vector3.UP)
+			st.add_vertex(t1)
 
-		st.set_color(white)
-		st.set_normal(Vector3.DOWN)
-		st.add_vertex(bot_center)
-		st.set_color(white)
-		st.set_normal(Vector3.DOWN)
-		st.add_vertex(b1)
-		st.set_color(white)
-		st.set_normal(Vector3.DOWN)
-		st.add_vertex(b0)
+			st.set_color(white)
+			st.set_uv(Vector2(0.5, 0.5))
+			st.set_normal(Vector3.DOWN)
+			st.add_vertex(bot_center)
+			st.set_color(white)
+			st.set_uv(Vector2(0.5 + 0.5 * cos(a1), 0.5 + 0.5 * sin(a1)))
+			st.set_normal(Vector3.DOWN)
+			st.add_vertex(b1)
+			st.set_color(white)
+			st.set_uv(Vector2(0.5 + 0.5 * cos(a0), 0.5 + 0.5 * sin(a0)))
+			st.set_normal(Vector3.DOWN)
+			st.add_vertex(b0)
 
+	# Index the mesh so WebGL 2 MultiMesh uses drawElementsInstanced (deduplicating vertices
+	# and avoiding ANGLE/SwiftShader drawArraysInstanced + stride-64 instance-color corruption).
+	st.index()
 	return st.commit()
 
 
@@ -453,8 +478,13 @@ static func _parse_rig_manifest_tables() -> void:
 			bname.contains("lumbar") or bname.contains("torso") or bname.contains("neck") or bname.contains("head")
 		)
 		var is_hand_foot := (
-			bname.contains("ph_") or bname.contains("mc_") or bname.contains("thumb")
-			or bname.contains("lunate") or bname.contains("scaphoid") or bname.contains("toes")
+			bname.contains("ph_") or bname.contains("proxph") or bname.contains("midph") or bname.contains("distph")
+			or bname.contains("mc_") or bname.contains("firstmc") or bname.contains("secondmc")
+			or bname.contains("thirdmc") or bname.contains("fourthmc") or bname.contains("fifthmc")
+			or bname.contains("thumb") or bname.contains("lunate") or bname.contains("scaphoid")
+			or bname.contains("pisiform") or bname.contains("triquetrum") or bname.contains("capitate")
+			or bname.contains("trapezium") or bname.contains("trapezoid") or bname.contains("hamate")
+			or bname.contains("toes")
 		)
 		var cap_r := 0.011
 		var cap_len := 0.022
@@ -468,8 +498,8 @@ static func _parse_rig_manifest_tables() -> void:
 			cap_r = 0.012
 			cap_len = 0.024
 		elif is_hand_foot:
-			cap_r = 0.0044
-			cap_len = 0.0095
+			cap_r = 0.0032
+			cap_len = 0.0085
 
 		var is_multi_axis := hinges.size() >= 2
 		var primary: Dictionary = hinges[0]
@@ -788,12 +818,30 @@ func _build_rig_scene() -> void:
 					bnode.transform = Transform3D.IDENTITY
 					_body_nodes[bid] = bnode
 
-					# Index LOD children & bind isolated per-robot PBR materials
+					# Index LOD children & bind isolated per-robot PBR materials; restrict shadow pass
+					# to the 13 primary structural bones so small carpals/phalanges do not flood shadows
+					var casts_major_shadow := (
+						bname == "torso"
+						or bname == "pelvis"
+						or bname == "head"
+						or bname == "humerus_r"
+						or bname == "humerus_l"
+						or bname == "ulna_r"
+						or bname == "ulna_l"
+						or bname == "femur_r"
+						or bname == "femur_l"
+						or bname == "tibia_r"
+						or bname == "tibia_l"
+						or bname == "calcn_r"
+						or bname == "calcn_l"
+					)
 					for lod_idx in range(3):
 						var lod_child := bnode.get_node_or_null(NodePath("%s__LOD%d" % [bname, lod_idx])) as MeshInstance3D
 						if lod_child != null:
 							(_lod_meshes_by_tier[lod_idx] as Array).append(lod_child)
 							_bind_bone_materials(lod_child)
+							if not casts_major_shadow:
+								lod_child.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 			glb_root.free()
 
@@ -807,6 +855,11 @@ func _build_rig_scene() -> void:
 
 	# Build 6-slot modular attachment meshes on torso, head, and ulna_r
 	_build_modular_attachments()
+
+	# On WebGL 2, dynamic MultiMesh.buffer updates trigger ANGLE/SwiftShader vertex-fetch
+	# corruption, so render via a single dynamic indexed ArrayMesh per category (1 draw call,
+	# full per-vertex activation coloring) while keeping MultiMesh active on native/headless.
+	_use_web_batch_mesh = OS.has_feature("web")
 
 	# Build MultiMesh for artificial-muscle fibers & UHMWPE tendon cables (WebGL 2 safe!)
 	_muscle_mat = StandardMaterial3D.new()
@@ -827,8 +880,18 @@ func _build_rig_scene() -> void:
 	_muscle_mm_instance.name = "AnthroMuscleTendonMM"
 	_muscle_mm_instance.multimesh = _muscle_mm
 	_muscle_mm_instance.material_override = _muscle_mat
-	_muscle_mm_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_muscle_mm_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_muscle_mm_instance.visible = not _use_web_batch_mesh
 	_axis_root.add_child(_muscle_mm_instance)
+
+	if _use_web_batch_mesh:
+		_muscle_batch_mesh = ArrayMesh.new()
+		_muscle_batch_instance = MeshInstance3D.new()
+		_muscle_batch_instance.name = "AnthroMuscleTendonBatch"
+		_muscle_batch_instance.mesh = _muscle_batch_mesh
+		_muscle_batch_instance.material_override = _muscle_mat
+		_muscle_batch_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_axis_root.add_child(_muscle_batch_instance)
 
 	# Build MultiMesh for machined PEEK/ceramic joint bearing caps (WebGL 2 safe!)
 	_joint_caps_mat = StandardMaterial3D.new()
@@ -843,14 +906,24 @@ func _build_rig_scene() -> void:
 	_joint_caps_mm.use_colors = true
 	_joint_caps_mm.use_custom_data = false
 	_joint_caps_mm.mesh = _bearing_cap_mesh
-	_joint_caps_mm.instance_count = _joint_cap_defs.size()
+	_joint_caps_mm.instance_count = 0 if _use_web_batch_mesh else _joint_cap_defs.size()
 
 	_joint_caps_mm_instance = MultiMeshInstance3D.new()
 	_joint_caps_mm_instance.name = "AnthroJointCapsMM"
 	_joint_caps_mm_instance.multimesh = _joint_caps_mm
 	_joint_caps_mm_instance.material_override = _joint_caps_mat
 	_joint_caps_mm_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_joint_caps_mm_instance.visible = not _use_web_batch_mesh
 	_axis_root.add_child(_joint_caps_mm_instance)
+
+	if _use_web_batch_mesh:
+		_joint_caps_batch_mesh = ArrayMesh.new()
+		_joint_caps_batch_instance = MeshInstance3D.new()
+		_joint_caps_batch_instance.name = "AnthroJointCapsBatch"
+		_joint_caps_batch_instance.mesh = _joint_caps_batch_mesh
+		_joint_caps_batch_instance.material_override = _joint_caps_mat
+		_joint_caps_batch_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_axis_root.add_child(_joint_caps_batch_instance)
 
 	# Initialize per-muscle activation buffers
 	var n_m := _muscles.size()
@@ -1260,7 +1333,9 @@ func apply_qpos(
 			var qg := mujoco_quat_to_glb(_last_body_xquat[bid])
 			bnode.transform = Transform3D(Basis(qg), pg)
 
-	_update_site_cache_and_activations(dt_for_activation)
+	_sites_dirty = true
+	if dt_for_activation > 0.0 and is_finite(dt_for_activation):
+		_pending_activation_dt += dt_for_activation
 
 	if force_refresh_muscles:
 		_muscle_dirty = true
@@ -1302,6 +1377,10 @@ func _update_site_cache_and_activations(dt: float) -> void:
 func refresh_muscles_now() -> void:
 	if not _is_built or _last_body_xpos.is_empty():
 		return
+	if _sites_dirty:
+		_update_site_cache_and_activations(_pending_activation_dt)
+		_sites_dirty = false
+		_pending_activation_dt = 0.0
 	_muscle_dirty = false
 	_muscle_update_accum = 0.0
 	_muscle_refresh_count += 1
@@ -1316,13 +1395,17 @@ func _rebuild_muscle_tendon_multimesh() -> void:
 	if active_view_mode == "bones":
 		_muscle_mm_instance.visible = false
 		_muscle_mm.visible_instance_count = 0
+		if _muscle_batch_instance != null:
+			_muscle_batch_instance.visible = false
 		_last_active_muscle_count = 0
 		_last_muscle_instance_count = 0
 		_last_belly_instance_count = 0
 		_last_tendon_instance_count = 0
 		return
 
-	_muscle_mm_instance.visible = true
+	_muscle_mm_instance.visible = not _use_web_batch_mesh
+	if _muscle_batch_instance != null:
+		_muscle_batch_instance.visible = _use_web_batch_mesh
 	var draw_belly := (active_view_mode == "all" or active_view_mode == "muscles")
 	var draw_tendons := (active_view_mode == "all" or active_view_mode == "tendons")
 	var split_high := (active_quality_tier == "high") or (active_view_mode == "muscles") or (active_view_mode == "tendons")
@@ -1490,6 +1573,15 @@ func _rebuild_muscle_tendon_multimesh() -> void:
 	_last_belly_instance_count = belly_cnt
 	_last_tendon_instance_count = tendon_cnt
 
+	if _use_web_batch_mesh and _muscle_batch_instance != null and _muscle_batch_mesh != null:
+		_muscle_mm_instance.visible = false
+		_muscle_batch_instance.visible = inst_idx > 0
+		if inst_idx > 0:
+			build_batched_tubes_mesh_into(_muscle_batch_mesh, _mm_buffer, inst_idx, 4)
+		else:
+			_muscle_batch_mesh.clear_surfaces()
+		return
+
 	if _muscle_mm.instance_count != inst_idx:
 		_muscle_mm.instance_count = inst_idx
 	if inst_idx > 0:
@@ -1506,6 +1598,8 @@ func _rebuild_joint_caps_multimesh() -> void:
 	if active_quality_tier == "low":
 		_joint_caps_mm_instance.visible = false
 		_joint_caps_mm.visible_instance_count = 0
+		if _joint_caps_batch_instance != null:
+			_joint_caps_batch_instance.visible = false
 		_last_joint_cap_count = 0
 		return
 
@@ -1531,13 +1625,109 @@ func _rebuild_joint_caps_multimesh() -> void:
 		if _write_segment_to_buffer(_caps_buffer, written * 16, p0, p1, float(cdef["radius"]), col):
 			written += 1
 
+	_last_joint_cap_count = written
+	if _use_web_batch_mesh and _joint_caps_batch_instance != null and _joint_caps_batch_mesh != null:
+		_joint_caps_mm_instance.visible = false
+		_joint_caps_batch_instance.visible = written > 0
+		if written > 0:
+			build_batched_tubes_mesh_into(_joint_caps_batch_mesh, _caps_buffer, written, 6)
+		else:
+			_joint_caps_batch_mesh.clear_surfaces()
+		return
+
 	if _joint_caps_mm.instance_count != written:
 		_joint_caps_mm.instance_count = written
 	_joint_caps_mm_instance.visible = written > 0
 	if written > 0:
 		_joint_caps_mm.buffer = _caps_buffer.slice(0, written * 16) if _caps_buffer.size() != written * 16 else _caps_buffer
 	_joint_caps_mm.visible_instance_count = written
-	_last_joint_cap_count = written
+
+
+## Packs N tube segments from a flat 16-float-per-instance buffer into a single indexed
+## ArrayMesh with Godot 4 CW outward winding and explicit per-vertex COLOR_0 (1 draw call).
+static func build_batched_tubes_mesh_into(
+	mesh: ArrayMesh,
+	buf: PackedFloat32Array,
+	count: int,
+	sides: int = 4
+) -> ArrayMesh:
+	if mesh == null:
+		mesh = ArrayMesh.new()
+	mesh.clear_surfaces()
+	if count <= 0 or sides < 3:
+		return mesh
+
+	var cos_tbl := PackedFloat32Array()
+	var sin_tbl := PackedFloat32Array()
+	cos_tbl.resize(sides)
+	sin_tbl.resize(sides)
+	var step := TAU / float(sides)
+	for s in range(sides):
+		var ang := step * float(s)
+		cos_tbl[s] = cos(ang)
+		sin_tbl[s] = sin(ang)
+
+	var verts_per_seg := sides * 2
+	var idxs_per_seg := sides * 6
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	var idxs := PackedInt32Array()
+	verts.resize(count * verts_per_seg)
+	norms.resize(count * verts_per_seg)
+	cols.resize(count * verts_per_seg)
+	idxs.resize(count * idxs_per_seg)
+
+	for i in range(count):
+		var o := i * 16
+		var bx := Vector3(buf[o + 0], buf[o + 4], buf[o + 8])
+		var by := Vector3(buf[o + 1], buf[o + 5], buf[o + 9])
+		var bz := Vector3(buf[o + 2], buf[o + 6], buf[o + 10])
+		var orig := Vector3(buf[o + 3], buf[o + 7], buf[o + 11])
+		var col := Color(buf[o + 12], buf[o + 13], buf[o + 14], buf[o + 15])
+
+		var dx := bx.normalized()
+		var dz := bz.normalized()
+		var half_by := by * 0.5
+		var bot_orig := orig - half_by
+		var top_orig := orig + half_by
+		var vb := i * verts_per_seg
+		var ib := i * idxs_per_seg
+
+		for s in range(sides):
+			var cs := cos_tbl[s]
+			var sn := sin_tbl[s]
+			var radial := bx * cs + bz * sn
+			var nrm := (dx * cs + dz * sn).normalized()
+			verts[vb + s] = bot_orig + radial
+			norms[vb + s] = nrm
+			cols[vb + s] = col
+			verts[vb + sides + s] = top_orig + radial
+			norms[vb + sides + s] = nrm
+			cols[vb + sides + s] = col
+
+			var s_next := (s + 1) % sides
+			var b0 := vb + s
+			var b1 := vb + s_next
+			var t0 := vb + sides + s
+			var t1 := vb + sides + s_next
+			var io := ib + s * 6
+			# Godot 4 CW outward front-face winding (matching _build_unit_cylinder_mesh)
+			idxs[io + 0] = b0
+			idxs[io + 1] = t1
+			idxs[io + 2] = t0
+			idxs[io + 3] = b0
+			idxs[io + 4] = b1
+			idxs[io + 5] = t1
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_COLOR] = cols
+	arrays[Mesh.ARRAY_INDEX] = idxs
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
 
 
 static func _write_segment_to_buffer(
@@ -1655,7 +1845,8 @@ func step_kinematic(
 		return
 
 	_muscle_update_accum += safe_dt
-	if _muscle_dirty or _muscle_update_accum >= MUSCLE_UPDATE_INTERVAL_S or safe_dt == 0.0:
+	var interval_s := (1.0 / 12.0) if _use_web_batch_mesh else MUSCLE_UPDATE_INTERVAL_S
+	if _muscle_dirty or _muscle_update_accum >= interval_s or safe_dt == 0.0:
 		refresh_muscles_now()
 
 

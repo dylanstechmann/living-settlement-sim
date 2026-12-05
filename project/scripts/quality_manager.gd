@@ -88,10 +88,7 @@ func detect_default_tier() -> String:
 	var is_mobile := OS.has_feature("mobile") or OS.has_feature("ios") or OS.has_feature("android") or OS.has_feature("web_ios") or OS.has_feature("web_android")
 	if is_mobile:
 		if is_web:
-			# Favor crisp 60 fps on mobile WebGL2/Safari while preserving shadows on high-DPI phones
-			var screen_size := DisplayServer.screen_get_size()
-			if maxi(screen_size.x, screen_size.y) >= 1200:
-				return "medium"
+			# Mobile WebGL 2 defaults to Low tier (LOD2 bones, 64 muscles, shadows off) for responsive FPS
 			return "low"
 		return "medium"
 	if is_web:

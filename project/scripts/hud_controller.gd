@@ -18,6 +18,7 @@ const MODAL_PANELS: Array[String] = [
 	"activities",
 	"soft_contact",
 	"biome",
+	"motor_lab",
 ]
 
 const PANEL_ALIASES := {
@@ -69,6 +70,10 @@ const PANEL_ALIASES := {
 	"offworld": "biome",
 	"offworld_biome": "biome",
 	"biomes": "biome",
+	"motor": "motor_lab",
+	"motorlab": "motor_lab",
+	"anthro": "motor_lab",
+	"anthro_lab": "motor_lab",
 }
 
 const WEATHER_OPTION_ITEMS: Array[Dictionary] = [
@@ -104,6 +109,7 @@ var voice_bridge: VoiceBridge = null
 var activity_entities: ActivityEntities3D = null
 var mujoco_bridge: MuJoCoBridge = null
 var dialogue_bridge: DialogueBridge = null
+var anthro_bridge: AnthroBridge = null
 
 var active_panel: String = ""
 var chat_log: Array[Dictionary] = []
@@ -114,6 +120,7 @@ var _ui_built: bool = false
 var _syncing_ui: bool = false
 var _selected_chat_robot: String = "atlas-01"
 var _selected_workshop_robot: String = "atlas-01"
+var _selected_motor_lab_robot: String = "atlas-01"
 var _mobile_auto_enabled: bool = false
 var _mobile_override_active: bool = false
 var _dpad_state: Dictionary = {"up": false, "down": false, "left": false, "right": false}
@@ -131,6 +138,7 @@ var _interact_prompt: PanelContainer = null
 var _status_toast: PanelContainer = null
 var _status_toast_label: Label = null
 var _modal_backdrop: Control = null
+var _modal_dim: ColorRect = null
 var _build_bar: PanelContainer = null
 var _mobile_touch_hud: Control = null
 var _mobile_dpad_panel: PanelContainer = null
@@ -313,6 +321,29 @@ const WS_COVERING_LABELS: Array[String] = [
 ]
 const WS_ANTHRO_VIEW_IDS: Array[String] = ["all", "bones", "muscles", "tendons"]
 const WS_ANTHRO_VIEW_LABELS: Array[String] = ["All", "Bones", "Muscles", "Tendons"]
+const ML_POLICY_IDS: Array[String] = ["manual", "smoke_untrained"]
+const ML_POLICY_LABELS: Array[String] = [
+	"Manual Muscle Excitation",
+	"smoke_untrained (2k steps - UNTRAINED)",
+]
+
+# Motor Lab controls (Anthro-01 Physics Test Stand)
+var _ml_robot_buttons: Dictionary = {}
+var _ml_backend_pill: PanelContainer = null
+var _ml_backend_label: Label = null
+var _ml_group_opt: OptionButton = null
+var _ml_group_ids: Array[String] = []
+var _ml_exc_slider: HSlider = null
+var _ml_exc_spin: SpinBox = null
+var _ml_policy_opt: OptionButton = null
+var _ml_policy_warning_panel: PanelContainer = null
+var _ml_policy_warning_label: Label = null
+var _ml_weld_check: CheckBox = null
+var _ml_twitch_btn: Button = null
+var _ml_reset_btn: Button = null
+var _ml_telemetry_label: Label = null
+var _ml_joints_label: Label = null
+var _ml_status_label: Label = null
 
 # Satellite Desk controls
 var _sat_status_badge: Label = null
@@ -446,12 +477,17 @@ func setup(
 		var md: Variant = main_ref.get("dialogue_bridge")
 		if md is DialogueBridge:
 			resolved_db = md as DialogueBridge
+	if anthro_bridge == null and main_ref != null:
+		var mab: Variant = main_ref.get("anthro_bridge")
+		if mab is AnthroBridge:
+			anthro_bridge = mab as AnthroBridge
 
 	_ensure_ui_built()
 	_connect_viewport_resize()
 	_connect_voice_bridge_signals()
 	bind_dialogue_bridge(resolved_db)
 	_populate_catalog_driven_panels()
+	_populate_motor_lab_muscle_groups()
 	sync_controls_from_sim()
 	_detect_mobile_controls()
 	apply_responsive_mobile_layout()
@@ -685,6 +721,7 @@ func sync_controls_from_sim() -> void:
 	sync_soft_contact_controls_from_sim(true)
 	_sync_sidecar_controls_from_sim(true)
 	sync_biome_controls_from_sim(true)
+	sync_motor_lab_controls_from_bridge()
 	refresh_hud()
 
 
@@ -705,6 +742,16 @@ func select_workshop_robot(robot_id: String) -> void:
 		_selected_workshop_robot = robot_id
 	_rebuild_workshop_slots()
 	_refresh_workshop_panel()
+
+
+func select_motor_lab_robot(robot_id: String) -> void:
+	if sim != null and not sim.robots.get_robot(robot_id).is_empty():
+		_selected_motor_lab_robot = robot_id
+	elif not robot_id.is_empty():
+		_selected_motor_lab_robot = robot_id
+	if anthro_bridge != null and anthro_bridge.motor_lab_open and anthro_bridge.motor_lab_robot_id != _selected_motor_lab_robot:
+		anthro_bridge.open_motor_lab(_selected_motor_lab_robot)
+	_refresh_motor_lab_panel()
 
 
 func open_panel(panel_name: String) -> bool:
@@ -730,6 +777,11 @@ func open_panel(panel_name: String) -> bool:
 	if active_panel == "soft_contact" and key != "soft_contact":
 		_stop_soft_contact_play_if_running()
 
+	# Leaving MotorLabPanel releases Motor Lab override cleanly
+	if active_panel == "motor_lab" and key != "motor_lab":
+		if anthro_bridge != null and anthro_bridge.motor_lab_open:
+			anthro_bridge.close_motor_lab()
+
 	# Reset any held mobile touch D-pad / Climb input so movement never sticks across modal open
 	_reset_mobile_touch_inputs()
 
@@ -737,6 +789,10 @@ func open_panel(panel_name: String) -> bool:
 	_sync_top_clearance_offsets()
 	if _modal_backdrop != null:
 		_modal_backdrop.visible = true
+	if _modal_dim != null:
+		_modal_dim.color = Color(0.02, 0.04, 0.06, 0.08) if key == "motor_lab" else Color(0.02, 0.04, 0.06, 0.45)
+	if key == "motor_lab" and _status_toast != null:
+		_status_toast.visible = false
 	for pname in _modal_panels.keys():
 		var panel_node := _modal_panels[pname] as Control
 		if panel_node != null:
@@ -769,6 +825,11 @@ func open_panel(panel_name: String) -> bool:
 		sync_soft_contact_controls_from_sim(true)
 	elif key == "biome":
 		sync_biome_controls_from_sim(true)
+	elif key == "motor_lab":
+		_populate_motor_lab_muscle_groups()
+		if anthro_bridge != null and not anthro_bridge.motor_lab_open:
+			anthro_bridge.open_motor_lab(_selected_motor_lab_robot)
+		sync_motor_lab_controls_from_bridge()
 	elif key == "chat":
 		sync_voice_controls_from_bridge()
 		_refresh_chat_provider_controls()
@@ -839,6 +900,8 @@ func close_all_panels() -> void:
 	active_panel = ""
 
 	_stop_soft_contact_play_if_running()
+	if prev_panel == "motor_lab" and anthro_bridge != null and anthro_bridge.motor_lab_open:
+		anthro_bridge.close_motor_lab()
 
 	if _modal_backdrop != null:
 		_modal_backdrop.visible = false
@@ -1832,6 +1895,8 @@ func refresh_hud() -> void:
 			_refresh_soft_contact_panel()
 		"biome":
 			_refresh_biome_panel()
+		"motor_lab":
+			_refresh_motor_lab_panel()
 	_syncing_ui = false
 
 
@@ -2116,7 +2181,12 @@ func _refresh_workshop_panel() -> void:
 	_syncing_ui = prev_sync
 
 	if _ws_anthro_mode_label != null:
-		_ws_anthro_mode_label.text = "Anthro Mode: Kinematic Preview"
+		if anthro_bridge != null and anthro_bridge.is_exact_wrap_active():
+			_ws_anthro_mode_label.text = "Anthro Mode: MuJoCo Exact Tendons"
+			_ws_anthro_mode_label.add_theme_color_override("font_color", COL_EMERALD)
+		else:
+			_ws_anthro_mode_label.text = "Anthro Mode: Kinematic Preview"
+			_ws_anthro_mode_label.add_theme_color_override("font_color", COL_CYAN)
 
 	var installed: Dictionary = r.get("installed_parts", {})
 	var part_cat := sim.robots.get_part_catalog()
@@ -3224,6 +3294,7 @@ func _build_top_telemetry_bar() -> void:
 		{"id": "activities", "label": "Yard"},
 		{"id": "soft_contact", "label": "Bench"},
 		{"id": "biome", "label": "Biome"},
+		{"id": "motor_lab", "label": "Motor Lab"},
 	]:
 		var pid := str(pspec["id"])
 		var pb := Button.new()
@@ -3233,6 +3304,8 @@ func _build_top_telemetry_bar() -> void:
 			pb.tooltip_text = "Soft-Contact Focus Bench (MuJoCo 4.1.0)"
 		elif pid == "biome":
 			pb.tooltip_text = "Off-World Biomes, Gravity & ECLSS Console"
+		elif pid == "motor_lab":
+			pb.tooltip_text = "Anthro-01 Motor Lab Physics Test Stand (MuJoCo 4.1.0)"
 		pb.add_theme_font_size_override("font_size", 10)
 		_configure_non_modal_button(pb)
 		_style_top_chip_button(pb, COL_BORDER, false)
@@ -3652,11 +3725,11 @@ func _build_modal_layer() -> void:
 	_modal_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
 	_root.add_child(_modal_backdrop)
 
-	var dim := ColorRect.new()
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.color = Color(0.02, 0.04, 0.06, 0.45)
-	dim.mouse_filter = Control.MOUSE_FILTER_STOP
-	_modal_backdrop.add_child(dim)
+	_modal_dim = ColorRect.new()
+	_modal_dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_modal_dim.color = Color(0.02, 0.04, 0.06, 0.45)
+	_modal_dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_modal_backdrop.add_child(_modal_dim)
 
 	_build_grow_console_modal()
 	_build_robot_chat_modal()
@@ -3669,6 +3742,7 @@ func _build_modal_layer() -> void:
 	_build_activities_modal()
 	_build_soft_contact_modal()
 	_build_offworld_biome_modal()
+	_build_motor_lab_modal()
 
 
 func _create_modal_shell(node_name: String, panel_key: String, title_text: String, accent: Color, width_px: float, height_px: float) -> VBoxContainer:
@@ -4224,6 +4298,16 @@ func _build_workshop_modal() -> void:
 	_ws_anthro_mode_label.add_theme_font_size_override("font_size", 11)
 	_ws_anthro_mode_label.add_theme_color_override("font_color", COL_CYAN)
 	anthro_row.add_child(_ws_anthro_mode_label)
+
+	var ws_ml_btn := Button.new()
+	ws_ml_btn.name = "WorkshopMotorLabButton"
+	ws_ml_btn.text = "Motor Lab"
+	_style_chip_button(ws_ml_btn, COL_EMERALD, false)
+	ws_ml_btn.pressed.connect(func() -> void:
+		select_motor_lab_robot(_selected_workshop_robot)
+		open_panel("motor_lab")
+	)
+	anthro_row.add_child(ws_ml_btn)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -7360,3 +7444,491 @@ func _on_mobile_look_input(event: InputEvent) -> void:
 	if event is InputEventScreenDrag:
 		var sd := event as InputEventScreenDrag
 		player.set_virtual_look_delta(Vector2(-sd.relative.x * 0.004, -sd.relative.y * 0.004))
+
+
+# ==============================================================================
+# Milestone 7: Anthro-01 Motor Lab Physics Test Stand Panel
+# ==============================================================================
+
+func _build_motor_lab_modal() -> void:
+	# Right-docked aerospace telemetry drawer so Anthro-01 remains unobstructed in the 3D scene
+	var panel := PanelContainer.new()
+	panel.name = "MotorLabPanel"
+	panel.anchor_left = 1.0
+	panel.anchor_right = 1.0
+	panel.anchor_top = 0.0
+	panel.anchor_bottom = 1.0
+	panel.offset_left = -486.0
+	panel.offset_right = -14.0
+	panel.offset_top = 12.0
+	panel.offset_bottom = -14.0
+	panel.visible = false
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	panel.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_DARK, COL_EMERALD, 10, 2, 12, 10))
+	_modal_backdrop.add_child(panel)
+	_modal_panels["motor_lab"] = panel
+
+	var outer := VBoxContainer.new()
+	outer.add_theme_constant_override("separation", 8)
+	panel.add_child(outer)
+
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 6)
+	outer.add_child(hdr)
+
+	var title := Label.new()
+	title.text = "ANTHRO-01 MOTOR LAB"
+	title.add_theme_font_size_override("font_size", 15)
+	title.add_theme_color_override("font_color", COL_EMERALD)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_child(title)
+
+	var back_shop_btn := Button.new()
+	back_shop_btn.name = "MotorLabWorkshopButton"
+	back_shop_btn.text = "< Shop"
+	_style_chip_button(back_shop_btn, COL_CYAN, false)
+	back_shop_btn.pressed.connect(func() -> void:
+		open_panel("workshop")
+	)
+	hdr.add_child(back_shop_btn)
+
+	var close_btn := Button.new()
+	close_btn.name = "ModalCloseButton"
+	close_btn.text = "X Close [Esc]"
+	close_btn.pressed.connect(close_all_panels)
+	hdr.add_child(close_btn)
+
+	outer.add_child(HSeparator.new())
+
+	# Robot selector + backend pill row
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 6)
+	outer.add_child(top_row)
+
+	for rspec in [
+		{"id": "atlas-01", "name": "Atlas-01"},
+		{"id": "pocketpal-02", "name": "PocketPal-02"},
+	]:
+		var rid := str(rspec["id"])
+		var rb := Button.new()
+		rb.name = "MotorLabRobotBtn_%s" % rid
+		rb.text = str(rspec["name"])
+		rb.pressed.connect(select_motor_lab_robot.bind(rid))
+		top_row.add_child(rb)
+		_ml_robot_buttons[rid] = rb
+
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_row.add_child(spacer)
+
+	_ml_backend_pill = PanelContainer.new()
+	_ml_backend_pill.name = "MotorLabBackendPill"
+	_ml_backend_pill.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_CYAN, 6, 1, 8, 3))
+	top_row.add_child(_ml_backend_pill)
+
+	_ml_backend_label = Label.new()
+	_ml_backend_label.name = "MotorLabBackendLabel"
+	_ml_backend_label.text = "kinematic_preview"
+	_ml_backend_label.add_theme_font_size_override("font_size", 11)
+	_ml_backend_label.add_theme_color_override("font_color", COL_CYAN)
+	_ml_backend_pill.add_child(_ml_backend_label)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer.add_child(scroll)
+
+	var body := VBoxContainer.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 8)
+	scroll.add_child(body)
+
+	# 1. Policy Controller card + smoke_untrained warning banner
+	var pol_card := PanelContainer.new()
+	pol_card.name = "MotorLabPolicyCard"
+	pol_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	body.add_child(pol_card)
+
+	var pol_vb := VBoxContainer.new()
+	pol_vb.add_theme_constant_override("separation", 6)
+	pol_card.add_child(pol_vb)
+
+	var pol_hdr := Label.new()
+	pol_hdr.text = "CONTROL MODE / POLICY"
+	pol_hdr.add_theme_font_size_override("font_size", 11)
+	pol_hdr.add_theme_color_override("font_color", COL_CYAN)
+	pol_vb.add_child(pol_hdr)
+
+	_ml_policy_opt = OptionButton.new()
+	_ml_policy_opt.name = "MotorLabPolicyOption"
+	_ml_policy_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ml_policy_opt.fit_to_longest_item = false
+	_ml_policy_opt.clip_text = true
+	_ml_policy_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	for pi in range(ML_POLICY_IDS.size()):
+		_ml_policy_opt.add_item(ML_POLICY_LABELS[pi])
+	_ml_policy_opt.select(0)
+	_ml_policy_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= ML_POLICY_IDS.size():
+			return
+		var pol_id := ML_POLICY_IDS[idx]
+		if main_ref != null and main_ref.has_method("set_anthro_policy"):
+			main_ref.call("set_anthro_policy", pol_id)
+		elif anthro_bridge != null:
+			anthro_bridge.select_policy(pol_id)
+		_refresh_motor_lab_panel()
+	)
+	pol_vb.add_child(_ml_policy_opt)
+
+	_ml_policy_warning_panel = PanelContainer.new()
+	_ml_policy_warning_panel.name = "MotorLabPolicyWarningPanel"
+	_ml_policy_warning_panel.visible = false
+	_ml_policy_warning_panel.add_theme_stylebox_override(
+		"panel",
+		_make_panel_style(Color(0.24, 0.10, 0.05, 0.96), COL_AMBER, 6, 2, 8, 6)
+	)
+	pol_vb.add_child(_ml_policy_warning_panel)
+
+	_ml_policy_warning_label = Label.new()
+	_ml_policy_warning_label.name = "MotorLabPolicyWarningLabel"
+	_ml_policy_warning_label.text = AnthroBridge.SMOKE_POLICY_WARNING
+	_ml_policy_warning_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ml_policy_warning_label.add_theme_font_size_override("font_size", 11)
+	_ml_policy_warning_label.add_theme_color_override("font_color", COL_AMBER)
+	_ml_policy_warning_panel.add_child(_ml_policy_warning_label)
+
+	# 2. Muscle Group & Excitation Test Stand card
+	var exc_card := PanelContainer.new()
+	exc_card.name = "MotorLabExcitationCard"
+	exc_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	body.add_child(exc_card)
+
+	var exc_vb := VBoxContainer.new()
+	exc_vb.add_theme_constant_override("separation", 6)
+	exc_card.add_child(exc_vb)
+
+	var exc_hdr := Label.new()
+	exc_hdr.text = "MUSCLE GROUP EXCITATION (24 ANATOMICAL GROUPS / 416 MUSCLES)"
+	exc_hdr.add_theme_font_size_override("font_size", 11)
+	exc_hdr.add_theme_color_override("font_color", COL_CYAN)
+	exc_vb.add_child(exc_hdr)
+
+	var grp_row := HBoxContainer.new()
+	grp_row.add_theme_constant_override("separation", 8)
+	exc_vb.add_child(grp_row)
+
+	var grp_lbl := Label.new()
+	grp_lbl.text = "Group:"
+	grp_lbl.custom_minimum_size = Vector2(56.0, 0.0)
+	grp_lbl.add_theme_font_size_override("font_size", 12)
+	grp_row.add_child(grp_lbl)
+
+	_ml_group_opt = OptionButton.new()
+	_ml_group_opt.name = "MotorLabMuscleGroupOption"
+	_ml_group_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ml_group_opt.fit_to_longest_item = false
+	_ml_group_opt.clip_text = true
+	_ml_group_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_ml_group_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _ml_group_ids.size():
+			return
+		var gname := _ml_group_ids[idx]
+		if main_ref != null and main_ref.has_method("set_anthro_muscle_group"):
+			main_ref.call("set_anthro_muscle_group", gname)
+		elif anthro_bridge != null:
+			anthro_bridge.set_selected_muscle_group(gname)
+		_refresh_motor_lab_panel()
+	)
+	grp_row.add_child(_ml_group_opt)
+
+	var sl_row := HBoxContainer.new()
+	sl_row.add_theme_constant_override("separation", 8)
+	exc_vb.add_child(sl_row)
+
+	var sl_lbl := Label.new()
+	sl_lbl.text = "Excite:"
+	sl_lbl.custom_minimum_size = Vector2(56.0, 0.0)
+	sl_lbl.add_theme_font_size_override("font_size", 12)
+	sl_row.add_child(sl_lbl)
+
+	_ml_exc_slider = HSlider.new()
+	_ml_exc_slider.name = "MotorLabExcitationSlider"
+	_ml_exc_slider.min_value = 0.0
+	_ml_exc_slider.max_value = 1.0
+	_ml_exc_slider.step = 0.05
+	_ml_exc_slider.value = 0.75
+	_ml_exc_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ml_exc_slider.value_changed.connect(func(v: float) -> void:
+		if _syncing_ui:
+			return
+		var prev := _syncing_ui
+		_syncing_ui = true
+		if _ml_exc_spin != null:
+			_ml_exc_spin.value = v
+		_syncing_ui = prev
+		if main_ref != null and main_ref.has_method("set_anthro_excitation"):
+			main_ref.call("set_anthro_excitation", v)
+		elif anthro_bridge != null:
+			anthro_bridge.set_excitation(v)
+	)
+	sl_row.add_child(_ml_exc_slider)
+
+	_ml_exc_spin = SpinBox.new()
+	_ml_exc_spin.name = "MotorLabExcitationSpin"
+	_ml_exc_spin.min_value = 0.0
+	_ml_exc_spin.max_value = 1.0
+	_ml_exc_spin.step = 0.05
+	_ml_exc_spin.value = 0.75
+	_ml_exc_spin.custom_minimum_size = Vector2(78.0, 0.0)
+	_ml_exc_spin.value_changed.connect(func(v: float) -> void:
+		if _syncing_ui:
+			return
+		var prev := _syncing_ui
+		_syncing_ui = true
+		if _ml_exc_slider != null:
+			_ml_exc_slider.value = v
+		_syncing_ui = prev
+		if main_ref != null and main_ref.has_method("set_anthro_excitation"):
+			main_ref.call("set_anthro_excitation", v)
+		elif anthro_bridge != null:
+			anthro_bridge.set_excitation(v)
+	)
+	sl_row.add_child(_ml_exc_spin)
+
+	_ml_weld_check = CheckBox.new()
+	_ml_weld_check.name = "MotorLabPelvisWeldCheck"
+	_ml_weld_check.text = "Pelvis Weld Stand (pin root pose while testing muscles)"
+	_ml_weld_check.button_pressed = true
+	_ml_weld_check.add_theme_font_size_override("font_size", 11)
+	_ml_weld_check.toggled.connect(func(on: bool) -> void:
+		if not _syncing_ui and anthro_bridge != null:
+			anthro_bridge.set_pelvis_weld(on)
+	)
+	exc_vb.add_child(_ml_weld_check)
+
+	var act_row := HBoxContainer.new()
+	act_row.add_theme_constant_override("separation", 8)
+	exc_vb.add_child(act_row)
+
+	_ml_twitch_btn = Button.new()
+	_ml_twitch_btn.name = "MotorLabTwitchButton"
+	_ml_twitch_btn.text = "Twitch Test (2.0s)"
+	_ml_twitch_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_chip_button(_ml_twitch_btn, COL_EMERALD, true)
+	_ml_twitch_btn.pressed.connect(func() -> void:
+		if main_ref != null and main_ref.has_method("run_motor_lab_twitch"):
+			main_ref.call("run_motor_lab_twitch", "", -1.0, 2.0)
+		elif anthro_bridge != null:
+			anthro_bridge.run_twitch_test(2.0)
+		_refresh_motor_lab_panel()
+	)
+	act_row.add_child(_ml_twitch_btn)
+
+	_ml_reset_btn = Button.new()
+	_ml_reset_btn.name = "MotorLabResetButton"
+	_ml_reset_btn.text = "Reset Stand"
+	_style_chip_button(_ml_reset_btn, COL_AMBER, false)
+	_ml_reset_btn.pressed.connect(func() -> void:
+		if main_ref != null and main_ref.has_method("reset_motor_lab_stand"):
+			main_ref.call("reset_motor_lab_stand")
+		elif anthro_bridge != null:
+			anthro_bridge.reset_stand()
+		_refresh_motor_lab_panel()
+	)
+	act_row.add_child(_ml_reset_btn)
+
+	# 3. Live Physics Telemetry card
+	var tel_card := PanelContainer.new()
+	tel_card.name = "MotorLabTelemetryCard"
+	tel_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	body.add_child(tel_card)
+
+	var tel_vb := VBoxContainer.new()
+	tel_vb.add_theme_constant_override("separation", 6)
+	tel_card.add_child(tel_vb)
+
+	var tel_hdr := Label.new()
+	tel_hdr.text = "LIVE MUSCULOSKELETAL TELEMETRY"
+	tel_hdr.add_theme_font_size_override("font_size", 11)
+	tel_hdr.add_theme_color_override("font_color", COL_CYAN)
+	tel_vb.add_child(tel_hdr)
+
+	_ml_telemetry_label = Label.new()
+	_ml_telemetry_label.name = "MotorLabTelemetryLabel"
+	_ml_telemetry_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ml_telemetry_label.add_theme_font_size_override("font_size", 12)
+	_ml_telemetry_label.add_theme_color_override("font_color", COL_TEXT)
+	tel_vb.add_child(_ml_telemetry_label)
+
+	tel_vb.add_child(HSeparator.new())
+
+	var jnt_hdr := Label.new()
+	jnt_hdr.text = "KEY JOINT ANGLES (DEG)"
+	jnt_hdr.add_theme_font_size_override("font_size", 11)
+	jnt_hdr.add_theme_color_override("font_color", COL_CYAN)
+	tel_vb.add_child(jnt_hdr)
+
+	_ml_joints_label = Label.new()
+	_ml_joints_label.name = "MotorLabJointsLabel"
+	_ml_joints_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ml_joints_label.add_theme_font_size_override("font_size", 12)
+	_ml_joints_label.add_theme_color_override("font_color", COL_MUTED)
+	tel_vb.add_child(_ml_joints_label)
+
+	_ml_status_label = Label.new()
+	_ml_status_label.name = "MotorLabStatusLabel"
+	_ml_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ml_status_label.add_theme_font_size_override("font_size", 11)
+	_ml_status_label.add_theme_color_override("font_color", COL_MUTED)
+	outer.add_child(_ml_status_label)
+
+	_populate_motor_lab_muscle_groups()
+
+
+func _populate_motor_lab_muscle_groups() -> void:
+	if _ml_group_opt == null:
+		return
+	var groups: Array[String] = []
+	if anthro_bridge != null:
+		groups = anthro_bridge.get_muscle_groups()
+	else:
+		var manifest := AnthroRig.get_rig_manifest()
+		var mg: Variant = manifest.get("muscle_groups", {})
+		if mg is Dictionary:
+			for k in (mg as Dictionary).keys():
+				groups.append(str(k))
+			groups.sort()
+	if groups.is_empty():
+		return
+	if _ml_group_ids == groups and _ml_group_opt.item_count == groups.size():
+		return
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	_ml_group_opt.clear()
+	_ml_group_ids = groups.duplicate()
+	for gname in _ml_group_ids:
+		_ml_group_opt.add_item(gname)
+	var default_grp := anthro_bridge.selected_muscle_group if anthro_bridge != null else "Elbow-Flexor"
+	var idx := _ml_group_ids.find(default_grp)
+	if idx < 0:
+		idx = 0
+	if idx < _ml_group_opt.item_count:
+		_ml_group_opt.select(idx)
+	_syncing_ui = prev_sync
+
+
+func sync_motor_lab_controls_from_bridge() -> void:
+	_ensure_ui_built()
+	_populate_motor_lab_muscle_groups()
+	if anthro_bridge == null:
+		return
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	_selected_motor_lab_robot = anthro_bridge.motor_lab_robot_id
+	if _ml_group_opt != null and not _ml_group_ids.is_empty():
+		var g_idx := _ml_group_ids.find(anthro_bridge.selected_muscle_group)
+		if g_idx >= 0 and g_idx < _ml_group_opt.item_count:
+			_ml_group_opt.select(g_idx)
+	if _ml_exc_slider != null:
+		_ml_exc_slider.value = anthro_bridge.excitation
+	if _ml_exc_spin != null:
+		_ml_exc_spin.value = anthro_bridge.excitation
+	if _ml_policy_opt != null:
+		var p_idx := ML_POLICY_IDS.find(anthro_bridge.anthro_policy)
+		if p_idx >= 0 and p_idx < _ml_policy_opt.item_count:
+			_ml_policy_opt.select(p_idx)
+	if _ml_weld_check != null:
+		_ml_weld_check.button_pressed = anthro_bridge.pelvis_weld
+	_syncing_ui = prev_sync
+
+
+func _refresh_motor_lab_panel() -> void:
+	_populate_motor_lab_muscle_groups()
+	var st: Dictionary = anthro_bridge.get_state() if anthro_bridge != null else {
+		"backend_label": "kinematic_preview",
+		"anthro_mode": "kinematic_preview",
+		"anthro_loaded": false,
+		"anthro_wrap_points": 0,
+		"anthro_policy": "manual",
+		"policy_is_untrained": false,
+		"policy_warning_text": "",
+		"anthro_realtime_ratio": 0.0,
+		"anthro_peak_force_n": 0.0,
+		"anthro_mean_activation": 0.0,
+		"anthro_all_finite": true,
+		"twitch_running": false,
+		"twitch_steps_done": 0,
+		"twitch_steps_target": 0,
+		"joint_angles": {"elbow_r": 0.0, "shoulder_r": 0.0, "knee_r": 0.0, "ankle_r": 0.0, "index_mcp_r": 0.0},
+		"status_message": "Anthro-01 Kinematic Preview",
+	}
+
+	for rid in _ml_robot_buttons.keys():
+		var btn := _ml_robot_buttons[rid] as Button
+		if btn != null:
+			var sel := (str(rid) == _selected_motor_lab_robot)
+			_style_chip_button(btn, COL_CYAN if sel else COL_BORDER, sel)
+
+	var backend_lbl := str(st.get("backend_label", "kinematic_preview"))
+	var is_wasm := backend_lbl.begins_with("mujoco_wasm")
+	if _ml_backend_label != null:
+		_ml_backend_label.text = backend_lbl
+		_ml_backend_label.add_theme_color_override("font_color", COL_EMERALD if is_wasm else COL_CYAN)
+	if _ml_backend_pill != null:
+		_ml_backend_pill.add_theme_stylebox_override(
+			"panel",
+			_make_panel_style(COL_BG_CARD, COL_EMERALD if is_wasm else COL_CYAN, 6, 1, 8, 3)
+		)
+
+	var is_untrained := bool(st.get("policy_is_untrained", false))
+	if _ml_policy_warning_panel != null:
+		_ml_policy_warning_panel.visible = is_untrained
+	if _ml_policy_warning_label != null and is_untrained:
+		_ml_policy_warning_label.text = str(st.get("policy_warning_text", AnthroBridge.SMOKE_POLICY_WARNING))
+
+	if _ml_twitch_btn != null:
+		var running := bool(st.get("twitch_running", false))
+		_ml_twitch_btn.text = "Stepping (%d/%d)..." % [
+			int(st.get("twitch_steps_done", 0)),
+			int(st.get("twitch_steps_target", 1000)),
+		] if running else "Twitch Test (2.0s)"
+
+	if _ml_telemetry_label != null:
+		var mode_str := str(st.get("anthro_mode", "kinematic_preview"))
+		var rt_val := float(st.get("anthro_realtime_ratio", 0.0))
+		var wraps := int(st.get("anthro_wrap_points", 0))
+		var peak_f := float(st.get("anthro_peak_force_n", 0.0))
+		var mean_act_pct := float(st.get("anthro_mean_activation", 0.0)) * 100.0
+		var finite_txt := "OK" if bool(st.get("anthro_all_finite", true)) else "NON-FINITE"
+		_ml_telemetry_label.text = (
+			"Backend: %s   |   Mode: %s\n"
+			+ "Sim Speed: %.2fx RT   |   Wrap Points: %d\n"
+			+ "Peak Muscle Force: %.1f N   |   Mean Activation: %.1f%%\n"
+			+ "Numerical State: %s   |   Policy: %s"
+		) % [
+			backend_lbl,
+			mode_str,
+			rt_val,
+			wraps,
+			peak_f,
+			mean_act_pct,
+			finite_txt,
+			str(st.get("anthro_policy", "manual")),
+		]
+
+	if _ml_joints_label != null:
+		var ja: Dictionary = st.get("joint_angles", {}) as Dictionary
+		_ml_joints_label.text = (
+			"elbow_r: %6.1f deg   |   shoulder_r: %6.1f deg\n"
+			+ "knee_r:  %6.1f deg   |   ankle_r:    %6.1f deg\n"
+			+ "index_mcp_r: %6.1f deg"
+		) % [
+			float(ja.get("elbow_r", 0.0)),
+			float(ja.get("shoulder_r", 0.0)),
+			float(ja.get("knee_r", 0.0)),
+			float(ja.get("ankle_r", 0.0)),
+			float(ja.get("index_mcp_r", 0.0)),
+		]
+
+	if _ml_status_label != null:
+		_ml_status_label.text = str(st.get("status_message", ""))
+

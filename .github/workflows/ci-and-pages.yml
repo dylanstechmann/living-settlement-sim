@@ -73,7 +73,7 @@ jobs:
       - name: Install pinned @mujoco/mujoco 4.1.0 WASM runtime & verify SHA-256
         run: bash tools/install_mujoco_wasm.sh
 
-      - name: Import Godot project & run headless test suites (28 suites)
+      - name: Import Godot project & run headless test suites (29 suites)
         run: |
           "${{ steps.godot.outputs.bin }}" --headless --path ./project --import --quit
           "${{ steps.godot.outputs.bin }}" --headless --path ./project --script res://tests/run_tests.gd

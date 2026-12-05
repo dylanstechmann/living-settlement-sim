@@ -24,6 +24,15 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     robotStates: {},
     robotCoverings: {},
     anthroViewMode: "all",
+    anthroLoaded: false,
+    anthroMode: "kinematic_preview",
+    anthroWrapPoints: 0,
+    anthroPolicy: "manual",
+    anthroRealtimeRatio: 0,
+    anthroPeakForceN: 0,
+    anthroAllFinite: true,
+    motorLabOpen: false,
+    anthroState: {},
     buildModeActive: false,
     activePanel: "",
     qualityTier: "medium",
@@ -161,6 +170,15 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         robotStates: this.robotStates,
         robotCoverings: this.robotCoverings,
         anthroViewMode: this.anthroViewMode,
+        anthroLoaded: this.anthroLoaded,
+        anthroMode: this.anthroMode,
+        anthroWrapPoints: this.anthroWrapPoints,
+        anthroPolicy: this.anthroPolicy,
+        anthroRealtimeRatio: this.anthroRealtimeRatio,
+        anthroPeakForceN: this.anthroPeakForceN,
+        anthroAllFinite: this.anthroAllFinite,
+        motorLabOpen: this.motorLabOpen,
+        anthroState: this.anthroState,
         buildModeActive: this.buildModeActive,
         activePanel: this.activePanel,
         qualityTier: this.qualityTier,
@@ -228,6 +246,26 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     setVisualAssetTier: function(tier) { return this._call("setVisualAssetTier", [tier]); },
     setRobotCovering: function(robotId, covering) { return this._call("setRobotCovering", [robotId, covering]); },
     setAnthroViewMode: function(mode) { return this._call("setAnthroViewMode", [mode]); },
+    openMotorLab: function(robotId) {
+      return arguments.length >= 1
+        ? this._call("openMotorLab", [robotId])
+        : this._call("openMotorLab", []);
+    },
+    closeMotorLab: function() { return this._call("closeMotorLab", []); },
+    runMotorLabTwitch: function(group, excitation, durationSec) {
+      return this._call("runMotorLabTwitch", [group, excitation, durationSec]);
+    },
+    resetMotorLabStand: function() { return this._call("resetMotorLabStand", []); },
+    setAnthroPolicy: function(policyId) { return this._call("setAnthroPolicy", [policyId]); },
+    setAnthroMuscleGroup: function(groupName) { return this._call("setAnthroMuscleGroup", [groupName]); },
+    setAnthroExcitation: function(val) { return this._call("setAnthroExcitation", [val]); },
+    getAnthroState: function() { return this._call("getAnthroState", []); },
+    loadAnthroPhysics: function() { return this._call("loadAnthroPhysics", []); },
+    focusAnthroCamera: function(robotId, preset) {
+      return arguments.length >= 2
+        ? this._call("focusAnthroCamera", [robotId, preset])
+        : this._call("focusAnthroCamera", [robotId]);
+    },
     selectSoftContactBench: function(benchId) { return this._call("selectSoftContactBench", [benchId]); },
     setSoftContactCommand: function(targetForceN, speed, compliance, positionMm) {
       return this._call("setSoftContactCommand", [targetForceN, speed, compliance, positionMm]);
@@ -249,7 +287,8 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     setLlmModel: function(modelName) { return this._call("setLlmModel", [modelName]); },
     sendRobotDialogueAsync: function(robotId, text) { return this._call("sendRobotDialogueAsync", [robotId, text]); },
     sendRobotChat: function(robotId, text) { return this._call("sendRobotChat", [robotId, text]); },
-    setPlayerPose: function(x, y, z, yawDeg) {
+    setPlayerPose: function(x, y, z, yawDeg, pitchDeg) {
+      if (arguments.length >= 5) return this._call("setPlayerPose", [x, y, z, yawDeg, pitchDeg]);
       return arguments.length >= 4
         ? this._call("setPlayerPose", [x, y, z, yawDeg])
         : this._call("setPlayerPose", [x, y, z]);
@@ -269,6 +308,7 @@ var activity_entities: ActivityEntities3D = null
 var voice_bridge: VoiceBridge = null
 var dialogue_bridge: DialogueBridge = null
 var mujoco_bridge: MuJoCoBridge = null
+var anthro_bridge: AnthroBridge = null
 var consequence_vfx: ConsequenceVfx = null
 var build_mode: BuildModeController = null
 var hud: HudController = null
@@ -277,6 +317,7 @@ var robot_visuals: Dictionary = {}
 var anthro_view_mode: String = "all"
 var is_ready: bool = false
 
+var _inspect_camera: Camera3D = null
 var _hud_refresh_accum: float = 0.0
 var _hud_dirty: bool = false
 var _soft_contact_play_accum: float = 0.0
@@ -298,6 +339,7 @@ func _ready() -> void:
 	voice_bridge = get_node_or_null("VoiceBridge") as VoiceBridge
 	dialogue_bridge = get_node_or_null("DialogueBridge") as DialogueBridge
 	mujoco_bridge = get_node_or_null("MuJoCoBridge") as MuJoCoBridge
+	anthro_bridge = get_node_or_null("AnthroBridge") as AnthroBridge
 	consequence_vfx = get_node_or_null("ConsequenceVfx") as ConsequenceVfx
 	build_mode = get_node_or_null("BuildModeController") as BuildModeController
 	hud = get_node_or_null("HudLayer") as HudController
@@ -321,6 +363,11 @@ func _ready() -> void:
 		mujoco_bridge = MuJoCoBridge.new()
 		mujoco_bridge.name = "MuJoCoBridge"
 		add_child(mujoco_bridge)
+
+	if anthro_bridge == null:
+		anthro_bridge = AnthroBridge.new()
+		anthro_bridge.name = "AnthroBridge"
+		add_child(anthro_bridge)
 
 	if build_mode == null:
 		build_mode = BuildModeController.new()
@@ -369,6 +416,8 @@ func _ready() -> void:
 		dialogue_bridge.setup(sim, voice_bridge)
 	if mujoco_bridge != null:
 		mujoco_bridge.setup(sim)
+	if anthro_bridge != null:
+		anthro_bridge.setup(sim, robot_visuals)
 
 	# 6. Wire BuildModeController & ConsequenceVfx
 	if build_mode != null:
@@ -441,6 +490,12 @@ func _connect_signals() -> void:
 		if not mujoco_bridge.backend_changed.is_connected(_on_mujoco_backend_changed):
 			mujoco_bridge.backend_changed.connect(_on_mujoco_backend_changed)
 
+	if anthro_bridge != null:
+		if not anthro_bridge.state_changed.is_connected(_on_anthro_state_changed):
+			anthro_bridge.state_changed.connect(_on_anthro_state_changed)
+		if not anthro_bridge.twitch_completed.is_connected(_on_anthro_state_changed):
+			anthro_bridge.twitch_completed.connect(_on_anthro_state_changed)
+
 
 func _unhandled_input(event: InputEvent) -> void:
 	if build_mode != null and build_mode.active and player != null and not player.is_ui_input_captured():
@@ -489,6 +544,11 @@ func _process(delta: float) -> void:
 
 	if consequence_vfx != null:
 		consequence_vfx.update_from_sim(safe_dt)
+
+	if anthro_bridge != null:
+		var q_tier := quality_manager.current_tier if quality_manager != null else "medium"
+		var p_pos := player.global_position if (player != null and player.is_inside_tree()) else Vector3(0.0, -8.0, 2.0)
+		anthro_bridge.step_exact_tendon_sync(safe_dt, q_tier, p_pos, robot_visuals)
 
 	_hud_refresh_accum += safe_dt
 	if _hud_dirty or _hud_refresh_accum >= HUD_REFRESH_INTERVAL_S:
@@ -730,6 +790,189 @@ func set_anthro_view_mode(mode: String) -> Dictionary:
 		"ok": true,
 		"reason": "",
 		"anthro_view_mode": anthro_view_mode,
+	}
+
+
+func open_motor_lab(robot_id: String = "atlas-01") -> Dictionary:
+	var target_rid := robot_id.strip_edges()
+	if target_rid.is_empty():
+		target_rid = "atlas-01"
+	var res: Dictionary = {"ok": false, "reason": "anthro_bridge_unavailable"}
+	if anthro_bridge != null:
+		anthro_bridge.bind_robot_visuals(robot_visuals)
+		res = anthro_bridge.open_motor_lab(target_rid)
+	if hud != null:
+		hud.select_motor_lab_robot(target_rid)
+		if hud.get_active_panel() != "motor_lab":
+			hud.open_panel("motor_lab")
+		else:
+			hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func close_motor_lab() -> Dictionary:
+	var res: Dictionary = {"ok": true}
+	if anthro_bridge != null:
+		res = anthro_bridge.close_motor_lab()
+	if _inspect_camera != null and is_instance_valid(_inspect_camera) and _inspect_camera.current:
+		focus_anthro_camera("", "reset")
+	if hud != null and hud.get_active_panel() == "motor_lab":
+		hud.close_all_panels()
+	elif hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func run_motor_lab_twitch(group_name: String = "", excitation_val: float = -1.0, duration_s: float = 2.0) -> Dictionary:
+	if anthro_bridge == null:
+		return {"ok": false, "reason": "anthro_bridge_unavailable"}
+	anthro_bridge.bind_robot_visuals(robot_visuals)
+	var res := anthro_bridge.run_twitch_test(duration_s, group_name, excitation_val)
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func reset_motor_lab_stand() -> Dictionary:
+	if anthro_bridge == null:
+		return {"ok": false, "reason": "anthro_bridge_unavailable"}
+	anthro_bridge.bind_robot_visuals(robot_visuals)
+	var res := anthro_bridge.reset_stand()
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func set_anthro_policy(policy_id: String) -> Dictionary:
+	if anthro_bridge == null:
+		return {"ok": false, "reason": "anthro_bridge_unavailable"}
+	var res := anthro_bridge.select_policy(policy_id)
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func set_anthro_muscle_group(group_name: String) -> Dictionary:
+	if anthro_bridge == null:
+		return {"ok": false, "reason": "anthro_bridge_unavailable"}
+	var res := anthro_bridge.set_selected_muscle_group(group_name)
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func set_anthro_excitation(val: float) -> Dictionary:
+	if anthro_bridge == null:
+		return {"ok": false, "reason": "anthro_bridge_unavailable"}
+	var clamped := anthro_bridge.set_excitation(val)
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return {"ok": true, "excitation": clamped}
+
+
+func get_anthro_state() -> Dictionary:
+	if anthro_bridge != null:
+		return anthro_bridge.get_state()
+	return {
+		"anthroLoaded": false,
+		"anthroMode": "kinematic_preview",
+		"anthroWrapPoints": 0,
+		"anthroPolicy": "manual",
+		"anthroRealtimeRatio": 0.0,
+		"anthroPeakForceN": 0.0,
+		"anthroAllFinite": true,
+		"motorLabOpen": false,
+	}
+
+
+func load_anthro_physics() -> Dictionary:
+	if anthro_bridge == null:
+		return {"ok": false, "reason": "anthro_bridge_unavailable"}
+	anthro_bridge.bind_robot_visuals(robot_visuals)
+	var res := anthro_bridge.load_anthro_in_worker()
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func focus_anthro_camera(robot_id: String = "atlas-01", preset: String = "full") -> Dictionary:
+	var clean_preset := preset.strip_edges().to_lower()
+	if clean_preset == "reset" or clean_preset == "off" or clean_preset == "player":
+		if _inspect_camera != null and is_instance_valid(_inspect_camera):
+			_inspect_camera.current = false
+		if player != null:
+			player.visible = true
+			var pcam := player.get_camera()
+			if pcam != null:
+				pcam.current = true
+		return {"ok": true, "preset": "reset"}
+
+	var rv := get_robot_visual(robot_id if not robot_id.strip_edges().is_empty() else "atlas-01")
+	if rv == null:
+		return {"ok": false, "reason": "unknown_robot"}
+
+	if _inspect_camera == null or not is_instance_valid(_inspect_camera):
+		_inspect_camera = Camera3D.new()
+		_inspect_camera.name = "AnthroInspectCamera"
+		_inspect_camera.near = 0.03
+		_inspect_camera.far = 120.0
+		add_child(_inspect_camera)
+
+	# Hide player avatar mesh while inspection camera is active so it never occludes Anthro-01
+	if player != null:
+		player.visible = false
+
+	var r_xf := rv.global_transform if rv.is_inside_tree() else rv.transform
+	var r_origin := r_xf.origin
+	# RobotVisual3D forward is -basis.z, right is +basis.x, up is +basis.y
+	var r_fwd := (-r_xf.basis.z).normalized()
+	var r_right := r_xf.basis.x.normalized()
+	var r_up := Vector3.UP
+
+	var eye := r_origin + r_fwd * 2.25 + r_right * 0.25 + r_up * 1.05
+	var target := r_origin + r_up * 0.94
+	var fov_deg := 50.0
+
+	if clean_preset == "motor_lab":
+		# Frame Anthro-01 cleanly in the left half of the viewport beside the right-docked MotorLabPanel
+		eye = r_origin + r_fwd * 2.30 - r_right * 0.25 + r_up * 1.04
+		target = r_origin - r_right * 0.48 + r_up * 0.95
+		fov_deg = 50.0
+	elif clean_preset == "hand_r":
+		var rig := rv.get_anthro_rig()
+		var hand_world := r_origin + r_right * 0.30 + r_up * 0.78 + r_fwd * 0.05
+		if rig != null:
+			var knuckle := rig.get_body_node("3proxph_r")
+			if knuckle == null:
+				knuckle = rig.get_body_node("thirdmc_r")
+			if knuckle != null and knuckle.is_inside_tree():
+				hand_world = knuckle.global_position
+		# Frame all 5 articulated titanium fingers + palmar/forearm tendons cleanly in center
+		target = hand_world + r_up * 0.01
+		eye = target + r_fwd * 0.30 + r_right * 0.24 + r_up * 0.015
+		fov_deg = 38.0
+
+	_inspect_camera.fov = fov_deg
+	_inspect_camera.global_position = eye
+	_inspect_camera.look_at(target, Vector3.UP)
+	_inspect_camera.current = true
+	return {
+		"ok": true,
+		"preset": clean_preset,
+		"eye": [eye.x, eye.y, eye.z],
+		"target": [target.x, target.y, target.z],
 	}
 
 
@@ -1123,6 +1366,10 @@ func load_save_json(raw_json: String) -> Dictionary:
 			dialogue_bridge.sync_from_sim()
 		if mujoco_bridge != null:
 			mujoco_bridge.sync_from_sim()
+		if anthro_bridge != null:
+			anthro_bridge.bind_robot_visuals(robot_visuals)
+			if anthro_bridge.motor_lab_open:
+				anthro_bridge.close_motor_lab()
 		if activity_entities != null:
 			activity_entities.setup(sim, world_builder)
 			activity_entities.set_visual_asset_tier(sim.visual_asset_tier, shared_lib, cur_q_tier)
@@ -1310,6 +1557,13 @@ func _on_mujoco_snapshot_updated(_state: Dictionary) -> void:
 
 
 func _on_mujoco_backend_changed(_backend_mode: String) -> void:
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_anthro_state_changed(_state: Dictionary) -> void:
 	_hud_dirty = true
 	if hud != null:
 		hud.refresh_hud()
@@ -1561,6 +1815,8 @@ func get_bridge_state() -> Dictionary:
 			"summary": sim.recreation.get_status_summary(),
 		}
 
+	var anthro_st := get_anthro_state()
+
 	return {
 		"ready": is_ready,
 		"cameraMode": player.camera_mode if player != null else "third_person",
@@ -1571,6 +1827,15 @@ func get_bridge_state() -> Dictionary:
 		"robotStates": robot_states_out,
 		"robotCoverings": robot_coverings_out,
 		"anthroViewMode": anthro_view_mode,
+		"anthroLoaded": bool(anthro_st.get("anthroLoaded", false)),
+		"anthroMode": str(anthro_st.get("anthroMode", "kinematic_preview")),
+		"anthroWrapPoints": int(anthro_st.get("anthroWrapPoints", 0)),
+		"anthroPolicy": str(anthro_st.get("anthroPolicy", "manual")),
+		"anthroRealtimeRatio": float(anthro_st.get("anthroRealtimeRatio", 0.0)),
+		"anthroPeakForceN": float(anthro_st.get("anthroPeakForceN", 0.0)),
+		"anthroAllFinite": bool(anthro_st.get("anthroAllFinite", true)),
+		"motorLabOpen": bool(anthro_st.get("motorLabOpen", false)),
+		"anthroState": anthro_st,
 		"buildModeActive": build_mode.active if build_mode != null else false,
 		"activePanel": hud.get_active_panel() if hud != null else "",
 		"qualityTier": quality_manager.current_tier if quality_manager != null else "medium",
@@ -1925,6 +2190,45 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			var view_val := _arg_str(args, 0, "all")
 			result = set_anthro_view_mode(view_val)
 
+		"openMotorLab":
+			var ml_rid := _arg_str(args, 0, "atlas-01")
+			result = open_motor_lab(ml_rid)
+
+		"closeMotorLab":
+			result = close_motor_lab()
+
+		"runMotorLabTwitch":
+			var tw_grp := _arg_str(args, 0, "")
+			var tw_exc := _arg_float(args, 1, -1.0)
+			var tw_dur := _arg_float(args, 2, 2.0)
+			result = run_motor_lab_twitch(tw_grp, tw_exc, tw_dur)
+
+		"resetMotorLabStand":
+			result = reset_motor_lab_stand()
+
+		"setAnthroPolicy":
+			var pol_id := _arg_str(args, 0, "manual")
+			result = set_anthro_policy(pol_id)
+
+		"setAnthroMuscleGroup":
+			var mg_name := _arg_str(args, 0, "")
+			result = set_anthro_muscle_group(mg_name)
+
+		"setAnthroExcitation":
+			var exc_v := _arg_float(args, 0, 0.75)
+			result = set_anthro_excitation(exc_v)
+
+		"getAnthroState":
+			result = get_anthro_state()
+
+		"loadAnthroPhysics":
+			result = load_anthro_physics()
+
+		"focusAnthroCamera":
+			var fc_rid := _arg_str(args, 0, "atlas-01")
+			var fc_preset := _arg_str(args, 1, "full")
+			result = focus_anthro_camera(fc_rid, fc_preset)
+
 		"selectSoftContactBench":
 			var bid := _arg_str(args, 0, "")
 			result = select_soft_contact_bench(bid)
@@ -1985,6 +2289,8 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				else:
 					player.position = Vector3(px, py, pz)
 				player.rotation.y = deg_to_rad(yaw_deg)
+				if args.size() >= 5 and args[4] != null:
+					player.set_camera_pitch_deg(_arg_float(args, 4, -8.0))
 				if hud != null:
 					hud.refresh_hud()
 				result = {"ok": true, "position": [px, py, pz], "yaw_deg": yaw_deg}

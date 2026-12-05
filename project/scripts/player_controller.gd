@@ -425,6 +425,15 @@ func get_camera() -> Camera3D:
 	return _camera
 
 
+func set_camera_pitch_deg(pitch_deg: float) -> float:
+	_ensure_rig()
+	var safe_deg := clampf(pitch_deg, -72.0, 75.0) if is_finite(pitch_deg) else -8.0
+	_pitch_rad = deg_to_rad(safe_deg)
+	if _camera_pivot != null:
+		_camera_pivot.rotation.x = _pitch_rad
+	return safe_deg
+
+
 func is_avatar_visible() -> bool:
 	_ensure_rig()
 	return _avatar_rig != null and _avatar_rig.visible

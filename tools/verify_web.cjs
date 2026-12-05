@@ -19,6 +19,7 @@ const MIME_TYPES = {
   '.wasm': 'application/wasm',
   '.pck': 'application/octet-stream',
   '.json': 'application/json; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.css': 'text/css; charset=utf-8',
@@ -807,6 +808,46 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         visualAssetTier: initialState.visualAssetTier,
         tier1LoadedCount: initialState.tier1LoadedCount,
         pbrTextureSetsApplied: initialState.pbrTextureSetsApplied,
+      })}`
+    );
+    assert(
+      initialState.robotCoverings &&
+        initialState.robotCoverings['atlas-01'] === 'none' &&
+        initialState.robotCoverings['pocketpal-02'] === 'none',
+      `Pass C: expected default uncovered Anthro-01 robots (covering="none"), got ${JSON.stringify(initialState.robotCoverings)}`
+    );
+    const anthroBootBridge = await page.evaluate(() => {
+      const a = window.__LIVING_SETTLEMENT_ANTHRO__;
+      if (!a || typeof a !== 'object') return null;
+      return {
+        available: typeof a.available === 'boolean' ? a.available : null,
+        workerStarted: typeof a.workerStarted === 'boolean' ? a.workerStarted : null,
+        anthroLoaded: typeof a.anthroLoaded === 'boolean' ? a.anthroLoaded : null,
+        hasLoadAnthro: typeof a.loadAnthro === 'function',
+        hasAnthroKinematics: typeof a.anthroKinematics === 'function',
+        hasAnthroPhysics: typeof a.anthroPhysics === 'function',
+        hasLoadPolicy: typeof a.loadPolicy === 'function',
+        hasRunPolicyCheck: typeof a.runPolicyCheck === 'function',
+      };
+    });
+    assert(
+      anthroBootBridge &&
+        anthroBootBridge.available === true &&
+        anthroBootBridge.workerStarted === false &&
+        anthroBootBridge.anthroLoaded === false &&
+        anthroBootBridge.hasLoadAnthro &&
+        anthroBootBridge.hasAnthroKinematics &&
+        anthroBootBridge.hasAnthroPhysics &&
+        anthroBootBridge.hasLoadPolicy &&
+        anthroBootBridge.hasRunPolicyCheck &&
+        initialState.anthroLoaded === false &&
+        initialState.anthroMode === 'kinematic_preview' &&
+        initialState.motorLabOpen === false,
+      `Pass C: window.__LIVING_SETTLEMENT_ANTHRO__ missing or eagerly started on boot: ${JSON.stringify({
+        anthroBootBridge,
+        anthroLoaded: initialState.anthroLoaded,
+        anthroMode: initialState.anthroMode,
+        motorLabOpen: initialState.motorLabOpen,
       })}`
     );
 
@@ -1701,8 +1742,8 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
-    // 11. Backward-Compatible save/1, save/2 & save/3 -> save/4 Migration + Atomic save/4 Rollback
-    // Re-activate storm_3d_fl on Earth before exporting baseline Earth save/4 for v1/v2/v3 derivation
+    // 11. Backward-Compatible save/1..save/4 -> save/5 Migration + Atomic save/5 Rollback
+    // Re-activate storm_3d_fl on Earth before exporting baseline Earth save/5 for v1/v2/v3/v4 derivation
     await page.evaluate(() => window.__LIVING_SETTLEMENT__.startWeatherSequence('storm_3d_fl'));
     const savedEarthJson = await page.evaluate(() => window.__LIVING_SETTLEMENT__.exportSaveJson());
     let parsedSave;
@@ -1713,15 +1754,15 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     }
     assert(
       parsedSave &&
-        parsedSave.schema === 'living-settlement-sim/save/4' &&
+        parsedSave.schema === 'living-settlement-sim/save/5' &&
         parsedSave.biome_id === 'earth_underground_fl' &&
         parsedSave.offworld_eclss &&
         typeof parsedSave.offworld_eclss === 'object',
-      `Pass C: exportSaveJson() expected schema "living-settlement-sim/save/4" with biome_id & offworld_eclss, got ${parsedSave && parsedSave.schema}`
+      `Pass C: exportSaveJson() expected schema "living-settlement-sim/save/5" with biome_id & offworld_eclss, got ${parsedSave && parsedSave.schema}`
     );
     const cashAtSave = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
 
-    // Also export an off-world Martian save/4 payload to verify full M4 off-world persistence
+    // Also export an off-world Martian save/5 payload to verify full M4/M7 off-world persistence
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.setBiomeScenario('martian_lava_tube');
       window.__LIVING_SETTLEMENT__.setEclssArchitecture('sabatier_plus_ppa');
@@ -1734,9 +1775,9 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const parsedMarsSave = JSON.parse(savedMarsJson);
     assert(
       parsedMarsSave &&
-        parsedMarsSave.schema === 'living-settlement-sim/save/4' &&
+        parsedMarsSave.schema === 'living-settlement-sim/save/5' &&
         parsedMarsSave.biome_id === 'martian_lava_tube',
-      `Pass C: Martian save/4 export invalid: ${parsedMarsSave && parsedMarsSave.biome_id}`
+      `Pass C: Martian save/5 export invalid: ${parsedMarsSave && parsedMarsSave.biome_id}`
     );
 
     const v1Payload = JSON.parse(savedEarthJson);
@@ -1776,6 +1817,15 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       delete v3Payload.voice_settings.llm_model;
     }
     const v3Json = JSON.stringify(v3Payload);
+
+    const v4Payload = JSON.parse(savedEarthJson);
+    v4Payload.schema = 'living-settlement-sim/save/4';
+    if (v4Payload.robots && v4Payload.robots.robots && typeof v4Payload.robots.robots === 'object') {
+      for (const rObj of Object.values(v4Payload.robots.robots)) {
+        if (rObj && typeof rObj === 'object') delete rObj.covering;
+      }
+    }
+    const v4Json = JSON.stringify(v4Payload);
 
     // Enable STT/TTS + switch to tier0 (while on Mars) before loading save/1 to prove legacy migration restores Earth + Keyboard-Only + tier1 defaults
     await page.evaluate(() => {
@@ -1841,12 +1891,27 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         stateAfterV3.weatherSequence === 'storm_3d_fl' &&
         stateAfterV3.softContactState &&
         stateAfterV3.softContactState.benchId === 'bioprint_gripper_bench',
-      `Pass C: legacy save/3 -> save/4 load failed or did not migrate cleanly: ${JSON.stringify({
+      `Pass C: legacy save/3 -> save/5 load failed or did not migrate cleanly: ${JSON.stringify({
         v3Load,
         biomeId: stateAfterV3.biomeId,
         visualAssetTier: stateAfterV3.visualAssetTier,
         weatherSequence: stateAfterV3.weatherSequence,
         softContactState: stateAfterV3.softContactState,
+      })}`
+    );
+
+    const v4Load = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), v4Json);
+    const stateAfterV4 = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      v4Load &&
+        v4Load.ok === true &&
+        stateAfterV4.biomeId === 'earth_underground_fl' &&
+        stateAfterV4.robotCoverings &&
+        stateAfterV4.robotCoverings['atlas-01'] === 'none' &&
+        stateAfterV4.robotCoverings['pocketpal-02'] === 'none',
+      `Pass C: legacy save/4 -> save/5 migration did not default missing coverings to "none": ${JSON.stringify({
+        v4Load,
+        robotCoverings: stateAfterV4.robotCoverings,
       })}`
     );
 
@@ -1936,6 +2001,270 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: valid Earth save/4 restore drifted state (cash ${cashAtSave} -> ${stateAfterGoodLoad.cashUsd}, biome=${stateAfterGoodLoad.biomeId}, weatherSequence=${stateAfterGoodLoad.weatherSequence}, visualAssetTier=${stateAfterGoodLoad.visualAssetTier})`
     );
 
+    // 12. Milestone 7 Anthro-01 Exact Tendon Wrapping, Motor Lab 2.0s Twitch Benchmark,
+    //     Pure-JS Policy Parity Check (<= 1e-4), Covering Toggle & Visual Close-Ups
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setQuality('high'));
+    await waitFrames(page, 250);
+
+    // 12a. Pure-JS loadPolicy + 3-case deterministic parity verification inside live browser worker
+    const policyPath = path.resolve(
+      __dirname,
+      '..',
+      'project/data/anthro/policies/smoke_untrained.json'
+    );
+    const parityFixturePath = path.resolve(
+      __dirname,
+      '..',
+      'project/data/anthro/policies/smoke_untrained_parity_fixture.json'
+    );
+    const smokePolicyRaw = fs.readFileSync(policyPath, 'utf8');
+    const parityFixture = JSON.parse(fs.readFileSync(parityFixturePath, 'utf8'));
+    assert(
+      Array.isArray(parityFixture.cases) && parityFixture.cases.length === 3,
+      `Pass C: expected 3 parity cases in smoke_untrained_parity_fixture.json`
+    );
+
+    const policyParity = await page.evaluate(
+      async ({ rawPolicy, cases }) => {
+        const loadRes = await window.__LIVING_SETTLEMENT_ANTHRO__.loadPolicy(rawPolicy);
+        const results = [];
+        let overallMaxDiff = 0;
+        for (const c of cases) {
+          const checkRes = await window.__LIVING_SETTLEMENT_ANTHRO__.runPolicyCheck(c.obs);
+          const got = checkRes.action;
+          const exp = c.expected_action;
+          let caseMax = 0;
+          let allFin = Boolean(got && got.length === exp.length);
+          for (let i = 0; i < exp.length; i += 1) {
+            const v = got[i];
+            if (!Number.isFinite(v)) {
+              allFin = false;
+              break;
+            }
+            const diff = Math.abs(v - exp[i]);
+            if (diff > caseMax) caseMax = diff;
+          }
+          if (caseMax > overallMaxDiff) overallMaxDiff = caseMax;
+          results.push({
+            name: c.name,
+            actionDim: got ? got.length : 0,
+            allFinite: allFin,
+            maxAbsDiff: caseMax,
+          });
+        }
+        return {
+          ok: Boolean(loadRes && loadRes.ok),
+          quality: loadRes ? loadRes.quality : '',
+          trainingSteps: loadRes ? loadRes.trainingSteps : 0,
+          overallMaxDiff,
+          cases: results,
+        };
+      },
+      { rawPolicy: smokePolicyRaw, cases: parityFixture.cases }
+    );
+    assert(
+      policyParity &&
+        policyParity.ok === true &&
+        policyParity.quality === 'smoke_untrained' &&
+        policyParity.cases.length === 3 &&
+        policyParity.cases.every(
+          (c) => c.allFinite === true && c.actionDim === 416 && c.maxAbsDiff <= 1e-4
+        ) &&
+        policyParity.overallMaxDiff <= 1e-4,
+      `Pass C: pure-JS policy parity check failed (> 1e-4): ${JSON.stringify(policyParity)}`
+    );
+
+    // 12b. Open Motor Lab -> loadAnthro + 2.0s Elbow-Flexor Twitch Test (1000 steps @ dt=0.002)
+    const openedMotorLab = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.openMotorLab('atlas-01')
+    );
+    assert(
+      openedMotorLab && openedMotorLab.ok === true,
+      `Pass C: openMotorLab("atlas-01") failed: ${JSON.stringify(openedMotorLab)}`
+    );
+    await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.focusAnthroCamera('atlas-01', 'motor_lab')
+    );
+    await waitFrames(page, 250);
+
+    const twitchStartRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.runMotorLabTwitch('Elbow-Flexor', 0.85, 2.0)
+    );
+    assert(
+      twitchStartRes && twitchStartRes.ok === true,
+      `Pass C: runMotorLabTwitch failed: ${JSON.stringify(twitchStartRes)}`
+    );
+
+    const waitForAnthroState = async (predicate, label, waitTimeoutMs = 60000) => {
+      const deadline = Date.now() + waitTimeoutMs;
+      let latest = null;
+      while (Date.now() < deadline) {
+        latest = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+        if (latest && predicate(latest)) {
+          return latest;
+        }
+        await page.waitForTimeout(100);
+      }
+      throw new Error(
+        `Pass C: timed out waiting for ${label}; last anthroState=${JSON.stringify(
+          latest && latest.anthroState
+        )}`
+      );
+    };
+
+    const stateAfterTwitch = await waitForAnthroState(
+      (st) =>
+        st.anthroLoaded === true &&
+        st.anthroState &&
+        st.anthroState.twitch_running === false &&
+        Number(st.anthroState.twitch_steps_done) >= 1000,
+      'Anthro-01 2.0s Motor Lab twitch completion (1000 steps)'
+    );
+    assert(
+      stateAfterTwitch.anthroLoaded === true &&
+        stateAfterTwitch.motorLabOpen === true &&
+        stateAfterTwitch.anthroAllFinite === true &&
+        Number(stateAfterTwitch.anthroPeakForceN) > 1.0 &&
+        Number(stateAfterTwitch.anthroWrapPoints) > 400,
+      `Pass C: Anthro-01 Motor Lab twitch metrics invalid: ${JSON.stringify(stateAfterTwitch.anthroState)}`
+    );
+    const measuredRealtimeRatio = Number(stateAfterTwitch.anthroRealtimeRatio);
+    assert(
+      Number.isFinite(measuredRealtimeRatio) && measuredRealtimeRatio >= 0.5,
+      `Pass C: CRITICAL RE-PLAN TRIGGER - anthroRealtimeRatio=${measuredRealtimeRatio} < 0.5x realtime in Desktop MT Chromium! state=${JSON.stringify(stateAfterTwitch.anthroState)}`
+    );
+    await waitFrames(page, 350);
+    const motorLabShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-14-motor-lab.png'
+    );
+
+    // 12c. Policy-driven Motor Lab step burst (usePolicy: true) + warning verification
+    const setSmokeRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setAnthroPolicy('smoke_untrained')
+    );
+    const stateSmokePol = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      setSmokeRes &&
+        setSmokeRes.ok === true &&
+        stateSmokePol.anthroPolicy === 'smoke_untrained' &&
+        stateSmokePol.anthroState &&
+        stateSmokePol.anthroState.policy_is_untrained === true,
+      `Pass C: setAnthroPolicy("smoke_untrained") failed: ${JSON.stringify(stateSmokePol.anthroState)}`
+    );
+
+    const policyBurstRes = await page.evaluate(async () => {
+      const res = await window.__LIVING_SETTLEMENT_ANTHRO__.anthroPhysics({
+        steps: 100,
+        usePolicy: true,
+        pelvisWeld: true,
+        phase: 0.0,
+        resetToStanding: true,
+      });
+      return {
+        ok: Boolean(res && res.ok),
+        stepsCompleted: Number(res && res.stepsCompleted),
+        allFinite: Boolean(res && res.allFinite),
+        peakForceN: Number(res && res.peakForceN),
+        realtimeRatio: Number(res && res.realtimeRatio),
+        totalWrapPoints: Number(res && res.totalWrapPoints),
+      };
+    });
+    assert(
+      policyBurstRes &&
+        policyBurstRes.ok === true &&
+        policyBurstRes.stepsCompleted === 100 &&
+        policyBurstRes.allFinite === true &&
+        policyBurstRes.peakForceN > 1.0 &&
+        policyBurstRes.totalWrapPoints > 400,
+      `Pass C: policy-driven Motor Lab burst invalid: ${JSON.stringify(policyBurstRes)}`
+    );
+
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.setAnthroPolicy('manual');
+      window.__LIVING_SETTLEMENT__.resetMotorLabStand();
+      window.__LIVING_SETTLEMENT__.closeMotorLab();
+    });
+    await waitFrames(page, 400);
+
+    // 12d. Exact tendon wrapping active on close uncovered Anthro-01 + Atrium & 5-Finger Hand Close-Up screenshots
+    const stateExactWraps = await waitForAnthroState(
+      (st) =>
+        st.motorLabOpen === false &&
+        st.anthroLoaded === true &&
+        st.anthroMode === 'wasm_exact_tendons' &&
+        Number(st.anthroWrapPoints) > 400,
+      'Anthro-01 live wasm_exact_tendons streaming'
+    );
+
+    await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.focusAnthroCamera('atlas-01', 'full')
+    );
+    await waitFrames(page, 350);
+    const anthroAtriumShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-13-anthro-atrium.png'
+    );
+
+    await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.focusAnthroCamera('atlas-01', 'hand_r')
+    );
+    await waitFrames(page, 350);
+    const anthroHandShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-15-anthro-hand-closeup.png'
+    );
+    assert(
+      !anthroAtriumShot.buf.equals(anthroHandShot.buf),
+      'Pass C: hand close-up screenshot must visually differ from atrium full-body shot'
+    );
+
+    await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.focusAnthroCamera('atlas-01', 'reset')
+    );
+
+    // 12e. Covering toggle round-trip: none -> legacy_printed_shell -> locked reject -> none
+    const covShellRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setRobotCovering('atlas-01', 'legacy_printed_shell')
+    );
+    const stateShell = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      covShellRes &&
+        covShellRes.ok === true &&
+        stateShell.robotCoverings &&
+        stateShell.robotCoverings['atlas-01'] === 'legacy_printed_shell',
+      `Pass C: covering toggle to legacy_printed_shell failed: ${JSON.stringify({
+        covShellRes,
+        robotCoverings: stateShell.robotCoverings,
+      })}`
+    );
+    const covLockedRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setRobotCovering('atlas-01', 'printed_polymer')
+    );
+    assert(
+      covLockedRes && covLockedRes.ok === false,
+      `Pass C: locked covering printed_polymer must be rejected, got ${JSON.stringify(covLockedRes)}`
+    );
+    const covNoneRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setRobotCovering('atlas-01', 'none')
+    );
+    const stateRestoredNone = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      covNoneRes &&
+        covNoneRes.ok === true &&
+        stateRestoredNone.robotCoverings &&
+        stateRestoredNone.robotCoverings['atlas-01'] === 'none',
+      `Pass C: covering restore to none failed: ${JSON.stringify({
+        covNoneRes,
+        robotCoverings: stateRestoredNone.robotCoverings,
+      })}`
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setQuality('medium'));
+    await waitFrames(page, 200);
+
     guards.assertClean('Pass C (Desktop COOP/COEP MT)');
 
     return {
@@ -1959,6 +2288,9 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       lunarBiomeEclssStats: lunarBiomeEclssShot.stats,
       marsBiome3dStats: marsBiome3dShot.stats,
       marsAirlockStats: marsAirlockShot.stats,
+      anthroAtriumStats: anthroAtriumShot.stats,
+      motorLabStats: motorLabShot.stats,
+      anthroHandStats: anthroHandShot.stats,
       growHeatStress: {
         cropHealthPct: growState.cropHealthPct,
         activeHazardIds: growState.activeHazards.map((h) => h.id),
@@ -2046,6 +2378,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         v1LegacyMigrated: v1Load.ok === true,
         v2LegacyMigrated: v2Load.ok === true,
         v3LegacyMigrated: v3Load.ok === true,
+        v4LegacyMigrated: v4Load.ok === true,
         corruptJsonRejected: badLoad.ok === false,
         corruptV2Rejected: badV2Load.ok === false,
         corruptV3Rejected: badV3Load.ok === false,
@@ -2054,6 +2387,23 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         marsV4Restored: goodMarsLoad.ok === true,
         validRestored: goodLoad.ok === true,
         cashPreservedUsd: stateAfterGoodLoad.cashUsd,
+      },
+      anthroMotorLab: {
+        lazyBoot: anthroBootBridge && anthroBootBridge.anthroLoaded === false,
+        defaultCoveringsUncovered: true,
+        policyParity,
+        twitch2s: {
+          anthroLoaded: stateAfterTwitch.anthroLoaded,
+          anthroAllFinite: stateAfterTwitch.anthroAllFinite,
+          anthroRealtimeRatio: measuredRealtimeRatio,
+          anthroPeakForceN: stateAfterTwitch.anthroPeakForceN,
+          anthroWrapPoints: stateAfterTwitch.anthroWrapPoints,
+          jointAngles: stateAfterTwitch.anthroState.joint_angles,
+        },
+        policyBurst: policyBurstRes,
+        exactTendonMode: stateExactWraps.anthroMode,
+        exactTendonWrapPoints: stateExactWraps.anthroWrapPoints,
+        coveringToggleVerified: true,
       },
       errors: guards.counts(),
     };
@@ -2070,6 +2420,7 @@ async function main() {
     'coi-serviceworker.js',
     'mujoco-worker.js',
     'llm-worker.js',
+    'anthro/anthro01_physics.xml',
     'vendor/mujoco/mujoco.js',
     'vendor/mujoco/mujoco.wasm',
     'st/index.wasm',

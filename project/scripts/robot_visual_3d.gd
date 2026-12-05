@@ -54,6 +54,7 @@ var visual_asset_tier: String = "tier1"
 var active_quality_tier: String = "medium"
 var covering: String = "none"
 var anthro_view_mode: String = "all"
+var motor_lab_pose_override: bool = false
 
 var _rig_root: Node3D = null
 var _anthro_pivot: Node3D = null
@@ -93,6 +94,9 @@ var _shaft_phase: String = ""
 var _shaft_target_level: String = ""
 var _last_sim_state: String = "idle"
 var _last_sim_task: String = "idle"
+var _last_anthro_process_frame: int = -1
+var _anthro_deferred_dt: float = 0.0
+var _last_player_dist_m: float = 0.0
 
 
 func _init() -> void:
@@ -739,6 +743,14 @@ func _update_anthro_sternum_led() -> void:
 		status_led_mesh.position = _anthro_pivot.transform * _anthro_rig.get_sternum_local_pos()
 
 
+func set_motor_lab_override(enabled: bool) -> void:
+	motor_lab_pose_override = enabled
+
+
+func sync_anthro_sternum_led() -> void:
+	_update_anthro_sternum_led()
+
+
 func _add_box_mesh(parent: Node3D, node_name: String, pos: Vector3, size: Vector3, mat: StandardMaterial3D) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.name = node_name
@@ -962,6 +974,7 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 
 	var safe_dt := maxf(0.0, dt) if (not is_nan(dt) and not is_inf(dt)) else 0.0
 	_pulse_time += safe_dt
+	_last_player_dist_m = _get_world_pos().distance_to(player_pos)
 
 	# Auto-sync modular visual sub-meshes & covering if Workshop/Dialogue/Save changed them
 	if r.get("installed_parts", null) is Dictionary:
@@ -1461,15 +1474,29 @@ func _update_visual_indicators(r: Dictionary, is_blocked: bool, _dt: float) -> v
 
 
 func _animate_walk_limbs(speed: float, dt: float) -> void:
-	if has_anthro_rig():
-		_anthro_rig.step_kinematic(
-			dt,
-			_last_sim_state,
-			speed,
-			_last_sim_state == "working",
-			_last_sim_task
-		)
-		_update_anthro_sternum_led()
+	if has_anthro_rig() and not motor_lab_pose_override:
+		var run_anthro_step := true
+		var step_dt := dt
+		if is_inside_tree() and Engine.is_in_physics_frame() and dt > 0.0:
+			_anthro_deferred_dt = minf(_anthro_deferred_dt + dt, 0.35)
+			var cur_frame := Engine.get_process_frames()
+			if cur_frame == _last_anthro_process_frame:
+				run_anthro_step = false
+			elif _last_player_dist_m > 14.0 and _anthro_deferred_dt < 0.25:
+				run_anthro_step = false
+			else:
+				_last_anthro_process_frame = cur_frame
+				step_dt = _anthro_deferred_dt
+				_anthro_deferred_dt = 0.0
+		if run_anthro_step:
+			_anthro_rig.step_kinematic(
+				step_dt,
+				_last_sim_state,
+				speed,
+				_last_sim_state == "working",
+				_last_sim_task
+			)
+			_update_anthro_sternum_led()
 
 	if _left_leg_pivot == null or _right_leg_pivot == null:
 		return

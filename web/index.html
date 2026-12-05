@@ -511,10 +511,12 @@
       window.__LIVING_SETTLEMENT_VOICE__ = voiceBridge;
 
       // Strictly lazy-loaded client-side @mujoco/mujoco 4.1.0 WASM Web Worker bridge.
-      // NEVER spawns a Worker during page boot (workerStarted stays false until loadBench/stepBench).
+      // NEVER spawns a Worker during page boot (workerStarted stays false until loadBench/stepBench or loadAnthro).
       let mujocoWorker = null;
       let mujocoWorkerFailed = false;
       let pendingMujocoCommand = null;
+      let anthroNextReqId = 1;
+      const anthroPendingReqs = new Map();
 
       function safeMujocoCallback(cb) {
         if (typeof cb !== 'function') {
@@ -525,6 +527,101 @@
           cb.apply(null, args);
         } catch (_) {
           // Guard JS -> Godot callbacks so no uncaught page error can escape.
+        }
+      }
+
+      function roundArrayCompact(typedOrArr, digits) {
+        if (!typedOrArr || typeof typedOrArr.length !== 'number') {
+          return [];
+        }
+        const factor = Math.pow(10, digits);
+        const len = typedOrArr.length;
+        const out = new Array(len);
+        for (let i = 0; i < len; i += 1) {
+          const v = Number(typedOrArr[i]);
+          out[i] = Number.isFinite(v) ? Math.round(v * factor) / factor : 0;
+        }
+        return out;
+      }
+
+      function rejectAllAnthroPending(reason) {
+        const err = new Error(String(reason || 'anthro_worker_error'));
+        for (const entry of anthroPendingReqs.values()) {
+          try {
+            entry.reject(err);
+          } catch (_) {
+            // Ignore settled promise errors.
+          }
+        }
+        anthroPendingReqs.clear();
+      }
+
+      function ensureSharedMujocoWorker() {
+        const supported = Boolean(typeof Worker !== 'undefined' && typeof WebAssembly === 'object');
+        if (!supported || mujocoWorkerFailed) {
+          return false;
+        }
+        if (mujocoWorker) {
+          return true;
+        }
+        try {
+          const worker = new Worker('./mujoco-worker.js', { type: 'module' });
+          worker.onmessage = (event) => {
+            if (mujocoWorker !== worker) return;
+            const msg = event ? event.data : null;
+            if (!msg || typeof msg !== 'object') return;
+            if (msg.type === 'snapshot' && msg.snapshot && typeof msg.snapshot === 'object') {
+              mujocoBridge.backendMode = String(msg.snapshot.backend_mode || 'mujoco_wasm_worker');
+              if (msg.snapshot.mujoco_version) {
+                mujocoBridge.mujocoVersion = String(msg.snapshot.mujoco_version);
+                anthroBridge.mujocoVersion = mujocoBridge.mujocoVersion;
+              }
+              safeMujocoCallback(mujocoBridge._onSnapshot, JSON.stringify(msg.snapshot));
+            } else if (msg.type === 'backendState') {
+              mujocoBridge.backendMode = String(msg.backendMode || 'mujoco_wasm_worker');
+              if (msg.mujocoVersion) {
+                mujocoBridge.mujocoVersion = String(msg.mujocoVersion);
+                anthroBridge.mujocoVersion = mujocoBridge.mujocoVersion;
+              }
+              safeMujocoCallback(
+                mujocoBridge._onBackendState,
+                mujocoBridge.backendMode,
+                String(msg.statusText || '')
+              );
+            } else if (msg.type === 'error') {
+              mujocoBridge._handleWorkerFailure(msg.message || 'mujoco_worker_error');
+            } else if (
+              msg.type === 'anthroLoaded' ||
+              msg.type === 'anthroKinematics' ||
+              msg.type === 'policyLoaded' ||
+              msg.type === 'policyCheck' ||
+              msg.type === 'anthroPhysics' ||
+              msg.type === 'anthroReset' ||
+              msg.type === 'anthroDisposed' ||
+              msg.type === 'anthroError'
+            ) {
+              anthroBridge._handleWorkerMessage(msg);
+            }
+          };
+          worker.onerror = (event) => {
+            if (mujocoWorker !== worker) return;
+            if (event && typeof event.preventDefault === 'function') {
+              event.preventDefault();
+            }
+            const errMsg =
+              event && event.message ? String(event.message) : 'mujoco_worker_script_error';
+            mujocoBridge._handleWorkerFailure(errMsg);
+          };
+          worker.onmessageerror = () => {
+            if (mujocoWorker !== worker) return;
+            mujocoBridge._handleWorkerFailure('mujoco_worker_message_error');
+          };
+          mujocoWorker = worker;
+          return true;
+        } catch (err) {
+          const errMsg = err && err.message ? String(err.message) : String(err);
+          mujocoBridge._handleWorkerFailure(errMsg);
+          return false;
         }
       }
 
@@ -547,6 +644,9 @@
           mujocoWorkerFailed = true;
           this.workerStarted = false;
           this.backendMode = 'analytical_soft_contact';
+          anthroBridge.workerStarted = false;
+          anthroBridge.anthroLoaded = false;
+          anthroBridge.lastError = String(reason || 'mujoco_wasm_worker_error');
           if (mujocoWorker) {
             try {
               mujocoWorker.terminate();
@@ -555,66 +655,23 @@
             }
             mujocoWorker = null;
           }
+          rejectAllAnthroPending(reason);
           safeMujocoCallback(
             this._onError,
+            String(reason || 'mujoco_wasm_worker_error')
+          );
+          safeMujocoCallback(
+            anthroBridge._onAnthroError,
             String(reason || 'mujoco_wasm_worker_error')
           );
         },
 
         _ensureWorker() {
-          if (!this.available || mujocoWorkerFailed) {
+          if (!ensureSharedMujocoWorker()) {
             return false;
           }
-          if (mujocoWorker) {
-            return true;
-          }
-          try {
-            const worker = new Worker('./mujoco-worker.js', { type: 'module' });
-            worker.onmessage = (event) => {
-              if (mujocoWorker !== worker) return;
-              const msg = event ? event.data : null;
-              if (!msg || typeof msg !== 'object') return;
-              if (msg.type === 'snapshot' && msg.snapshot && typeof msg.snapshot === 'object') {
-                this.backendMode = String(msg.snapshot.backend_mode || 'mujoco_wasm_worker');
-                if (msg.snapshot.mujoco_version) {
-                  this.mujocoVersion = String(msg.snapshot.mujoco_version);
-                }
-                safeMujocoCallback(this._onSnapshot, JSON.stringify(msg.snapshot));
-              } else if (msg.type === 'backendState') {
-                this.backendMode = String(msg.backendMode || 'mujoco_wasm_worker');
-                if (msg.mujocoVersion) {
-                  this.mujocoVersion = String(msg.mujocoVersion);
-                }
-                safeMujocoCallback(
-                  this._onBackendState,
-                  this.backendMode,
-                  String(msg.statusText || '')
-                );
-              } else if (msg.type === 'error') {
-                this._handleWorkerFailure(msg.message || 'mujoco_worker_error');
-              }
-            };
-            worker.onerror = (event) => {
-              if (mujocoWorker !== worker) return;
-              if (event && typeof event.preventDefault === 'function') {
-                event.preventDefault();
-              }
-              const errMsg =
-                event && event.message ? String(event.message) : 'mujoco_worker_script_error';
-              this._handleWorkerFailure(errMsg);
-            };
-            worker.onmessageerror = () => {
-              if (mujocoWorker !== worker) return;
-              this._handleWorkerFailure('mujoco_worker_message_error');
-            };
-            mujocoWorker = worker;
-            this.workerStarted = true;
-            return true;
-          } catch (err) {
-            const errMsg = err && err.message ? String(err.message) : String(err);
-            this._handleWorkerFailure(errMsg);
-            return false;
-          }
+          this.workerStarted = true;
+          return true;
         },
 
         loadBench(benchId, xmlText, specJson) {
@@ -724,11 +781,339 @@
             }
             mujocoWorker = null;
           }
+          rejectAllAnthroPending('worker_disposed');
           this.workerStarted = false;
           this.backendMode = 'analytical_soft_contact';
+          anthroBridge.workerStarted = false;
+          anthroBridge.anthroLoaded = false;
+          anthroBridge.policyLoaded = false;
         },
       };
       window.__LIVING_SETTLEMENT_MUJOCO__ = mujocoBridge;
+
+      // Dedicated Milestone 7 Anthro-01 bridge sharing the lazy mujoco-worker.js instance.
+      const anthroBridge = {
+        available: Boolean(typeof Worker !== 'undefined' && typeof WebAssembly === 'object'),
+        workerStarted: false,
+        anthroLoaded: false,
+        policyLoaded: false,
+        mujocoVersion: '4.1.0',
+        lastSha256: '',
+        lastWrapPoints: 0,
+        lastRealtimeRatio: 0.0,
+        lastPeakForceN: 0.0,
+        lastMeanActivation: 0.0,
+        lastAllFinite: true,
+        lastJointAngles: {},
+        lastError: '',
+        tendonNames: [],
+        _onAnthroLoaded: null,
+        _onAnthroKinematics: null,
+        _onAnthroPhysics: null,
+        _onPolicyLoaded: null,
+        _onAnthroError: null,
+
+        setCallbacks(onLoaded, onKinematics, onPhysics, onPolicyLoaded, onError) {
+          this._onAnthroLoaded = typeof onLoaded === 'function' ? onLoaded : null;
+          this._onAnthroKinematics = typeof onKinematics === 'function' ? onKinematics : null;
+          this._onAnthroPhysics = typeof onPhysics === 'function' ? onPhysics : null;
+          this._onPolicyLoaded = typeof onPolicyLoaded === 'function' ? onPolicyLoaded : null;
+          this._onAnthroError = typeof onError === 'function' ? onError : null;
+        },
+
+        _ensureWorker() {
+          if (!ensureSharedMujocoWorker()) {
+            return false;
+          }
+          this.workerStarted = true;
+          return true;
+        },
+
+        _postRequest(payload) {
+          return new Promise((resolve, reject) => {
+            if (!this._ensureWorker() || !mujocoWorker) {
+              const errMsg = 'anthro_mujoco_worker_unavailable';
+              this.lastError = errMsg;
+              safeMujocoCallback(this._onAnthroError, errMsg);
+              reject(new Error(errMsg));
+              return;
+            }
+            const reqId = anthroNextReqId++;
+            anthroPendingReqs.set(reqId, { resolve, reject });
+            try {
+              mujocoWorker.postMessage(Object.assign({}, payload, { reqId }));
+            } catch (err) {
+              anthroPendingReqs.delete(reqId);
+              const errMsg = err && err.message ? String(err.message) : String(err);
+              this.lastError = errMsg;
+              safeMujocoCallback(this._onAnthroError, errMsg);
+              reject(new Error(errMsg));
+            }
+          });
+        },
+
+        _handleWorkerMessage(msg) {
+          const reqId = Number(msg.reqId || 0);
+          const pending = reqId > 0 ? anthroPendingReqs.get(reqId) : null;
+          if (pending) {
+            anthroPendingReqs.delete(reqId);
+          }
+
+          if (msg.type === 'anthroError') {
+            const errMsg = String(msg.message || 'anthro_worker_error');
+            this.lastError = errMsg;
+            safeMujocoCallback(this._onAnthroError, errMsg);
+            if (pending) {
+              pending.reject(new Error(errMsg));
+            }
+            return;
+          }
+
+          if (msg.type === 'anthroLoaded') {
+            this.anthroLoaded = true;
+            this.lastError = '';
+            this.lastSha256 = String(msg.sha256 || '');
+            this.lastWrapPoints = Number(msg.totalWrapPoints || 0);
+            if (msg.mujocoVersion) {
+              this.mujocoVersion = String(msg.mujocoVersion);
+            }
+            if (Array.isArray(msg.tendonNames)) {
+              this.tendonNames = msg.tendonNames.slice();
+            }
+            if (msg.jointAngles && typeof msg.jointAngles === 'object') {
+              this.lastJointAngles = msg.jointAngles;
+            }
+            if (this._onAnthroLoaded) {
+              safeMujocoCallback(
+                this._onAnthroLoaded,
+                JSON.stringify({
+                  ok: true,
+                  nbody: msg.nbody,
+                  njnt: msg.njnt,
+                  nq: msg.nq,
+                  nv: msg.nv,
+                  nu: msg.nu,
+                  ntendon: msg.ntendon,
+                  nwrapMax: msg.nwrapMax,
+                  totalWrapPoints: msg.totalWrapPoints,
+                  sha256: msg.sha256,
+                  mujocoVersion: this.mujocoVersion,
+                  jointAngles: msg.jointAngles || {},
+                })
+              );
+            }
+            if (pending) pending.resolve(msg);
+            return;
+          }
+
+          if (msg.type === 'anthroKinematics') {
+            this.lastWrapPoints = Number(msg.totalWrapPoints || 0);
+            if (this._onAnthroKinematics) {
+              safeMujocoCallback(
+                this._onAnthroKinematics,
+                JSON.stringify({
+                  ok: true,
+                  ntendon: msg.ntendon,
+                  nu: msg.nu,
+                  total_wrap_points: msg.totalWrapPoints,
+                  wrap_points_flat: roundArrayCompact(msg.wrapPoints, 4),
+                  wrap_counts: Array.from(msg.wrapCounts || []),
+                })
+              );
+            }
+            if (pending) pending.resolve(msg);
+            return;
+          }
+
+          if (msg.type === 'policyLoaded') {
+            this.policyLoaded = true;
+            this.lastError = '';
+            if (this._onPolicyLoaded) {
+              safeMujocoCallback(
+                this._onPolicyLoaded,
+                JSON.stringify({
+                  ok: true,
+                  schema: msg.schema,
+                  robotId: msg.robotId,
+                  task: msg.task,
+                  quality: msg.quality,
+                  trainingSteps: msg.trainingSteps,
+                  obsDim: msg.obsDim,
+                  actionDim: msg.actionDim,
+                  physicsXmlSha256: msg.physicsXmlSha256,
+                })
+              );
+            }
+            if (pending) pending.resolve(msg);
+            return;
+          }
+
+          if (msg.type === 'policyCheck') {
+            if (pending) pending.resolve(msg);
+            return;
+          }
+
+          if (msg.type === 'anthroPhysics' || msg.type === 'anthroReset') {
+            this.lastWrapPoints = Number(msg.totalWrapPoints || 0);
+            this.lastAllFinite = Boolean(msg.allFinite);
+            this.lastPeakForceN = Number(msg.peakForceN || 0.0);
+            this.lastMeanActivation = Number(msg.meanActivation || 0.0);
+            if (msg.type === 'anthroPhysics') {
+              this.lastRealtimeRatio = Number(msg.realtimeRatio || 0.0);
+            }
+            if (msg.jointAngles && typeof msg.jointAngles === 'object') {
+              this.lastJointAngles = msg.jointAngles;
+            }
+            if (this._onAnthroPhysics) {
+              safeMujocoCallback(
+                this._onAnthroPhysics,
+                JSON.stringify({
+                  ok: true,
+                  is_reset: msg.type === 'anthroReset',
+                  steps_completed: Number(msg.stepsCompleted || 0),
+                  total_steps: Number(msg.totalSteps || 0),
+                  elapsed_ms: Number(msg.elapsedMs || 0.0),
+                  realtime_ratio: Number(msg.realtimeRatio || 0.0),
+                  all_finite: Boolean(msg.allFinite),
+                  peak_force_n: Number(msg.peakForceN || 0.0),
+                  mean_activation: Number(msg.meanActivation || 0.0),
+                  joint_angles: msg.jointAngles || {},
+                  total_wrap_points: Number(msg.totalWrapPoints || 0),
+                  mujoco_version: String(msg.mujocoVersion || this.mujocoVersion),
+                  qpos: roundArrayCompact(msg.qpos, 5),
+                  activations: roundArrayCompact(msg.activations, 4),
+                  wrap_points_flat: roundArrayCompact(msg.wrapPoints, 4),
+                  wrap_counts: Array.from(msg.wrapCounts || []),
+                })
+              );
+            }
+            if (pending) pending.resolve(msg);
+            return;
+          }
+
+          if (msg.type === 'anthroDisposed') {
+            this.anthroLoaded = false;
+            this.policyLoaded = false;
+            this.lastWrapPoints = 0;
+            if (pending) pending.resolve(msg);
+          }
+        },
+
+        loadAnthro(opts) {
+          const cfg = opts && typeof opts === 'object' ? opts : {};
+          return this._postRequest({
+            type: 'loadAnthro',
+            xmlUrl: cfg.xmlUrl || './anthro/anthro01_physics.xml',
+            expectedSha256: cfg.expectedSha256 || '',
+            standingQpos: cfg.standingQpos || null,
+            muscleGroups: cfg.muscleGroups || null,
+          });
+        },
+
+        anthroKinematics(opts) {
+          const cfg = opts && typeof opts === 'object' ? opts : {};
+          return this._postRequest({
+            type: 'anthroKinematics',
+            qpos: cfg.qpos || null,
+          });
+        },
+
+        loadPolicy(policyJsonOrObj) {
+          return this._postRequest({
+            type: 'loadPolicy',
+            policyJson: policyJsonOrObj,
+          });
+        },
+
+        runPolicyCheck(obsOrObj) {
+          const obs =
+            obsOrObj && typeof obsOrObj === 'object' && !Array.isArray(obsOrObj) && !(obsOrObj instanceof Float32Array)
+              ? obsOrObj.obs
+              : obsOrObj;
+          return this._postRequest({
+            type: 'runPolicyCheck',
+            obs,
+          });
+        },
+
+        anthroPhysics(opts) {
+          const cfg = opts && typeof opts === 'object' ? opts : {};
+          return this._postRequest({
+            type: 'anthroPhysics',
+            steps: cfg.steps != null ? Number(cfg.steps) : 50,
+            groupExcitations: cfg.groupExcitations || null,
+            flatCtrl: cfg.flatCtrl || null,
+            usePolicy: Boolean(cfg.usePolicy),
+            pelvisWeld: cfg.pelvisWeld !== false,
+            phase: cfg.phase != null ? Number(cfg.phase) : 0.0,
+            resetToStanding: Boolean(cfg.resetToStanding),
+          });
+        },
+
+        resetAnthro(opts) {
+          const cfg = opts && typeof opts === 'object' ? opts : {};
+          return this._postRequest({
+            type: 'resetAnthro',
+            standingQpos: cfg.standingQpos || null,
+          });
+        },
+
+        disposeAnthro() {
+          if (!mujocoWorker || mujocoWorkerFailed) {
+            this.anthroLoaded = false;
+            this.policyLoaded = false;
+            return Promise.resolve({ ok: true });
+          }
+          return this._postRequest({ type: 'disposeAnthro' });
+        },
+
+        // Synchronous fire-and-callback wrappers for Godot JavaScriptBridge (zero unhandled rejections).
+        requestLoadAnthro(xmlUrl, expectedSha256, standingQposJson, muscleGroupsJson) {
+          if (!this.available || mujocoWorkerFailed) return false;
+          this.loadAnthro({
+            xmlUrl: String(xmlUrl || './anthro/anthro01_physics.xml'),
+            expectedSha256: String(expectedSha256 || ''),
+            standingQpos: standingQposJson ? String(standingQposJson) : null,
+            muscleGroups: muscleGroupsJson ? String(muscleGroupsJson) : null,
+          }).catch(() => {});
+          return true;
+        },
+
+        requestKinematics(qposJson) {
+          if (!this.available || mujocoWorkerFailed || !this.anthroLoaded) return false;
+          this.anthroKinematics({
+            qpos: qposJson ? String(qposJson) : null,
+          }).catch(() => {});
+          return true;
+        },
+
+        requestLoadPolicy(policyJson) {
+          if (!this.available || mujocoWorkerFailed) return false;
+          this.loadPolicy(String(policyJson || '')).catch(() => {});
+          return true;
+        },
+
+        requestPhysics(optsJson) {
+          if (!this.available || mujocoWorkerFailed || !this.anthroLoaded) return false;
+          let parsed = {};
+          try {
+            parsed = optsJson ? JSON.parse(String(optsJson)) : {};
+          } catch (_) {
+            parsed = {};
+          }
+          this.anthroPhysics(parsed).catch(() => {});
+          return true;
+        },
+
+        requestResetAnthro(standingQposJson) {
+          if (!this.available || mujocoWorkerFailed || !this.anthroLoaded) return false;
+          this.resetAnthro({
+            standingQpos: standingQposJson ? String(standingQposJson) : null,
+          }).catch(() => {});
+          return true;
+        },
+      };
+      window.__LIVING_SETTLEMENT_ANTHRO__ = anthroBridge;
 
       // Strictly lazy-loaded client-side WebGPU / Tool-Calling LLM Web Worker bridge.
       // NEVER spawns a Worker during page boot (workerStarted stays false until routeIntent).
