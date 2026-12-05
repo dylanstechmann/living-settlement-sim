@@ -70,6 +70,7 @@ func _test_unfabricated_coverings_and_atomic_fabrication(t: TestHarness) -> void
 	# Nominal fabrication of printed_polymer ($120, 1.5 kWh) and printed_metal ($280, 4.0 kWh)
 	sim.economy.cash_usd = 2000.0
 	sim.power_water.battery_soc_kwh = 100.0
+	sim.clock.sim_hours = 12.5
 	var fab_poly := sim.fabricate_covering("printed_polymer")
 	t.assert_true(bool(fab_poly.get("ok", false)), "printed_polymer fabrication succeeds")
 	t.assert_near(sim.economy.cash_usd, 1880.0, 1e-4, "printed_polymer deducts $120")
@@ -77,12 +78,15 @@ func _test_unfabricated_coverings_and_atomic_fabrication(t: TestHarness) -> void
 	t.assert_eq(int(fab_poly.get("inventory", 0)), 1, "printed_polymer inventory == 1")
 	t.assert_eq(int(fleet.fabricated_coverings_total["printed_polymer"]), 1, "printed_polymer fabricated total == 1")
 
+	sim.clock.sim_hours = 18.25
 	var fab_metal := sim.fabricate_covering("printed_metal")
 	t.assert_true(bool(fab_metal.get("ok", false)), "printed_metal fabrication succeeds")
 	t.assert_near(sim.economy.cash_usd, 1600.0, 1e-4, "printed_metal deducts $280")
 	t.assert_near(sim.power_water.battery_soc_kwh, 94.5, 1e-4, "printed_metal deducts 4.0 kWh")
 	t.assert_eq(int(fleet.covering_inventory["printed_metal"]), 1, "printed_metal inventory == 1")
 	t.assert_eq(fleet.fabricated_coverings_history.size(), 2, "fabricated_coverings_history records both crafts")
+	t.assert_near(float(fleet.fabricated_coverings_history[0].get("completed_at_h", -1.0)), 12.5, 1e-4, "polymer craft history timestamp matches clock.sim_hours")
+	t.assert_near(float(fleet.fabricated_coverings_history[1].get("completed_at_h", -1.0)), 18.25, 1e-4, "metal craft history timestamp matches clock.sim_hours")
 
 	# Equip consumes 1 unit; second robot cannot equip when stock == 0; same-covering is no-op
 	t.assert_true(fleet.is_covering_available_for_robot("atlas-01", "printed_polymer"), "printed_polymer available once fabricated")
@@ -259,6 +263,12 @@ func _test_bioprinting_anthro_vascular_skin_nominal_and_unsafe(t: TestHarness) -
 	unsterile_sim.step_hours(0.25)
 	t.assert_eq(int(unsterile_sim.bio_labs.bioprinting["failed_constructs"]), 1, "unsterile quality gate fails anthro_vascular_skin batch")
 	t.assert_eq(int(unsterile_sim.robots.covering_inventory["bioprinted_skin"]), 0, "unsterile skin batch grants 0 bioprinted_skin")
+	t.assert_true(unsterile_sim.hazards.has_hazard("bioprint_viability_collapse"), "unsterile quality gate raises bioprint_viability_collapse hazard")
+	# Subsequent 0.25 h substep while still unsterile must NOT auto-clear the collapse hazard before sterilization
+	unsterile_sim.step_hours(0.25)
+	t.assert_true(unsterile_sim.hazards.has_hazard("bioprint_viability_collapse"), "bioprint_viability_collapse persists while sterility < 50% until sterilized")
+	unsterile_sim.bio_labs.sterilize_bioprinter(unsterile_sim.hazards)
+	t.assert_false(unsterile_sim.hazards.has_hazard("bioprint_viability_collapse"), "sterilize_bioprinter clears bioprint_viability_collapse")
 
 
 func _test_multi_humanoid_fleet_fabrication_decommission_and_stepping(t: TestHarness) -> void:
@@ -393,6 +403,12 @@ func _test_multi_humanoid_fleet_fabrication_decommission_and_stepping(t: TestHar
 		t.assert_true(is_finite(float(r["battery_wh"])), rid + " battery_wh finite")
 		t.assert_true(is_finite(float(r["motor_temp_c"])), rid + " motor_temp_c finite")
 		t.assert_true(is_finite(float(r["wear_pct"])), rid + " wear_pct finite")
+
+	# RecreationAndAnimalsSim.record_goal recognizes fabricated humanoids anthro-03..06
+	var r_score0 := int(sim.recreation.sports.get("robot_score", 0))
+	sim.recreation.record_goal("anthro-03")
+	sim.recreation.record_goal("anthro-06")
+	t.assert_eq(int(sim.recreation.sports.get("robot_score", 0)), r_score0 + 2, "record_goal recognizes anthro-03 and anthro-06 as robot scorers")
 
 
 func _test_save_v6_roundtrip_migrations_and_atomic_rollback(t: TestHarness) -> void:
@@ -554,10 +570,39 @@ func _test_save_v6_roundtrip_migrations_and_atomic_rollback(t: TestHarness) -> v
 	(b_no_inv["robots"] as Dictionary).erase("covering_inventory")
 	bad_cases.append({"name": "save6_missing_covering_inventory", "payload": b_no_inv})
 
-	# 3i. Unfabricated printed_polymer smuggled into save/5
+	# 3i. Unfabricated printed_polymer smuggled into save/5 (without fabricated_coverings_total)
 	var b_v5_smuggle: Dictionary = v5_dict.duplicate(true)
 	((b_v5_smuggle["robots"] as Dictionary)["robots"]["atlas-01"] as Dictionary)["covering"] = "printed_polymer"
 	bad_cases.append({"name": "save5_smuggled_printed_polymer", "payload": b_v5_smuggle})
+
+	# 3j. Fabricable printed_polymer smuggled into save/5 WITH injected save/6 fabricated_coverings_total
+	var b_v5_smuggle_inj: Dictionary = v5_dict.duplicate(true)
+	((b_v5_smuggle_inj["robots"] as Dictionary)["robots"]["atlas-01"] as Dictionary)["covering"] = "printed_polymer"
+	(b_v5_smuggle_inj["robots"] as Dictionary)["fabricated_coverings_total"] = {
+		"printed_polymer": 1,
+		"printed_metal": 0,
+		"bioprinted_skin": 0,
+	}
+	(b_v5_smuggle_inj["robots"] as Dictionary)["covering_inventory"] = {
+		"printed_polymer": 0,
+		"printed_metal": 0,
+		"bioprinted_skin": 0,
+	}
+	bad_cases.append({"name": "save5_smuggled_with_injected_totals", "payload": b_v5_smuggle_inj})
+
+	# 3k. Fabricated humanoid slot anthro-03 marked fabricated = false
+	var b_fab_false: Dictionary = JSON.parse_string(raw_v6)
+	((b_fab_false["robots"] as Dictionary)["robots"]["anthro-03"] as Dictionary)["fabricated"] = false
+	bad_cases.append({"name": "fabricated_slot_marked_false", "payload": b_fab_false})
+
+	# 3l. Negative covering_inventory and negative fabricated_coverings_total
+	var b_neg_inv: Dictionary = JSON.parse_string(raw_v6)
+	(b_neg_inv["robots"] as Dictionary)["covering_inventory"]["printed_polymer"] = -1
+	bad_cases.append({"name": "negative_covering_inventory", "payload": b_neg_inv})
+
+	var b_neg_tot: Dictionary = JSON.parse_string(raw_v6)
+	(b_neg_tot["robots"] as Dictionary)["fabricated_coverings_total"]["printed_metal"] = -1
+	bad_cases.append({"name": "negative_fabricated_coverings_total", "payload": b_neg_tot})
 
 	for bc in bad_cases:
 		var cname := str(bc["name"])
@@ -565,3 +610,48 @@ func _test_save_v6_roundtrip_migrations_and_atomic_rollback(t: TestHarness) -> v
 		t.assert_false(bool(rej.get("ok", true)), "corrupt save rejected: " + cname)
 		t.assert_true(not str(rej.get("error", "")).is_empty(), "error message returned for " + cname)
 		t.assert_eq(dst.serialize_save_json(), pre_snapshot, "atomic rollback preserved full state after " + cname)
+
+	# 4. Direct load_save_dict() rollback tests for non-finite NAN/INF values (cannot be JSON-encoded)
+	var dict_bad_cases: Array[Dictionary] = []
+
+	var d_nan_op: Dictionary = JSON.parse_string(raw_v6)
+	((d_nan_op["robots"] as Dictionary)["robots"]["atlas-01"] as Dictionary)["covering_opacity"] = NAN
+	dict_bad_cases.append({"name": "dict_nan_covering_opacity", "payload": d_nan_op})
+
+	var d_inf_op: Dictionary = JSON.parse_string(raw_v6)
+	((d_inf_op["robots"] as Dictionary)["robots"]["atlas-01"] as Dictionary)["covering_opacity"] = INF
+	dict_bad_cases.append({"name": "dict_inf_covering_opacity", "payload": d_inf_op})
+
+	var d_nan_sm: Dictionary = JSON.parse_string(raw_v6)
+	(((d_nan_sm["robots"] as Dictionary)["robots"]["atlas-01"] as Dictionary)["skin_metrics"] as Dictionary)["vascular_perfusion_pct"] = NAN
+	dict_bad_cases.append({"name": "dict_nan_skin_metrics_perfusion", "payload": d_nan_sm})
+
+	var d_inf_sm: Dictionary = JSON.parse_string(raw_v6)
+	(((d_inf_sm["robots"] as Dictionary)["robots"]["atlas-01"] as Dictionary)["skin_metrics"] as Dictionary)["hair_follicle_density_per_cm2"] = INF
+	dict_bad_cases.append({"name": "dict_inf_skin_metrics_hair", "payload": d_inf_sm})
+
+	var d_neg_inv: Dictionary = JSON.parse_string(raw_v6)
+	(d_neg_inv["robots"] as Dictionary)["covering_inventory"]["printed_polymer"] = -2
+	dict_bad_cases.append({"name": "dict_negative_covering_inventory", "payload": d_neg_inv})
+
+	var d_neg_tot: Dictionary = JSON.parse_string(raw_v6)
+	(d_neg_tot["robots"] as Dictionary)["fabricated_coverings_total"]["bioprinted_skin"] = -1
+	dict_bad_cases.append({"name": "dict_negative_fabricated_total", "payload": d_neg_tot})
+
+	var d_fab_false: Dictionary = JSON.parse_string(raw_v6)
+	((d_fab_false["robots"] as Dictionary)["robots"]["anthro-03"] as Dictionary)["fabricated"] = false
+	dict_bad_cases.append({"name": "dict_anthro03_fabricated_false", "payload": d_fab_false})
+
+	dict_bad_cases.append({"name": "dict_save5_smuggled_injected_totals", "payload": b_v5_smuggle_inj.duplicate(true)})
+
+	for dbc in dict_bad_cases:
+		var dname := str(dbc["name"])
+		var drej := dst.load_save_dict(dbc["payload"])
+		t.assert_false(bool(drej.get("ok", true)), "load_save_dict rejects: " + dname)
+		t.assert_true(not str(drej.get("error", "")).is_empty(), "load_save_dict error returned for " + dname)
+		t.assert_eq(dst.serialize_save_json(), pre_snapshot, "load_save_dict atomic rollback preserved state after " + dname)
+
+	# Also verify RobotFleetSim.from_save_dict directly rejects anthro-03.fabricated == false
+	var direct_fleet := RobotFleetSim.new()
+	var fleet_bad_fab: Dictionary = (d_fab_false["robots"] as Dictionary).duplicate(true)
+	t.assert_false(direct_fleet.from_save_dict(fleet_bad_fab), "RobotFleetSim.from_save_dict directly rejects anthro-03.fabricated == false")

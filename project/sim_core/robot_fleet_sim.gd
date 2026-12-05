@@ -676,7 +676,8 @@ func is_covering_available_for_robot(robot_id: String, covering_id: String) -> b
 func fabricate_covering(
 	covering_id: String,
 	econ: ResearchEconomySim = null,
-	power_water: PowerWaterThermalSim = null
+	power_water: PowerWaterThermalSim = null,
+	now_h: float = 0.0
 ) -> Dictionary:
 	var clean := covering_id.strip_edges().to_lower()
 	if not VALID_COVERINGS.has(clean):
@@ -758,7 +759,7 @@ func fabricate_covering(
 		"source": str(spec.get("source", "workshop")),
 		"cost_usd": cost_usd,
 		"energy_kwh": energy_kwh,
-		"completed_at_h": 0.0,
+		"completed_at_h": _sanitize_nonneg(now_h, 0.0),
 	})
 
 	return {
@@ -2132,6 +2133,8 @@ func from_save_dict(data: Dictionary) -> bool:
 				return false
 			fab_flag = bool(e["fabricated"])
 			if CORE_ROBOT_IDS.has(rid) and fab_flag:
+				return false
+			if FABRICATED_SLOT_IDS.has(rid) and not fab_flag:
 				return false
 
 		var r := _make_robot(rid, str(e.get("name", rid)), zone_str, (parts_raw as Dictionary).duplicate(true), arch_str, role_str, fab_flag)

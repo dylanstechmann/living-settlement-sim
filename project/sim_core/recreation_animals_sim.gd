@@ -241,7 +241,7 @@ func record_goal(scorer: String) -> void:
 	var clean := scorer.strip_edges().to_lower()
 	if clean == "player" or clean == "human":
 		sports["player_score"] = int(sports.get("player_score", 0)) + 1
-	elif clean == "robot" or clean.begins_with("robot") or clean == "atlas-01" or clean == "pocketpal-02":
+	elif clean == "robot" or clean.begins_with("robot") or clean == "atlas-01" or clean == "pocketpal-02" or clean.begins_with("anthro-"):
 		sports["robot_score"] = int(sports.get("robot_score", 0)) + 1
 
 

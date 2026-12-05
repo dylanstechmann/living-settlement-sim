@@ -296,7 +296,7 @@ func send_robot_message(robot_id: String, text: String) -> Dictionary:
 
 
 func fabricate_covering(covering_id: String) -> Dictionary:
-	return robots.fabricate_covering(covering_id, economy, power_water)
+	return robots.fabricate_covering(covering_id, economy, power_water, clock.sim_hours)
 
 
 func fabricate_humanoid(
@@ -1062,7 +1062,7 @@ func _validate_robots_section(raw: Variant, require_covering: bool = false, is_v
 			if not RobotFleetSim.VALID_COVERINGS.has(clean_cov):
 				return {"ok": false, "error": "%s.covering '%s' must be one of %s" % [lbl, clean_cov, str(RobotFleetSim.VALID_COVERINGS)]}
 			if RobotFleetSim.FABRICABLE_COVERINGS.has(clean_cov):
-				if not is_v6 and not d.has("fabricated_coverings_total"):
+				if not is_v6:
 					return {"ok": false, "error": "%s.covering '%s' requires fabrication in save/6" % [lbl, clean_cov]}
 				equipped_counts[clean_cov] = int(equipped_counts[clean_cov]) + 1
 		if is_v6 or e.has("covering_opacity"):
@@ -1083,6 +1083,8 @@ func _validate_robots_section(raw: Variant, require_covering: bool = false, is_v
 				return fab_r
 			if RobotFleetSim.CORE_ROBOT_IDS.has(rid_str) and bool(fab_r["value"]):
 				return {"ok": false, "error": "%s.fabricated cannot be true for core robot" % lbl}
+			if RobotFleetSim.FABRICATED_SLOT_IDS.has(rid_str) and not bool(fab_r["value"]):
+				return {"ok": false, "error": "%s.fabricated cannot be false for fabricated humanoid slot" % lbl}
 		if is_v6 or e.has("skin_metrics"):
 			if not e.has("skin_metrics") or not (e["skin_metrics"] is Dictionary):
 				return {"ok": false, "error": "%s.skin_metrics must be a Dictionary" % lbl}

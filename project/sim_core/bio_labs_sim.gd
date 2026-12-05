@@ -618,7 +618,7 @@ func _step_bioprinting(
 			bioprinting["active_batch"] = ""
 			bioprinting["progress_pct"] = 0.0
 	else:
-		if viability >= 75.0:
+		if viability >= 75.0 and sterility >= 50.0:
 			_clear(hazards, "bioprint_viability_collapse")
 		if not active_batch.is_empty() and p_frac > 0.2:
 			var speed_pct_per_h := 25.0 * p_frac * (0.5 + 0.5 * w_frac) * (1.0 + bio_boost)
