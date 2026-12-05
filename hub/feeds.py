@@ -33,18 +33,31 @@ def _read_json_file(worktree: Path, rel_path: str) -> tuple[dict[str, Any] | Non
 
 
 def _read_recent_runs(worktree: Path, *, limit: int = 20) -> list[dict[str, Any]]:
-    runs_dir = worktree / "settlement-sim" / "runs"
-    if not runs_dir.is_dir():
+    worktree_real = worktree.resolve()
+    runs_dir = worktree_real / "settlement-sim" / "runs"
+    try:
+        runs_real = runs_dir.resolve()
+    except (RuntimeError, OSError):
+        return []
+    if not runs_real.is_relative_to(worktree_real) or not runs_real.is_dir():
         return []
     entries: list[dict[str, Any]] = []
-    for child in sorted(runs_dir.iterdir(), key=lambda p: p.name, reverse=True):
-        if not child.is_dir():
+    for child in sorted(runs_real.iterdir(), key=lambda p: p.name, reverse=True):
+        try:
+            child_real = child.resolve()
+        except (RuntimeError, OSError):
             continue
-        meta_path = child / "meta.json"
-        if not meta_path.is_file():
+        if not child_real.is_relative_to(worktree_real) or not child_real.is_dir():
+            continue
+        meta_path = child_real / "meta.json"
+        try:
+            meta_real = meta_path.resolve()
+        except (RuntimeError, OSError):
+            continue
+        if not meta_real.is_relative_to(worktree_real) or not meta_real.is_file():
             continue
         try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta = json.loads(meta_real.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             continue
         if isinstance(meta, dict):
@@ -66,15 +79,24 @@ def _read_recent_runs(worktree: Path, *, limit: int = 20) -> list[dict[str, Any]
 
 
 def _read_recent_sessions(worktree: Path, *, limit: int = 20) -> list[dict[str, Any]]:
-    sessions_dir = worktree / "settlement-sim" / "sessions"
-    if not sessions_dir.is_dir():
+    worktree_real = worktree.resolve()
+    sessions_dir = worktree_real / "settlement-sim" / "sessions"
+    try:
+        sessions_real = sessions_dir.resolve()
+    except (RuntimeError, OSError):
+        return []
+    if not sessions_real.is_relative_to(worktree_real) or not sessions_real.is_dir():
         return []
     entries: list[dict[str, Any]] = []
-    for child in sorted(sessions_dir.iterdir(), key=lambda p: p.name, reverse=True):
-        if not child.is_file() or child.suffix != ".json":
+    for child in sorted(sessions_real.iterdir(), key=lambda p: p.name, reverse=True):
+        try:
+            child_real = child.resolve()
+        except (RuntimeError, OSError):
+            continue
+        if not child_real.is_relative_to(worktree_real) or not child_real.is_file() or child_real.suffix != ".json":
             continue
         try:
-            payload = json.loads(child.read_text(encoding="utf-8"))
+            payload = json.loads(child_real.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             continue
         if isinstance(payload, dict):
@@ -468,6 +490,7 @@ def _adapt_humanoid_robotics(worktree: Path) -> tuple[dict[str, Any], dict[str, 
                 errors.append(f"unreadable {opt_rel}: {exc}")
 
     policies: list[dict[str, Any]] = []
+    parity_fixtures: list[dict[str, Any]] = []
     policies_dir = (worktree.resolve() / "robots" / "anthro-01" / "policies").resolve()
     if policies_dir.is_relative_to(worktree.resolve()) and policies_dir.is_dir():
         for pf in sorted(policies_dir.glob("*.json"), key=lambda p: p.name):
@@ -478,18 +501,26 @@ def _adapt_humanoid_robotics(worktree: Path) -> tuple[dict[str, Any], dict[str, 
             if pdoc is not None and psha is not None:
                 sources.append({"rel_path": rel, "sha256": psha})
                 file_digests[rel] = psha
-                policies.append(
-                    {
-                        "name": pf.stem,
-                        "rel_path": rel,
-                        "sha256": psha,
-                        "schema": str(pdoc.get("schema", "")),
-                        "task": str(pdoc.get("task", "")),
-                        "quality": str(pdoc.get("quality", "")),
-                        "obs_dim": pdoc.get("obs_dim"),
-                        "action_dim": pdoc.get("action_dim"),
-                    }
+                schema_str = str(pdoc.get("schema", ""))
+                is_parity = (
+                    schema_str == "humanoid-robotics/anthro-policy-parity/1"
+                    or "policy-parity" in schema_str
                 )
+                item = {
+                    "name": pf.stem,
+                    "kind": "parity_fixture" if is_parity else "policy",
+                    "rel_path": rel,
+                    "sha256": psha,
+                    "schema": schema_str,
+                    "task": str(pdoc.get("task", "")),
+                    "quality": str(pdoc.get("quality", "")),
+                    "obs_dim": pdoc.get("obs_dim"),
+                    "action_dim": pdoc.get("action_dim"),
+                }
+                if is_parity:
+                    parity_fixtures.append(item)
+                else:
+                    policies.append(item)
             elif perr:
                 errors.append(perr)
 
@@ -526,6 +557,7 @@ def _adapt_humanoid_robotics(worktree: Path) -> tuple[dict[str, Any], dict[str, 
         "profile": profile_summary,
         "build_manifest": manifest_summary,
         "policies": policies,
+        "parity_fixtures": parity_fixtures,
         "file_digests": file_digests,
     }
     return {}, extra, sources, errors

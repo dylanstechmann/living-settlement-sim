@@ -233,7 +233,10 @@ async def test_humanoid_robotics_feed_and_anthro_model_updated_event(tmp_path: P
                 {"schema": "humanoid-robotics/build/1", "total_bytes": 1000, "budget_bytes": 4000000, "files": {"a": 1}}
             ),
             "robots/anthro-01/policies/smoke_untrained.json": json.dumps(
-                {"schema": "humanoid-robotics/policy/1", "task": "stand_balance", "quality": "smoke_untrained", "obs_dim": 12, "action_dim": 6}
+                {"schema": "humanoid-robotics/anthro-policy/1", "task": "stand_balance", "quality": "smoke_untrained", "obs_dim": 12, "action_dim": 6}
+            ),
+            "robots/anthro-01/policies/smoke_untrained_parity_fixture.json": json.dumps(
+                {"schema": "humanoid-robotics/anthro-policy-parity/1", "task": "stand_balance", "quality": "smoke_untrained", "obs_dim": 12, "action_dim": 6, "cases": []}
             ),
             "bump_policy.py": (
                 "import json; from pathlib import Path\n"
@@ -277,7 +280,24 @@ async def test_humanoid_robotics_feed_and_anthro_model_updated_event(tmp_path: P
         digest0 = feed0["data"]["anthro_digest"]
         assert isinstance(digest0, str) and len(digest0) == 64
         assert len(feed0["data"]["policies"]) == 1
+        assert feed0["data"]["policies"][0]["kind"] == "policy"
+        assert len(feed0["data"]["parity_fixtures"]) == 1
+        assert feed0["data"]["parity_fixtures"][0]["kind"] == "parity_fixture"
+        assert "robots/anthro-01/policies/smoke_untrained_parity_fixture.json" in feed0["data"]["file_digests"]
         assert events == []
+
+        # Symlink escaping worktree inside settlement-sim/runs is ignored cleanly
+        outside_meta = tmp_path / "outside-meta.json"
+        outside_meta.write_text(json.dumps({"run_id": "escaped", "action_id": "evil"}), encoding="utf-8")
+        wt = mgr.get_worktree_path("humanoid-robotics")
+        evil_run_dir = wt / "settlement-sim" / "runs" / "99999999T000000Z-escape"
+        evil_run_dir.mkdir(parents=True, exist_ok=True)
+        evil_run_dir.joinpath("meta.json").symlink_to(outside_meta)
+        from hub.feeds import compute_repo_feed
+        feed_escape = compute_repo_feed(reg.get("humanoid-robotics"), wt)
+        assert all(r["run_id"] != "escaped" for r in feed_escape["recent_runs"])
+        evil_run_dir.joinpath("meta.json").unlink()
+        evil_run_dir.rmdir()
 
         # User commits an updated policy -> watcher syncs and emits anthro.model_updated
         commit_file(

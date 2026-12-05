@@ -66,6 +66,11 @@ def test_default_registry_loads_all_15_repos_cleanly() -> None:
             assert repo.ui.health_path and repo.ui.health_path.startswith("/")
         if repo.ui.kind == "static":
             assert repo.ui.static_dir is not None
+        for act in repo.actions.values():
+            if act.argv[0] == "python3":
+                assert "-B" in act.argv, f"python3 action {repo.id}/{act.id} missing -B"
+            if "pytest" in act.argv:
+                assert "no:cacheprovider" in act.argv, f"pytest action {repo.id}/{act.id} missing no:cacheprovider"
 
 
 @pytest.mark.parametrize(
@@ -250,6 +255,55 @@ def test_registry_typed_action_param_binding_and_injection_rejection() -> None:
     )
     with pytest.raises(RegistryError):
         validate_registry_data(bad_fmt)
+
+    # Placeholder in argv[0] rejected
+    bad_exe = _base_registry(
+        make_repo_spec(
+            "demo",
+            actions=[
+                {
+                    "id": "bad_exe",
+                    "argv": ["{tool}", "--version"],
+                    "params": {"tool": {"type": "string", "pattern": "^[a-z]+$"}},
+                }
+            ],
+        )
+    )
+    with pytest.raises(RegistryError, match="argv\\[0\\]"):
+        validate_registry_data(bad_exe)
+
+    # Control characters in enum values rejected
+    bad_enum = _base_registry(
+        make_repo_spec(
+            "demo",
+            actions=[
+                {
+                    "id": "bad_enum",
+                    "argv": ["python3", "-B", "run.py", "{mode}"],
+                    "params": {"mode": {"type": "enum", "values": ["ok", "bad\nline"]}},
+                }
+            ],
+        )
+    )
+    with pytest.raises(RegistryError, match="control characters"):
+        validate_registry_data(bad_enum)
+
+    # upstream_port colliding with another repo's hub_port rejected
+    port_collision = _base_registry(
+        make_repo_spec("repo-a", hub_port=8701),
+        make_repo_spec(
+            "repo-b",
+            ui={
+                "kind": "command",
+                "hub_port": 8702,
+                "command": ["python3", "-B", "app.py"],
+                "upstream_port": 8701,
+                "health_path": "/",
+            },
+        ),
+    )
+    with pytest.raises(RegistryError, match="collides"):
+        validate_registry_data(port_collision)
 
 
 def test_resolve_data_dir_priority_and_external_default(tmp_path: Path) -> None:

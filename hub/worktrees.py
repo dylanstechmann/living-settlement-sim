@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -33,9 +34,15 @@ FALLBACK_GIT_AUTHOR = ("Living Settlement Hub", "hub@localhost.invalid")
 ACTION_ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "PYTHONUTF8", "UV_CACHE_DIR")
 GIT_ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL")
 OUTPUT_CAP_BYTES = 256 * 1024  # 256 KiB per stream
+GIT_OUTPUT_CAP_BYTES = 4 * 1024 * 1024  # 4 MiB per stream
+STREAM_CHUNK_BYTES = 8192
 MAX_SESSION_BODY_BYTES = 256 * 1024  # 256 KiB
 
 EventEmitter = Callable[[str, dict[str, Any]], Awaitable[None]]
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-standard JSON constant not allowed: {token}")
 
 
 class HubOperationError(Exception):
@@ -53,6 +60,8 @@ class _CmdResult:
     returncode: int
     stdout: bytes
     stderr: bytes
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
     timed_out: bool = False
 
     @property
@@ -78,6 +87,7 @@ class RepoRuntimeState:
     last_run: dict[str, Any] | None = None
     worktree_ready: bool = False
     conflict_pair: tuple[str, str] | None = None
+    dirty_attention_pair: tuple[str, str] | None = None
     last_anthro_digest: str | None = None
     last_feed: dict[str, Any] | None = None
 
@@ -121,13 +131,55 @@ def _build_env(allowlist: tuple[str, ...], extra: dict[str, str] | None = None) 
     return env
 
 
+async def _read_stream_capped(stream: asyncio.StreamReader | None, cap_bytes: int) -> tuple[bytes, bool]:
+    """Incrementally read a subprocess pipe keeping at most `cap_bytes` in memory."""
+    if stream is None:
+        return b"", False
+    buf = bytearray()
+    truncated = False
+    while True:
+        chunk = await stream.read(STREAM_CHUNK_BYTES)
+        if not chunk:
+            break
+        remaining = cap_bytes - len(buf)
+        if remaining > 0:
+            buf.extend(chunk[:remaining])
+            if len(chunk) > remaining:
+                truncated = True
+        else:
+            truncated = True
+    return bytes(buf), truncated
+
+
+def _kill_process_tree(proc: asyncio.subprocess.Process) -> None:
+    if proc.returncode is not None:
+        return
+    if os.name != "nt" and proc.pid:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+            return
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        pass
+
+
 async def _run_subprocess(
     argv: list[str],
     *,
     cwd: Path,
     env: dict[str, str],
     timeout_sec: float,
+    cap_bytes: int = OUTPUT_CAP_BYTES,
 ) -> _CmdResult:
+    kwargs: dict[str, Any] = {}
+    if os.name != "nt":
+        kwargs["start_new_session"] = True
+
     proc = await asyncio.create_subprocess_exec(
         *argv,
         cwd=str(cwd),
@@ -135,32 +187,68 @@ async def _run_subprocess(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        **kwargs,
     )
+    out_task = asyncio.create_task(_read_stream_capped(proc.stdout, cap_bytes))
+    err_task = asyncio.create_task(_read_stream_capped(proc.stderr, cap_bytes))
+    wait_task = asyncio.create_task(proc.wait())
+    all_tasks: set[asyncio.Task[Any]] = {out_task, err_task, wait_task}
     try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
-        return _CmdResult(returncode=int(proc.returncode or 0), stdout=stdout, stderr=stderr, timed_out=False)
-    except asyncio.TimeoutError:
-        try:
-            proc.terminate()
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=2.0)
-        except Exception:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            stdout, stderr = await proc.communicate()
-        return _CmdResult(returncode=-1, stdout=stdout, stderr=stderr, timed_out=True)
+        _done, pending = await asyncio.wait(all_tasks, timeout=timeout_sec)
+        if not pending:
+            out_bytes, out_trunc = out_task.result()
+            err_bytes, err_trunc = err_task.result()
+            rc = wait_task.result()
+            return _CmdResult(
+                returncode=int(rc or 0),
+                stdout=out_bytes,
+                stderr=err_bytes,
+                stdout_truncated=out_trunc,
+                stderr_truncated=err_trunc,
+                timed_out=False,
+            )
+
+        _kill_process_tree(proc)
+        # Bound post-kill reap/drain so leaked child FDs can never hang the hub or lock.
+        _done2, still_pending = await asyncio.wait(pending, timeout=2.0)
+        for task in still_pending:
+            task.cancel()
+        if still_pending:
+            await asyncio.gather(*still_pending, return_exceptions=True)
+
+        def _safe_stream(task: asyncio.Task[tuple[bytes, bool]]) -> tuple[bytes, bool]:
+            if task.done() and not task.cancelled() and task.exception() is None:
+                return task.result()
+            return b"", False
+
+        out_bytes, out_trunc = _safe_stream(out_task)
+        err_bytes, err_trunc = _safe_stream(err_task)
+        return _CmdResult(
+            returncode=-1,
+            stdout=out_bytes,
+            stderr=err_bytes,
+            stdout_truncated=out_trunc,
+            stderr_truncated=err_trunc,
+            timed_out=True,
+        )
+    except BaseException:
+        _kill_process_tree(proc)
+        for task in all_tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*all_tasks, return_exceptions=True)
+        raise
 
 
 async def _run_git(repo_dir: Path, args: list[str], *, timeout_sec: float = 60.0) -> _CmdResult:
     env = _build_env(GIT_ENV_ALLOWLIST, {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
-    return await _run_subprocess(["git", "-C", str(repo_dir), *args], cwd=repo_dir, env=env, timeout_sec=timeout_sec)
-
-
-def _cap_bytes(raw: bytes, cap: int = OUTPUT_CAP_BYTES) -> tuple[bytes, bool]:
-    if len(raw) <= cap:
-        return raw, False
-    return raw[:cap], True
+    return await _run_subprocess(
+        ["git", "-C", str(repo_dir), *args],
+        cwd=repo_dir,
+        env=env,
+        timeout_sec=timeout_sec,
+        cap_bytes=GIT_OUTPUT_CAP_BYTES,
+    )
 
 
 def _sanitize_argv_for_meta(argv: list[str]) -> list[str]:
@@ -220,7 +308,7 @@ class WorktreeManager:
     def _resolve_user_repo(self, entry: RepoEntry) -> Path | None:
         try:
             path = resolve_contained_path(self.workspace_dir, entry.rel_path, allow_root=False)
-        except RegistryError:
+        except (RegistryError, RuntimeError, OSError):
             return None
         if not path.is_dir():
             return None
@@ -272,7 +360,6 @@ class WorktreeManager:
         ref_exists = ref_check.returncode == 0
 
         if ref_exists:
-            # Check whether SIM_BRANCH is already checked out at wt_path or elsewhere.
             existing_wt = await self._find_branch_worktree(user_repo, SIM_REF)
             if existing_wt is not None and existing_wt.resolve() == wt_path and wt_path.is_dir():
                 state.worktree_ready = True
@@ -281,12 +368,11 @@ class WorktreeManager:
                 shutil.rmtree(wt_path)
             if existing_wt is not None:
                 if existing_wt.is_dir() and existing_wt.resolve() != wt_path:
-                    # Never touch an unrelated user worktree; surface clean attention state.
                     state.sync_state = "needs_attention"
                     state.worktree_ready = False
                     state.last_error = f"branch {SIM_BRANCH} is already checked out in another worktree"
                     return None
-                # Stale worktree entry for SIM_BRANCH pointing to a removed path: prune only now.
+                # Prune only when SIM_BRANCH points to a stale/removed worktree path.
                 await _run_git(user_repo, ["worktree", "prune"])
             add_res = await _run_git(user_repo, ["worktree", "add", str(wt_path), SIM_BRANCH])
         else:
@@ -334,9 +420,9 @@ class WorktreeManager:
 
         u_head = await _run_git(user_repo, ["rev-parse", "HEAD"])
         u_branch = await _run_git(user_repo, ["symbolic-ref", "--short", "HEAD"])
-        u_status = await _run_git(user_repo, ["status", "--porcelain"])
+        u_status = await _run_git(user_repo, ["status", "--porcelain", "--untracked-files=normal"])
         s_head = await _run_git(wt_path, ["rev-parse", "HEAD"])
-        wt_status = await _run_git(wt_path, ["status", "--porcelain"])
+        wt_status = await _run_git(wt_path, ["status", "--porcelain", "--untracked-files=normal"])
 
         if u_head.returncode != 0 or s_head.returncode != 0:
             state.sync_state = "missing"
@@ -362,7 +448,16 @@ class WorktreeManager:
             state.ahead = 0
             state.behind = 0
 
+        if worktree_clean or state.behind == 0:
+            state.dirty_attention_pair = None
+
         if state.conflict_pair is not None and state.conflict_pair == (state.user_head, state.sim_head):
+            state.sync_state = "needs_attention"
+        elif (
+            not worktree_clean
+            and state.behind > 0
+            and state.dirty_attention_pair == (state.user_head, state.sim_head)
+        ):
             state.sync_state = "needs_attention"
         else:
             state.conflict_pair = None
@@ -379,33 +474,46 @@ class WorktreeManager:
         state.last_run = recent[0] if recent else None
         return worktree_clean
 
-    async def _refresh_feed_unlocked(
+    def _refresh_feed_unlocked(
         self,
         entry: RepoEntry,
         state: RepoRuntimeState,
         wt_path: Path | None,
         *,
-        emit_anthro_change: bool,
-    ) -> None:
+        collect_anthro_event: bool,
+    ) -> list[tuple[str, dict[str, Any]]]:
         feed = compute_repo_feed(entry, wt_path, repo_status=state.to_status_dict(entry))
         state.last_feed = feed
+        pending: list[tuple[str, dict[str, Any]]] = []
 
         if entry.feed_adapter == "humanoid_robotics":
             new_digest = feed.get("data", {}).get("anthro_digest")
             prev_digest = state.last_anthro_digest
             state.last_anthro_digest = new_digest
-            if emit_anthro_change and prev_digest is not None and new_digest is not None and new_digest != prev_digest:
-                await self.emit_event(
-                    "anthro.model_updated",
-                    {
-                        "repo_id": entry.id,
-                        "previous_digest": prev_digest,
-                        "anthro_digest": new_digest,
-                        "sim_head": state.sim_head,
-                        "profile": feed.get("data", {}).get("profile", {}),
-                        "policies": feed.get("data", {}).get("policies", []),
-                    },
+            if (
+                collect_anthro_event
+                and prev_digest is not None
+                and new_digest is not None
+                and new_digest != prev_digest
+            ):
+                pending.append(
+                    (
+                        "anthro.model_updated",
+                        {
+                            "repo_id": entry.id,
+                            "previous_digest": prev_digest,
+                            "anthro_digest": new_digest,
+                            "sim_head": state.sim_head,
+                            "profile": feed.get("data", {}).get("profile", {}),
+                            "policies": feed.get("data", {}).get("policies", []),
+                        },
+                    )
                 )
+        return pending
+
+    async def _flush_events(self, events: list[tuple[str, dict[str, Any]]]) -> None:
+        for ev_type, payload in events:
+            await self.emit_event(ev_type, payload)
 
     async def initialize(self) -> None:
         """Ensure worktrees and compute initial feeds for all registered repositories."""
@@ -414,35 +522,40 @@ class WorktreeManager:
                 state = self._states[entry.id]
                 wt_path = await self._ensure_worktree_unlocked(entry, state)
                 await self._inspect_unlocked(entry, state, wt_path)
-                await self._refresh_feed_unlocked(entry, state, wt_path, emit_anthro_change=False)
+                self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=False)
 
     async def sync_repo_once(self, repo_id: str, *, emit_events: bool = True) -> dict[str, Any]:
         """Poll and safely synchronize one repository's isolated worktree."""
         entry = self._get_entry(repo_id)
+        pending_events: list[tuple[str, dict[str, Any]]] = []
+
         async with self._locks[entry.id]:
             state = self._states[entry.id]
             prev_key = state.snapshot_key()
             wt_path = await self._ensure_worktree_unlocked(entry, state)
             worktree_clean = await self._inspect_unlocked(entry, state, wt_path)
-            emitted_attention = False
+            attention_reason: str | None = None
 
             if wt_path is not None and state.behind > 0 and state.user_head is not None:
                 if state.conflict_pair == (state.user_head, state.sim_head):
-                    # Already reported conflict for this exact pair; stay clean & quiet.
                     state.sync_state = "needs_attention"
                 elif worktree_clean:
                     if state.ahead == 0:
                         reset_res = await _run_git(wt_path, ["reset", "--hard", state.user_head])
+                        await self._inspect_unlocked(entry, state, wt_path)
                         if reset_res.returncode == 0:
                             state.last_error = None
                             state.conflict_pair = None
                         else:
                             state.sync_state = "needs_attention"
                             state.last_error = f"worktree reset failed: {reset_res.stderr_text.strip()[:240]}"
-                        await self._inspect_unlocked(entry, state, wt_path)
+                            attention_reason = "reset_failed"
                     else:
                         author_args = await self._git_author_args(wt_path)
-                        rebase_res = await _run_git(wt_path, [*author_args, "rebase", state.user_head])
+                        rebase_res = await _run_git(
+                            wt_path,
+                            [*author_args, "-c", "commit.gpgsign=false", "rebase", state.user_head],
+                        )
                         if rebase_res.returncode == 0:
                             state.last_error = None
                             state.conflict_pair = None
@@ -453,31 +566,46 @@ class WorktreeManager:
                             state.conflict_pair = (state.user_head or "", state.sim_head or "")
                             state.sync_state = "needs_attention"
                             state.last_error = "Rebase onto user HEAD conflicted; rebase aborted cleanly."
-                            emitted_attention = True
+                            attention_reason = "rebase_conflict"
+                else:
+                    dirty_pair = (state.user_head, state.sim_head or "")
+                    state.sync_state = "needs_attention"
+                    state.last_error = "Worktree has uncommitted changes; automatic sync skipped."
+                    if state.dirty_attention_pair != dirty_pair:
+                        state.dirty_attention_pair = dirty_pair
+                        attention_reason = "dirty_worktree"
 
-            await self._refresh_feed_unlocked(entry, state, wt_path, emit_anthro_change=emit_events)
+            anthro_events = self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=emit_events)
             status_dict = state.to_status_dict(entry)
 
             if emit_events:
-                if emitted_attention:
-                    await self.emit_event(
-                        "repo.needs_attention",
-                        {
-                            "repo_id": entry.id,
-                            "reason": "rebase_conflict",
-                            "error": state.last_error,
-                            "repo": status_dict,
-                        },
+                pending_events.extend(anthro_events)
+                if attention_reason is not None:
+                    pending_events.append(
+                        (
+                            "repo.needs_attention",
+                            {
+                                "repo_id": entry.id,
+                                "reason": attention_reason,
+                                "error": state.last_error,
+                                "repo": status_dict,
+                            },
+                        )
                     )
-                if emitted_attention or state.snapshot_key() != prev_key:
-                    await self.emit_event("repo.updated", {"repo_id": entry.id, "repo": status_dict})
+                if attention_reason is not None or state.snapshot_key() != prev_key:
+                    pending_events.append(("repo.updated", {"repo_id": entry.id, "repo": status_dict}))
 
-            return status_dict
+        # Always emit events after releasing per-repo lock so stalled WS clients never hold locks.
+        await self._flush_events(pending_events)
+        return status_dict
 
     async def poll_once(self, *, emit_events: bool = True) -> list[dict[str, Any]]:
-        """Run one full watcher pass across all registered repositories."""
+        """Run one non-blocking watcher pass, skipping repos currently running an operation."""
         results: list[dict[str, Any]] = []
         for entry in self.registry.repos:
+            if self._locks[entry.id].locked():
+                results.append(self._states[entry.id].to_status_dict(entry))
+                continue
             results.append(await self.sync_repo_once(entry.id, emit_events=emit_events))
         return results
 
@@ -584,6 +712,7 @@ class WorktreeManager:
         except ActionParamError as exc:
             raise HubOperationError(400, "invalid_params", str(exc)) from exc
 
+        pending_events: list[tuple[str, dict[str, Any]]] = []
         async with self._locks[entry.id]:
             state = self._states[entry.id]
             wt_path = await self._ensure_worktree_unlocked(entry, state)
@@ -592,13 +721,14 @@ class WorktreeManager:
 
             started_at = utc_now_iso()
             t0 = time.monotonic()
-            clean_env = _build_env(ACTION_ENV_ALLOWLIST)
+            clean_env = _build_env(ACTION_ENV_ALLOWLIST, {"PYTHONDONTWRITEBYTECODE": "1"})
             try:
                 cmd_res = await _run_subprocess(
                     bound_argv,
                     cwd=wt_path,
                     env=clean_env,
                     timeout_sec=action.timeout_sec,
+                    cap_bytes=OUTPUT_CAP_BYTES,
                 )
             except FileNotFoundError as exc:
                 cmd_res = _CmdResult(
@@ -610,8 +740,10 @@ class WorktreeManager:
             duration_ms = int((time.monotonic() - t0) * 1000)
             finished_at = utc_now_iso()
 
-            stdout_capped, stdout_trunc = _cap_bytes(cmd_res.stdout)
-            stderr_capped, stderr_trunc = _cap_bytes(cmd_res.stderr)
+            stdout_capped = cmd_res.stdout
+            stderr_capped = cmd_res.stderr
+            stdout_trunc = cmd_res.stdout_truncated
+            stderr_trunc = cmd_res.stderr_truncated
 
             if cmd_res.timed_out:
                 status = "timeout"
@@ -647,18 +779,31 @@ class WorktreeManager:
             (run_dir / "stdout.txt").write_bytes(stdout_capped)
             (run_dir / "stderr.txt").write_bytes(stderr_capped)
             (run_dir / "meta.json").write_text(
-                json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=True) + "\n",
+                json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n",
                 encoding="ascii",
             )
 
-            # Stage ONLY settlement-sim/runs/<run_id> and commit on settlement-sim/live.
             add_res = await _run_git(wt_path, ["add", "-f", "--", rel_run_dir])
             if add_res.returncode != 0:
                 raise HubOperationError(500, "git_stage_failed", add_res.stderr_text.strip()[:240])
 
             author_args = await self._git_author_args(wt_path)
             commit_msg = f"settlement-sim: action {action.id} ({status})"
-            commit_res = await _run_git(wt_path, [*author_args, "commit", "-m", commit_msg])
+            commit_res = await _run_git(
+                wt_path,
+                [
+                    *author_args,
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--no-verify",
+                    "-m",
+                    commit_msg,
+                    "--only",
+                    "--",
+                    rel_run_dir,
+                ],
+            )
             if commit_res.returncode != 0:
                 raise HubOperationError(500, "git_commit_failed", commit_res.stderr_text.strip()[:240])
 
@@ -687,25 +832,28 @@ class WorktreeManager:
             self.storage.record_run(run_record)
 
             await self._inspect_unlocked(entry, state, wt_path)
-            await self._refresh_feed_unlocked(entry, state, wt_path, emit_anthro_change=True)
+            pending_events.extend(self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
             status_dict = state.to_status_dict(entry)
 
-            await self.emit_event(
-                "repo.action_completed",
-                {
-                    "repo_id": entry.id,
-                    "action_id": action.id,
-                    "run": run_record,
-                },
+            pending_events.append(
+                (
+                    "repo.action_completed",
+                    {
+                        "repo_id": entry.id,
+                        "action_id": action.id,
+                        "run": run_record,
+                    },
+                )
             )
-            await self.emit_event("repo.updated", {"repo_id": entry.id, "repo": status_dict})
+            pending_events.append(("repo.updated", {"repo_id": entry.id, "repo": status_dict}))
 
-            return {
-                "run": run_record,
-                "stdout": stdout_capped.decode("utf-8", errors="replace"),
-                "stderr": stderr_capped.decode("utf-8", errors="replace"),
-                "repo": status_dict,
-            }
+        await self._flush_events(pending_events)
+        return {
+            "run": run_record,
+            "stdout": stdout_capped.decode("utf-8", errors="replace"),
+            "stderr": stderr_capped.decode("utf-8", errors="replace"),
+            "repo": status_dict,
+        }
 
     async def commit_session(self, repo_id: str, raw_body: bytes) -> dict[str, Any]:
         """Validate session JSON, write to worktree, and commit on settlement-sim/live."""
@@ -713,8 +861,8 @@ class WorktreeManager:
         if len(raw_body) > MAX_SESSION_BODY_BYTES:
             raise HubOperationError(413, "payload_too_large", "session payload exceeds 256 KiB")
         try:
-            body = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            body = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_json_constant)
+        except (UnicodeDecodeError, ValueError) as exc:
             raise HubOperationError(400, "invalid_json", f"invalid session JSON: {exc}") from exc
         if not isinstance(body, dict):
             raise HubOperationError(400, "invalid_session", "session body must be a JSON object")
@@ -732,6 +880,7 @@ class WorktreeManager:
         if not isinstance(data, dict):
             raise HubOperationError(400, "invalid_data", "data must be a JSON object")
 
+        pending_events: list[tuple[str, dict[str, Any]]] = []
         async with self._locks[entry.id]:
             state = self._states[entry.id]
             wt_path = await self._ensure_worktree_unlocked(entry, state)
@@ -752,10 +901,11 @@ class WorktreeManager:
                 "metrics": metrics,
                 "data": data,
             }
-            session_file.write_text(
-                json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n",
-                encoding="ascii",
-            )
+            try:
+                serialized = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
+            except ValueError as exc:
+                raise HubOperationError(400, "invalid_json", f"invalid numeric value in session payload: {exc}") from exc
+            session_file.write_text(serialized, encoding="ascii")
 
             add_res = await _run_git(wt_path, ["add", "-f", "--", rel_path])
             if add_res.returncode != 0:
@@ -764,7 +914,18 @@ class WorktreeManager:
             author_args = await self._git_author_args(wt_path)
             commit_res = await _run_git(
                 wt_path,
-                [*author_args, "commit", "-m", f"settlement-sim: session {session_id}"],
+                [
+                    *author_args,
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--no-verify",
+                    "-m",
+                    f"settlement-sim: session {session_id}",
+                    "--only",
+                    "--",
+                    rel_path,
+                ],
             )
             if commit_res.returncode != 0:
                 raise HubOperationError(500, "git_commit_failed", commit_res.stderr_text.strip()[:240])
@@ -784,14 +945,15 @@ class WorktreeManager:
             self.storage.record_session(session_record)
 
             await self._inspect_unlocked(entry, state, wt_path)
-            await self._refresh_feed_unlocked(entry, state, wt_path, emit_anthro_change=True)
+            pending_events.extend(self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
             status_dict = state.to_status_dict(entry)
+            pending_events.append(("repo.updated", {"repo_id": entry.id, "repo": status_dict}))
 
-            await self.emit_event("repo.updated", {"repo_id": entry.id, "repo": status_dict})
-            return {
-                "session": session_record,
-                "repo": status_dict,
-            }
+        await self._flush_events(pending_events)
+        return {
+            "session": session_record,
+            "repo": status_dict,
+        }
 
     async def _user_has_operation_in_progress(self, user_repo: Path) -> bool:
         markers = ("MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
@@ -824,7 +986,8 @@ class WorktreeManager:
         base = base_res.stdout_text.strip()
         legacy = await _run_git(user_repo, ["merge-tree", base, "HEAD", SIM_BRANCH])
         out = legacy.stdout_text
-        return ("<<<<<<<" in out) or ("changed in both" in out)
+        conflict_tokens = ("<<<<<<<", "changed in both", "added in both", "removed in remote", "removed in local")
+        return any(tok in out for tok in conflict_tokens)
 
     async def merge_to_user(self, repo_id: str, *, push: bool = False) -> dict[str, Any]:
         """Guarded merge of settlement-sim/live into user's active branch."""
@@ -832,6 +995,7 @@ class WorktreeManager:
         if push and not self.push_enabled:
             raise HubOperationError(403, "push_disabled", "git push is disabled unless server starts with --push")
 
+        pending_events: list[tuple[str, dict[str, Any]]] = []
         async with self._locks[entry.id]:
             state = self._states[entry.id]
             wt_path = await self._ensure_worktree_unlocked(entry, state)
@@ -888,8 +1052,7 @@ class WorktreeManager:
             new_head_res = await _run_git(user_repo, ["rev-parse", "HEAD"])
             new_user_head = new_head_res.stdout_text.strip() if new_head_res.returncode == 0 else None
 
-            # Keep isolated worktree aligned with newly merged user HEAD if clean.
-            wt_status = await _run_git(wt_path, ["status", "--porcelain"])
+            wt_status = await _run_git(wt_path, ["status", "--porcelain", "--untracked-files=normal"])
             if new_user_head and not wt_status.stdout_text.strip():
                 await _run_git(wt_path, ["reset", "--hard", new_user_head])
 
@@ -903,30 +1066,49 @@ class WorktreeManager:
                     push_error = push_res.stderr_text.strip()[:240]
 
             state.conflict_pair = None
-            state.last_error = push_error
             await self._inspect_unlocked(entry, state, wt_path)
-            await self._refresh_feed_unlocked(entry, state, wt_path, emit_anthro_change=True)
+            if push_error is not None:
+                state.sync_state = "needs_attention"
+                state.last_error = f"git push failed: {push_error}"
+            else:
+                state.last_error = None
+            pending_events.extend(self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
             status_dict = state.to_status_dict(entry)
 
-            await self.emit_event(
-                "repo.merged",
-                {
-                    "repo_id": entry.id,
-                    "user_branch": state.user_branch,
-                    "merge_commit": new_user_head,
-                    "pushed": pushed,
-                    "push_error": push_error,
-                },
+            pending_events.append(
+                (
+                    "repo.merged",
+                    {
+                        "repo_id": entry.id,
+                        "user_branch": state.user_branch,
+                        "merge_commit": new_user_head,
+                        "pushed": pushed,
+                        "push_error": push_error,
+                    },
+                )
             )
-            await self.emit_event("repo.updated", {"repo_id": entry.id, "repo": status_dict})
-
-            result: dict[str, Any] = {
-                "merged": True,
-                "pushed": pushed,
-                "merge_commit": new_user_head,
-                "user_branch": state.user_branch,
-                "repo": status_dict,
-            }
             if push_error is not None:
-                result["push_error"] = push_error
-            return result
+                pending_events.append(
+                    (
+                        "repo.needs_attention",
+                        {
+                            "repo_id": entry.id,
+                            "reason": "push_failed",
+                            "error": state.last_error,
+                            "repo": status_dict,
+                        },
+                    )
+                )
+            pending_events.append(("repo.updated", {"repo_id": entry.id, "repo": status_dict}))
+
+        await self._flush_events(pending_events)
+        result: dict[str, Any] = {
+            "merged": True,
+            "pushed": pushed,
+            "merge_commit": new_user_head,
+            "user_branch": state.user_branch,
+            "repo": status_dict,
+        }
+        if push_error is not None:
+            result["push_error"] = push_error
+        return result

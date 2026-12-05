@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import mimetypes
 import signal
 import sys
@@ -33,14 +34,19 @@ if str(_REPO_ROOT) not in sys.path:
 from aiohttp import WSMsgType, web  # noqa: E402
 
 from hub.auth import (  # noqa: E402
+    LOOPBACK_HOSTS,
     SESSION_COOKIE_NAME,
     AuthManager,
+    AuthPrincipal,
+    ensure_private_dir,
     require_same_origin,
+    require_valid_host,
     resolve_data_dir,
 )
 from hub.registry import DEFAULT_REGISTRY_PATH, Registry, load_registry  # noqa: E402
 from hub.storage import (  # noqa: E402
     MAX_SAVE_BYTES,
+    MAX_SQLITE_INT,
     HubStorage,
     PayloadTooLargeError,
     StorageValidationError,
@@ -54,6 +60,7 @@ from hub.worktrees import (  # noqa: E402
 
 LOGGER = logging.getLogger("settlement_hub")
 HUB_VERSION = "1"
+WS_SEND_TIMEOUT_SEC = 5.0
 
 APP_CONFIG = web.AppKey("hub_config", "HubConfig")
 APP_AUTH = web.AppKey("hub_auth", AuthManager)
@@ -117,6 +124,10 @@ FALLBACK_INDEX_HTML = """<!DOCTYPE html>
 """
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-standard JSON constant not allowed: {token}")
+
+
 @dataclass(frozen=True)
 class HubConfig:
     workspace_dir: Path
@@ -134,10 +145,11 @@ class HubConfig:
 
 
 class EventBus:
-    """Broadcasts JSON events to all authenticated WebSocket clients."""
+    """Broadcasts JSON events to all authenticated WebSocket clients with bounded send timeout."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, send_timeout: float = WS_SEND_TIMEOUT_SEC) -> None:
         self._clients: set[web.WebSocketResponse] = set()
+        self._send_timeout = float(send_timeout)
 
     def register(self, ws: web.WebSocketResponse) -> None:
         self._clients.add(ws)
@@ -160,6 +172,7 @@ class EventBus:
             },
             sort_keys=True,
             ensure_ascii=True,
+            allow_nan=False,
         )
         stale: list[web.WebSocketResponse] = []
         for ws in list(self._clients):
@@ -167,24 +180,29 @@ class EventBus:
                 stale.append(ws)
                 continue
             try:
-                await ws.send_str(message)
+                await asyncio.wait_for(ws.send_str(message), timeout=self._send_timeout)
             except Exception:
                 stale.append(ws)
         for ws in stale:
             self._clients.discard(ws)
+            if not ws.closed:
+                try:
+                    await asyncio.wait_for(ws.close(code=1008, message=b"slow consumer"), timeout=1.0)
+                except Exception:
+                    pass
 
     async def close_all(self) -> None:
         for ws in list(self._clients):
             self._clients.discard(ws)
             if not ws.closed:
                 try:
-                    await ws.close(code=1001, message=b"server shutdown")
+                    await asyncio.wait_for(ws.close(code=1001, message=b"server shutdown"), timeout=1.0)
                 except Exception:
                     pass
 
 
 def _json_response(payload: Any, *, status: int = 200) -> web.Response:
-    text = json.dumps(payload, sort_keys=True, ensure_ascii=True)
+    text = json.dumps(payload, sort_keys=True, ensure_ascii=True, allow_nan=False)
     return web.Response(
         status=status,
         text=text,
@@ -198,6 +216,41 @@ def _error_response(status: int, error: str, detail: str = "") -> web.Response:
     if detail:
         body["detail"] = detail
     return _json_response(body, status=status)
+
+
+def _loopback_only_for(cfg: HubConfig) -> bool:
+    return (not cfg.lan) and (cfg.host.strip().lower().strip("[]") in LOOPBACK_HOSTS)
+
+
+def _enforce_origin(request: web.Request, *, require_origin: bool) -> None:
+    cfg = request.app[APP_CONFIG]
+    require_same_origin(
+        request,
+        require_origin=require_origin,
+        loopback_only=_loopback_only_for(cfg),
+        bound_port=cfg.port,
+    )
+
+
+def _require_auth_with_origin(request: web.Request, *, owner_only: bool) -> AuthPrincipal:
+    """Check Host/Sec-Fetch-Site/Origin, authenticate, and require Origin on cookie sessions."""
+    _enforce_origin(request, require_origin=False)
+    principal = request.app[APP_AUTH].require_auth(request, owner_only=owner_only)
+    if principal.via == "cookie":
+        _enforce_origin(request, require_origin=True)
+    return principal
+
+
+@web.middleware
+async def _host_guard_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    if request.path.startswith("/api/"):
+        cfg = request.app[APP_CONFIG]
+        require_valid_host(
+            request,
+            loopback_only=_loopback_only_for(cfg),
+            bound_port=cfg.port,
+        )
+    return await handler(request)
 
 
 async def _read_bounded_body(request: web.Request, max_bytes: int) -> bytes:
@@ -236,14 +289,15 @@ async def handle_auth_status(request: web.Request) -> web.Response:
 
 
 async def handle_auth_login(request: web.Request) -> web.Response:
-    require_same_origin(request)
+    has_cookie = SESSION_COOKIE_NAME in request.cookies
+    _enforce_origin(request, require_origin=has_cookie)
     auth = request.app[APP_AUTH]
     try:
         raw = await _read_bounded_body(request, 8192)
-        body = json.loads(raw.decode("utf-8"))
+        body = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
     except PayloadTooLargeError:
         return _error_response(413, "payload_too_large")
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, ValueError):
         return _error_response(400, "invalid_json")
     if not isinstance(body, dict) or not isinstance(body.get("token"), str):
         return _error_response(400, "token_required")
@@ -259,7 +313,8 @@ async def handle_auth_login(request: web.Request) -> web.Response:
 
 
 async def handle_auth_logout(request: web.Request) -> web.Response:
-    require_same_origin(request)
+    is_bearer = request.headers.get("Authorization", "").startswith("Bearer ")
+    _enforce_origin(request, require_origin=not is_bearer)
     auth = request.app[APP_AUTH]
     sid = request.cookies.get(SESSION_COOKIE_NAME)
     auth.revoke_session(sid)
@@ -301,8 +356,7 @@ async def handle_get_all_feeds(request: web.Request) -> web.Response:
 
 
 async def handle_run_action(request: web.Request) -> web.Response:
-    require_same_origin(request)
-    request.app[APP_AUTH].require_auth(request, owner_only=True)
+    _require_auth_with_origin(request, owner_only=True)
     repo_id = request.match_info["repo_id"]
     action_id = request.match_info["action_id"]
     wt = request.app[APP_WORKTREES]
@@ -315,8 +369,8 @@ async def handle_run_action(request: web.Request) -> web.Response:
     raw_params: Any = {}
     if raw.strip():
         try:
-            parsed = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+        except (UnicodeDecodeError, ValueError):
             return _error_response(400, "invalid_json")
         if not isinstance(parsed, dict):
             return _error_response(400, "invalid_params", "action request body must be a JSON object")
@@ -335,8 +389,7 @@ async def handle_run_action(request: web.Request) -> web.Response:
 
 
 async def handle_commit_session(request: web.Request) -> web.Response:
-    require_same_origin(request)
-    request.app[APP_AUTH].require_auth(request, owner_only=True)
+    _require_auth_with_origin(request, owner_only=True)
     repo_id = request.match_info["repo_id"]
     wt = request.app[APP_WORKTREES]
 
@@ -353,8 +406,7 @@ async def handle_commit_session(request: web.Request) -> web.Response:
 
 
 async def handle_merge_repo(request: web.Request) -> web.Response:
-    require_same_origin(request)
-    request.app[APP_AUTH].require_auth(request, owner_only=True)
+    _require_auth_with_origin(request, owner_only=True)
     repo_id = request.match_info["repo_id"]
     wt = request.app[APP_WORKTREES]
 
@@ -366,8 +418,8 @@ async def handle_merge_repo(request: web.Request) -> web.Response:
 
     if raw.strip():
         try:
-            parsed = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+        except (UnicodeDecodeError, ValueError):
             return _error_response(400, "invalid_json")
         if not isinstance(parsed, dict):
             return _error_response(400, "invalid_body", "merge body must be a JSON object")
@@ -404,8 +456,12 @@ async def handle_get_save(request: web.Request) -> web.Response:
                 version = int(version_param)
             except ValueError:
                 return _error_response(400, "invalid_version", "version must be a positive integer")
-            if version < 1:
-                return _error_response(400, "invalid_version", "version must be >= 1")
+            if not (1 <= version <= MAX_SQLITE_INT):
+                return _error_response(
+                    400,
+                    "invalid_version",
+                    f"version must be between 1 and {MAX_SQLITE_INT}",
+                )
 
         record = storage.get_save(slot, version=version)
     except StorageValidationError as exc:
@@ -417,8 +473,7 @@ async def handle_get_save(request: web.Request) -> web.Response:
 
 
 async def handle_put_save(request: web.Request) -> web.Response:
-    require_same_origin(request)
-    request.app[APP_AUTH].require_auth(request, owner_only=True)
+    _require_auth_with_origin(request, owner_only=True)
     storage = request.app[APP_STORAGE]
     bus = request.app[APP_BUS]
     slot = request.match_info["slot"]
@@ -446,8 +501,7 @@ async def handle_put_save(request: web.Request) -> web.Response:
 
 
 async def handle_events_ws(request: web.Request) -> web.WebSocketResponse:
-    require_same_origin(request)
-    principal = request.app[APP_AUTH].require_auth(request)
+    principal = _require_auth_with_origin(request, owner_only=False)
     bus = request.app[APP_BUS]
     wt = request.app[APP_WORKTREES]
 
@@ -465,8 +519,9 @@ async def handle_events_ws(request: web.Request) -> web.WebSocketResponse:
             },
             sort_keys=True,
             ensure_ascii=True,
+            allow_nan=False,
         )
-        await ws.send_str(hello)
+        await asyncio.wait_for(ws.send_str(hello), timeout=WS_SEND_TIMEOUT_SEC)
         async for msg in ws:
             if msg.type == WSMsgType.ERROR:
                 break
@@ -499,7 +554,7 @@ async def handle_hub_js(request: web.Request) -> web.Response:
     body = (
         "/* Living Settlement Hub runtime descriptor (zero tokens or host paths). */\n"
         "window.__SETTLEMENT_HUB__ = Object.freeze("
-        + json.dumps(descriptor, indent=2, sort_keys=True, ensure_ascii=True)
+        + json.dumps(descriptor, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False)
         + ");\n"
     )
     headers = {
@@ -528,7 +583,9 @@ async def handle_static(request: web.Request) -> web.StreamResponse:
     if raw_tail == "api" or raw_tail.startswith("api/"):
         return _error_response(404, "not_found")
 
-    web_dir = request.app[APP_CONFIG].web_dir
+    cfg = request.app[APP_CONFIG]
+    web_dir = cfg.web_dir
+    data_dir_real = cfg.data_dir.resolve()
     if "\\" in raw_tail or "\x00" in raw_tail:
         return _error_response(404, "not_found")
 
@@ -547,15 +604,18 @@ async def handle_static(request: web.Request) -> web.StreamResponse:
             )
         return _error_response(404, "not_found")
 
-    web_root = web_dir.resolve()
-    target = web_root.joinpath(*parts) if parts else (web_root / "index.html")
-    resolved = target.resolve()
-    if not resolved.is_relative_to(web_root):
-        return _error_response(404, "not_found")
-    if resolved.is_dir():
-        resolved = (resolved / "index.html").resolve()
-        if not resolved.is_relative_to(web_root):
+    try:
+        web_root = web_dir.resolve()
+        target = web_root.joinpath(*parts) if parts else (web_root / "index.html")
+        resolved = target.resolve()
+        if not resolved.is_relative_to(web_root) or resolved.is_relative_to(data_dir_real):
             return _error_response(404, "not_found")
+        if resolved.is_dir():
+            resolved = (resolved / "index.html").resolve()
+            if not resolved.is_relative_to(web_root) or resolved.is_relative_to(data_dir_real):
+                return _error_response(404, "not_found")
+    except (RuntimeError, OSError):
+        return _error_response(404, "not_found")
 
     if not resolved.is_file():
         if not parts:
@@ -578,6 +638,7 @@ async def handle_static(request: web.Request) -> web.StreamResponse:
 def create_app(config: HubConfig) -> web.Application:
     """Create and wire the aiohttp Settlement Hub application."""
     data_dir = config.data_dir.resolve()
+    ensure_private_dir(data_dir)
     (data_dir / "logs").mkdir(parents=True, exist_ok=True)
     (data_dir / "worktrees").mkdir(parents=True, exist_ok=True)
 
@@ -595,7 +656,10 @@ def create_app(config: HubConfig) -> web.Application:
         watch_interval=config.watch_interval,
     )
 
-    app = web.Application(client_max_size=MAX_SAVE_BYTES + 65536)
+    app = web.Application(
+        middlewares=[_host_guard_middleware],
+        client_max_size=MAX_SAVE_BYTES + 65536,
+    )
     app[APP_CONFIG] = config
     app[APP_AUTH] = auth
     app[APP_STORAGE] = storage
@@ -716,8 +780,8 @@ def parse_config(argv: list[str] | None = None) -> HubConfig:
     args = parser.parse_args(argv)
     if args.port < 1 or args.port > 65535:
         parser.error("--port must be between 1 and 65535")
-    if args.watch_interval <= 0:
-        parser.error("--watch-interval must be > 0")
+    if not math.isfinite(args.watch_interval) or args.watch_interval <= 0:
+        parser.error("--watch-interval must be a finite number > 0")
 
     workspace_dir = args.workspace.expanduser().resolve() if args.workspace is not None else _REPO_ROOT.parent.resolve()
     data_dir = resolve_data_dir(args.data_dir)
@@ -745,7 +809,7 @@ def parse_config(argv: list[str] | None = None) -> HubConfig:
 
 
 class _TokenRedactingFilter(logging.Filter):
-    """Defense-in-depth filter ensuring raw auth tokens never appear in log records."""
+    """Defense-in-depth filter ensuring raw auth tokens never appear in log records or tracebacks."""
 
     def __init__(self, auth: AuthManager) -> None:
         super().__init__()
@@ -757,32 +821,56 @@ class _TokenRedactingFilter(logging.Filter):
         if redacted != msg:
             record.msg = redacted
             record.args = ()
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = self._auth.redact_text(record.exc_text)
+        if isinstance(record.stack_info, str) and record.stack_info:
+            record.stack_info = self._auth.redact_text(record.stack_info)
         return True
 
 
-def configure_hub_logging(data_dir: Path, auth: AuthManager) -> logging.FileHandler:
-    """Attach a token-redacting log filter and file handler under <data_dir>/logs/hub.log."""
+def configure_hub_logging(data_dir: Path, auth: AuthManager) -> tuple[logging.FileHandler, logging.Filter]:
+    """Attach token-redacting filter across root/stderr/hub loggers and open <data_dir>/logs/hub.log."""
+    ensure_private_dir(data_dir)
     logs_dir = data_dir / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     redact_filter = _TokenRedactingFilter(auth)
 
-    root_logger = logging.getLogger("settlement_hub")
-    if root_logger.level == logging.NOTSET:
-        root_logger.setLevel(logging.INFO)
+    root_logger = logging.getLogger()
     root_logger.addFilter(redact_filter)
+    for handler in root_logger.handlers:
+        handler.addFilter(redact_filter)
+
+    hub_logger = logging.getLogger("settlement_hub")
+    if hub_logger.level == logging.NOTSET:
+        hub_logger.setLevel(logging.INFO)
+    hub_logger.addFilter(redact_filter)
 
     file_handler = logging.FileHandler(logs_dir / "hub.log", encoding="utf-8")
     file_handler.setLevel(logging.INFO)
     file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     file_handler.addFilter(redact_filter)
-    root_logger.addHandler(file_handler)
-    return file_handler
+    hub_logger.addHandler(file_handler)
+    return file_handler, redact_filter
+
+
+def teardown_hub_logging(file_handler: logging.FileHandler, redact_filter: logging.Filter) -> None:
+    """Cleanly remove hub file handler and redaction filters."""
+    root_logger = logging.getLogger()
+    root_logger.removeFilter(redact_filter)
+    for handler in root_logger.handlers:
+        handler.removeFilter(redact_filter)
+    hub_logger = logging.getLogger("settlement_hub")
+    hub_logger.removeFilter(redact_filter)
+    hub_logger.removeHandler(file_handler)
+    file_handler.close()
 
 
 async def _serve(config: HubConfig) -> int:
     app = create_app(config)
     auth = app[APP_AUTH]
-    file_handler = configure_hub_logging(config.data_dir, auth)
+    file_handler, redact_filter = configure_hub_logging(config.data_dir, auth)
 
     # Never log raw token values; log only the file path and 0600 permissions.
     LOGGER.info("Owner token file: %s (mode 0600)", auth.owner_token_path)
@@ -821,8 +909,7 @@ async def _serve(config: HubConfig) -> int:
         await stop_event.wait()
     finally:
         await runner.cleanup()
-        logging.getLogger("settlement_hub").removeHandler(file_handler)
-        file_handler.close()
+        teardown_hub_logging(file_handler, redact_filter)
     return 0
 
 

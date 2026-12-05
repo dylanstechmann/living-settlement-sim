@@ -13,8 +13,16 @@ from typing import Any
 
 import pytest
 
-from hub.auth import SESSION_COOKIE_NAME
-from hub.settlement_hub import APP_AUTH, APP_WORKTREES, HubConfig, configure_hub_logging, create_app
+from hub.auth import MAX_SPECTATOR_SESSIONS, SESSION_COOKIE_NAME
+from hub.settlement_hub import (
+    APP_AUTH,
+    APP_WORKTREES,
+    EventBus,
+    HubConfig,
+    configure_hub_logging,
+    create_app,
+    teardown_hub_logging,
+)
 from hub.tests.conftest import commit_file, init_temp_repo, make_repo_spec, write_registry_file
 
 
@@ -105,20 +113,23 @@ async def test_auth_cookie_spectator_origin_and_token_secrecy(tmp_path: Path, ai
     assert len(spectator_token) >= 32
     assert owner_token != spectator_token
 
-    # Verify logging redaction filter & hub.log never leak raw tokens
-    fh = configure_hub_logging(data_dir, auth)
+    # Verify logging redaction filter & hub.log never leak raw tokens (including exc_text!)
+    fh, flt = configure_hub_logging(data_dir, auth)
     try:
         logger = logging.getLogger("settlement_hub.test")
         logger.info("Owner token file: %s (mode 0600)", auth.owner_token_path)
         logger.info("Accidental echo test: %s %s", owner_token, spectator_token)
+        try:
+            raise RuntimeError(f"boom with {owner_token}")
+        except RuntimeError:
+            logger.exception("Caught error")
         fh.flush()
         log_text = (data_dir / "logs" / "hub.log").read_text(encoding="utf-8")
         assert owner_token not in log_text
         assert spectator_token not in log_text
         assert "[REDACTED]" in log_text
     finally:
-        logging.getLogger("settlement_hub").removeHandler(fh)
-        fh.close()
+        teardown_hub_logging(fh, flt)
 
     client = await aiohttp_client(app)
     origin = _same_origin_for(client)
@@ -174,10 +185,33 @@ async def test_auth_cookie_spectator_origin_and_token_secrecy(tmp_path: Path, ai
     assert "Path=/" in set_cookie
     assert owner_token not in set_cookie
 
-    # Cookie authenticates GET & PUT
+    # Cookie authenticates GET
     r_repos = await client.get("/api/repos")
     assert r_repos.status == 200
     assert len((await r_repos.json())["repos"]) == 1
+
+    # Cookie-authenticated mutations & WS MUST require Origin header (mitigates cross-port cookie sharing)
+    assert (await client.put("/api/saves/cookie_no_origin", data=b'{"day":1}')).status == 403
+    assert (await client.post("/api/auth/logout")).status == 403
+    assert (await client.get("/api/events")).status == 403
+
+    # Cookie-authenticated mutation & WS WITH exact same-origin Origin succeed
+    assert (
+        await client.put("/api/saves/cookie_with_origin", data=b'{"day":1}', headers={"Origin": origin})
+    ).status == 200
+    async with client.ws_connect("/api/events", headers={"Origin": origin}) as ws_cookie:
+        hello_cookie = await asyncio.wait_for(ws_cookie.receive_json(), timeout=5.0)
+        assert hello_cookie["type"] == "hub.hello"
+        assert hello_cookie["role"] == "owner"
+
+    # Bearer CLI mutation WITHOUT Origin succeeds
+    assert (
+        await client.put(
+            "/api/saves/bearer_cli",
+            data=b'{"day":1}',
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+    ).status == 200
 
     # Cross-origin mutation rejected with 403 even with valid session cookie or Bearer token
     for bad_origin in ("https://evil.example", "null", f"http://{client.host}:8701"):
@@ -188,12 +222,32 @@ async def test_auth_cookie_spectator_origin_and_token_secrecy(tmp_path: Path, ai
         )
         assert r_csrf.status == 403
 
-    r_fetch_site = await client.put(
-        "/api/saves/slot1",
-        data=b'{"day":1}',
-        headers={"Sec-Fetch-Site": "cross-site", "Authorization": f"Bearer {owner_token}"},
-    )
-    assert r_fetch_site.status == 403
+    # Sec-Fetch-Site: cross-site AND Sec-Fetch-Site: none rejected on mutations & WS
+    for bad_site in ("cross-site", "none", "same-site"):
+        r_fs = await client.put(
+            "/api/saves/slot1",
+            data=b'{"day":1}',
+            headers={"Sec-Fetch-Site": bad_site, "Origin": origin, "Authorization": f"Bearer {owner_token}"},
+        )
+        assert r_fs.status == 403
+        r_fs_ws = await client.get(
+            "/api/events",
+            headers={"Sec-Fetch-Site": bad_site, "Origin": origin, "Authorization": f"Bearer {owner_token}"},
+        )
+        assert r_fs_ws.status == 403
+
+    # Duplicate Origin headers rejected on mutations & WS
+    dup_origin_hdrs = [("Origin", origin), ("Origin", origin), ("Authorization", f"Bearer {owner_token}")]
+    assert (await client.put("/api/saves/slot1", data=b'{"day":1}', headers=dup_origin_hdrs)).status == 403
+    assert (await client.get("/api/events", headers=dup_origin_hdrs)).status == 403
+
+    # DNS-rebinding Host header validation when --lan is off (non-loopback host or wrong port -> 403)
+    assert (
+        await client.get("/api/health", headers={"Host": f"evil.example:{client.port}"})
+    ).status == 403
+    assert (
+        await client.get("/api/health", headers={"Host": "127.0.0.1:8701"})
+    ).status == 403
 
     # Cross-origin WS upgrade rejected with 403
     r_ws_bad = await client.get(
@@ -202,7 +256,13 @@ async def test_auth_cookie_spectator_origin_and_token_secrecy(tmp_path: Path, ai
     )
     assert r_ws_bad.status == 403
 
-    # Logout invalidates cookie session
+    # Spectator session flood MUST NEVER evict an active owner session
+    owner_sid = auth.create_session("owner")
+    for _ in range(MAX_SPECTATOR_SESSIONS + 25):
+        auth.create_session("spectator")
+    assert auth.lookup_session(owner_sid) == "owner"
+
+    # Logout with valid Origin invalidates cookie session
     r_logout = await client.post("/api/auth/logout", headers={"Origin": origin})
     assert r_logout.status == 200
     assert (await client.get("/api/repos")).status == 401
@@ -254,9 +314,14 @@ async def test_static_coop_coep_headers_fallback_and_hub_js(tmp_path: Path, aioh
     assert r_wasm.headers["Content-Type"].startswith("application/wasm")
     assert r_wasm.headers["Cross-Origin-Embedder-Policy"] == "credentialless"
 
-    # Dotfiles and path traversal blocked
+    # Dotfiles, path traversal, and symlinks inside web_dir pointing into data_dir blocked (404)
     assert (await client.get("/.env")).status == 404
     assert (await client.get("/%2e%2e/hub-data/owner.token")).status == 404
+    (cfg.data_dir / "secrets.json").write_text('{"secret":"nope"}\n', encoding="utf-8")
+    (cfg.web_dir / "leak-token.txt").symlink_to(cfg.data_dir / "owner.token")
+    (cfg.web_dir / "leak-secrets.json").symlink_to(cfg.data_dir / "secrets.json")
+    assert (await client.get("/leak-token.txt")).status == 404
+    assert (await client.get("/leak-secrets.json")).status == 404
 
     # /hub.js sets window.__SETTLEMENT_HUB__ with zero tokens and zero host paths
     r_js = await client.get("/hub.js")
@@ -399,6 +464,11 @@ async def test_http_endpoints_validation_commit_session_and_live_watcher(
     assert cfg_lan.push is True
     assert cfg_lan.watch_interval == 2.5
 
+    # Non-finite --watch-interval rejected
+    for bad_wi in ("nan", "inf", "-1"):
+        with pytest.raises(SystemExit):
+            parse_config(["--watch-interval", bad_wi])
+
     cfg, humanoid_repo, _dd = _setup_hub_config(tmp_path / "live", spectators=False, push=False)
     live_cfg = HubConfig(
         workspace_dir=cfg.workspace_dir,
@@ -419,15 +489,37 @@ async def test_http_endpoints_validation_commit_session_and_live_watcher(
     assert (await client.get("/api/repos/missing-id", headers=hdrs)).status == 404
     assert (await client.get("/api/repos/missing-id/feed", headers=hdrs)).status == 404
 
-    # Save HTTP validation edge cases (400 invalid slot/json/version, 413 > 2 MiB)
+    # Save HTTP validation edge cases (400 invalid slot/json/NaN/overflow version, 413 > 2 MiB)
     assert (await client.put("/api/saves/bad.slot", data=b"{}", headers=hdrs)).status == 400
     assert (await client.put("/api/saves/good_slot", data=b"{not-json", headers=hdrs)).status == 400
+    assert (await client.put("/api/saves/good_slot", data=b'{"x": NaN}', headers=hdrs)).status == 400
+    assert (await client.put("/api/saves/good_slot", data=b'{"x": Infinity}', headers=hdrs)).status == 400
     assert (await client.put("/api/saves/good_slot", data=b"x" * (MAX_SAVE_BYTES + 10), headers=hdrs)).status == 413
     assert (await client.get("/api/saves/good_slot?version=abc", headers=hdrs)).status == 400
+    assert (await client.get("/api/saves/good_slot?version=999999999999999999999999999999", headers=hdrs)).status == 400
     assert (await client.get("/api/saves/good_slot?history=1", headers=hdrs)).status == 404
 
-    # Commit-session HTTP endpoint (201 valid, 400 bad body, 404 unknown repo)
+    # Concurrent PUT /api/saves/<slot> yields strictly monotonic versions 1..N with zero errors
+    n_conc = 10
+    conc_resps = await asyncio.gather(
+        *[
+            client.put("/api/saves/conc_slot", data=json.dumps({"i": idx}).encode("utf-8"), headers=hdrs)
+            for idx in range(n_conc)
+        ]
+    )
+    assert all(r.status == 200 for r in conc_resps)
+    conc_versions = sorted([(await r.json())["version"] for r in conc_resps])
+    assert conc_versions == list(range(1, n_conc + 1))
+
+    # Commit-session HTTP endpoint (201 valid, 400 bad body or NaN, 404 unknown repo)
     assert (await client.post("/api/repos/humanoid-robotics/commit-session", json={"summary": ""}, headers=hdrs)).status == 400
+    assert (
+        await client.post(
+            "/api/repos/humanoid-robotics/commit-session",
+            data=b'{"summary": "ok", "metrics": {"v": NaN}}',
+            headers={**hdrs, "Content-Type": "application/json"},
+        )
+    ).status == 400
     assert (await client.post("/api/repos/missing-id/commit-session", json={"summary": "ok"}, headers=hdrs)).status == 404
     r_sess = await client.post(
         "/api/repos/humanoid-robotics/commit-session",
@@ -454,3 +546,46 @@ async def test_http_endpoints_validation_commit_session_and_live_watcher(
                 got_update = True
                 break
         assert got_update is True
+
+
+@pytest.mark.asyncio
+async def test_event_bus_drops_stalled_ws_client_and_corrupt_token_regenerates(tmp_path: Path) -> None:
+    from hub.auth import AuthManager
+
+    class _FakeSlowWS:
+        closed = False
+
+        async def send_str(self, _msg: str) -> None:
+            await asyncio.sleep(10)
+
+        async def close(self, **_kwargs: Any) -> None:
+            self.closed = True
+
+    class _FakeGoodWS:
+        closed = False
+
+        def __init__(self) -> None:
+            self.messages: list[str] = []
+
+        async def send_str(self, msg: str) -> None:
+            self.messages.append(msg)
+
+    bus = EventBus(send_timeout=0.05)
+    slow = _FakeSlowWS()
+    good = _FakeGoodWS()
+    bus.register(slow)  # type: ignore[arg-type]
+    bus.register(good)  # type: ignore[arg-type]
+
+    await bus.publish("repo.updated", {"repo_id": "demo"})
+    assert slow.closed is True
+    assert bus.client_count == 1
+    assert len(good.messages) == 1
+
+    # Corrupt non-ASCII token file regenerates cleanly without crashing
+    dd = tmp_path / "corrupt-data"
+    dd.mkdir()
+    (dd / "owner.token").write_bytes(b"\xff\xfe\x00bad-token")
+    mgr = AuthManager(dd)
+    tok = mgr.owner_token_path.read_text(encoding="ascii").strip()
+    assert len(tok) >= 32
+    assert mgr.verify_raw_token(tok) == "owner"

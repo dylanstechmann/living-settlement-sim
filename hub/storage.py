@@ -13,6 +13,11 @@ from typing import Any
 
 SLOT_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 MAX_SAVE_BYTES = 2 * 1024 * 1024  # 2 MiB
+MAX_SQLITE_INT = (1 << 63) - 1
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-standard JSON constant not allowed: {token}")
 
 
 class StorageValidationError(ValueError):
@@ -119,11 +124,20 @@ class HubStorage:
             raise StorageValidationError("save payload must not be empty")
         try:
             text = raw_bytes.decode("utf-8")
-            parsed = json.loads(text)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            parsed = json.loads(text, parse_constant=_reject_json_constant)
+        except (UnicodeDecodeError, ValueError) as exc:
             raise StorageValidationError(f"save payload must be valid UTF-8 JSON: {exc}") from exc
 
-        canonical_text = json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        try:
+            canonical_text = json.dumps(
+                parsed,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+                allow_nan=False,
+            )
+        except ValueError as exc:
+            raise StorageValidationError(f"save payload contains invalid JSON values: {exc}") from exc
         canonical_bytes = canonical_text.encode("ascii")
         if len(canonical_bytes) > MAX_SAVE_BYTES:
             raise PayloadTooLargeError(f"canonical save payload exceeds {MAX_SAVE_BYTES} bytes")
@@ -164,6 +178,9 @@ class HubStorage:
 
     def get_save(self, slot: str, *, version: int | None = None) -> dict[str, Any] | None:
         validate_slot_name(slot)
+        if version is not None:
+            if not isinstance(version, int) or isinstance(version, bool) or not (1 <= version <= MAX_SQLITE_INT):
+                raise StorageValidationError(f"version must be an integer between 1 and {MAX_SQLITE_INT}")
         with self._lock:
             if version is None:
                 row = self._conn.execute(
@@ -246,8 +263,8 @@ class HubStorage:
                         int(record["duration_ms"]),
                         record.get("commit_sha"),
                         record.get("artifact_rel_path"),
-                        json.dumps(record.get("params", {}), sort_keys=True, ensure_ascii=True),
-                        json.dumps(record.get("summary", {}), sort_keys=True, ensure_ascii=True),
+                        json.dumps(record.get("params", {}), sort_keys=True, ensure_ascii=True, allow_nan=False),
+                        json.dumps(record.get("summary", {}), sort_keys=True, ensure_ascii=True, allow_nan=False),
                     ),
                 )
                 self._conn.execute("COMMIT;")
@@ -306,7 +323,7 @@ class HubStorage:
                         record.get("commit_sha"),
                         record.get("artifact_rel_path"),
                         str(record["created_at"]),
-                        json.dumps(record.get("payload", {}), sort_keys=True, ensure_ascii=True),
+                        json.dumps(record.get("payload", {}), sort_keys=True, ensure_ascii=True, allow_nan=False),
                     ),
                 )
                 self._conn.execute("COMMIT;")

@@ -340,6 +340,9 @@ def _parse_param_spec(name: Any, raw: Any, *, ctx: str) -> ParamSpec:
         vals = raw.get("values")
         if not isinstance(vals, list) or not vals or not all(isinstance(v, str) and v for v in vals):
             raise RegistryError(f"{ctx}.{name}: enum param requires non-empty list of strings in 'values'")
+        for v in vals:
+            if "\x00" in v or "\r" in v or "\n" in v:
+                raise RegistryError(f"{ctx}.{name}: enum value contains forbidden control characters")
         if len(set(vals)) != len(vals):
             raise RegistryError(f"{ctx}.{name}: enum 'values' contains duplicates")
         enum_values = tuple(vals)
@@ -398,6 +401,8 @@ def _parse_action(raw: Any, *, ctx: str) -> ActionSpec:
     if "command" in raw and "argv" not in raw:
         raise RegistryError(f"{actx}: use 'argv' list of strings, not 'command'")
     argv = _parse_argv_list(raw.get("argv"), ctx=f"{actx}.argv")
+    if "{" in argv[0] or "}" in argv[0]:
+        raise RegistryError(f"{actx}: argv[0] executable must not contain placeholders")
 
     raw_params = raw.get("params", {})
     if not isinstance(raw_params, dict):
@@ -526,7 +531,8 @@ def validate_registry_data(data: Any, *, workspace_dir: Path | None = None) -> R
 
     repos: list[RepoEntry] = []
     seen_ids: set[str] = set()
-    seen_ports: set[int] = set()
+    seen_hub_ports: set[int] = set()
+    seen_upstream_ports: set[int] = set()
 
     for idx, item in enumerate(raw_repos):
         if not isinstance(item, dict):
@@ -560,9 +566,13 @@ def validate_registry_data(data: Any, *, workspace_dir: Path | None = None) -> R
             raise RegistryError(f"{rctx}: invalid feed_adapter {feed_adapter!r}")
 
         ui = _parse_ui(item.get("ui"), ctx=rctx)
-        if ui.hub_port in seen_ports:
+        if ui.hub_port in seen_hub_ports:
             raise RegistryError(f"{rctx}: duplicate ui.hub_port {ui.hub_port}")
-        seen_ports.add(ui.hub_port)
+        seen_hub_ports.add(ui.hub_port)
+        if ui.upstream_port is not None:
+            if ui.upstream_port in seen_upstream_ports:
+                raise RegistryError(f"{rctx}: duplicate ui.upstream_port {ui.upstream_port}")
+            seen_upstream_ports.add(ui.upstream_port)
 
         raw_actions = item.get("actions", [])
         if not isinstance(raw_actions, list):
@@ -586,6 +596,10 @@ def validate_registry_data(data: Any, *, workspace_dir: Path | None = None) -> R
                 actions=actions,
             )
         )
+
+    collisions = seen_hub_ports & seen_upstream_ports
+    if collisions:
+        raise RegistryError(f"ui.upstream_port collides with ui.hub_port: {sorted(collisions)}")
 
     return Registry(schema=schema, repos=tuple(repos), by_id={r.id: r for r in repos})
 

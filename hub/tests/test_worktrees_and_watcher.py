@@ -140,9 +140,14 @@ async def test_action_execution_env_allowlist_artifacts_timeout_and_output_cap(
                 "import os, sys\n"
                 "print('ARG=' + sys.argv[1])\n"
                 "print('SECRET_PRESENT=' + str('HUB_TEST_SECRET_ENV' in os.environ))\n"
+                "print('NO_BYTECODE=' + os.environ.get('PYTHONDONTWRITEBYTECODE', ''))\n"
             ),
             "big.py": "import sys; sys.stdout.write('A' * 400000)\n",
-            "slow.py": "import time; time.sleep(5)\n",
+            "slow.py": (
+                "import subprocess, sys, time\n"
+                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                "time.sleep(30)\n"
+            ),
         },
         configure_user=False,
     )
@@ -183,6 +188,7 @@ async def test_action_execution_env_allowlist_artifacts_timeout_and_output_cap(
         assert res["run"]["exit_code"] == 0
         assert "ARG=exp_7" in res["stdout"]
         assert "SECRET_PRESENT=False" in res["stdout"]
+        assert "NO_BYTECODE=1" in res["stdout"]
 
         rel_dir = res["run"]["artifact_rel_path"]
         assert rel_dir.startswith("settlement-sim/runs/")
@@ -285,9 +291,12 @@ async def test_watcher_fast_reset_clean_rebase_and_conflict_abort(tmp_path: Path
         st3 = await mgr.sync_repo_once("syncer", emit_events=True)
         assert st3["sync_state"] == "needs_attention"
         assert st3["last_error"] is not None and "conflict" in st3["last_error"].lower()
-        # Worktree MUST be clean with no half-applied rebase left behind
-        assert git_run(wt_path, "status", "--porcelain").stdout.strip() == ""
-        assert not (wt_path / ".git" / "rebase-merge").exists()
+        # Worktree MUST be clean with no half-applied rebase left behind (resolve linked worktree git-dir!)
+        assert git_run(wt_path, "status", "--porcelain", "--untracked-files=normal").stdout.strip() == ""
+        for rebase_marker in ("rebase-merge", "rebase-apply"):
+            marker_raw = git_run(wt_path, "rev-parse", "--git-path", rebase_marker).stdout.strip()
+            marker_path = Path(marker_raw) if Path(marker_raw).is_absolute() else (wt_path / marker_raw)
+            assert not marker_path.exists(), f"stale {rebase_marker} left behind at {marker_path}"
         ev_names = [e[0] for e in events]
         assert "repo.needs_attention" in ev_names
         assert "repo.updated" in ev_names
@@ -297,6 +306,55 @@ async def test_watcher_fast_reset_clean_rebase_and_conflict_abort(tmp_path: Path
         st4 = await mgr.sync_repo_once("syncer", emit_events=True)
         assert st4["sync_state"] == "needs_attention"
         assert events == []
+    finally:
+        storage.close()
+
+
+@pytest.mark.asyncio
+async def test_dirty_worktree_watcher_surfaces_needs_attention_and_nonblocking_poll(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    repo_dirty = init_temp_repo(ws, "dirty-repo", {"a.txt": "v1\n"})
+    repo_fast = init_temp_repo(ws, "fast-repo", {"b.txt": "v1\n"})
+    specs = [
+        make_repo_spec("dirty-repo", hub_port=8701),
+        make_repo_spec("fast-repo", hub_port=8702),
+    ]
+    mgr, storage, events = _make_manager(tmp_path, ws, specs)
+    try:
+        await mgr.initialize()
+        events.clear()
+
+        # Dirty the worktree, then advance user repo -> watcher must surface needs_attention cleanly!
+        wt_dirty = mgr.get_worktree_path("dirty-repo")
+        untracked = wt_dirty / "stray_cache.tmp"
+        untracked.write_text("dirty\n", encoding="utf-8")
+        commit_file(repo_dirty, "a.txt", "v2\n", "user update while worktree dirty")
+
+        st = await mgr.sync_repo_once("dirty-repo", emit_events=True)
+        assert st["sync_state"] == "needs_attention"
+        assert st["last_error"] is not None and "uncommitted" in st["last_error"].lower()
+        attn = [p for t, p in events if t == "repo.needs_attention"]
+        assert len(attn) == 1 and attn[0]["reason"] == "dirty_worktree"
+
+        # Repeated poll while still dirty does not spam duplicate needs_attention events
+        events.clear()
+        st_repeat = await mgr.sync_repo_once("dirty-repo", emit_events=True)
+        assert st_repeat["sync_state"] == "needs_attention"
+        assert [t for t, _ in events if t == "repo.needs_attention"] == []
+
+        # Cleaning the worktree allows watcher to recover and fast-reset cleanly
+        untracked.unlink()
+        st_recovered = await mgr.sync_repo_once("dirty-repo", emit_events=True)
+        assert st_recovered["sync_state"] == "synced"
+        assert st_recovered["last_error"] is None
+
+        # Non-blocking poll_once skips a locked repo while still syncing unlocked sibling repos
+        new_fast_head = commit_file(repo_fast, "b.txt", "v2\n", "fast repo update")
+        async with mgr._locks["dirty-repo"]:
+            await mgr.poll_once(emit_events=False)
+        assert mgr.get_repo("fast-repo")["sim_head"] == new_fast_head
+        assert mgr.get_repo("fast-repo")["sync_state"] == "synced"
     finally:
         storage.close()
 
@@ -337,7 +395,8 @@ async def test_guarded_merge_guards_clean_merge_and_push_flag(tmp_path: Path) ->
             await mgr.merge_to_user("mergeable", push=True)
         assert exc_push.value.status == 403
 
-        # Guard 2: dirty user checkout refused (409)
+        # Guard 2: dirty user checkout refused (409) even when status.showUntrackedFiles=no
+        git_run(user_repo, "config", "status.showUntrackedFiles", "no")
         dirty_file = user_repo / "dirty.txt"
         dirty_file.write_text("uncommitted\n", encoding="utf-8")
         with pytest.raises(HubOperationError) as exc_dirty:
@@ -345,6 +404,7 @@ async def test_guarded_merge_guards_clean_merge_and_push_flag(tmp_path: Path) ->
         assert exc_dirty.value.status == 409
         assert exc_dirty.value.reason == "user_checkout_dirty"
         dirty_file.unlink()
+        git_run(user_repo, "config", "--unset", "status.showUntrackedFiles")
 
         # Guard 3: detached HEAD refused (409)
         cur_sha = git_run(user_repo, "rev-parse", "HEAD").stdout.strip()

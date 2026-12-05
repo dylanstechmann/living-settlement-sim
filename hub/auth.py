@@ -1,4 +1,4 @@
-"""Token persistence (0600), HttpOnly session cookies, Bearer auth, and Origin checks."""
+"""Token persistence (0600), HttpOnly session cookies, Bearer auth, and Origin/Host checks."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from aiohttp import web
 SESSION_COOKIE_NAME = "settlement_hub_session"
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 MAX_SESSIONS = 256
+MAX_SPECTATOR_SESSIONS = 128
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 @dataclass(frozen=True)
@@ -54,7 +56,8 @@ def resolve_data_dir(cli_data_dir: Path | str | None = None, env: Mapping[str, s
     return (Path.home() / ".local" / "share" / "living-settlement-hub").resolve()
 
 
-def _ensure_private_dir(path: Path) -> None:
+def ensure_private_dir(path: Path) -> None:
+    """Create directory with 0700 permissions on POSIX."""
     path.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
         try:
@@ -64,26 +67,50 @@ def _ensure_private_dir(path: Path) -> None:
 
 
 def _load_or_create_token_file(path: Path) -> str:
-    """Read or generate a high-entropy token file with strict 0600 permissions."""
-    _ensure_private_dir(path.parent)
-    if path.is_file():
-        if os.name != "nt":
-            mode = stat.S_IMODE(path.stat().st_mode)
-            if mode != 0o600:
-                os.chmod(path, 0o600)
-        token = path.read_text(encoding="ascii").strip()
-        if len(token) >= 24:
-            return token
+    """Read or generate a high-entropy token file with strict 0600 permissions and O_NOFOLLOW."""
+    ensure_private_dir(path.parent)
+    if path.is_symlink():
+        raise PermissionError(f"Refusing to read or write symlinked token file: {path.name}")
+
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if path.exists() and path.is_file():
+        try:
+            if os.name != "nt":
+                fd_r = os.open(str(path), os.O_RDONLY | nofollow)
+                try:
+                    st = os.fstat(fd_r)
+                    if not stat.S_ISREG(st.st_mode):
+                        raise PermissionError(f"Token path is not a regular file: {path.name}")
+                    if stat.S_IMODE(st.st_mode) != 0o600:
+                        os.fchmod(fd_r, 0o600)
+                    with os.fdopen(fd_r, "rb") as fh:
+                        fd_r = -1
+                        raw = fh.read(4096)
+                finally:
+                    if fd_r >= 0:
+                        os.close(fd_r)
+            else:
+                raw = path.read_bytes()[:4096]
+            token = raw.decode("ascii").strip()
+            if len(token) >= 24 and all(33 <= ord(ch) <= 126 for ch in token):
+                return token
+        except (UnicodeDecodeError, OSError):
+            # Corrupt or unreadable token file; regenerate cleanly below.
+            pass
 
     token = secrets.token_urlsafe(32)
     payload = (token + "\n").encode("ascii")
     if os.name != "nt":
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow
+        fd = os.open(str(path), flags, 0o600)
         try:
-            os.write(fd, payload)
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fd = -1
+                fh.write(payload)
         finally:
-            os.close(fd)
-        os.chmod(path, 0o600)
+            if fd >= 0:
+                os.close(fd)
     else:
         path.write_bytes(payload)
     return token
@@ -100,7 +127,7 @@ def _normalize_origin(raw_url: str) -> str | None:
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
         return None
-    if not parsed.hostname:
+    if not parsed.hostname or parsed.username is not None or parsed.password is not None:
         return None
     try:
         port = parsed.port
@@ -114,42 +141,152 @@ def _normalize_origin(raw_url: str) -> str | None:
     return f"{scheme}://{host}:{port}"
 
 
+def _parse_host_header(raw_host: str, scheme: str) -> tuple[str, int] | None:
+    """Parse a Host header strictly, returning (lowercase_hostname, port) or None."""
+    if not raw_host or any(ch.isspace() for ch in raw_host) or "/" in raw_host or "@" in raw_host:
+        return None
+    try:
+        parsed = urlsplit(f"{scheme}://{raw_host}")
+    except ValueError:
+        return None
+    if not parsed.hostname or parsed.path or parsed.query or parsed.fragment:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return parsed.hostname.lower(), port
+
+
+def _get_effective_bound_port(request: web.BaseRequest, fallback_port: int | None) -> int | None:
+    transport = getattr(request, "transport", None)
+    if transport is not None:
+        try:
+            sockname = transport.get_extra_info("sockname")
+        except Exception:
+            sockname = None
+        if isinstance(sockname, (tuple, list)) and len(sockname) >= 2:
+            if isinstance(sockname[1], int) and not isinstance(sockname[1], bool) and sockname[1] > 0:
+                return sockname[1]
+    if fallback_port is not None and fallback_port > 0:
+        return fallback_port
+    return None
+
+
 def _expected_request_origin(request: web.BaseRequest) -> str | None:
     scheme = request.scheme.lower()
     if scheme not in ("http", "https"):
         scheme = "http"
-    host = request.host.strip()
-    if not host:
+    host_headers = request.headers.getall("Host", [])
+    if len(host_headers) != 1:
         return None
-    return _normalize_origin(f"{scheme}://{host}")
+    parsed = _parse_host_header(host_headers[0].strip(), scheme)
+    if parsed is None:
+        return None
+    hostname, port = parsed
+    host_fmt = f"[{hostname}]" if ":" in hostname else hostname
+    return f"{scheme}://{host_fmt}:{port}"
 
 
-def is_same_origin_request(request: web.BaseRequest) -> bool:
-    """Enforce strict same-origin check when Origin, Referer, or Sec-Fetch-Site headers are present."""
+def is_valid_host_header(
+    request: web.BaseRequest,
+    *,
+    loopback_only: bool = False,
+    bound_port: int | None = None,
+) -> bool:
+    """Validate Host header (enforcing loopback hostname and actual bound port when --lan is off)."""
+    scheme = request.scheme.lower()
+    if scheme not in ("http", "https"):
+        scheme = "http"
+    host_headers = request.headers.getall("Host", [])
+    if len(host_headers) != 1:
+        return False
+    parsed = _parse_host_header(host_headers[0].strip(), scheme)
+    if parsed is None:
+        return False
+    if loopback_only:
+        hostname, port = parsed
+        if hostname not in LOOPBACK_HOSTS:
+            return False
+        effective_port = _get_effective_bound_port(request, bound_port)
+        if effective_port is not None and port != effective_port:
+            return False
+    return True
+
+
+def require_valid_host(
+    request: web.BaseRequest,
+    *,
+    loopback_only: bool = False,
+    bound_port: int | None = None,
+) -> None:
+    """Raise HTTP 403 if Host header fails validation (mitigates DNS rebinding)."""
+    if not is_valid_host_header(request, loopback_only=loopback_only, bound_port=bound_port):
+        raise web.HTTPForbidden(
+            text='{"error": "invalid_host_header"}',
+            content_type="application/json",
+        )
+
+
+def is_same_origin_request(
+    request: web.BaseRequest,
+    *,
+    require_origin: bool = False,
+    loopback_only: bool = False,
+    bound_port: int | None = None,
+) -> bool:
+    """Enforce strict Host, Sec-Fetch-Site, duplicate-Origin, and Origin/Referer checks."""
+    if not is_valid_host_header(request, loopback_only=loopback_only, bound_port=bound_port):
+        return False
+
     expected = _expected_request_origin(request)
     if expected is None:
         return False
 
-    fetch_site = request.headers.get("Sec-Fetch-Site")
-    if fetch_site is not None and fetch_site.strip().lower() not in ("same-origin", "none"):
+    fetch_sites = request.headers.getall("Sec-Fetch-Site", [])
+    if len(fetch_sites) > 1:
+        return False
+    if len(fetch_sites) == 1 and fetch_sites[0].strip().lower() != "same-origin":
         return False
 
-    origin_hdr = request.headers.get("Origin")
-    if origin_hdr is not None:
-        actual = _normalize_origin(origin_hdr)
+    origins = request.headers.getall("Origin", [])
+    if len(origins) > 1:
+        return False
+    if len(origins) == 1:
+        actual = _normalize_origin(origins[0])
         return actual is not None and hmac.compare_digest(actual, expected)
 
-    referer_hdr = request.headers.get("Referer")
-    if referer_hdr is not None:
-        actual = _normalize_origin(referer_hdr)
+    if require_origin:
+        return False
+
+    referers = request.headers.getall("Referer", [])
+    if len(referers) > 1:
+        return False
+    if len(referers) == 1:
+        actual = _normalize_origin(referers[0])
         return actual is not None and hmac.compare_digest(actual, expected)
 
     return True
 
 
-def require_same_origin(request: web.BaseRequest) -> None:
-    """Raise HTTP 403 if a request fails strict Origin/Referer validation."""
-    if not is_same_origin_request(request):
+def require_same_origin(
+    request: web.BaseRequest,
+    *,
+    require_origin: bool = False,
+    loopback_only: bool = False,
+    bound_port: int | None = None,
+) -> None:
+    """Raise HTTP 403 if a request fails strict Host, Sec-Fetch-Site, or Origin validation."""
+    if not is_same_origin_request(
+        request,
+        require_origin=require_origin,
+        loopback_only=loopback_only,
+        bound_port=bound_port,
+    ):
         raise web.HTTPForbidden(
             text='{"error": "cross_origin_forbidden"}',
             content_type="application/json",
@@ -166,7 +303,7 @@ class AuthManager:
         self.spectator_token_path = self.data_dir / "spectator.token"
         self.secrets_path = self.data_dir / "secrets.json"
 
-        _ensure_private_dir(self.data_dir)
+        ensure_private_dir(self.data_dir)
         self._owner_token = _load_or_create_token_file(self.owner_token_path)
         self._spectator_token: str | None = (
             _load_or_create_token_file(self.spectator_token_path) if self.spectators_enabled else None
@@ -192,7 +329,7 @@ class AuthManager:
 
     def create_session(self, role: str) -> str:
         now = time.monotonic()
-        self._prune_sessions(now)
+        self._prune_sessions(now, incoming_role=role)
         sid = secrets.token_urlsafe(32)
         self._sessions[sid] = _SessionRecord(role=role, created_at=now)
         return sid
@@ -201,13 +338,38 @@ class AuthManager:
         if sid:
             self._sessions.pop(sid, None)
 
-    def _prune_sessions(self, now: float) -> None:
+    def _evict_oldest_by_role(self, role: str) -> bool:
+        for sid, rec in self._sessions.items():
+            if rec.role == role:
+                self._sessions.pop(sid, None)
+                return True
+        return False
+
+    def _prune_sessions(self, now: float, *, incoming_role: str = "owner") -> None:
         expired = [k for k, rec in self._sessions.items() if now - rec.created_at > SESSION_TTL_SECONDS]
         for k in expired:
             self._sessions.pop(k, None)
+
+        if incoming_role == "spectator":
+            spec_count = sum(1 for rec in self._sessions.values() if rec.role == "spectator")
+            while spec_count >= MAX_SPECTATOR_SESSIONS:
+                if not self._evict_oldest_by_role("spectator"):
+                    break
+                spec_count -= 1
+            while len(self._sessions) >= MAX_SESSIONS:
+                # Spectators must NEVER evict owner sessions.
+                if not self._evict_oldest_by_role("spectator"):
+                    raise web.HTTPTooManyRequests(
+                        text='{"error": "session_limit_reached"}',
+                        content_type="application/json",
+                    )
+            return
+
+        # Incoming owner session: evict spectator sessions first before any owner session.
         while len(self._sessions) >= MAX_SESSIONS:
-            oldest = next(iter(self._sessions))
-            self._sessions.pop(oldest, None)
+            if not self._evict_oldest_by_role("spectator"):
+                if not self._evict_oldest_by_role("owner"):
+                    break
 
     def lookup_session(self, sid: str | None) -> str | None:
         if not sid:

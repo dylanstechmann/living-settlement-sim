@@ -32,6 +32,7 @@
           "description": "Run stdlib unittest suite for Anthro-01 model and RL fixtures.",
           "argv": [
             "python3",
+            "-B",
             "-m",
             "unittest",
             "discover",
@@ -225,8 +226,11 @@
           "description": "Run pytest checks for the compound atlas.",
           "argv": [
             "python3",
+            "-B",
             "-m",
             "pytest",
+            "-p",
+            "no:cacheprovider",
             "-q"
           ],
           "params": {},
@@ -253,8 +257,11 @@
           "description": "Run drone planning and tolerance model tests.",
           "argv": [
             "python3",
+            "-B",
             "-m",
             "pytest",
+            "-p",
+            "no:cacheprovider",
             "-q"
           ],
           "params": {},
@@ -330,8 +337,11 @@
           "description": "Run dimensionless fixture verification suite.",
           "argv": [
             "python3",
+            "-B",
             "-m",
             "pytest",
+            "-p",
+            "no:cacheprovider",
             "-q"
           ],
           "params": {},
@@ -357,8 +367,11 @@
           "description": "Run M01 gantry study verification tests.",
           "argv": [
             "python3",
+            "-B",
             "-m",
             "pytest",
+            "-p",
+            "no:cacheprovider",
             "-q",
             "cad-studies/m01-gantry/tests"
           ],
@@ -385,8 +398,11 @@
           "description": "Run storm sequence and nutrient ledger verification tests.",
           "argv": [
             "python3",
+            "-B",
             "-m",
             "pytest",
+            "-p",
+            "no:cacheprovider",
             "-q"
           ],
           "params": {},
@@ -412,6 +428,7 @@
           "description": "Run unittest discovery across habitat resource models.",
           "argv": [
             "python3",
+            "-B",
             "-m",
             "unittest",
             "discover",
@@ -515,8 +532,11 @@
           "description": "Run base-editing evidence verification tests.",
           "argv": [
             "python3",
+            "-B",
             "-m",
             "pytest",
+            "-p",
+            "no:cacheprovider",
             "-q"
           ],
           "params": {},
