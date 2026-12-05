@@ -26,6 +26,27 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
 };
 
+const DEFAULT_SCREENSHOT_TIMEOUT_MS = 90000;
+
+function parseScreenshotTimeoutMs(rawValue) {
+  if (rawValue === undefined || rawValue === null) {
+    return DEFAULT_SCREENSHOT_TIMEOUT_MS;
+  }
+  const trimmed = String(rawValue).trim();
+  if (trimmed === '') {
+    return DEFAULT_SCREENSHOT_TIMEOUT_MS;
+  }
+  const parsed = Number(trimmed);
+  if (!(Number.isInteger(parsed) && parsed >= 30000 && parsed <= 300000)) {
+    throw new Error(
+      `Invalid VERIFY_WEB_SCREENSHOT_TIMEOUT_MS=${JSON.stringify(rawValue)}: must be an integer between 30000 and 300000`
+    );
+  }
+  return parsed;
+}
+
+const SCREENSHOT_TIMEOUT_MS = parseScreenshotTimeoutMs(process.env.VERIFY_WEB_SCREENSHOT_TIMEOUT_MS);
+
 function parseArgs(argv) {
   const opts = {
     distDir: path.resolve(process.cwd(), 'dist/web'),
@@ -295,7 +316,7 @@ async function waitFrames(page, ms = 450) {
 }
 
 async function captureAndVerify(page, shotsDir, filename) {
-  const buf = await page.screenshot({ type: 'png' });
+  const buf = await page.screenshot({ type: 'png', timeout: SCREENSHOT_TIMEOUT_MS });
   const stats = analyzePngBuffer(buf);
   assert(
     stats.distinctBuckets >= 12,

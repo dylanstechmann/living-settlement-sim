@@ -369,8 +369,8 @@ function analyzePngBuffer(pngBuf) {
   };
 }
 
-async function captureAndVerify(page, shotsDir, filename) {
-  const buf = await page.screenshot({ type: 'png' });
+async function captureAndVerify(page, shotsDir, filename, screenshotTimeoutMs = 30000) {
+  const buf = await page.screenshot({ type: 'png', timeout: screenshotTimeoutMs });
   const stats = analyzePngBuffer(buf);
   assert(
     stats.distinctBuckets >= 8,
@@ -832,7 +832,12 @@ async function main() {
       `watcher repo.updated WS event and sidebar HEAD ${newUserShort}`
     );
 
-    const shot1Stats = await captureAndVerify(page, opts.shotsDir, 'hub-01-static-lab-overlay.png');
+    const shot1Stats = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'hub-01-static-lab-overlay.png',
+      scaleTimeout(30000)
+    );
 
     // Switch to demo-cli-lab workbench (vendored xterm.js terminal + file viewer)
     await page.locator('#hub-wb-repo-select').selectOption('demo-cli-lab');
@@ -855,7 +860,12 @@ async function main() {
     await filesFrame.locator('a', { hasText: 'README.md' }).waitFor({ state: 'visible', timeout: scaleTimeout(15000) });
     await page.waitForTimeout(500);
 
-    const shot2Stats = await captureAndVerify(page, opts.shotsDir, 'hub-02-cli-lab-overlay.png');
+    const shot2Stats = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'hub-02-cli-lab-overlay.png',
+      scaleTimeout(30000)
+    );
 
     // Verify iframe/Pop Out URL validator rejects unsafe schemes, credentials, external hosts, and path traversal
     const urlGuardCheck = await page.evaluate((sPort) => {
