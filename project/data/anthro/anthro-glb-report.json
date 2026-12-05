@@ -2,18 +2,18 @@
   "blender_version": "4.0.2",
   "body_count": 104,
   "budget_bytes": 2097152,
-  "bytes": 1668156,
+  "bytes": 1734824,
   "glb_res_path": "res://assets/anthro/anthro01_endoskeleton.glb",
   "lod_mesh_count": 258,
   "lod_total_tris": {
-    "lod0": 40445,
-    "lod1": 15305,
-    "lod2": 7126
+    "lod0": 40020,
+    "lod1": 17318,
+    "lod2": 8724
   },
   "lod_total_verts": {
-    "lod0": 20700,
-    "lod1": 8180,
-    "lod2": 4111
+    "lod0": 20454,
+    "lod1": 9149,
+    "lod2": 4880
   },
   "materials": [
     "PBR_endo_carbon",
@@ -21,13 +21,13 @@
     "PBR_endo_titanium"
   ],
   "primitive_count": 261,
-  "rig_manifest_sha256": "b239c481f4e08511269e6e83647477cdebd713bbf1e3bfdc520f64e9b569e24e",
+  "rig_manifest_sha256": "f8ab16aad263fda27513219bee28e3781ba7bc695ab828cd5b53a971ab551f7b",
   "schema": "living-settlement-sim/anthro-glb-report/1",
-  "sha256": "717cf86521bae6bc43623e33256bc158ecef683b19e9ed5eba9f90408ab0cedd",
+  "sha256": "6cdcd5c36c50e9a51da342e01b8ddccd3fcc3fa932fbfd413fb888aa599daa15",
   "standing_aabb_godot_m": [
     0.4503,
-    1.6882,
-    0.3418
+    1.6887,
+    0.3415
   ],
   "visual_body_count": 86
 }

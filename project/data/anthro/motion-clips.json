@@ -2792,7 +2792,7 @@
     }
   },
   "nq": 129,
-  "rig_manifest_sha256": "b239c481f4e08511269e6e83647477cdebd713bbf1e3bfdc520f64e9b569e24e",
+  "rig_manifest_sha256": "f8ab16aad263fda27513219bee28e3781ba7bc695ab828cd5b53a971ab551f7b",
   "robot_id": "anthro-01",
   "schema": "living-settlement-sim/anthro-motion-clips/1",
   "standing_min_foot_z_m": 0.00937

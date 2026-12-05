@@ -1,8 +1,8 @@
 {
   "files": {
     "project/data/anthro/build-manifest.json": {
-      "bytes": 42020,
-      "sha256": "a4a55f0be6aa8f83b0cb3b266c98d0ee615d0479753631ec215e8bbf8a68c739"
+      "bytes": 41962,
+      "sha256": "c16a44d1560630f04b8666f18334e5cfc081cfc8481c4e91739946bd67788187"
     },
     "project/data/anthro/policies/smoke_untrained.json": {
       "bytes": 733231,
@@ -17,8 +17,8 @@
       "sha256": "a274d843e0219cba349a1acf02a01680371256fe7d04d730c25be4dbe659e1f2"
     },
     "project/data/anthro/rig-manifest.json": {
-      "bytes": 579288,
-      "sha256": "b239c481f4e08511269e6e83647477cdebd713bbf1e3bfdc520f64e9b569e24e"
+      "bytes": 586742,
+      "sha256": "f8ab16aad263fda27513219bee28e3781ba7bc695ab828cd5b53a971ab551f7b"
     },
     "web/anthro/anthro01_physics.xml": {
       "bytes": 691815,
@@ -26,6 +26,6 @@
     }
   },
   "schema": "living-settlement-sim/anthro-model-pin/1",
-  "source_commit_sha": "ca6ea1c1e88f14402a7a0c978e15dfbda8333679",
+  "source_commit_sha": "c4c48675e9134a64876e92b7982bbddeeab71d4f",
   "source_repo": "humanoid-robotics"
 }
