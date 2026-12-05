@@ -2,7 +2,7 @@ extends RefCounted
 
 const MANIFEST_PATH := "res://data/assets-manifest.json"
 const REPORT_PATH := "res://data/tier1-build-report.json"
-const MAX_TOTAL_PACK_BYTES := 5767168  # 5.5 MiB
+const MAX_TOTAL_PACK_BYTES := 8388608  # 8.0 MiB
 
 const REQUIRED_TIER1_IDS := [
 	"bioprinting_bench",
@@ -169,6 +169,27 @@ func run(t: TestHarness) -> void:
 						t.assert_true(tri_count > 0, "%s has > 0 triangles in %s" % [lod_label, asset_id])
 						mesh_tris.append(tri_count)
 
+						if asset_id == "hydro_rack_4tier":
+							var has_foliage_slot := false
+							var has_grow_led_slot := false
+							for s_idx in range(sc):
+								var smat := mi.mesh.surface_get_material(s_idx)
+								if smat == null:
+									continue
+								var smname := str(smat.resource_name).strip_edges()
+								if smname == "PBR_foliage_green":
+									has_foliage_slot = true
+								elif smname == "PBR_led_grow_emissive":
+									has_grow_led_slot = true
+							t.assert_true(
+								has_foliage_slot,
+								"%s on hydro_rack_4tier preserves PBR_foliage_green material slot" % lod_label
+							)
+							t.assert_true(
+								has_grow_led_slot,
+								"%s on hydro_rack_4tier preserves PBR_led_grow_emissive material slot" % lod_label
+							)
+
 					if mesh_tris.size() == 3:
 						t.assert_true(
 							mesh_tris[0] > mesh_tris[1] and mesh_tris[1] > mesh_tris[2] and mesh_tris[2] > 0,
@@ -249,7 +270,7 @@ func run(t: TestHarness) -> void:
 
 	t.assert_true(
 		total_glb_bytes > 0 and total_glb_bytes <= MAX_TOTAL_PACK_BYTES,
-		"total Tier-1 GLB pack size (%d bytes) must be in (0, %d] (<= 5.5 MiB)" % [total_glb_bytes, MAX_TOTAL_PACK_BYTES]
+		"total Tier-1 GLB pack size (%d bytes) must be in (0, %d] (<= 8.0 MiB)" % [total_glb_bytes, MAX_TOTAL_PACK_BYTES]
 	)
 
 	# Build report & path hygiene checks

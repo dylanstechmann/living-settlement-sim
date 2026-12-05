@@ -65,16 +65,29 @@ func _test_asset_library_manifest_caching_and_fallback(t: TestHarness) -> void:
 				var center := aabb.position + aabb.size * 0.5
 				t.assert_near(center.x, 0.0, 0.02, "centered on X for " + aid)
 				t.assert_near(center.z, 0.0, 0.02, "centered on Z for " + aid)
-				t.assert_near(aabb.size.x, target_sz.x, 0.02, "AABB width matches target_size_m.x for " + aid)
 				t.assert_near(aabb.size.y, target_sz.y, 0.02, "AABB height matches target_size_m.y for " + aid)
-				t.assert_near(aabb.size.z, target_sz.z, 0.02, "AABB depth matches target_size_m.z for " + aid)
+				if bool(vis.get_meta("tier1_uniform_fit", false)):
+					# AI-ingested sculpted assets preserve natural aspect ratio via uniform height scaling
+					t.assert_gt(aabb.size.x, 0.02, "AI-ingested AABB width > 0.02 for " + aid)
+					t.assert_gt(aabb.size.z, 0.02, "AI-ingested AABB depth > 0.02 for " + aid)
+					t.assert_true(
+						aabb.size.x <= target_sz.x * 2.20 + 0.03,
+						"AI-ingested AABB width (%.3f) within uniform footprint cap for %s" % [aabb.size.x, aid]
+					)
+					t.assert_true(
+						aabb.size.z <= target_sz.z * 2.20 + 0.03,
+						"AI-ingested AABB depth (%.3f) within uniform footprint cap for %s" % [aabb.size.z, aid]
+					)
+				else:
+					t.assert_near(aabb.size.x, target_sz.x, 0.02, "AABB width matches target_size_m.x for " + aid)
+					t.assert_near(aabb.size.z, target_sz.z, 0.02, "AABB depth matches target_size_m.z for " + aid)
 
 			# Vertex AO opt-in check across every surface of every MeshInstance3D
 			var ao_checked := _assert_vertex_ao_surface_opt_in(t, vis, aid)
 			t.assert_true(ao_checked >= 3, "verified ARRAY_COLOR vertex AO opt-in on >= 3 surfaces for " + aid)
 			vis.free()
 
-	# Second instantiate of already-cached asset reuses PackedScene cache & supports custom target_size_m fit
+	# Second instantiate of already-cached assets reuses PackedScene cache & tests both uniform + non-uniform custom fit
 	var custom_sz := Vector3(3.0, 2.5, 1.2)
 	var vis_cached := lib.instantiate_visual("hydro_rack_4tier", custom_sz, "high")
 	t.assert_eq(lib.get_loaded_scene_count(), expected_cache, "second instantiate reuses cached PackedScene without increasing cache count")
@@ -84,10 +97,27 @@ func _test_asset_library_manifest_caching_and_fallback(t: TestHarness) -> void:
 		if lod0_c != null and lod0_c.mesh != null:
 			var aabb_c := _transformed_aabb(vis_cached, lod0_c)
 			t.assert_near(aabb_c.position.y, 0.0, 0.02, "custom-fit visual stays bottom flush at y=0")
-			t.assert_near(aabb_c.size.x, custom_sz.x, 0.03, "custom-fit visual scales width to target_size_m.x")
 			t.assert_near(aabb_c.size.y, custom_sz.y, 0.03, "custom-fit visual scales height to target_size_m.y")
-			t.assert_near(aabb_c.size.z, custom_sz.z, 0.03, "custom-fit visual scales depth to target_size_m.z")
+			if bool(vis_cached.get_meta("tier1_uniform_fit", false)):
+				t.assert_gt(aabb_c.size.x, 0.02, "custom-fit uniform AI visual keeps positive width")
+				t.assert_gt(aabb_c.size.z, 0.02, "custom-fit uniform AI visual keeps positive depth")
+			else:
+				t.assert_near(aabb_c.size.x, custom_sz.x, 0.03, "custom-fit visual scales width to target_size_m.x")
+				t.assert_near(aabb_c.size.z, custom_sz.z, 0.03, "custom-fit visual scales depth to target_size_m.z")
 		vis_cached.free()
+
+	var custom_solar := Vector3(5.4, 1.5, 2.5)
+	var vis_solar := lib.instantiate_visual("solar_panel_row_5kw", custom_solar, "high")
+	t.assert_eq(lib.get_loaded_scene_count(), expected_cache, "cached solar_panel_row_5kw reuses PackedScene")
+	if vis_solar != null:
+		var lod0_s := _find_lod_mesh(vis_solar, "LOD0_High")
+		if lod0_s != null and lod0_s.mesh != null:
+			var aabb_s := _transformed_aabb(vis_solar, lod0_s)
+			t.assert_near(aabb_s.position.y, 0.0, 0.02, "non-uniform custom-fit visual stays bottom flush at y=0")
+			t.assert_near(aabb_s.size.x, custom_solar.x, 0.03, "non-uniform custom-fit visual scales width to target_size_m.x")
+			t.assert_near(aabb_s.size.y, custom_solar.y, 0.03, "non-uniform custom-fit visual scales height to target_size_m.y")
+			t.assert_near(aabb_s.size.z, custom_solar.z, 0.03, "non-uniform custom-fit visual scales depth to target_size_m.z")
+		vis_solar.free()
 
 	# visual_asset_tier == "tier0" returns null cleanly
 	t.assert_eq(lib.set_visual_asset_tier("tier0"), "tier0", "set_visual_asset_tier switches to tier0")

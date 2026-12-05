@@ -288,7 +288,7 @@ def count_mesh_tris(gltf: dict[str, Any], mesh_idx: int) -> int:
 
 
 def test_local_3d_gen_dry_run_and_cli(tmp_dir: Path) -> None:
-    print("[1/7] Testing run_local_3d_gen.py CLI, --dry-run presets, and live exit-2 guard...")
+    print("[1/8] Testing run_local_3d_gen.py CLI, --dry-run presets, and live exit-2 guard...")
     py = sys.executable
 
     p1 = run_cmd([py, "-B", str(RUNNER_SCRIPT), "--backend", "hunyuan3d", "--vram", "16gb", "--dry-run"])
@@ -320,8 +320,9 @@ def test_local_3d_gen_dry_run_and_cli(tmp_dir: Path) -> None:
     assert "animal_rover_01" not in p4.stdout, "Filtered-out asset should not appear in --only plan"
 
     p5 = run_cmd([py, "-B", str(RUNNER_SCRIPT), "--list-assets"])
-    assert "Track B Concept Assets (7 discovered):" in p5.stdout
+    assert "Track B Concept Assets (19 discovered):" in p5.stdout, f"Expected 19 discovered concepts, got:\n{p5.stdout}"
     assert "3.30m" in p5.stdout, "Expected offworld_fission_pod height synced to 3.30m"
+    assert "hydro_rack_4tier" in p5.stdout and "bioprinting_bench" in p5.stdout, "Expected Wave-2 concepts listed"
 
     p6 = run_cmd([py, "-B", str(RUNNER_SCRIPT), "--print-setup", "--backend", "hunyuan3d"])
     assert "uv pip install" in p6.stdout and "pip install" in p6.stdout and "--repo-dir" in p6.stdout
@@ -356,7 +357,7 @@ def test_local_3d_gen_dry_run_and_cli(tmp_dir: Path) -> None:
 
 def generate_synthetic_highpoly_raw_glb(raw_glb: Path, tmp_dir: Path) -> None:
     """Use headless Blender 4.0.2 to create a dense multi-part raw AI .glb with camera, light, and 1024px texture."""
-    print("[2/7] Synthesizing dense raw AI .glb (>= 12,000 tris, 1024px texture, Camera+Light, 5.0m floating)...")
+    print("[2/8] Synthesizing dense raw AI .glb (>= 12,000 tris, 1024px texture, Camera+Light, 5.0m floating)...")
     blender_bin = resolve_executable("BLENDER_BIN", "blender", "/usr/bin/blender")
     assert blender_bin is not None, "Blender executable not found"
     synth_script = tmp_dir / "make_synthetic_raw.py"
@@ -625,7 +626,7 @@ def assert_ingested_glb_contract(
 
 
 def test_single_file_ingest(raw_glb: Path, tmp_dir: Path) -> Path:
-    print("[3/7] Running tools/ingest_ai_glb.sh --dry-run and single-file ingest (--no-update-manifests)...")
+    print("[3/8] Running tools/ingest_ai_glb.sh --dry-run and single-file ingest (--no-update-manifests)...")
     out_dir = tmp_dir / "out_single"
     dry_proc = run_cmd(
         [
@@ -660,7 +661,7 @@ def test_single_file_ingest(raw_glb: Path, tmp_dir: Path) -> Path:
     ingested_glb = out_dir / "researcher_avatar.glb"
     assert ingested_glb.is_file(), "Ingested researcher_avatar.glb was not created"
 
-    print("[4/7] Asserting binary GLB, 3-tier LODs, COLOR_0 AO, image downscale, and grounding...")
+    print("[4/8] Asserting binary GLB, 3-tier LODs, COLOR_0 AO, image downscale, and grounding...")
     stats = assert_ingested_glb_contract(ingested_glb, expected_height_m=1.75)
     lt = stats["lod_tris"]
     print(
@@ -673,7 +674,7 @@ def test_single_file_ingest(raw_glb: Path, tmp_dir: Path) -> Path:
 
 
 def test_manifest_and_report_isolation(raw_dir: Path, tmp_dir: Path) -> None:
-    print("[5/7] Testing batch manifest & build-report isolation on temp copies...")
+    print("[5/8] Testing batch manifest & build-report isolation on temp copies...")
     temp_manifest = tmp_dir / "assets-manifest.json"
     temp_report = tmp_dir / "tier1-build-report.json"
     out_batch = tmp_dir / "out_batch"
@@ -753,7 +754,7 @@ def test_manifest_and_report_isolation(raw_dir: Path, tmp_dir: Path) -> None:
 
 def test_edge_cases(tmp_dir: Path) -> None:
     """Test low-poly strict LODs, untextured fallback PBR + COLOR_0, --yaw-deg 180, --out-dir guard, and --help."""
-    print("[6/7] Testing edge cases (low-poly ~400 tris, untextured fallback PBR, --yaw-deg 180, guards)...")
+    print("[6/8] Testing edge cases (low-poly ~400 tris, untextured fallback PBR, --yaw-deg 180, guards)...")
     blender_bin = resolve_executable("BLENDER_BIN", "blender", "/usr/bin/blender")
     assert blender_bin is not None, "Blender executable not found"
 
@@ -895,13 +896,165 @@ bpy.ops.export_scene.gltf(
     )
 
 
+def test_hydro_rack_live_slots(tmp_dir: Path) -> None:
+    """Verify hydro_rack_4tier extracts & preserves PBR_foliage_green + PBR_led_grow_emissive across all 3 LODs."""
+    print("[7/8] Testing hydro_rack_4tier live material slot extraction (PBR_foliage_green + PBR_led_grow_emissive)...")
+    blender_bin = resolve_executable("BLENDER_BIN", "blender", "/usr/bin/blender")
+    assert blender_bin is not None, "Blender executable not found"
+
+    hydro_raw = tmp_dir / "hydro_raw" / "hydro_rack_4tier.glb"
+    maker = tmp_dir / "make_hydro_raw.py"
+    maker.write_text(
+        """
+import sys
+import bpy
+from pathlib import Path
+
+out_path = Path(sys.argv[sys.argv.index("--") + 1])
+bpy.ops.wm.read_factory_settings(use_empty=True)
+
+# 256x256 3-band UV atlas:
+#   v in [0.00, 0.33): neutral aluminum grey (0.55, 0.57, 0.60)
+#   v in [0.33, 0.67): vivid leafy green     (0.18, 0.65, 0.16)
+#   v in [0.67, 1.00]: magenta-pink grow LED (0.92, 0.18, 0.94)
+tex_size = 256
+img = bpy.data.images.new("SyntheticHydroAtlas", width=tex_size, height=tex_size, alpha=False)
+pixels = [0.0] * (tex_size * tex_size * 4)
+for y in range(tex_size):
+    fv = y / float(tex_size)
+    if fv < 0.33:
+        r, g, b = 0.55, 0.57, 0.60
+    elif fv < 0.67:
+        r, g, b = 0.18, 0.65, 0.16
+    else:
+        r, g, b = 0.92, 0.18, 0.94
+    row = y * tex_size * 4
+    for x in range(tex_size):
+        idx = row + x * 4
+        pixels[idx] = r
+        pixels[idx + 1] = g
+        pixels[idx + 2] = b
+        pixels[idx + 3] = 1.0
+img.pixels.foreach_set(pixels)
+img.pack()
+
+mat = bpy.data.materials.new("Tripo_Hydro_Baked")
+mat.use_nodes = True
+bsdf = mat.node_tree.nodes.get("Principled BSDF")
+tex_node = mat.node_tree.nodes.new("ShaderNodeTexImage")
+tex_node.image = img
+mat.node_tree.links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
+
+def add_uv_box(name, loc, scale, v_target):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=10, radius=0.5, location=loc)
+    obj = bpy.context.active_object
+    obj.name = name
+    obj.scale = scale
+    obj.data.materials.append(mat)
+    uv_layer = obj.data.uv_layers.active or obj.data.uv_layers.new(name="UVMap")
+    for loop_uv in uv_layer.data:
+        loop_uv.uv = (0.5, v_target)
+    return obj
+
+# Frame + reservoir (z in [0.0, 2.3], grey band v=0.15)
+add_uv_box("Reservoir", (0.0, 0.0, 0.15), (1.8, 0.7, 0.30), 0.15)
+add_uv_box("PostL", (-0.95, 0.0, 1.15), (0.12, 0.72, 2.30), 0.15)
+add_uv_box("PostR", (0.95, 0.0, 1.15), (0.12, 0.72, 2.30), 0.15)
+# 4 tiers of leafy green canopies (v=0.50) + 4 magenta LED bars (v=0.85)
+for tz in (0.50, 0.98, 1.46, 1.94):
+    add_uv_box(f"Foliage_{tz:.2f}", (0.0, 0.0, tz), (1.70, 0.62, 0.22), 0.50)
+    add_uv_box(f"GrowLed_{tz:.2f}", (0.0, 0.0, tz + 0.24), (1.66, 0.18, 0.06), 0.85)
+
+out_path.parent.mkdir(parents=True, exist_ok=True)
+bpy.ops.export_scene.gltf(
+    filepath=str(out_path),
+    export_format="GLB",
+    export_yup=True,
+    export_apply=True,
+    export_normals=True,
+    export_texcoords=True,
+    export_materials="EXPORT",
+    export_animations=False,
+)
+""",
+        encoding="utf-8",
+    )
+
+    env = dict(os.environ)
+    env["PATH"] = f"/usr/bin:/bin:{env.get('PATH', '')}"
+    run_cmd(
+        [
+            blender_bin,
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            str(maker),
+            "--",
+            str(hydro_raw),
+        ],
+        env=env,
+    )
+
+    hydro_out = tmp_dir / "hydro_out"
+    run_cmd(
+        [
+            "bash",
+            str(INGEST_WRAPPER),
+            "--input",
+            str(hydro_raw),
+            "--asset-id",
+            "hydro_rack_4tier",
+            "--out-dir",
+            str(hydro_out),
+            "--no-update-manifests",
+        ]
+    )
+
+    ingested_hydro = hydro_out / "hydro_rack_4tier.glb"
+    assert ingested_hydro.is_file(), "Ingested hydro_rack_4tier.glb was not created"
+    stats = assert_ingested_glb_contract(ingested_hydro, expected_height_m=2.30, require_image=True)
+
+    gltf, _bin, _sz = parse_glb(ingested_hydro)
+    mats = [str(m.get("name", "")).strip() for m in gltf.get("materials", [])]
+    assert "PBR_foliage_green" in mats, f"Missing PBR_foliage_green in {mats}"
+    assert "PBR_led_grow_emissive" in mats, f"Missing PBR_led_grow_emissive in {mats}"
+
+    nodes = gltf.get("nodes", [])
+    meshes = gltf.get("meshes", [])
+    lod_mesh_idx: dict[str, int] = {}
+    for node in nodes:
+        if "mesh" not in node:
+            continue
+        mi = int(node["mesh"])
+        for lod_name in ("LOD0_High", "LOD1_Medium", "LOD2_Low"):
+            if str(node.get("name", "")) == lod_name or str(meshes[mi].get("name", "")) == lod_name:
+                lod_mesh_idx[lod_name] = mi
+    for lod_name in ("LOD0_High", "LOD1_Medium", "LOD2_Low"):
+        mi = lod_mesh_idx[lod_name]
+        lod_mats = {
+            mats[int(p["material"])]
+            for p in meshes[mi].get("primitives", [])
+            if "material" in p and 0 <= int(p["material"]) < len(mats)
+        }
+        assert "PBR_foliage_green" in lod_mats, f"{lod_name} missing PBR_foliage_green (found {lod_mats})"
+        assert "PBR_led_grow_emissive" in lod_mats, f"{lod_name} missing PBR_led_grow_emissive (found {lod_mats})"
+
+    lt = stats["lod_tris"]
+    print(
+        f"      PASS: hydro_rack_4tier preserved PBR_foliage_green + PBR_led_grow_emissive across all 3 LODs "
+        f"(LODs={lt['lod0']}/{lt['lod1']}/{lt['lod2']}, {stats['bytes'] / 1024.0:.1f} KiB)."
+    )
+
+
 def test_godot_runtime_gltf_load(ingested_glb: Path, tmp_dir: Path) -> None:
     godot_bin = resolve_executable("GODOT_BIN", "godot")
     if not godot_bin:
-        print("[7/7] SKIP: Godot binary not found (set GODOT_BIN or put `godot` on PATH to run runtime glTF check).")
+        print("[8/8] SKIP: Godot binary not found (set GODOT_BIN or put `godot` on PATH to run runtime glTF check).")
         return
 
-    print(f"[7/7] Verifying Godot runtime GLTFDocument load via {Path(godot_bin).name}...")
+    print(f"[8/8] Verifying Godot runtime GLTFDocument load via {Path(godot_bin).name}...")
     godot_dir = tmp_dir / "godot_probe"
     godot_dir.mkdir(parents=True, exist_ok=True)
     (godot_dir / "project.godot").write_text(
@@ -1061,6 +1214,7 @@ def main() -> int:
         ingested_glb = test_single_file_ingest(raw_glb, tmp_dir)
         test_manifest_and_report_isolation(raw_dir, tmp_dir)
         test_edge_cases(tmp_dir)
+        test_hydro_rack_live_slots(tmp_dir)
         test_godot_runtime_gltf_load(ingested_glb, tmp_dir)
 
     assert sha256_file(COMMITTED_MANIFEST) == pre_manifest_sha, "Committed assets-manifest.json was mutated!"

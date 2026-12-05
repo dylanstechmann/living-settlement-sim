@@ -3,7 +3,7 @@ extends RefCounted
 const MANIFEST_PATH := "res://data/pbr-textures-manifest.json"
 const MAX_TOTAL_WEBP_BYTES := 3670016  # 3.5 MiB
 const MAX_CONCEPT_BYTES := 184320      # 180 KiB
-const MAX_ALL_CONCEPTS_BYTES := 1048576  # 1.0 MiB
+const MAX_ALL_CONCEPTS_BYTES := 2621440  # 2.5 MiB (19 studio concepts)
 
 const REQUIRED_TEXTURE_IDS := [
 	"lab_concrete_floor",
@@ -29,6 +29,18 @@ const REQUIRED_CONCEPT_IDS := [
 	"animal_clover_02",
 	"offworld_fission_pod",
 	"florida_pine_tree",
+	"bioprinting_bench",
+	"regen_incubator_bench",
+	"artificial_womb_bench",
+	"diaper_machine_m01_gantry",
+	"drone_printer_r2",
+	"lab_workbench",
+	"hydro_rack_4tier",
+	"kitchen_galley",
+	"weightlifting_rack",
+	"surface_hatch_house",
+	"offworld_airlock_collar",
+	"air_scrubber_unit",
 ]
 
 
@@ -166,7 +178,7 @@ func run(t: TestHarness) -> void:
 				for item in concepts_var:
 					if item is Dictionary:
 						concepts_by_id[str((item as Dictionary).get("asset_id", ""))] = item
-				t.assert_eq(concepts_by_id.size(), REQUIRED_CONCEPT_IDS.size(), "prompts.json lists all 7 studio concepts")
+				t.assert_eq(concepts_by_id.size(), REQUIRED_CONCEPT_IDS.size(), "prompts.json lists all 19 studio concepts")
 
 				var total_concept_bytes := 0
 				for cid in REQUIRED_CONCEPT_IDS:
@@ -199,7 +211,7 @@ func run(t: TestHarness) -> void:
 
 				t.assert_true(
 					total_concept_bytes > 0 and total_concept_bytes < MAX_ALL_CONCEPTS_BYTES,
-					"all 7 concepts total (%d bytes) < 1.0 MiB (%d)" % [total_concept_bytes, MAX_ALL_CONCEPTS_BYTES]
+					"all 19 concepts total (%d bytes) < 2.5 MiB (%d)" % [total_concept_bytes, MAX_ALL_CONCEPTS_BYTES]
 				)
 
 	# 3) Pipeline script & .gitignore hygiene

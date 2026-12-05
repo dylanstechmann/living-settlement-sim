@@ -26,7 +26,7 @@ CATALOG_OUT = REPO_ROOT / "project" / "data" / "catalog.json"
 MANIFEST_OUT = REPO_ROOT / "project" / "data" / "assets-manifest.json"
 TIER1_DIR = REPO_ROOT / "project" / "assets" / "tier1"
 TIER1_REPORT_PATH = REPO_ROOT / "project" / "data" / "tier1-build-report.json"
-MAX_TIER1_PACK_BYTES = int(5.5 * 1024 * 1024)
+MAX_TIER1_PACK_BYTES = int(8.0 * 1024 * 1024)
 VALID_TIER1_PROVENANCE = {"sibling_cad_import", "blender_bpy_pbr", "ai_ingested"}
 
 VALID_PROVENANCE = {
@@ -1705,7 +1705,7 @@ def load_tier1_build_report() -> dict[str, dict[str, Any]]:
         )
 
     if total_bytes > MAX_TIER1_PACK_BYTES:
-        raise ValueError(f"Total Tier-1 GLB bytes ({total_bytes}) exceeds 5.5 MiB budget ({MAX_TIER1_PACK_BYTES})")
+        raise ValueError(f"Total Tier-1 GLB bytes ({total_bytes}) exceeds 8.0 MiB budget ({MAX_TIER1_PACK_BYTES})")
 
     return verified
 

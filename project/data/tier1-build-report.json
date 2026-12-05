@@ -3,11 +3,11 @@
   "assets": {
     "air_scrubber_unit": {
       "aabb_m": [
-        1.024,
-        1.8,
-        0.927
+        1.0526,
+        1.7992,
+        0.9431
       ],
-      "bytes": 50752,
+      "bytes": 368652,
       "glb_res_path": "res://assets/tier1/air_scrubber_unit.glb",
       "lod_distances_m": [
         0.0,
@@ -15,15 +15,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 348,
-        "lod1": 156,
-        "lod2": 80
+        "lod0": 2744,
+        "lod1": 1176,
+        "lod2": 470
       },
-      "sha256": "8f72de9d80ac6dadb30250e63ccb8e99bc561ab5f3b5788df92e94242328e746",
+      "sha256": "9522083fb6d6df461e3ce49423654299e7d8ff4ecaa6060e6200975072df8589",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/air_scrubber_unit.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         1.0,
         1.8,
@@ -121,11 +122,11 @@
     },
     "artificial_womb_bench": {
       "aabb_m": [
-        2.6,
-        1.49,
-        1.2
+        1.6335,
+        1.5039,
+        0.8193
       ],
-      "bytes": 321232,
+      "bytes": 378384,
       "glb_res_path": "res://assets/tier1/artificial_womb_bench.glb",
       "lod_distances_m": [
         0.0,
@@ -133,16 +134,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2948,
-        "lod1": 1354,
-        "lod2": 576
+        "lod0": 2598,
+        "lod1": 1070,
+        "lod2": 432
       },
-      "sha256": "f70c529e389f5e6ab4503c1cc6a562208b932de6dc5880b136ef53c13ab73229",
+      "sha256": "efa3b32951587ebc3248900028d7cc60c140f5acd974e8ff0af3550d729fc97e",
       "source_inputs": [
-        "bioprinting-workbench/assets/perfusion_chamber.glb",
-        "bioprinting-workbench/assets/perfusion_pump.glb"
+        "raw_ai_glb/artificial_womb_bench.glb"
       ],
-      "source_provenance": "sibling_cad_import",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         2.6,
         1.5,
@@ -180,11 +181,11 @@
     },
     "bioprinting_bench": {
       "aabb_m": [
-        2.4,
-        1.35,
-        1.1
+        1.2105,
+        1.3494,
+        0.6257
       ],
-      "bytes": 352336,
+      "bytes": 403324,
       "glb_res_path": "res://assets/tier1/bioprinting_bench.glb",
       "lod_distances_m": [
         0.0,
@@ -192,15 +193,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2784,
-        "lod1": 1182,
-        "lod2": 502
+        "lod0": 3136,
+        "lod1": 1322,
+        "lod2": 536
       },
-      "sha256": "52e421f15e8c7f08dbe0e05e1c195578f9d736b3226fadbd83cb2d2bfe40cff4",
+      "sha256": "132aaf03b56f16f300cb06aeb63e8c826a4a53189184d2a52c05ac2ab4309139",
       "source_inputs": [
-        "bioprinting-workbench/assets/bioprinter.glb"
+        "raw_ai_glb/bioprinting_bench.glb"
       ],
-      "source_provenance": "sibling_cad_import",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         2.4,
         1.35,
@@ -209,11 +211,11 @@
     },
     "diaper_machine_m01_gantry": {
       "aabb_m": [
-        1.8,
-        1.3,
-        1.022
+        1.3424,
+        1.2991,
+        1.0437
       ],
-      "bytes": 254684,
+      "bytes": 380408,
       "glb_res_path": "res://assets/tier1/diaper_machine_m01_gantry.glb",
       "lod_distances_m": [
         0.0,
@@ -221,15 +223,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2866,
-        "lod1": 1234,
-        "lod2": 580
+        "lod0": 2446,
+        "lod1": 1030,
+        "lod2": 412
       },
-      "sha256": "5dc38ef712d985beaa33f0eeb4b25551d46b351ba217129ba047d941755cf1a0",
+      "sha256": "8e541654c51bf0c424dc39da14cddfbf2b1509b92a2389ab625f4aa283e8611f",
       "source_inputs": [
-        "diaper-changing-machines/cad-studies/m01-gantry/builds/baseline-e9dbe12ab861/assembly.glb"
+        "raw_ai_glb/diaper_machine_m01_gantry.glb"
       ],
-      "source_provenance": "sibling_cad_import",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         1.8,
         1.3,
@@ -267,11 +270,11 @@
     },
     "drone_printer_r2": {
       "aabb_m": [
-        0.8,
-        1.4,
-        0.813
+        1.0568,
+        1.399,
+        1.0083
       ],
-      "bytes": 286876,
+      "bytes": 410240,
       "glb_res_path": "res://assets/tier1/drone_printer_r2.glb",
       "lod_distances_m": [
         0.0,
@@ -279,16 +282,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2208,
-        "lod1": 1090,
-        "lod2": 484
+        "lod0": 3135,
+        "lod1": 1372,
+        "lod2": 617
       },
-      "sha256": "07d9c87cd677871eb1ace1b1338391b5f6a1efc4f3ca3e2271a55843524e0635",
+      "sha256": "a08effcd37b03fff122a3f7279d6e197ea852586ee04525f1ab99cdf7b5aa20d",
       "source_inputs": [
-        "follow-me-drone-agent/_site/parts/tag_enclosure.glb",
-        "follow-me-drone-agent/_site/parts/thrust_stand.glb"
+        "raw_ai_glb/drone_printer_r2.glb"
       ],
-      "source_provenance": "sibling_cad_import",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         0.8,
         1.4,
@@ -356,11 +359,11 @@
     },
     "hydro_rack_4tier": {
       "aabb_m": [
-        2.4,
-        2.3,
-        0.9
+        1.9262,
+        2.2856,
+        0.9389
       ],
-      "bytes": 118684,
+      "bytes": 427008,
       "glb_res_path": "res://assets/tier1/hydro_rack_4tier.glb",
       "lod_distances_m": [
         0.0,
@@ -368,15 +371,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 944,
-        "lod1": 368,
-        "lod2": 252
+        "lod0": 3267,
+        "lod1": 1541,
+        "lod2": 589
       },
-      "sha256": "83a8e5594a2b0bbcfabbae40bbac94c2bf9978df314f4764a1442541ee864219",
+      "sha256": "e3c28774943cecf597ecf16f15a520fb4f98a790ac1db81e34ae4fb15ff5eb4c",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/hydro_rack_4tier.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         2.4,
         2.3,
@@ -385,11 +389,11 @@
     },
     "kitchen_galley": {
       "aabb_m": [
-        3.2,
-        1.1,
-        1.223
+        1.9513,
+        1.1003,
+        0.6279
       ],
-      "bytes": 58264,
+      "bytes": 326456,
       "glb_res_path": "res://assets/tier1/kitchen_galley.glb",
       "lod_distances_m": [
         0.0,
@@ -397,15 +401,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 388,
-        "lod1": 156,
-        "lod2": 120
+        "lod0": 2744,
+        "lod1": 1175,
+        "lod2": 469
       },
-      "sha256": "96485e35669c8544cd07faad23ee9befedb13282add05c368ad6be598af744a7",
+      "sha256": "040bf1cc816e2537a2752db935bc156bb52388ce866f98b574246b10cd541463",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/kitchen_galley.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         3.2,
         1.1,
@@ -414,11 +419,11 @@
     },
     "lab_workbench": {
       "aabb_m": [
-        2.2,
-        0.95,
-        1.0
+        1.358,
+        0.947,
+        0.6144
       ],
-      "bytes": 224812,
+      "bytes": 335264,
       "glb_res_path": "res://assets/tier1/lab_workbench.glb",
       "lod_distances_m": [
         0.0,
@@ -426,15 +431,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2132,
-        "lod1": 944,
-        "lod2": 424
+        "lod0": 2744,
+        "lod1": 1176,
+        "lod2": 470
       },
-      "sha256": "024c198745cdbda0be13435d99af5d90f69060e541d2a784f8e1870971172d91",
+      "sha256": "d13864da710042dbbc02860003ffb9da84e1089449fd3865eb73ebbf7030f753",
       "source_inputs": [
-        "bioprinting-workbench/assets/microscope.glb"
+        "raw_ai_glb/lab_workbench.glb"
       ],
-      "source_provenance": "sibling_cad_import",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         2.2,
         0.95,
@@ -443,11 +449,11 @@
     },
     "offworld_airlock_collar": {
       "aabb_m": [
-        4.8,
-        3.6,
-        4.7857
+        5.8144,
+        3.5926,
+        6.0338
       ],
-      "bytes": 252264,
+      "bytes": 329384,
       "glb_res_path": "res://assets/tier1/offworld_airlock_collar.glb",
       "lod_distances_m": [
         0.0,
@@ -455,15 +461,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2600,
-        "lod1": 672,
-        "lod2": 348
+        "lod0": 3136,
+        "lod1": 1322,
+        "lod2": 537
       },
-      "sha256": "21d450a26d445daba8ec1969c12ef621780a97b72c971d873e7417556951bc26",
+      "sha256": "e1139fe855e22711834ca287e7e4ca3438d1400d544ec8120e35a3b199383907",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/offworld_airlock_collar.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         4.8,
         3.6,
@@ -531,11 +538,11 @@
     },
     "regen_incubator_bench": {
       "aabb_m": [
-        2.2,
-        1.45,
-        1.022
+        1.2476,
+        1.4515,
+        0.585
       ],
-      "bytes": 303052,
+      "bytes": 328148,
       "glb_res_path": "res://assets/tier1/regen_incubator_bench.glb",
       "lod_distances_m": [
         0.0,
@@ -543,15 +550,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 2348,
-        "lod1": 1000,
-        "lod2": 396
+        "lod0": 3134,
+        "lod1": 1322,
+        "lod2": 526
       },
-      "sha256": "73495b012f7abf2edfb753fccac715e7297fdf5e9219e9b9f31cf94fe642a8e5",
+      "sha256": "94237cd9815712515bb63e4de4c169784101e7af4667052635bbe212be40886a",
       "source_inputs": [
-        "bioprinting-workbench/assets/incubator.glb"
+        "raw_ai_glb/regen_incubator_bench.glb"
       ],
-      "source_provenance": "sibling_cad_import",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         2.2,
         1.45,
@@ -737,11 +745,11 @@
     },
     "surface_hatch_house": {
       "aabb_m": [
-        4.2139,
-        3.2104,
-        4.2081
+        3.4192,
+        3.1735,
+        3.074
       ],
-      "bytes": 191208,
+      "bytes": 397784,
       "glb_res_path": "res://assets/tier1/surface_hatch_house.glb",
       "lod_distances_m": [
         0.0,
@@ -749,15 +757,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 1556,
-        "lod1": 576,
-        "lod2": 312
+        "lod0": 2292,
+        "lod1": 954,
+        "lod2": 339
       },
-      "sha256": "219b50edb5daa68609226f9c2f8e7366d23d7466548320dfc9511c825516e276",
+      "sha256": "bcb0cd8dc200e82e3188cfd9c04bd448bf9c6a64a6aac908491747b03612e9d4",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/surface_hatch_house.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         4.2,
         3.2,
@@ -824,11 +833,11 @@
     },
     "weightlifting_rack": {
       "aabb_m": [
-        1.6,
-        2.2,
-        1.3
+        2.1348,
+        2.1962,
+        1.4868
       ],
-      "bytes": 85628,
+      "bytes": 407440,
       "glb_res_path": "res://assets/tier1/weightlifting_rack.glb",
       "lod_distances_m": [
         0.0,
@@ -836,15 +845,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 664,
-        "lod1": 280,
-        "lod2": 208
+        "lod0": 3136,
+        "lod1": 1372,
+        "lod2": 553
       },
-      "sha256": "ed7a768c2b74aba971fa67822173f08ca828948d2c7c0fe51cd24ee55a0c44a5",
+      "sha256": "63301fa7b87ec7f0ac9dc29590b59a2113d1b42214d0e1cfc5e3c206de8deff3",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/weightlifting_rack.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         1.6,
         2.2,
@@ -853,12 +863,12 @@
     }
   },
   "blender_version": "4.0.2",
-  "budget_bytes": 5767168,
+  "budget_bytes": 8388608,
   "lod_distances_m": [
     0.0,
     14.0,
     28.0
   ],
   "schema": "living-settlement-sim/tier1-build-report/1",
-  "total_bytes": 5512048
+  "total_bytes": 7504748
 }
