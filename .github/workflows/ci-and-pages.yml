@@ -55,7 +55,7 @@ jobs:
       - name: Verify MuJoCo Anthro-01 worker policy parser & upload parity (54 assertions)
         run: node tools/test_policy_worker_parity.cjs
 
-      - name: Run Local Settlement Hub Python test suite (66 tests: aiohttp, worktrees, lab proxy, xterm PTY, Windows launchers)
+      - name: "Run Local Settlement Hub Python test suite (66 tests: aiohttp, worktrees, lab proxy, xterm PTY, Windows launchers)"
         run: uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
       - name: Cache pinned Godot 4.7.2-stable binary and export templates
