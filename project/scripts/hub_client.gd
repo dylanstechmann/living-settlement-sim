@@ -353,13 +353,54 @@ static func is_valid_slot_name(slot: String) -> bool:
 	return true
 
 
+static func _is_ascii_digits(s: String) -> bool:
+	if s.is_empty():
+		return false
+	for i in range(s.length()):
+		var c := s.unicode_at(i)
+		if c < 48 or c > 57:
+			return false
+	return true
+
+
+static func _is_valid_ipv6_literal(host: String) -> bool:
+	if host.is_empty() or not host.contains(":"):
+		return false
+	for i in range(host.length()):
+		var c := host.unicode_at(i)
+		var ok := (
+			(c >= 48 and c <= 57)
+			or (c >= 97 and c <= 102)
+			or c == 58
+		)
+		if not ok:
+			return false
+	return true
+
+
+static func _is_valid_hostname_chars(host: String) -> bool:
+	if host.is_empty() or host.begins_with(".") or host.ends_with(".") or host.begins_with("-") or host.ends_with("-") or host.contains(".."):
+		return false
+	for i in range(host.length()):
+		var c := host.unicode_at(i)
+		var ok := (
+			(c >= 48 and c <= 57)
+			or (c >= 97 and c <= 122)
+			or c == 46
+			or c == 45
+		)
+		if not ok:
+			return false
+	return true
+
+
 static func _extract_url_host(raw_url: String) -> Dictionary:
 	var clean := raw_url.strip_edges()
 	if clean.is_empty():
 		return {"ok": false, "reason": "empty_url"}
 	for i in range(clean.length()):
 		var c := clean.unicode_at(i)
-		if c < 33 or c > 126:
+		if c < 33 or c > 126 or c == 92:
 			return {"ok": false, "reason": "invalid_url_characters"}
 	var scheme := ""
 	var rest := ""
@@ -372,8 +413,12 @@ static func _extract_url_host(raw_url: String) -> Dictionary:
 	else:
 		return {"ok": false, "reason": "unsupported_scheme"}
 
-	var slash_idx := rest.find("/")
-	var authority := rest if slash_idx < 0 else rest.substr(0, slash_idx)
+	var auth_end := rest.length()
+	for delim in ["/", "?", "#"]:
+		var d_idx := rest.find(delim)
+		if d_idx >= 0 and d_idx < auth_end:
+			auth_end = d_idx
+	var authority := rest.substr(0, auth_end)
 	if authority.is_empty() or authority.contains("@"):
 		return {"ok": false, "reason": "invalid_authority"}
 
@@ -384,24 +429,31 @@ static func _extract_url_host(raw_url: String) -> Dictionary:
 		if close_idx < 2:
 			return {"ok": false, "reason": "invalid_ipv6_host"}
 		host = authority.substr(1, close_idx - 1).to_lower()
+		if not _is_valid_ipv6_literal(host):
+			return {"ok": false, "reason": "invalid_ipv6_host"}
 		var tail := authority.substr(close_idx + 1)
 		if tail.begins_with(":"):
 			var pstr := tail.substr(1)
-			if not pstr.is_valid_int():
+			if not _is_ascii_digits(pstr):
 				return {"ok": false, "reason": "invalid_port"}
 			port = int(pstr)
 		elif not tail.is_empty():
 			return {"ok": false, "reason": "invalid_authority"}
 	else:
-		var colon_idx := authority.rfind(":")
-		if colon_idx >= 0:
-			host = authority.substr(0, colon_idx).to_lower()
-			var pstr := authority.substr(colon_idx + 1)
-			if not pstr.is_valid_int():
+		var first_colon := authority.find(":")
+		var last_colon := authority.rfind(":")
+		if first_colon != last_colon:
+			return {"ok": false, "reason": "invalid_authority"}
+		if first_colon >= 0:
+			host = authority.substr(0, first_colon).to_lower()
+			var pstr := authority.substr(first_colon + 1)
+			if not _is_ascii_digits(pstr):
 				return {"ok": false, "reason": "invalid_port"}
 			port = int(pstr)
 		else:
 			host = authority.to_lower()
+		if not _is_valid_hostname_chars(host):
+			return {"ok": false, "reason": "invalid_host"}
 
 	if host.is_empty() or port < 1 or port > 65535:
 		return {"ok": false, "reason": "invalid_host_or_port"}
@@ -493,13 +545,13 @@ func _set_connection_state(next_state: String, next_role: String = "") -> void:
 	var changed := (clean_state != connection_state) or (clean_role != role)
 	connection_state = clean_state
 	role = clean_role
-	if clean_state == "offline_static":
+	if clean_state == "offline_static" or clean_state == "unauthenticated":
 		if live_overlay != null:
 			live_overlay.clear_overlays()
 		if anthro_bridge != null:
 			anthro_bridge.clear_live_anthro_metadata()
 		feeds_by_id.clear()
-		if _using_live_repos:
+		if clean_state == "offline_static" and _using_live_repos:
 			_seed_static_repos()
 	if changed:
 		connection_changed.emit(connection_state, role)
@@ -656,6 +708,7 @@ func login_with_token(token: String) -> Dictionary:
 	if hub_base_url.is_empty():
 		return {"ok": false, "error": "offline_static"}
 	_auth_token = clean_token
+	last_error = ""
 	_set_connection_state("connecting", "")
 	_start_native_auth_probe()
 	return {"ok": true, "async_pending": true}
@@ -1445,8 +1498,8 @@ func _process(delta: float) -> void:
 					_handle_ws_event(parsed as Dictionary)
 		elif ws_state == WebSocketPeer.STATE_CLOSED:
 			_ws_peer = null
-			if _ws_connected_prev and not _auth_token.is_empty():
-				_ws_connected_prev = false
+			_ws_connected_prev = false
+			if not _auth_token.is_empty() and connection_state != "offline_static":
 				simulate_ws_disconnect("ws_closed")
 	if _reconnect_countdown_sec >= 0.0 and connection_state == "reconnecting":
 		_reconnect_countdown_sec -= maxf(0.0, delta)
@@ -1474,12 +1527,15 @@ func _start_native_auth_probe() -> void:
 		spectators_enabled = bool(st.get("spectators_enabled", false))
 		push_enabled = bool(st.get("push_enabled", false))
 		if bool(st.get("authenticated", false)):
+			last_error = ""
 			reconnect_attempt = 0
 			next_reconnect_delay_sec = 0.0
 			_set_connection_state("connected", str(st.get("role", "owner")))
 			refresh_all()
 			_open_native_ws()
 		else:
+			_auth_token = ""
+			last_error = "invalid_token"
 			_set_connection_state("unauthenticated", "")
 	)
 

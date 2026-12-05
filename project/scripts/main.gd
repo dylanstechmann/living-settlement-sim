@@ -1515,6 +1515,8 @@ func _on_player_build_mode_toggle_requested() -> void:
 
 
 func _on_player_workbench_open_requested() -> void:
+	if build_mode != null and build_mode.active:
+		return
 	if hud != null and not hud.get_active_panel().is_empty():
 		return
 	if hub_client != null and hub_client.workbench_open:

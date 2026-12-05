@@ -1670,6 +1670,8 @@
           : null;
 
       const HUB_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
+      const HUB_SYNC_BADGE_CLASSES = new Set(['synced', 'ahead', 'behind', 'needs_attention']);
+      const HUB_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
       const wbOverlayEl = document.getElementById('hub-workbench-overlay');
       const wbTitleEl = document.getElementById('hub-wb-title');
       const wbZoneEl = document.getElementById('hub-wb-zone');
@@ -1688,6 +1690,7 @@
       const wbCommitFormEl = document.getElementById('hub-wb-commit-form');
       const wbCommitSummaryEl = document.getElementById('hub-wb-commit-summary');
       const wbCommitNotesEl = document.getElementById('hub-wb-commit-notes');
+      const wbCommitSubmitEl = document.getElementById('hub-wb-commit-submit');
       const wbCommitStatusEl = document.getElementById('hub-wb-commit-status');
       const wbMergeBtn = document.getElementById('hub-wb-merge-btn');
       const wbMergeStatusEl = document.getElementById('hub-wb-merge-status');
@@ -1929,11 +1932,25 @@
             this.authenticated = false;
             this.role = '';
             this.state = 'unauthenticated';
+            this._clearAuthData();
             this._emitState();
           }
           if (this.workbenchOpen) {
             this._renderWorkbench(true);
           }
+        },
+
+        _clearAuthData() {
+          this.feedsPayload = { repos: {}, verified_anchors: {} };
+          this.lastActionResult = null;
+          this.lastMergeResult = null;
+          this._emitFeeds();
+          if (wbActionOutEl) {
+            wbActionOutEl.style.display = 'none';
+            wbActionOutEl.textContent = '';
+          }
+          if (wbCommitStatusEl) wbCommitStatusEl.textContent = '';
+          if (wbMergeStatusEl) wbMergeStatusEl.textContent = '';
         },
 
         async loginWithToken(rawToken) {
@@ -1966,6 +1983,7 @@
           this.role = '';
           this.state = 'unauthenticated';
           this.lastError = res.error || 'invalid_token';
+          this._clearAuthData();
           if (wbAuthErrorEl) wbAuthErrorEl.textContent = 'Sign-in failed: ' + this.lastError;
           this._emitState();
           return { ok: false, error: this.lastError };
@@ -1979,6 +1997,7 @@
           this.authenticated = false;
           this.role = '';
           this.state = this.enabled ? 'unauthenticated' : 'offline_static';
+          this._clearAuthData();
           this._emitState();
           if (this.workbenchOpen) {
             this._renderWorkbench(true);
@@ -2122,10 +2141,26 @@
           }, delayMs);
         },
 
+        _updateActionButtonsDisabled() {
+          if (!wbActionsEl) return;
+          const isOwner = this.authenticated && this.role === 'owner';
+          const disabled = !isOwner || this.actionRunning;
+          const btns = wbActionsEl.querySelectorAll('button[data-action-id]');
+          for (let i = 0; i < btns.length; i += 1) {
+            btns[i].disabled = disabled;
+          }
+        },
+
         async triggerAction(repoId, actionId, paramsJsonOrObj) {
           const rid = String(repoId || this.workbenchRepoId || '').trim();
           const aid = String(actionId || '').trim();
           if (!rid || !aid) return { ok: false, error: 'invalid_action' };
+          if (!this.authenticated || this.role !== 'owner') {
+            return { ok: false, error: 'owner_role_required' };
+          }
+          if (this.actionRunning) {
+            return { ok: false, error: 'action_in_progress' };
+          }
           let paramsObj = {};
           if (paramsJsonOrObj && typeof paramsJsonOrObj === 'object') {
             paramsObj = paramsJsonOrObj;
@@ -2137,19 +2172,25 @@
             }
           }
           this.actionRunning = true;
+          this._updateActionButtonsDisabled();
           if (wbActionOutEl) {
             wbActionOutEl.style.display = 'block';
             wbActionOutEl.textContent = 'Running ' + aid + '...';
           }
-          const res = await this._apiFetch(
-            '/repos/' + encodeURIComponent(rid) + '/actions/' + encodeURIComponent(aid),
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ params: paramsObj }),
-            }
-          );
-          this.actionRunning = false;
+          let res;
+          try {
+            res = await this._apiFetch(
+              '/repos/' + encodeURIComponent(rid) + '/actions/' + encodeURIComponent(aid),
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify({ params: paramsObj }),
+              }
+            );
+          } finally {
+            this.actionRunning = false;
+            this._updateActionButtonsDisabled();
+          }
           if (res.ok && res.data) {
             this.lastActionResult = res.data;
             if (res.data.repo) {
@@ -2279,15 +2320,60 @@
           return this._apiFetch('/saves/' + encodeURIComponent(cleanSlot) + qs, { method: 'GET' });
         },
 
+        _validateWorkbenchUrl(rawUrl) {
+          const str = String(rawUrl || '').trim();
+          if (!str) return 'about:blank';
+          if (str.includes('\\') || /[\x00-\x1f\x7f]/.test(str)) {
+            return 'about:blank';
+          }
+          if (str.startsWith('/')) {
+            if (
+              str.startsWith('//') ||
+              str.includes('..') ||
+              /%2e%2e/i.test(str) ||
+              (!str.startsWith('/term/') && !str.startsWith('/files/'))
+            ) {
+              return 'about:blank';
+            }
+            return str;
+          }
+          let parsed;
+          try {
+            parsed = new URL(str);
+          } catch (_) {
+            return 'about:blank';
+          }
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return 'about:blank';
+          }
+          if (parsed.username || parsed.password) {
+            return 'about:blank';
+          }
+          const pageHost = String(window.location.hostname || '').toLowerCase();
+          const targetHost = String(parsed.hostname || '').toLowerCase();
+          if (!targetHost) return 'about:blank';
+          const sameHost = targetHost === pageHost;
+          const bothLoopback =
+            HUB_LOOPBACK_HOSTS.has(pageHost) && HUB_LOOPBACK_HOSTS.has(targetHost);
+          if (!sameHost && !bothLoopback) {
+            return 'about:blank';
+          }
+          return parsed.href;
+        },
+
         _resolveIframeUrl(repo, tab) {
           if (!repo) return 'about:blank';
+          const isOwner = this.authenticated && this.role === 'owner';
+          let candidate = '';
           if (tab === 'terminal') {
-            return String(repo.terminal_url || ('/term/' + encodeURIComponent(repo.id)));
+            if (!isOwner) return 'about:blank';
+            candidate = String(repo.terminal_url || ('/term/' + encodeURIComponent(repo.id)));
+          } else if (tab === 'files') {
+            candidate = String(repo.files_url || ('/files/' + encodeURIComponent(repo.id)));
+          } else {
+            candidate = String(repo.lab_url || ('/files/' + encodeURIComponent(repo.id)));
           }
-          if (tab === 'files') {
-            return String(repo.files_url || ('/files/' + encodeURIComponent(repo.id)));
-          }
-          return String(repo.lab_url || ('/files/' + encodeURIComponent(repo.id)));
+          return this._validateWorkbenchUrl(candidate);
         },
 
         _renderWorkbench(allowIframeUpdate) {
@@ -2297,6 +2383,12 @@
             this.workbenchRepoId = ids.length > 0 ? ids[0] : '';
           }
           const repo = this.reposById[this.workbenchRepoId] || null;
+          const isOwner = this.authenticated && this.role === 'owner';
+          let tabCoerced = false;
+          if (!isOwner && this.activeTab === 'terminal') {
+            this.activeTab = 'lab';
+            tabCoerced = true;
+          }
 
           if (wbRepoSelectEl) {
             const curOpts = Array.from(wbRepoSelectEl.options).map((o) => o.value).join(',');
@@ -2324,8 +2416,9 @@
           }
           if (wbSyncBadgeEl) {
             const st = repo ? String(repo.sync_state || this.state) : this.state;
+            const badgeClass = HUB_SYNC_BADGE_CLASSES.has(st) ? ' ' + st : '';
             wbSyncBadgeEl.textContent = st;
-            wbSyncBadgeEl.className = 'hub-wb-pill ' + st;
+            wbSyncBadgeEl.className = 'hub-wb-pill' + badgeClass;
           }
           if (wbRepoDescEl) {
             wbRepoDescEl.textContent = repo ? String(repo.description || '') : '';
@@ -2386,25 +2479,34 @@
                   btn.dataset.actionId = String(act.id);
                   btn.textContent = String(act.label || act.id);
                   btn.title = String(act.description || act.id);
-                  btn.disabled = !this.authenticated || this.role !== 'owner';
+                  btn.disabled = !isOwner || this.actionRunning;
                   btn.addEventListener('click', () => {
                     this.triggerAction(repo.id, act.id, {});
                   });
                   wbActionsEl.appendChild(btn);
                 }
               }
+            } else {
+              this._updateActionButtonsDisabled();
             }
           }
 
-          const isOwner = this.authenticated && this.role === 'owner';
+          const resolvedUrl = this.authenticated && repo ? this._resolveIframeUrl(repo, this.activeTab) : 'about:blank';
+          if (wbPopoutBtn) wbPopoutBtn.disabled = !this.authenticated || !repo || resolvedUrl === 'about:blank';
           if (wbMergeBtn) wbMergeBtn.disabled = !isOwner || !repo;
           if (wbCommitSummaryEl) wbCommitSummaryEl.disabled = !isOwner || !repo;
           if (wbCommitNotesEl) wbCommitNotesEl.disabled = !isOwner || !repo;
+          if (wbCommitSubmitEl) wbCommitSubmitEl.disabled = !isOwner || !repo;
+          if (wbCommitFocusBtn) wbCommitFocusBtn.disabled = !isOwner || !repo;
 
           if (wbTabsEl) {
             const tabBtns = wbTabsEl.querySelectorAll('button[data-tab]');
             for (let i = 0; i < tabBtns.length; i += 1) {
               const tb = tabBtns[i];
+              if (tb.dataset.tab === 'terminal') {
+                tb.disabled = !isOwner;
+                tb.hidden = !isOwner;
+              }
               tb.classList.toggle('active', tb.dataset.tab === this.activeTab);
             }
           }
@@ -2422,11 +2524,10 @@
             if (wbAuthPanelEl) wbAuthPanelEl.style.display = 'none';
             if (wbIframeEl) {
               wbIframeEl.style.display = 'block';
-              if (allowIframeUpdate) {
-                const nextUrl = this._resolveIframeUrl(repo, this.activeTab);
-                if (nextUrl && nextUrl !== hubActiveIframeUrl) {
-                  hubActiveIframeUrl = nextUrl;
-                  wbIframeEl.src = nextUrl;
+              if (allowIframeUpdate || tabCoerced) {
+                if (resolvedUrl && resolvedUrl !== hubActiveIframeUrl) {
+                  hubActiveIframeUrl = resolvedUrl;
+                  wbIframeEl.src = resolvedUrl;
                 }
               }
             }
@@ -2441,7 +2542,8 @@
             this.workbenchRepoId = repoId.trim();
           }
           if (tab === 'lab' || tab === 'terminal' || tab === 'files') {
-            this.activeTab = tab;
+            const isOwner = this.authenticated && this.role === 'owner';
+            this.activeTab = tab === 'terminal' && !isOwner ? 'lab' : tab;
           }
           if (document.pointerLockElement && typeof document.exitPointerLock === 'function') {
             try {
@@ -2497,8 +2599,12 @@
       if (wbTabsEl) {
         wbTabsEl.addEventListener('click', (ev) => {
           const btn = ev.target && ev.target.closest ? ev.target.closest('button[data-tab]') : null;
-          if (!btn) return;
-          hubBridge.activeTab = btn.dataset.tab || 'lab';
+          if (!btn || btn.disabled) return;
+          const nextTab = btn.dataset.tab || 'lab';
+          if (nextTab === 'terminal' && (!hubBridge.authenticated || hubBridge.role !== 'owner')) {
+            return;
+          }
+          hubBridge.activeTab = nextTab;
           hubBridge._renderWorkbench(true);
           hubBridge._emitWorkbench();
         });
@@ -2518,16 +2624,18 @@
       }
       if (wbPopoutBtn) {
         wbPopoutBtn.addEventListener('click', () => {
+          if (!hubBridge.authenticated) return;
           const repo = hubBridge.reposById[hubBridge.workbenchRepoId];
           const url = hubBridge._resolveIframeUrl(repo, hubBridge.activeTab);
           if (url && url !== 'about:blank') {
-            window.open(url, '_blank', 'noopener');
+            window.open(url, '_blank', 'noopener,noreferrer');
           }
         });
       }
       if (wbCommitFocusBtn) {
         wbCommitFocusBtn.addEventListener('click', () => {
-          if (wbCommitSummaryEl) {
+          if (!hubBridge.authenticated || hubBridge.role !== 'owner') return;
+          if (wbCommitSummaryEl && !wbCommitSummaryEl.disabled) {
             wbCommitSummaryEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
             wbCommitSummaryEl.focus();
           }
@@ -2541,6 +2649,7 @@
       if (wbCommitFormEl) {
         wbCommitFormEl.addEventListener('submit', async (ev) => {
           ev.preventDefault();
+          if (!hubBridge.authenticated || hubBridge.role !== 'owner') return;
           const summary = wbCommitSummaryEl ? wbCommitSummaryEl.value : '';
           const notes = wbCommitNotesEl ? wbCommitNotesEl.value : '';
           const res = await hubBridge.commitSession(hubBridge.workbenchRepoId, summary, notes, {});
@@ -2552,6 +2661,7 @@
       }
       if (wbMergeBtn) {
         wbMergeBtn.addEventListener('click', () => {
+          if (!hubBridge.authenticated || hubBridge.role !== 'owner') return;
           hubBridge.mergeRepo(hubBridge.workbenchRepoId, false);
         });
       }

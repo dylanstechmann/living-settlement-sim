@@ -100,6 +100,26 @@ func _test_native_hub_cfg_loopback_validation(t: TestHarness) -> void:
 	t.assert_false(HubClient.is_loopback_url("https://evil.example:8700"), "external domain rejected as loopback")
 	t.assert_false(HubClient.is_loopback_url("http://user:pass@127.0.0.1:8700"), "embedded credentials rejected")
 	t.assert_false(HubClient.is_loopback_url("ftp://127.0.0.1:8700"), "non-http scheme rejected")
+	t.assert_false(HubClient.is_loopback_url("http://192.168.1.50?evil=1"), "LAN URL with query delimiter rejected as loopback")
+	t.assert_false(HubClient.is_loopback_url("http://192.168.1.50#frag"), "LAN URL with fragment delimiter rejected as loopback")
+	t.assert_false(HubClient.is_loopback_url("http://127.0.0.1:+8700"), "signed port +8700 rejected")
+	t.assert_false(HubClient.is_loopback_url("http://[127.0.0.1]:8700"), "bracketed IPv4 rejected as invalid IPv6")
+	t.assert_false(HubClient.is_loopback_url("http://127.0.0.1\\evil.example:8700"), "backslash in URL rejected")
+	t.assert_false(HubClient.is_loopback_url("http://127.0.0.1:8700:99"), "multiple colons outside brackets rejected")
+	t.assert_true(HubClient.is_loopback_url("http://127.0.0.1?ok=1"), "loopback URL with query delimiter accepted")
+	t.assert_true(HubClient.is_loopback_url("http://127.0.0.1#frag"), "loopback URL with fragment delimiter accepted")
+
+	var v_lan_query := HubClient.validate_hub_url("http://192.168.1.50?evil=1", false)
+	t.assert_false(bool(v_lan_query.get("ok", true)), "LAN URL with ? query denied when allow_lan=false")
+	t.assert_eq(str(v_lan_query.get("reason", "")), "loopback_only_enforced", "LAN ? query hits loopback_only_enforced")
+
+	var v_bad_port := HubClient.validate_hub_url("http://127.0.0.1:+8700", true)
+	t.assert_false(bool(v_bad_port.get("ok", true)), "signed port +8700 rejected even with allow_lan=true")
+	t.assert_eq(str(v_bad_port.get("reason", "")), "invalid_port", "signed port reports invalid_port")
+
+	var v_bad_v6 := HubClient.validate_hub_url("http://[127.0.0.1]:8700", true)
+	t.assert_false(bool(v_bad_v6.get("ok", true)), "bracketed IPv4 rejected even with allow_lan=true")
+	t.assert_eq(str(v_bad_v6.get("reason", "")), "invalid_ipv6_host", "bracketed IPv4 reports invalid_ipv6_host")
 
 	var v_lan_denied := HubClient.validate_hub_url("http://192.168.1.50:8700", false)
 	t.assert_false(bool(v_lan_denied.get("ok", true)), "LAN URL denied when allow_lan=false")
@@ -365,6 +385,33 @@ func _test_mock_rest_ws_lifecycle_and_backoff(t: TestHarness) -> void:
 	t.assert_eq(hub.connection_state, "connected", "hub.hello restores connected state")
 	t.assert_eq(hub.reconnect_attempt, 0, "hub.hello resets reconnect_attempt to 0")
 
+	# 6. Logout clears feeds_by_id, live_overlay, and anthro_bridge live metadata cleanly
+	var ab := AnthroBridge.new()
+	t.tree.root.add_child(ab)
+	ab.ensure_data_loaded()
+	hub.anthro_bridge = ab
+	hub.refresh_all()
+	var live_digest := "e".repeat(64)
+	hub.inject_ws_event({
+		"type": "anthro.model_updated",
+		"repo_id": "humanoid-robotics",
+		"anthro_digest": live_digest,
+		"policies": [],
+	})
+	t.assert_gt(float(hub.feeds_by_id.size()), 0.0, "feeds_by_id populated before logout")
+	t.assert_gt(float(hub.live_overlay.get_live_anchor_count()), 0.0, "live_overlay active before logout")
+	t.assert_near(float(hub.live_overlay.get_anchor("fl_recommended_battery_kwh", 0.0)), 160.0, 1e-4, "live anchor overrides baseline before logout")
+	t.assert_eq(ab.live_anthro_digest, live_digest, "anthro_bridge live digest set before logout")
+
+	transport.set_response("POST", "/api/auth/logout", {"ok": true, "status": 200, "data": {"ok": true}})
+	hub.logout()
+	t.assert_eq(hub.connection_state, "unauthenticated", "logout transitions to unauthenticated")
+	t.assert_true(hub.feeds_by_id.is_empty(), "logout clears feeds_by_id")
+	t.assert_eq(hub.live_overlay.get_live_anchor_count(), 0, "logout clears live_overlay anchors")
+	t.assert_near(float(hub.live_overlay.get_anchor("fl_recommended_battery_kwh", 0.0)), 140.0, 1e-4, "logout restores immutable baseline anchor")
+	t.assert_eq(ab.live_anthro_digest, "", "logout clears anthro_bridge live metadata")
+
+	ab.free()
 	hub.free()
 
 
@@ -639,12 +686,121 @@ func _test_zone_lookup_all_15_repos_and_main_scene_integration(t: TestHarness) -
 	t.assert_eq(main.hud.get_active_panel(), "", "closeLabWorkbench closes drawer")
 	t.assert_false(main.player.is_ui_input_captured(), "closeLabWorkbench releases player input")
 
-	# Proximity [F] prompt & local save offline fallback
+	# Regression: opening lab_workbench -> switching directly to another panel -> closing clears workbench_open
+	main.invoke_bridge_method("openLabWorkbench", ["humanoid-robotics"])
+	t.assert_true(main.hub_client.workbench_open, "workbench_open true after openLabWorkbench")
+	main.hud.open_panel("grow")
+	t.assert_eq(main.hud.get_active_panel(), "grow", "switched directly from lab_workbench to grow")
+	t.assert_false(main.hub_client.workbench_open, "switching away from lab_workbench via open_panel clears workbench_open")
+	main.hud.close_all_panels()
+	t.assert_eq(main.hud.get_active_panel(), "", "close_all_panels closes grow panel")
+	t.assert_false(main.hub_client.workbench_open, "workbench_open remains false after closing switched panel")
+	t.assert_false(main.player.is_ui_input_captured(), "player input released cleanly after switch+close")
+
+	# Proximity [F] prompt & Build Mode guard
 	main.invoke_bridge_method("setPlayerPose", [16.0, -7.9, 1.0])
 	main.hud.refresh_hud()
 	var wb_prompt := main.hud.find_child("WorkbenchPrompt", true, false) as PanelContainer
 	t.assert_true(wb_prompt != null and wb_prompt.visible, "WorkbenchPrompt becomes visible near robot_workshop")
 
+	main.build_mode.set_active(true)
+	main._on_player_workbench_open_requested()
+	t.assert_eq(main.hud.get_active_panel(), "", "[F] workbench hotkey ignored while Build Mode is active")
+	t.assert_false(main.hub_client.workbench_open, "workbench_open stays false while Build Mode blocks [F]")
+	main.build_mode.set_active(false)
+	main._on_player_workbench_open_requested()
+	t.assert_eq(main.hud.get_active_panel(), "lab_workbench", "[F] workbench hotkey works once Build Mode exits")
+	main.invoke_bridge_method("closeLabWorkbench", [])
+
+	# Live mock hub integration: bio_labs selector refresh, spectator gating, and auth error display
+	var live_transport := MockHubTransport.new()
+	var live_repo := {
+		"id": "demo-live-lab",
+		"title": "Demo Live Lab",
+		"zone_id": "robot_workshop",
+		"ui_kind": "static",
+		"effective_ui_kind": "static",
+		"lab_url": "http://127.0.0.1:8701/",
+		"terminal_url": "/term/demo-live-lab",
+		"files_url": "/files/demo-live-lab",
+		"user_branch": "main",
+		"user_head": "1111111122222222333333334444444455555555",
+		"sim_head": "1111111122222222333333334444444455555555",
+		"user_dirty": false,
+		"ahead": 0,
+		"behind": 0,
+		"sync_state": "synced",
+		"actions": [{"id": "probe", "label": "Run Probe"}],
+	}
+	live_transport.set_response("POST", "/api/auth/login", {
+		"ok": true,
+		"status": 200,
+		"data": {"authenticated": true, "role": "owner"},
+	})
+	live_transport.set_response("GET", "/api/repos", {
+		"ok": true,
+		"status": 200,
+		"data": {"repos": [live_repo]},
+	})
+	live_transport.set_response("GET", "/api/feeds", {
+		"ok": true,
+		"status": 200,
+		"data": {"repos": {}, "verified_anchors": {}},
+	})
+	main.hub_client.set_transport(live_transport)
+	main.hub_client.login_with_token("owner-mock-token")
+
+	main.hud.open_panel("bio_labs")
+	var bio_sel := main.hud.find_child("LabsWorkbenchRepoSelector", true, false) as OptionButton
+	t.assert_true(
+		bio_sel != null and bio_sel.item_count == 1 and bio_sel.get_item_text(0).contains("demo-live-lab"),
+		"opening bio_labs refreshes LabsWorkbenchRepoSelector with live hub repos"
+	)
+
+	main.hud.open_lab_workbench("demo-live-lab")
+	var merge_btn := main.hud.find_child("WorkbenchMergeButton", true, false) as Button
+	var commit_btn := main.hud.find_child("WorkbenchCommitSessionButton", true, false) as Button
+	var sum_in := main.hud.find_child("WorkbenchCommitSummary", true, false) as LineEdit
+	var notes_in := main.hud.find_child("WorkbenchCommitNotes", true, false) as LineEdit
+	var acts_box := main.hud.find_child("WorkbenchActionsBox", true, false) as Control
+	t.assert_true(merge_btn != null and not merge_btn.disabled, "owner has merge button enabled")
+	t.assert_true(commit_btn != null and not commit_btn.disabled, "owner has commit button enabled")
+	t.assert_true(sum_in != null and sum_in.editable, "owner has commit summary editable")
+	t.assert_true(notes_in != null and notes_in.editable, "owner has commit notes editable")
+	var owner_act_btns := acts_box.find_children("*", "Button", true, false) if acts_box != null else []
+	t.assert_eq(owner_act_btns.size(), 1, "owner sees 1 allowlisted action button")
+	if owner_act_btns.size() == 1:
+		t.assert_false((owner_act_btns[0] as Button).disabled, "owner action button enabled")
+
+	# Switch to spectator role -> all mutating controls & action buttons disabled
+	main.hub_client.inject_ws_event({"type": "hub.hello", "role": "spectator", "repos": [live_repo]})
+	main.hud.refresh_hud()
+	t.assert_true(merge_btn != null and merge_btn.disabled, "spectator has merge button disabled")
+	t.assert_true(commit_btn != null and commit_btn.disabled, "spectator has commit button disabled")
+	t.assert_true(sum_in != null and not sum_in.editable, "spectator has commit summary read-only")
+	t.assert_true(notes_in != null and not notes_in.editable, "spectator has commit notes read-only")
+	var spec_act_btns := acts_box.find_children("*", "Button", true, false) if acts_box != null else []
+	t.assert_eq(spec_act_btns.size(), 1, "spectator still sees 1 rebuilt action button")
+	if spec_act_btns.size() == 1:
+		t.assert_true((spec_act_btns[0] as Button).disabled, "spectator action button disabled")
+
+	# Unauthenticated invalid_token feedback surfaces in _wb_auth_status_label
+	main.hub_client.last_error = "invalid_token"
+	main.hub_client._set_connection_state("unauthenticated", "")
+	main.hud.refresh_hud()
+	var auth_card := main.hud.find_child("WorkbenchAuthCard", true, false) as Control
+	var auth_labels := auth_card.find_children("*", "Label", true, false) if auth_card != null else []
+	var saw_err_label := false
+	for lbl in auth_labels:
+		if (lbl as Label).text.contains("invalid_token"):
+			saw_err_label = true
+			break
+	t.assert_true(saw_err_label, "unauthenticated workbench card displays hub_client.last_error")
+	main.invoke_bridge_method("closeLabWorkbench", [])
+
+	# Local save offline fallback
+	main.hub_client.set_transport(null)
+	main.hub_client._set_connection_state("offline_static", "")
 	var tmp_save := "user://test_m7_offline_slot1.json"
 	var sv_res := main.hud.save_to_slot(tmp_save)
 	t.assert_true(bool(sv_res.get("ok", false)), "local save_to_slot succeeds cleanly while hub offline")

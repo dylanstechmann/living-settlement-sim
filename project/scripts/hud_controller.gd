@@ -374,6 +374,7 @@ var _wb_open_browser_btn: Button = null
 var _wb_actions_box: VBoxContainer = null
 var _wb_commit_summary_input: LineEdit = null
 var _wb_commit_notes_input: LineEdit = null
+var _wb_commit_btn: Button = null
 var _wb_merge_btn: Button = null
 var _wb_live_status_label: Label = null
 var _wb_last_actions_sig: String = ""
@@ -837,6 +838,11 @@ func open_panel(panel_name: String) -> bool:
 		if anthro_bridge != null and anthro_bridge.motor_lab_open:
 			anthro_bridge.close_motor_lab()
 
+	# Leaving LabWorkbenchPanel clears hub workbench_open cleanly
+	if active_panel == "lab_workbench" and key != "lab_workbench":
+		if hub_client != null and hub_client.workbench_open:
+			hub_client.set_workbench_state(false, hub_client.workbench_repo_id)
+
 	# Reset any held mobile touch D-pad / Climb input so movement never sticks across modal open
 	_reset_mobile_touch_inputs()
 
@@ -868,6 +874,7 @@ func open_panel(panel_name: String) -> bool:
 		_rebuild_workshop_slots()
 	elif key == "bio_labs":
 		_sync_bio_labs_controls_from_sim()
+		_populate_workbench_repo_selectors()
 	elif key == "kitchen":
 		_sync_kitchen_controls_from_sim()
 	elif key == "activities":
@@ -8375,11 +8382,11 @@ func _build_lab_workbench_modal() -> void:
 	_wb_commit_notes_input.placeholder_text = "Optional notes..."
 	c_vb.add_child(_wb_commit_notes_input)
 
-	var c_btn := Button.new()
-	c_btn.name = "WorkbenchCommitSessionButton"
-	c_btn.text = "Commit Session"
-	_style_chip_button(c_btn, COL_EMERALD, true)
-	c_btn.pressed.connect(func() -> void:
+	_wb_commit_btn = Button.new()
+	_wb_commit_btn.name = "WorkbenchCommitSessionButton"
+	_wb_commit_btn.text = "Commit Session"
+	_style_chip_button(_wb_commit_btn, COL_EMERALD, true)
+	_wb_commit_btn.pressed.connect(func() -> void:
 		if hub_client != null and _wb_commit_summary_input != null:
 			var sum_txt := _wb_commit_summary_input.text.strip_edges()
 			var notes_txt := _wb_commit_notes_input.text.strip_edges() if _wb_commit_notes_input != null else ""
@@ -8391,7 +8398,7 @@ func _build_lab_workbench_modal() -> void:
 			if _wb_live_status_label != null:
 				_wb_live_status_label.text = "Session committed." if bool(cres.get("ok", false)) else str(cres.get("error", "commit_failed"))
 	)
-	c_vb.add_child(c_btn)
+	c_vb.add_child(_wb_commit_btn)
 
 	_wb_live_status_label = Label.new()
 	_wb_live_status_label.name = "WorkbenchLiveStatus"
@@ -8488,7 +8495,14 @@ func _refresh_lab_workbench_panel() -> void:
 		_wb_offline_facts_label.text = "\n".join(lines)
 		return
 
+	if is_unauth and _wb_auth_status_label != null:
+		if hub_client != null and not hub_client.last_error.is_empty():
+			_wb_auth_status_label.text = "Sign-in failed: %s" % hub_client.last_error
+		elif _wb_auth_status_label.text.begins_with("Sign-in failed:"):
+			_wb_auth_status_label.text = ""
+
 	if is_live and _wb_git_status_label != null:
+		var is_owner := (hub_client != null and hub_client.authenticated and hub_client.role == "owner")
 		var u_branch := str(repo.get("user_branch", "-")) if repo.get("user_branch", null) != null else "-"
 		var u_head := str(repo.get("user_head", "-")).left(8) if repo.get("user_head", null) != null else "-"
 		var s_head := str(repo.get("sim_head", "-")).left(8) if repo.get("sim_head", null) != null else "-"
@@ -8508,6 +8522,14 @@ func _refresh_lab_workbench_panel() -> void:
 		if _wb_open_browser_btn != null:
 			var lurl := str(repo.get("lab_url", ""))
 			_wb_open_browser_btn.disabled = lurl.is_empty()
+		if _wb_merge_btn != null:
+			_wb_merge_btn.disabled = not is_owner
+		if _wb_commit_btn != null:
+			_wb_commit_btn.disabled = not is_owner
+		if _wb_commit_summary_input != null:
+			_wb_commit_summary_input.editable = is_owner
+		if _wb_commit_notes_input != null:
+			_wb_commit_notes_input.editable = is_owner
 
 		if _wb_actions_box != null:
 			var actions: Variant = repo.get("actions", [])
@@ -8516,7 +8538,8 @@ func _refresh_lab_workbench_panel() -> void:
 				for a_var in (actions as Array):
 					if a_var is Dictionary:
 						act_ids.append(str((a_var as Dictionary).get("id", "")))
-			var sig := "%s:%s" % [_selected_workbench_repo_id, ",".join(act_ids)]
+			var role_sig := hub_client.role if hub_client != null else ""
+			var sig := "%s:%s:%s:%s" % [_selected_workbench_repo_id, role_sig, str(is_owner), ",".join(act_ids)]
 			if sig != _wb_last_actions_sig:
 				_wb_last_actions_sig = sig
 				for ch in _wb_actions_box.get_children():
@@ -8540,6 +8563,7 @@ func _refresh_lab_workbench_panel() -> void:
 						var albl := str(ad.get("label", aid))
 						var abtn := Button.new()
 						abtn.text = albl
+						abtn.disabled = not is_owner
 						_style_chip_button(abtn, COL_CYAN, false)
 						abtn.pressed.connect(func() -> void:
 							if hub_client != null:

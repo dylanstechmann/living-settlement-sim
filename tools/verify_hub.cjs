@@ -174,11 +174,12 @@ function allocateFreePorts(count) {
 }
 
 function gitRun(cwd, args) {
+  const userHome = process.env.HOME || '';
   return execFileSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
     env: {
       PATH: process.env.PATH || '',
-      HOME: process.env.HOME || '',
+      HOME: userHome,
       LC_ALL: 'C',
       GIT_TERMINAL_PROMPT: '0',
     },
@@ -395,7 +396,88 @@ async function main() {
 
   let hubProc = null;
   let browser = null;
+  const hubStdoutLines = [];
   const hubStderrLines = [];
+  let cleanupPromise = null;
+
+  function pushBoundedLog(arr, chunk) {
+    arr.push(chunk.toString('utf8'));
+    if (arr.length > 200) {
+      arr.splice(0, arr.length - 200);
+    }
+  }
+
+  function killHubProcessTree(proc, sig) {
+    if (!proc || proc.exitCode !== null || typeof proc.pid !== 'number') {
+      return;
+    }
+    if (process.platform !== 'win32') {
+      try {
+        process.kill(-proc.pid, sig);
+        return;
+      } catch (_) {
+        // Fallback to direct child signal if process group already exited.
+      }
+    }
+    try {
+      proc.kill(sig);
+    } catch (_) {
+      // Ignore already-exited child errors.
+    }
+  }
+
+  async function cleanup() {
+    if (cleanupPromise) {
+      return cleanupPromise;
+    }
+    cleanupPromise = (async () => {
+      if (browser) {
+        const b = browser;
+        browser = null;
+        try {
+          await b.close();
+        } catch (_) {
+          // Ignore browser close errors.
+        }
+      }
+      if (hubProc && hubProc.exitCode === null) {
+        const proc = hubProc;
+        killHubProcessTree(proc, 'SIGTERM');
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            killHubProcessTree(proc, 'SIGKILL');
+            resolve();
+          }, 4000);
+          proc.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+      hubProc = null;
+      try {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      } catch (_) {
+        // Ignore temp cleanup errors.
+      }
+    })();
+    return cleanupPromise;
+  }
+
+  let signalHandled = false;
+  function makeSignalHandler(exitCode) {
+    return () => {
+      if (signalHandled) return;
+      signalHandled = true;
+      cleanup().finally(() => {
+        process.exit(exitCode);
+      });
+    };
+  }
+  const onSigInt = makeSignalHandler(130);
+  const onSigTerm = makeSignalHandler(143);
+  process.on('SIGINT', onSigInt);
+  process.on('SIGTERM', onSigTerm);
 
   try {
     const [hubPort, staticLabPort, cliLabPort] = await allocateFreePorts(3);
@@ -490,11 +572,15 @@ async function main() {
 
     hubProc = spawn(hubCmd.bin, hubCmd.args, {
       cwd: repoRoot,
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
     });
+    hubProc.stdout.on('data', (chunk) => {
+      pushBoundedLog(hubStdoutLines, chunk);
+    });
     hubProc.stderr.on('data', (chunk) => {
-      hubStderrLines.push(chunk.toString('utf8'));
+      pushBoundedLog(hubStderrLines, chunk);
     });
 
     await waitForHubHealth(hubPort, hubProc, 30000);
@@ -560,7 +646,7 @@ async function main() {
         url.startsWith('data:') ||
         url.startsWith('blob:') ||
         url === 'about:blank' ||
-        allowedOrigins.some((prefix) => url.startsWith(prefix));
+        allowedOrigins.some((prefix) => url === prefix || url.startsWith(prefix + '/'));
       if (allowed) {
         return route.continue();
       }
@@ -742,6 +828,48 @@ async function main() {
 
     const shot2Stats = await captureAndVerify(page, opts.shotsDir, 'hub-02-cli-lab-overlay.png');
 
+    // Verify iframe/Pop Out URL validator rejects unsafe schemes, credentials, external hosts, and path traversal
+    const urlGuardCheck = await page.evaluate((sPort) => {
+      const h = window.__LIVING_SETTLEMENT_HUB__;
+      if (!h || typeof h._validateWorkbenchUrl !== 'function') {
+        return { ok: false, reason: 'missing_validator' };
+      }
+      const badCases = [
+        'javascript:alert(1)',
+        'data:text/html,<h1>x</h1>',
+        'file:///etc/passwd',
+        'https://evil.example/',
+        'http://user:pass@127.0.0.1:' + String(sPort) + '/',
+        '//evil.example/files/demo-cli-lab',
+        '/files/../etc/passwd',
+        '/files/demo-cli-lab\\..\\secret',
+        '/api/auth/status',
+      ];
+      for (let i = 0; i < badCases.length; i += 1) {
+        const res = h._validateWorkbenchUrl(badCases[i]);
+        if (res !== 'about:blank') {
+          return { ok: false, reason: 'accepted_bad_' + badCases[i] + '_as_' + res };
+        }
+      }
+      const goodCases = [
+        '/term/demo-cli-lab',
+        '/files/demo-cli-lab',
+        'http://127.0.0.1:' + String(sPort) + '/',
+        'http://localhost:' + String(sPort) + '/',
+      ];
+      for (let i = 0; i < goodCases.length; i += 1) {
+        const res = h._validateWorkbenchUrl(goodCases[i]);
+        if (!res || res === 'about:blank') {
+          return { ok: false, reason: 'rejected_good_' + goodCases[i] };
+        }
+      }
+      return { ok: true };
+    }, staticLabPort);
+    assert(
+      urlGuardCheck && urlGuardCheck.ok === true,
+      `workbench URL validation check failed: ${JSON.stringify(urlGuardCheck)}`
+    );
+
     // Focus overlay shell and close cleanly via Escape key
     await page.locator('#hub-workbench-overlay').focus();
     await page.keyboard.press('Escape');
@@ -799,40 +927,17 @@ async function main() {
     };
     console.log(JSON.stringify(summary, null, 2));
   } catch (err) {
+    if (hubStdoutLines.length > 0) {
+      console.error('--- Hub stdout ---\n' + hubStdoutLines.join(''));
+    }
     if (hubStderrLines.length > 0) {
       console.error('--- Hub stderr ---\n' + hubStderrLines.join(''));
     }
     throw err;
   } finally {
-    if (browser) {
-      try {
-        await browser.close();
-      } catch (_) {
-        // Ignore close errors.
-      }
-    }
-    if (hubProc && hubProc.exitCode === null) {
-      hubProc.kill('SIGTERM');
-      await new Promise((resolve) => {
-        const timer = setTimeout(() => {
-          try {
-            hubProc.kill('SIGKILL');
-          } catch (_) {
-            // Ignore kill errors.
-          }
-          resolve();
-        }, 4000);
-        hubProc.once('exit', () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
-    }
-    try {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
-    } catch (_) {
-      // Ignore temp cleanup errors.
-    }
+    process.off('SIGINT', onSigInt);
+    process.off('SIGTERM', onSigTerm);
+    await cleanup();
   }
 }
 
