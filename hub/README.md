@@ -1,0 +1,141 @@
+# Living Settlement Hub
+
+The **Living Settlement Hub** (`hub/settlement_hub.py`) is a local, self-hosted companion server for `living-settlement-sim`. It serves the exported Godot 4.7.2 WebAssembly simulator (`dist/web/`) with Cross-Origin Isolation headers (`COOP`/`COEP`), keeps isolated git worktrees synchronized across companion repositories in your workspace, runs allowlisted repository checks/actions, serves per-repository web UIs or owner-only browser terminals inside in-game `[F]` lab workbenches, and stores versioned settlement saves in SQLite.
+
+> **Project Framing & Provenance Notice**
+> - This hub is part of a **personal hobby and learning project** developed with **AI-assisted coding and verification**.
+> - Agent-run test runs, hub actions, and recorded worktree artifacts (`settlement-sim/runs/...`, `settlement-sim/sessions/...`) are distinct from work personally reviewed or merged by the repository owner.
+
+## Quickstart
+
+Export the web bundle once (if `dist/web/` does not exist yet), then launch the hub with `uv` (PEP 723 metadata automatically provisions `aiohttp`):
+
+```bash
+# Optional: export dist/web/ if not already built
+bash tools/export_all.sh --target web
+
+# Launch the hub bound to 127.0.0.1:8700 and open the browser
+uv run hub/settlement_hub.py --workspace .. --open
+```
+
+If you are inside a directory with an unrelated `pyproject.toml`, pass `--no-project`:
+
+```bash
+uv run --no-project hub/settlement_hub.py --workspace .. --open
+```
+
+On startup, the hub prints the path to `owner.token` (never the raw token value) and begins serving the simulator at `http://127.0.0.1:8700/`.
+
+## CLI Flags Reference
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--workspace PATH` | `..` (parent of repo root) | Workspace directory containing sibling repositories listed in the registry. |
+| `--host HOST` | `127.0.0.1` (`0.0.0.0` with `--lan`) | TCP bind address. Keep `127.0.0.1` unless LAN access is explicitly intended. |
+| `--port PORT` | `8700` | Main hub TCP port (`1..65535`). Lab reverse-proxy ports are configured per repo in the registry (`8701..8715` by default). |
+| `--lan` | `False` | Bind to `0.0.0.0` for LAN access and allow non-loopback `Host`/`Origin` headers (prints a security warning; off by default). |
+| `--spectators` | `False` | Enable read-only `spectator.token` authentication (off by default). |
+| `--push` | `False` | Permit guarded merge requests with `{"push": true}` to push to git remotes (off by default). |
+| `--open` | `False` | Open `http://127.0.0.1:<port>/` in the default web browser after startup. |
+| `--data-dir PATH` | OS external default | External hub data directory (overrides `SETTLEMENT_HUB_DATA_DIR` and OS defaults). |
+| `--registry PATH` | `hub/registry.default.json` | Repository registry JSON mapping repo IDs, zone IDs, lab ports, feed adapters, and allowlisted actions. |
+| `--web-dir PATH` | `<repo_root>/dist/web` | Exported Godot WebAssembly directory served at `/` (with automatic `/hub.js` injection on `index.html`). |
+| `--watch-interval SEC` | `5.0` | Background git watcher polling interval in seconds (`> 0`). |
+| `--lab-idle-timeout SEC` | `900.0` | Idle timeout in seconds before shutting down on-demand command-backed lab UI processes (`> 0`). |
+
+## External Data Directory & Runtime Files
+
+Hub runtime state, credentials, SQLite saves, logs, and git worktrees are stored **outside the git repository** (`0700` permissions on POSIX) and are never served by HTTP routes. Resolution order:
+
+1. `--data-dir <path>` CLI argument
+2. `SETTLEMENT_HUB_DATA_DIR` environment variable
+3. Platform default:
+   - **Linux / macOS:** `$XDG_DATA_HOME/living-settlement-hub` (or `~/.local/share/living-settlement-hub` if `XDG_DATA_HOME` is unset)
+   - **Windows:** `%APPDATA%\living-settlement-hub` (or `~\AppData\Roaming\living-settlement-hub`)
+
+Layout inside `<data_dir>`:
+
+- `hub.db` -- SQLite WAL database storing versioned settlement saves (`/api/saves/<slot>`) and action run metadata.
+- `owner.token` -- High-entropy owner authentication token created with mode `0600` (POSIX, `O_NOFOLLOW`).
+- `spectator.token` -- Created with mode `0600` only when `--spectators` is enabled.
+- `worktrees/<repo_id>/` -- Isolated git worktrees checked out on branch `settlement-sim/live`.
+- `logs/hub.log` (and per-lab logs) -- Redacted operational logs (raw token values are scrubbed across loggers and tracebacks).
+- `secrets.json` (optional) -- Reserved unserved private file location inside `<data_dir>`; never served over HTTP and never committed to git.
+
+## Owner Token & Sign-In Flow
+
+1. Start the hub and check the startup log line (`Owner token file: <data_dir>/owner.token (mode 0600)`). Read the token locally from that file:
+   ```bash
+   cat "${XDG_DATA_HOME:-$HOME/.local/share}/living-settlement-hub/owner.token"
+   ```
+2. Open `http://127.0.0.1:8700/`, walk to any lab console, and press `F` (or open the Hub panel). Paste the owner token into the inline sign-in prompt.
+3. The client posts `{"token": "..."}` to `POST /api/auth/login`, which verifies the token in constant time (`hmac.compare_digest`) and sets an `HttpOnly; SameSite=Strict` session cookie (`settlement_hub_session`, 7-day TTL; `Secure` over HTTPS).
+4. CLI/automation clients may alternatively pass `Authorization: Bearer <token>`. `GET /api/auth/status` reports `{authenticated, role, spectators_enabled, push_enabled}` without exposing any secret, and `POST /api/auth/logout` revokes the cookie session.
+
+## Security Model
+
+- **Loopback default:** Binds strictly to `127.0.0.1:8700` unless `--lan` or a non-loopback `--host` is explicitly requested. `--lan`, `--spectators`, and `--push` are all **off by default**.
+- **Strict Host, Origin, and CSWSH guards:** API routes (`/api/*`), WebSockets (`/api/events`, `/term/<repo_id>/ws`), and per-lab proxy servers (`:8701..:8715`) validate `Host` (mitigating DNS rebinding), `Sec-Fetch-Site`, and `Origin`/`Referer`. Cookie-authenticated mutating requests and WebSocket upgrades require an exact same-origin `Origin` header.
+- **Cross-port iframe isolation (`:8700` vs `:8701..:8715`):** Each registered lab UI is served from its dedicated hub port (`8701+`) with `Cross-Origin-Resource-Policy: cross-origin`, `Cross-Origin-Embedder-Policy: credentialless`, and rewritten CSP3 `frame-ancestors` permitting only the hub origin so the COOP/COEP Godot app can embed lab panels safely while stripping hub cookies and auth headers before forwarding upstream.
+- **Read-only `--spectators` mode (off by default):** Spectators can view feeds, repo statuses, saves, and safe (`GET`/`HEAD`/`OPTIONS`) static lab views, but are forbidden (`403`) from running actions, committing sessions, merging, starting/stopping command labs, or accessing terminals. Spectator sessions can never evict owner sessions.
+- **Allowlisted argv-only actions:** Repository actions are declared statically in `hub/registry.default.json` and executed via `asyncio.create_subprocess_exec` (`shell=False`) with typed/regex-validated parameters, a minimal environment allowlist, bounded output capture (`256 KiB` per stream), and process-group timeout termination.
+- **Confined read-only file viewer (`/files/<repo_id>/...`):** Strictly confined to the repository's `settlement-sim/live` worktree (rejecting `..`, backslashes, NUL bytes, and symlink escapes), rendering HTML-escaped source previews and sandboxed raw views (`?raw=1`).
+- **Owner-only browser terminal (`/term/<repo_id>`):** Uses vendored, SHA-256-verified `@xterm/xterm` (`6.0.0`) and `@xterm/addon-fit` (`0.11.0`) under `hub/static/vendor/xterm/` (zero external CDN requests) backed by an owner-authenticated POSIX PTY. On native Windows without POSIX `pty`, the hub falls back gracefully with a notice to run under WSL2, Linux/macOS, or the dev container while keeping the read-only file viewer available.
+
+## Git Metadata Disclosure, Worktree Sync & Cleanup
+
+> **Important -- Git Metadata Created on First Run**
+> When the hub initializes a registered repository, it creates a local branch named `settlement-sim/live` and registers an isolated git worktree under `<data_dir>/worktrees/<repo_id>` inside that repository's `.git/worktrees/` metadata.
+>
+> - The hub **never edits your working tree or checks out / modifies your active branches** automatically.
+> - All action outputs (`settlement-sim/runs/<run_id>/...`) and lab session logs (`settlement-sim/sessions/<session_id>.json`) are committed exclusively to `settlement-sim/live` inside the hub's isolated worktree.
+> - Every `--watch-interval` seconds (default `5.0 s`), the background watcher checks your active branch `HEAD` and cleanly fast-forwards or rebases `settlement-sim/live` when safe, or marks `sync_state: "conflict"` / `"needs_attention"` without touching your checkout.
+> - Merging `settlement-sim/live` back into your working branch happens **only** when the owner explicitly triggers guarded Merge (`POST /api/repos/<repo_id>/merge`) or merges manually with git. Guarded Merge refuses with HTTP `409` unless your user checkout is completely clean (no modified, staged, or untracked files) and merges conflict-free.
+
+### Removing Hub Worktrees & Branches
+
+To completely remove hub state for a single repository `<repo>` (with registry ID `<repo_id>`):
+
+```bash
+# Remove the isolated hub worktree (add --force if uncommitted scratch files remain)
+git -C <repo> worktree remove <data_dir>/worktrees/<repo_id>
+
+# Delete the local hub branch
+git -C <repo> branch -D settlement-sim/live
+```
+
+Repeat for any registered repositories you initialized, then remove `<data_dir>` if you no longer need `hub.db`, logs, or tokens.
+
+> **Do NOT run unscoped `git worktree prune` in cross-OS shared workspaces.**
+> In workspaces accessed from both Windows and Linux containers, `git worktree prune` can delete valid worktree admin entries created by the other OS because those paths are not reachable from the current OS. Always remove specific worktrees with `git -C <repo> worktree remove <path>`.
+
+### Cross-OS Path Note (Linux Container vs Windows Host)
+
+Git stores absolute filesystem paths inside `.git/worktrees/<name>/gitdir`. Worktrees created inside a Linux dev container record Linux paths, while worktrees created on Windows record Windows paths. Run the hub consistently from one OS environment per worktree directory, or specify a separate `--data-dir` for each environment.
+
+## 24/7 Hosting & Optional Remote Access (No Cloud Compute Required)
+
+The hub is designed to run locally on a personal laptop or workstation with zero paid cloud infrastructure:
+
+- **Linux (`systemd --user`):** Create `~/.config/systemd/user/living-settlement-hub.service` invoking `uv run --no-project /path/to/living-settlement-sim/hub/settlement_hub.py --workspace /path/to/workspace --host 127.0.0.1 --port 8700`, then enable with `systemctl --user enable --now living-settlement-hub.service` (and `loginctl enable-linger "$USER"` if headless persistence is desired).
+- **Windows (Task Scheduler / WSL2):** Create a Task Scheduler task at logon (or run inside WSL2 for full POSIX PTY terminal support) running `uv run --no-project hub/settlement_hub.py --workspace .. --host 127.0.0.1 --port 8700`.
+- **Container:** Run inside a dedicated Linux container with `--workspace` mounted and a persistent `--data-dir` volume.
+- **Optional remote access (keep hub bound to `127.0.0.1:8700`):**
+  - **Tailscale:** Use `tailscale serve` or private tailnet routing to reach your machine over an encrypted WireGuard tunnel without opening router ports.
+  - **Cloudflare Tunnel:** Run `cloudflared tunnel --url http://127.0.0.1:8700` behind Cloudflare Access / authenticated HTTPS rather than exposing `--lan` to the public internet. Always protect `owner.token` and avoid enabling `--push` unless intentionally desired.
+
+## Running Hub Tests
+
+```bash
+# Hub Python unit & integration tests (56 tests)
+uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
+
+# Playwright live hub + Godot web E2E test (isolated temporary git repos)
+node tools/verify_hub.cjs --dist dist/web
+```
+
+## Upstream Software & Credits
+
+- **`aiohttp`** (Apache-2.0 License) -- Async HTTP, WebSocket, and reverse-proxy server runtime.
+- **`@xterm/xterm` `6.0.0` & `@xterm/addon-fit` `0.11.0`** (MIT License) -- Vendored, SHA-256-pinned browser terminal UI under `hub/static/vendor/xterm/`.
+- **Python 3.11+ Standard Library, SQLite, and Git** -- Core worktree orchestration, storage, and POSIX PTY support.

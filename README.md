@@ -1,15 +1,30 @@
 # Living Settlement Sim
 
-`living-settlement-sim` is a personal hobby and learning project exploring an open-source, Fable-II-inspired 3D interactive settlement, off-world ECLSS, and humanoid-robotics simulator built with **Godot 4.7.2**, **Jolt Physics**, **Blender 4.0.2** procedural PBR assets, and **MuJoCo 4.1.0** soft-contact focus benches.
+`living-settlement-sim` is a personal hobby and learning project exploring an open-source, Fable-II-inspired 3D interactive settlement, off-world ECLSS, and humanoid-robotics simulator built with **Godot 4.7.2**, **Jolt Physics**, **Blender 4.0.2** procedural PBR assets, **MuJoCo 4.1.0** soft-contact and musculoskeletal focus benches, and an optional local **Settlement Hub** (`aiohttp` + isolated git worktrees).
 
-It models a hidden underground Bell Labs-style research settlement connected to a surface parcel that can also operate across off-world habitat scenarios (`Earth FL`, `Lunar South Pole`, `Martian Lava Tube`, and `Orbital Spin-Ring`) -- combining walkable 1st/3rd-person exploration with per-biome gravity scaling, freeform runtime building and resizing, 7 seamless `1024x1024` WebP PBR surface texture sets (`21` mipmapped maps, `3.32 MiB`), 29 Tier-1 PBR `.glb` models (`5.26 MiB`, including 7 `fal.ai` Tripo H3.1 AI-ingested textured PBR hero meshes, 7 read-only sibling CAD imports, and 15 procedural Blender `4.0.2` equipment modules) with baked `COLOR_0` vertex AO and 3-tier LODs, coupled power/water/hydroponics/fabrication/ECLSS physics, bioprinting/regenerative/failover/care research benches, three verified MuJoCo `4.1.0` soft-contact manipulation benches running client-side in a lazy WebAssembly Worker, an underground galley, multi-day Earth and off-world weather sequences, surface animal/sports/gym stations, modular humanoid robots with Keyboard-Only-by-default text interaction plus a pluggable `STT -> LLM + Tools -> TTS` pipeline (Offline Deterministic, lazy self-hosted Browser WebGPU / Tool-Calling Worker, or desktop-only loopback LLM), and a closed-loop research economy working toward zero external cash burn.
+It models a hidden underground Bell Labs-style research settlement connected to a surface parcel that can also operate across off-world habitat scenarios (`Earth FL`, `Lunar South Pole`, `Martian Lava Tube`, and `Orbital Spin-Ring`) -- combining walkable 1st/3rd-person exploration with per-biome gravity scaling, freeform runtime building and resizing, 7 seamless `1024x1024` WebP PBR surface texture sets (`21` mipmapped maps, `3.32 MiB`), 29 Tier-1 PBR `.glb` models (`5.26 MiB`, including 7 `fal.ai` Tripo H3.1 AI-ingested textured PBR hero meshes from Milestone 6 with `$0.00` paid API spend in Milestone 7, 7 read-only sibling CAD imports, and 15 procedural Blender `4.0.2` equipment modules) with baked `COLOR_0` vertex AO and 3-tier LODs, an uncovered anatomical **Anthro-01** endoskeleton robot (`1.65 MiB`, `104` bodies, `123` DoF, `416` Hill-type muscles, `424` tendons, `51` couplings, 5-finger hands) paired with a lazy **MuJoCo `4.1.0`** WASM Motor Lab, coupled power/water/hydroponics/fabrication/ECLSS physics, bioprinting/regenerative/failover/care research benches, three verified MuJoCo `4.1.0` soft-contact manipulation benches running client-side in a lazy WebAssembly Worker, an underground galley, multi-day Earth and off-world weather sequences, surface animal/sports/gym stations, modular humanoid robots with Keyboard-Only-by-default text interaction plus a pluggable `STT -> LLM + Tools -> TTS` pipeline, an optional Local Settlement Hub (`hub/README.md`) providing two-way isolated git worktree sync and `[F]` in-game lab workbenches across 15 companion repositories, and a closed-loop research economy working toward zero external cash burn.
 
 **Play in Browser (GitHub Pages):** https://dylanstechmann.github.io/living-settlement-sim/
 
 > **Project Framing & Provenance Notice**
 > - This is a **personal hobby and learning project** developed with **AI-assisted coding and analysis**.
-> - Engineering anchors are imported read-only from companion personal learning repositories in the `settlement-007` portfolio (`rural-florida-agriculture`, `follow-me-drone-agent`, `open-construction-equipment`, `habitat-resource-sandbox`, `regeneration-virtual-cell-lab`, `artificial-womb-sim`, and `diaper-changing-machine`) and tagged explicitly alongside open-reference engineering estimates and illustrative biology models in `project/data/catalog.json` and `project/data/soft-contact-benches.json`.
-> - Automated agent-run simulations, verification harnesses, and synthetic models are distinct from work personally fabricated, measured, or physically reviewed by the repository owner. Nothing in this simulator constitutes real-world clinical, medical, pediatric, electrical, structural, orbital, life-support, or flight certification.
+> - Engineering anchors are imported read-only from companion personal learning repositories in the `settlement-007` portfolio (`humanoid-robotics`, `rural-florida-agriculture`, `follow-me-drone-agent`, `open-construction-equipment`, `habitat-resource-sandbox`, `regeneration-virtual-cell-lab`, `artificial-womb-sim`, and `diaper-changing-machine`) and tagged explicitly alongside open-reference engineering estimates and illustrative biology models in `project/data/catalog.json`, `project/data/soft-contact-benches.json`, and `project/data/anthro/`.
+> - Automated agent-run simulations, verification harnesses, RL pipeline smoke checks (`smoke_untrained.json`), and synthetic models are distinct from work personally fabricated, measured, trained, or physically reviewed by the repository owner. Nothing in this simulator constitutes real-world clinical, medical, pediatric, electrical, structural, orbital, life-support, or flight certification.
+
+## Milestone 7 Highlights (Anthro-01 Anatomical Endoskeleton, Motor Lab WASM & Local Settlement Hub)
+
+- **Uncovered Anthro-01 Anatomical Endoskeleton (`AnthroRig`, `project/assets/anthro/anthro01_endoskeleton.glb`, `1.65 MiB`):**
+  - Synced read-only with SHA-256 pinning (`tools/sync_humanoid_model.py`) from the companion `humanoid-robotics` repository (`robots/anthro-01/`, derived from **MyoHub MyoSim** `myo-sim==0.2.5` `myofullbody`, Apache-2.0) and assembled by headless Blender `4.0.2` (`assets_pipeline/build_anthro_robot.py` / `tools/build_anthro_robot.sh`).
+  - Renders `104` anatomical bodies (`86` watertight visual bone meshes across `LOD0`/`LOD1`/`LOD2` with baked `COLOR_0` vertex AO), `123` DoF, `416` Hill-type muscles, `424` spatial tendons, `51` polynomial joint couplings (exact MuJoCo FK parity `< 1e-6`), and bilateral 5-finger articulated hands (`44` hand/wrist joints).
+  - Defaults to `covering = "none"` (exposed non-organic materials: Ti-6Al-4V primary bones, carbon-fiber composite axial bones, artificial muscle fiber bundles, UHMWPE tendon cables, PEEK/ceramic joint bearings), with live toggle to `legacy_printed_shell` and clearly labeled locked placeholders for future coverings (`printed_polymer`, `printed_metal`, `bioprinted_skin`).
+  - Includes deterministic normative motion clips (`tools/build_anthro_motion_clips.py` -> `project/data/anthro/motion-clips.json`) and backward-compatible atomic `save/5` persistence (`save/1..4` -> `save/5`).
+- **Anthro-01 Motor Lab (`MuJoCo 4.1.0` WASM Worker & `AnthroBridge`):**
+  - Extends the lazy self-hosted `web/mujoco-worker.js` with fail-closed SHA-256 loading of `web/anthro/anthro01_physics.xml` (`loadAnthro`), zero-copy kinematics (`anthroKinematics`), Pelvis Weld / free-standing physics stepping (`anthroPhysics`, running `>= 0.5x` real-time in headless Chromium with batched WebGL 2 tube rendering), and a framework-free pure-JS MLP policy runner (`loadPolicy`, `< 1e-4` parity vs Python stdlib/NumPy).
+  - **Honest RL Policy Status:** The bundled `project/data/anthro/policies/smoke_untrained.json` (`quality: "smoke_untrained"`) is an **untrained 2,000-step CPU pipeline verification check only** -- it does **NOT** stand or walk stably. Local GPU training commands for full multi-million-step policies live in `humanoid-robotics/rl/README.md`.
+- **Local Settlement Hub & Two-Way Worktree Sync (`hub/` & `[F]` Lab Workbenches):**
+  - Self-hosted PEP 723 local companion server (`uv run hub/settlement_hub.py --workspace .. --open`; full CLI, security, worktree cleanup, and 24/7 hosting guide in [`hub/README.md`](hub/README.md)).
+  - Serves `dist/web/` with `COOP`/`COEP` headers on `127.0.0.1:8700`, manages isolated `settlement-sim/live` git worktrees across 15 registered companion repos (`hub/registry.default.json`) without modifying user working trees automatically, exposes allowlisted `argv`-only actions and guarded conflict-checked merges, stores versioned saves in SQLite, serves per-repo web UIs on dedicated ports (`8701..8715`), and provides an owner-authenticated browser terminal (vendored MIT `@xterm/xterm@6.0.0` + `@xterm/addon-fit@0.11.0`) plus a confined read-only file viewer for CLI repos.
+  - In-game `HubClient` + `LiveDataOverlay` stream live repo telemetry and Anthro-01 model-update notifications and unlock `[F] Open <repo> workbench` iframe overlays when hosted by the hub, while keeping static GitHub Pages 100% standalone with zero 404s or external calls. Zero paid external API spend (`$0.00`) in Milestone 7.
 
 ## Milestone 6 Highlights (7 Tripo H3.1 AI-Ingested Hero PBR `.glb` Assets)
 
@@ -91,16 +106,17 @@ Static GitHub Pages hosting serves two WebGL 2.0 (`gl_compatibility`) Godot WebA
 
 ## Repository Layout
 
-- `project/` -- Godot 4.7.2 + Jolt Physics project (`project.godot`, `export_presets.cfg`, `tools.lock.json`, `assets/textures/`, `assets/tier1/`, `data/`, `sim_core/`, `scripts/`, `scenes/`, `tests/`).
+- `project/` -- Godot 4.7.2 + Jolt Physics project (`project.godot`, `export_presets.cfg`, `tools.lock.json`, `assets/textures/`, `assets/tier1/`, `assets/anthro/`, `data/`, `sim_core/`, `scripts/`, `scenes/`, `tests/`).
 - `project/sim_core/` -- Pure, render-free deterministic GDScript simulation modules tested headlessly without a GPU (`settlement_sim.gd`, `biome_config.gd`, `offworld_eclss_sim.gd`, `power_water_thermal_sim.gd`, `hydroponic_crop_sim.gd`, `drone_fab_sim.gd`, `bio_labs_sim.gd`, `kitchen_sim.gd`, `recreation_animals_sim.gd`, `soft_contact_solver_adapter.gd`, `weather_engine.gd`, `robot_fleet_sim.gd`, `dialogue_router.gd`, `research_economy_sim.gd`, `campus_layout_model.gd`, `hazard_engine.gd`, `sim_clock.gd`).
-- `project/scripts/` -- Scene controllers and bridges (`main.gd`, `world_builder.gd`, `hud_controller.gd`, `player_controller.gd`, `dialogue_bridge.gd`, `voice_bridge.gd`, `mujoco_bridge.gd`, `asset_library.gd`, `activity_entities_3d.gd`, `consequence_vfx.gd`, `build_mode_controller.gd`, `chunked_nav_manager.gd`, `quality_manager.gd`, `robot_visual_3d.gd`).
-- `project/data/` -- Synced simulation registries: `catalog.json` (`living-settlement-sim/catalog/1` with synced `settlement-007` off-world transient-bus & radiator anchors), `assets-manifest.json` (`living-settlement-sim/assets-manifest/1` referencing all 29 Tier-1 `.glb` models), `pbr-textures-manifest.json` (`living-settlement-sim/pbr-textures-manifest/1` referencing all 7 `1024x1024` WebP PBR texture sets / 21 maps), and `soft-contact-benches.json` (`living-settlement-sim/soft-contact-benches/1` verified by MuJoCo `4.1.0`).
-- `assets_pipeline/` -- Headless Blender `4.0.2` generator (`build_assets.py`) producing the 29 Tier-1 PBR `.glb` models with baked `COLOR_0` vertex AO and 3-tier LODs, `1024x1024` WebP PBR surface texture builder (`build_pbr_textures.py`), and Track B host-GPU AI-3D pipeline (`run_local_3d_gen.py`, `ingest_ai_glb.py`, `test_ingest_ai_glb.py`).
+- `project/scripts/` -- Scene controllers and bridges (`main.gd`, `world_builder.gd`, `hud_controller.gd`, `player_controller.gd`, `dialogue_bridge.gd`, `voice_bridge.gd`, `mujoco_bridge.gd`, `anthro_rig.gd`, `anthro_bridge.gd`, `hub_client.gd`, `live_data_overlay.gd`, `asset_library.gd`, `activity_entities_3d.gd`, `consequence_vfx.gd`, `build_mode_controller.gd`, `chunked_nav_manager.gd`, `quality_manager.gd`, `robot_visual_3d.gd`).
+- `project/data/` -- Synced simulation registries: `catalog.json` (`living-settlement-sim/catalog/1`), `assets-manifest.json` (`living-settlement-sim/assets-manifest/1`, 29 Tier-1 `.glb` models), `pbr-textures-manifest.json` (`living-settlement-sim/pbr-textures-manifest/1`, 7 WebP PBR texture sets / 21 maps), `soft-contact-benches.json` (`living-settlement-sim/soft-contact-benches/1`), and `anthro/` (SHA-256-pinned Anthro-01 profile, `rig-manifest.json`, `build-manifest.json`, `anthro-glb-report.json`, deterministic `motion-clips.json`, and `policies/smoke_untrained.json` + parity fixture).
+- `assets_pipeline/` -- Headless Blender `4.0.2` generators (`build_assets.py` for 29 Tier-1 PBR `.glb` models, `build_anthro_robot.py` for `project/assets/anthro/anthro01_endoskeleton.glb`), `1024x1024` WebP PBR surface texture builder (`build_pbr_textures.py`), and Track B host-GPU AI-3D pipeline (`run_local_3d_gen.py`, `ingest_ai_glb.py`, `test_ingest_ai_glb.py`).
 - `soft_contact/` -- Self-contained MuJoCo `4.1.0` MJCF benches (`benches/`), automated audit & sweep verifier (`verify_mjcf.py`), optional loopback-only Python HTTP sidecar (`mujoco_sidecar.py`), and native C++ `libmujoco` GDExtension scaffold (`gdextension/`).
-- `web/` -- Self-hosted dual MT/ST WebAssembly boot shell (`index.html`, exposing `window.__LIVING_SETTLEMENT_VOICE__`, lazy `window.__LIVING_SETTLEMENT_MUJOCO__`, and lazy `window.__LIVING_SETTLEMENT_LLM__`), Cross-Origin Isolation Service Worker (`coi-serviceworker.js`), ES-module MuJoCo Worker (`mujoco-worker.js`), and ES-module WebGPU/tool-calling LLM Worker (`llm-worker.js`).
-- `tools/` -- Reproducible portfolio data sync (`sync_portfolio_data.py`), optional loopback-only desktop LLM bridge (`local_llm_bridge.py`), Tier-1 Blender asset builder (`build_tier1_assets.sh`), AI `.glb` drop-in normalizer (`ingest_ai_glb.sh`), SHA-256-verified Godot & `@mujoco/mujoco` installers (`install_godot.sh`, `install_mujoco_wasm.sh`), multi-target exporter (`export_all.sh`), and automated Playwright E2E verifier (`verify_web.cjs`).
-- `.github/workflows/ci-and-pages.yml` -- Automated portfolio sync, MJCF, and PBR texture checks, 26 headless Godot test suites, dual WebAssembly + native desktop export pipeline, Playwright browser verification, and GitHub Pages deployment.
-- `docs/superpowers/` -- Design specifications and Milestone 1-5 implementation plans.
+- `hub/` -- Optional Local Settlement Hub (`settlement_hub.py`, `auth.py`, `worktrees.py`, `feeds.py`, `storage.py`, `lab_ui.py`, `terminal.py`, `file_viewer.py`, `registry.default.json`, vendored SHA-pinned `static/vendor/xterm/`, `tests/` with 56 pytest tests, and [`hub/README.md`](hub/README.md)).
+- `web/` -- Self-hosted dual MT/ST WebAssembly boot shell (`index.html`, exposing `window.__LIVING_SETTLEMENT_VOICE__`, lazy `window.__LIVING_SETTLEMENT_MUJOCO__`, lazy `window.__LIVING_SETTLEMENT_LLM__`, and hub workbench overlay integration), Cross-Origin Isolation Service Worker (`coi-serviceworker.js`), ES-module MuJoCo Worker (`mujoco-worker.js`), ES-module WebGPU/tool-calling LLM Worker (`llm-worker.js`), and pinned `anthro/anthro01_physics.xml`.
+- `tools/` -- Reproducible portfolio & humanoid model sync (`sync_portfolio_data.py`, `sync_humanoid_model.py`), Anthro-01 motion-clip generator & Blender wrapper (`build_anthro_motion_clips.py`, `build_anthro_robot.sh`), optional loopback-only desktop LLM bridge (`local_llm_bridge.py`), Tier-1 Blender asset builder (`build_tier1_assets.sh`), AI `.glb` drop-in normalizer (`ingest_ai_glb.sh`), SHA-256-verified Godot & `@mujoco/mujoco` installers (`install_godot.sh`, `install_mujoco_wasm.sh`), multi-target exporter (`export_all.sh`), and automated Playwright E2E verifiers (`verify_web.cjs`, `verify_hub.cjs`).
+- `.github/workflows/ci-and-pages.yml` -- Automated portfolio/Anthro sync, motion-clip, MJCF, and PBR texture checks, 56 hub pytest tests, 30 headless Godot test suites, dual WebAssembly + native desktop export pipeline, Linux binary headless smoke test, Playwright browser & hub E2E verification, and GitHub Pages deployment.
+- `docs/superpowers/` -- Design specifications and Milestone 1-7 implementation plans.
 
 ## Controls
 
@@ -109,7 +125,8 @@ Static GitHub Pages hosting serves two WebGL 2.0 (`gl_compatibility`) Godot WebA
 | Move | `W` `A` `S` `D` / Arrow Keys | Walk / strafe (`1x` real-time even when sim time is paused or accelerated) |
 | Sprint | `Shift` | Sprint |
 | Jump / Mantle | `Space` | Jump (scaled by active biome gravity) and ledge mantle |
-| Interact / Climb | `E` | Open room consoles (Grow, Bio Labs, Soft-Contact Bench, Biome & ECLSS, Kitchen, Workshop, Surface Activities), climb ladders, talk to robots |
+| Interact / Climb | `E` | Open room consoles (Grow, Bio Labs, Soft-Contact Bench, Anthro-01 Motor Lab, Biome & ECLSS, Kitchen, Workshop, Surface Activities), climb ladders, talk to robots |
+| Open Lab Workbench | `F` | Open the active zone's live companion-repo workbench overlay (when running via the Local Settlement Hub; shows standalone quickstart notice on static hosting) |
 | Toggle Camera | `V` | Switch 3rd-person over-the-shoulder and 1st-person view |
 | Build Mode | `B` | Freeform place, move, rotate, and resize structures and equipment |
 | Pause Sim | `P` | Toggle tactical simulation pause |
@@ -128,23 +145,39 @@ bash tools/install_godot.sh
 bash tools/install_mujoco_wasm.sh
 ```
 
-### 2. Verify Synced Data, PBR Textures, MuJoCo MJCF Benches & Headless Test Suites
+### 2. Verify Synced Data, Anthro-01 Pins, PBR Textures, MuJoCo MJCF, Hub Pytest & Headless Godot Suites
+
+| Suite / Verifier | Command | Coverage |
+| :--- | :--- | :--- |
+| Portfolio & Anthro pins | `python3 -B tools/sync_portfolio_data.py --check --offline` & `python3 -B tools/sync_humanoid_model.py --check --offline` | Catalog/asset parity & SHA-256-pinned Anthro-01 model/policy files |
+| Anthro motion clips | `python3 -B tools/build_anthro_motion_clips.py --check --offline` | Deterministic normative gait clips (`motion-clips.json`) |
+| MuJoCo 4.1.0 MJCF & PBR | `uv run soft_contact/verify_mjcf.py --check` & `uv run assets_pipeline/build_pbr_textures.py --check` | 3 soft-contact MJCF benches & 7 `1024x1024` WebP PBR texture sets |
+| Godot headless suites (`30`) | `"$GODOT_BIN" --headless --path ./project --script res://tests/run_tests.gd` | `30` `project/tests/test_*.gd` suites (Milestones 1-7: sim core, labs, PBR/GLB assets, off-world ECLSS, Anthro-01 assets/rig/bridge, `HubClient`, `save/1..5`) |
+| Hub Python suite (`56`) | `uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v` | `56` pytest tests covering auth/Origin/CSWSH, isolated worktrees & watcher, feeds, SQLite saves, lab reverse proxies, vendored xterm PTY, and file viewer |
+| Playwright Web E2E | `node tools/verify_web.cjs --dist dist/web` | Pass A (iOS ST), Pass B (COI guard), Pass C (Desktop MT + PBR + Tier-1 GLBs + Soft-Contact + Anthro-01 Atrium/Motor Lab/Hand + Off-World + WebGPU LLM + saves) |
+| Playwright Hub E2E | `node tools/verify_hub.cjs --dist dist/web` | Live COOP/COEP hub server, cross-port lab iframe (`8701+`), allowlisted worktree action commit, 5 s watcher push, CLI xterm + file viewer |
 
 ```bash
 python3 -B tools/sync_portfolio_data.py --check --offline
+python3 -B tools/sync_humanoid_model.py --check --offline
+python3 -B tools/build_anthro_motion_clips.py --check --offline
 uv run soft_contact/verify_mjcf.py --check
 uv run assets_pipeline/build_pbr_textures.py --check
+uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 GODOT_BIN="$(bash tools/install_godot.sh --check)"
 "$GODOT_BIN" --headless --path ./project --import --quit
 "$GODOT_BIN" --headless --path ./project --script res://tests/run_tests.gd
 ```
 
-The test runner discovers all **26** `project/tests/test_*.gd` suites (`11,927` assertions covering Milestone 1-2 physics/labs/voice/activities, Milestone 3 Tier-1 PBR `.glb` loading, baked vertex AO, 3-tier LODs, `SoftContactSolverAdapter` & `MuJoCoBridge`, Milestone 4 `BiomeConfig`, `OffWorldEclssSim`, 3D off-world surface rigs & gravity scaling, `DialogueBridge` pluggable WebGPU/loopback LLM pipeline, Off-World Biome & ECLSS HUD panel, backward-compatible `save/1`, `save/2`, & `save/3` -> `save/4`, Milestone 5 `1024x1024` WebP PBR surface textures and lighting polish, and Milestone 6 Tripo H3.1 AI-ingested hero PBR `.glb` assets, live emissive visor/beacon bindings, and 7 studio concept references), exits `0` when every assertion passes, and exits `1` on any failure.
+The Godot test runner discovers all **30** `project/tests/test_*.gd` suites (`15,200+` assertions covering Milestones 1-7, including `test_m7_anthro_assets.gd`, `test_m7_anthro_rig.gd`, `test_m7_anthro_bridge.gd`, and `test_m7_hub_client.gd`), exits `0` when every assertion passes, and exits `1` on any failure.
 
-To re-emit `project/data/catalog.json` and `project/data/assets-manifest.json` from a local sibling `portfolio-settlement-007-2026-12-02` bundle, rebuild the 29 Tier-1 `.glb` assets with Blender `4.0.2`, regenerate the 7 WebP PBR texture sets, or test the Track B local AI-3D pipeline:
+To re-emit `project/data/catalog.json` and `project/data/assets-manifest.json` from a local sibling `portfolio-settlement-007-2026-12-02` bundle, re-sync/rebuild Anthro-01 from `../humanoid-robotics`, rebuild the 29 Tier-1 `.glb` assets with Blender `4.0.2`, regenerate the 7 WebP PBR texture sets, or test the Track B local AI-3D pipeline:
 
 ```bash
 python3 -B tools/sync_portfolio_data.py emit
+python3 -B tools/sync_humanoid_model.py
+bash tools/build_anthro_robot.sh
+python3 -B tools/build_anthro_motion_clips.py
 bash tools/build_tier1_assets.sh
 # Use --procedural-fallback on fresh clones where assets_pipeline/raw_textures/ is empty
 uv run assets_pipeline/build_pbr_textures.py emit --procedural-fallback
@@ -156,9 +189,12 @@ bash tools/ingest_ai_glb.sh --help
 python3 -B assets_pipeline/test_ingest_ai_glb.py
 ```
 
-Optional local desktop loopback bridges (strictly bound to `127.0.0.1` / `localhost` / `::1`):
+Optional local desktop loopback hub & bridges (strictly bound to `127.0.0.1` / `localhost` / `::1` by default):
 
 ```bash
+# Local Settlement Hub with isolated two-way git worktree sync & [F] lab workbenches (see hub/README.md)
+uv run hub/settlement_hub.py --workspace .. --open
+
 # Optional MuJoCo 4.1.0 soft-contact desktop sidecar
 uv run soft_contact/mujoco_sidecar.py --host 127.0.0.1 --port 8765
 
@@ -169,7 +205,7 @@ python3 tools/local_llm_bridge.py --host 127.0.0.1 --port 11434
 ### 3. Export Dual WebAssembly & Native Desktop Builds
 
 ```bash
-# Dual WebAssembly bundle (dist/web/ with st/, mt/, vendor/mujoco/, mujoco-worker.js, llm-worker.js, index.html, coi-serviceworker.js)
+# Dual WebAssembly bundle (dist/web/ with st/, mt/, anthro/, vendor/mujoco/, mujoco-worker.js, llm-worker.js, index.html, coi-serviceworker.js)
 bash tools/export_all.sh --target web
 
 # Native desktop Vulkan builds (dist/linux/, dist/windows/, dist/macos/)
@@ -183,10 +219,12 @@ bash tools/export_all.sh --target all
 Verifies three browser passes against `dist/web/` with zero console/page/HTTP/external errors:
 1. **Plain HTTP + iPhone 15 Pro Max / iOS Safari UA:** direct `Web_ST` boot, zero reloads, mobile touch HUD active, Earth default biome, `tier1LoadedCount >= 30` and `pbrTextureSetsApplied === 4`, lazy MuJoCo WASM worker & lazy LLM Web Worker both idle (`workerStarted === false`), non-blank WebGL 2 frames.
 2. **Plain HTTP Desktop Chromium:** Cross-Origin Isolation Service Worker upgrade, `sessionStorage` 1-reload fallback guard, and hardened blocked-`sessionStorage` ST fallback.
-3. **COOP/COEP Isolated Desktop Chromium:** `Web_MT` boot (`crossOriginIsolated === true`), both MuJoCo and LLM workers idle at boot, default Earth biome (`1.0g`), default Milestone 5 Tier-1 PBR (`tier1LoadedCount >= 30`, `pbrTextureSetsApplied === 4`) and live `tier0` (`0` / `0`) <-> `tier1` (`>= 30` / `4`) toggle, client-side `window.__LIVING_SETTLEMENT_VOICE__` & Keyboard-Only boot defaults, STT/TTS toggle & simulated voice command -> silent Keyboard-Only fallback, camera toggle, Grow Room sculpted `PocketPal-02` view & extreme Grow Console heat-stress consequence, zero-lockout Bioprinting + Diaper Machine hazards, Kitchen cooking, Animal Pen fetch training + outdoor Florida PBR yard & Hatch House visual captures, Jolt Sports Court ball kick, 220 kg Weightlifting overload & 6-pair plate sync, 3-day Florida tropical storm sequence (`storm_3d_fl`), lazy real `@mujoco/mujoco@4.1.0` WASM Web Worker nominal (`6 N`) + unsafe overload (`90 N` -> `mujoco_bioprint_crush` red hazard) + bench reset, lazy self-hosted `web/llm-worker.js` round-trip (`browser_webgpu_llm` routing `"Atlas, report O2 closure and fission reactor metrics"` -> `report_lab_metrics` / `eclss` with grounded telemetry and loopback enforcement), Off-World Biome switching (`lunar_south_pole` + `sabatier_plus_ppa` + undersized radiator red `eclss_radiator_overheat` + depressurization/repressurization, `martian_lava_tube` outdoor 3D surface rig, `FissionReactorPod`, `AirlockCollar`, PBR regolith & gravity scaling, `orbital_spin_ring`, clean return to `earth_underground_fl`), robot dialogue & live fabrication telemetry, Build Mode placement, and backward-compatible `save/1`, `save/2`, & `save/3` -> `save/4` migration + atomic `save/4` & smuggled-remote-URL rollback.
+3. **COOP/COEP Isolated Desktop Chromium (`verify_web.cjs`):** `Web_MT` boot (`crossOriginIsolated === true`), both MuJoCo and LLM workers idle at boot, default Earth biome (`1.0g`), default Tier-1 PBR (`tier1LoadedCount >= 30`, `pbrTextureSetsApplied === 4`) and live `tier0` (`0` / `0`) <-> `tier1` (`>= 30` / `4`) toggle, client-side `window.__LIVING_SETTLEMENT_VOICE__` & Keyboard-Only boot defaults, STT/TTS toggle & simulated voice command -> silent Keyboard-Only fallback, camera toggle, Grow Room sculpted `PocketPal-02` view & extreme Grow Console heat-stress consequence, zero-lockout Bioprinting + Diaper Machine hazards, Kitchen cooking, Animal Pen fetch training + outdoor Florida PBR yard & Hatch House visual captures, Jolt Sports Court ball kick, 220 kg Weightlifting overload & 6-pair plate sync, 3-day Florida tropical storm sequence (`storm_3d_fl`), lazy real `@mujoco/mujoco@4.1.0` WASM Web Worker soft-contact nominal (`6 N`) + unsafe overload (`90 N` -> `mujoco_bioprint_crush`) + bench reset, **Anthro-01 uncovered endoskeleton atrium + Motor Lab WASM (`>= 0.5x RT` muscle twitch & `smoke_untrained` policy parity `<= 1e-4`) + 5-finger hand close-up**, lazy self-hosted `web/llm-worker.js` round-trip (`browser_webgpu_llm` routing `"Atlas, report O2 closure and fission reactor metrics"` -> `report_lab_metrics` / `eclss` with grounded telemetry and loopback enforcement), Off-World Biome switching (`lunar_south_pole`, `martian_lava_tube`, `orbital_spin_ring`, clean return to `earth_underground_fl`), robot dialogue & live fabrication telemetry, Build Mode placement, and backward-compatible `save/1..4` -> `save/5` migration + atomic rollback.
+4. **Live Local Settlement Hub E2E (`verify_hub.cjs`):** Launches `hub/settlement_hub.py` against isolated temporary git repos, verifies COOP/COEP hosting + `/hub.js` injection, authenticates as owner, opens static (`:8701+`) and CLI lab workbench overlays via `[F]`, verifies cross-port iframe loading, executes an allowlisted action and verifies the commit on `settlement-sim/live` without touching the user checkout, triggers the 5 s watcher `repo.updated` push, and verifies vendored xterm.js + read-only file viewer with zero console/page/HTTP errors.
 
 ```bash
 node tools/verify_web.cjs --dist dist/web
+node tools/verify_hub.cjs --dist dist/web
 ```
 
 Optional query-parameter overrides for local browser inspection: `?mode=st` forces Single-Threaded WASM-SIMD; `?mode=mt` requests Multi-Threaded WASM.
@@ -195,14 +233,17 @@ Optional query-parameter overrides for local browser inspection: `?mode=st` forc
 
 - **Godot Engine 4.7.2** (MIT License) -- 3D engine, GDScript runtime, Vulkan Forward+ desktop backend, and WebGL 2.0 (`gl_compatibility`) web export pipeline.
 - **Jolt Physics** (MIT License) -- Built-in 3D rigid-body and character physics backend.
-- **MuJoCo `4.1.0` & `@mujoco/mujoco` WASM** (Apache-2.0 License, Google DeepMind) -- Soft-contact physics engine for the verified MJCF benches, Python verification/sidecar scripts, optional C++ GDExtension scaffold, and client-side WebAssembly Worker.
-- **Blender `4.0.2`** (GPL License) -- Headless procedural modeling, PBR material setup, `COLOR_0` vertex AO baking, 3-tier LOD `.glb` export pipeline (`assets_pipeline/build_assets.py`), and Track B AI-3D drop-in normalizer (`assets_pipeline/ingest_ai_glb.py`).
+- **MyoSuite / MyoHub MyoSim (`myo-sim==0.2.5`, `myofullbody`)** (Apache-2.0 License, V. Caggiano et al., L4DC 2022) -- Upstream anatomical musculoskeletal reference model adapted via `humanoid-robotics` for Anthro-01 (`104` bodies, `123` DoF, `416` Hill-type muscles, `424` tendons, `51` joint couplings).
+- **MuJoCo `4.1.0` & `@mujoco/mujoco` WASM** (Apache-2.0 License, Google DeepMind) -- Soft-contact and musculoskeletal physics engine for the verified MJCF benches, Anthro-01 Motor Lab, Python verification/sidecar scripts, optional C++ GDExtension scaffold, and client-side WebAssembly Worker.
+- **`aiohttp`** (Apache-2.0 License) -- Async HTTP, WebSocket, and per-lab reverse proxy server powering the optional Local Settlement Hub (`hub/`).
+- **`@xterm/xterm` `6.0.0` & `@xterm/addon-fit` `0.11.0`** (MIT License) -- Self-hosted, SHA-256-pinned browser terminal assets vendored in `hub/static/vendor/xterm/` for CLI-only companion repository workbenches.
+- **Blender `4.0.2`** (GPL License) -- Headless procedural modeling, PBR material setup, `COLOR_0` vertex AO baking, 3-tier LOD `.glb` export pipeline (`assets_pipeline/build_assets.py`, `assets_pipeline/build_anthro_robot.py`), and Track B AI-3D drop-in normalizer (`assets_pipeline/ingest_ai_glb.py`).
 - **Pillow & NumPy** (HPND / BSD Licenses) -- Seamless `1024x1024` WebP PBR albedo/normal/roughness map synthesis and verification (`assets_pipeline/build_pbr_textures.py`).
-- **Tripo3D H3.1 via `fal.ai` (`tripo3d/h3.1/image-to-3d`)** -- Used in Milestone 6 to generate the 7 hero PBR `.glb` source meshes (`researcher_avatar`, `robot_atlas_01`, `robot_pocketpal_02`, `animal_rover_01`, `animal_clover_02`, `offworld_fission_pod`, `florida_pine_tree`) from the committed `1024x1024` studio concept images before headless Blender `4.0.2` normalization (`tools/ingest_ai_glb.sh`).
+- **Tripo3D H3.1 via `fal.ai` (`tripo3d/h3.1/image-to-3d`)** -- Used in Milestone 6 to generate the 7 hero PBR `.glb` source meshes (`researcher_avatar`, `robot_atlas_01`, `robot_pocketpal_02`, `animal_rover_01`, `animal_clover_02`, `offworld_fission_pod`, `florida_pine_tree`) from the committed `1024x1024` studio concept images before headless Blender `4.0.2` normalization (`tools/ingest_ai_glb.sh`). Milestone 7 spent `$0.00` on external paid APIs.
 - **Open-Weight Host-GPU AI-3D Backends (Optional Track B)** -- Compatible with **Tencent Hunyuan3D-2.1 / Hunyuan3D-2**, **Microsoft TRELLIS**, and **StableX Hi3DGen** via `assets_pipeline/run_local_3d_gen.py` (user-installed locally on host GPU; not bundled in this repository).
 - **Cross-Origin Isolation Service Worker** (MIT License, inspired by `coi-serviceworker`) -- Enables `SharedArrayBuffer` on static hosts like GitHub Pages while preserving single-threaded fallback on iOS Safari.
 - **Web Speech API & WebGPU API (Browser Native)** -- Optional, 100% client-side `SpeechRecognition`, `speechSynthesis`, and `navigator.gpu` / ES-module Web Worker integration with zero external servers or API keys.
-- **Companion `settlement-007` Hobby Repositories** -- Read-only engineering data anchors and CAD references from `rural-florida-agriculture`, `follow-me-drone-agent`, `open-construction-equipment`, `habitat-resource-sandbox`, `regeneration-virtual-cell-lab`, `artificial-womb-sim`, and `diaper-changing-machine`.
+- **Companion `settlement-007` Hobby Repositories** -- Read-only engineering data anchors, CAD references, and optional Local Settlement Hub integration across `humanoid-robotics`, `rural-florida-agriculture`, `follow-me-drone-agent`, `open-construction-equipment`, `habitat-resource-sandbox`, `regeneration-virtual-cell-lab` / `regen-workbench`, `artificial-womb-sim` / `artificial-womb-models`, `diaper-changing-machine` / `diaper-changing-machines`, `bioprinting-workbench`, `machine-cad-agent`, `anagen`, `geroscience-compound-atlas`, `uniStemCourseSimulators`, `iris-color-without-contacts`, and `base-editing-evidence`.
 
 ## License
 
