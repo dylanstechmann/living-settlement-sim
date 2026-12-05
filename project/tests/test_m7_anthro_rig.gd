@@ -386,14 +386,14 @@ func _test_six_slot_modular_part_accents(t: TestHarness) -> void:
 
 
 func _test_save_v4_to_v5_migration_and_roundtrip(t: TestHarness) -> void:
-	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/6", "SettlementSim.SAVE_SCHEMA == living-settlement-sim/save/6")
+	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/7", "SettlementSim.SAVE_SCHEMA == living-settlement-sim/save/7")
 
 	# Build a genuine save/4 payload (explicitly stripping covering from every robot!)
 	var src := SettlementSim.new()
 	src.economy.cash_usd = 7777.5
 	src.set_biome_scenario("lunar_south_pole")
 	var v5_dict: Dictionary = JSON.parse_string(src.serialize_save_json())
-	t.assert_eq(str(v5_dict.get("schema", "")), "living-settlement-sim/save/6", "default export schema is save/6")
+	t.assert_eq(str(v5_dict.get("schema", "")), SettlementSim.SAVE_SCHEMA, "default export schema is " + SettlementSim.SAVE_SCHEMA)
 
 	var v4_dict: Dictionary = v5_dict.duplicate(true)
 	v4_dict["schema"] = "living-settlement-sim/save/4"
