@@ -19,6 +19,7 @@ import json
 import logging
 import math
 import mimetypes
+import re
 import signal
 import sys
 import webbrowser
@@ -672,6 +673,27 @@ async def handle_hub_js(request: web.Request) -> web.Response:
     )
 
 
+HUB_SCRIPT_TAG = '<script src="/hub.js"></script>'
+_HUB_SCRIPT_PRESENT_RE = re.compile(r'<script\b[^>]*\bsrc=["\']/hub\.js["\']', re.IGNORECASE)
+_HEAD_CLOSE_RE = re.compile(r"</head\s*>", re.IGNORECASE)
+_BODY_OPEN_RE = re.compile(r"<body\b", re.IGNORECASE)
+
+
+def _inject_hub_script(html_text: str) -> str:
+    """Inject <script src="/hub.js"></script> once into root index.html served by the hub."""
+    if _HUB_SCRIPT_PRESENT_RE.search(html_text):
+        return html_text
+    head_match = _HEAD_CLOSE_RE.search(html_text)
+    if head_match is not None:
+        idx = head_match.start()
+        return f"{html_text[:idx]}  {HUB_SCRIPT_TAG}\n{html_text[idx:]}"
+    body_match = _BODY_OPEN_RE.search(html_text)
+    if body_match is not None:
+        idx = body_match.start()
+        return f"{html_text[:idx]}{HUB_SCRIPT_TAG}\n{html_text[idx:]}"
+    return f"{html_text}\n{HUB_SCRIPT_TAG}\n"
+
+
 def _guess_content_type(path: Path) -> str:
     ext = path.suffix.lower()
     if ext in MIME_OVERRIDES:
@@ -729,6 +751,20 @@ async def handle_static(request: web.Request) -> web.StreamResponse:
                 headers=COI_HEADERS,
             )
         return _error_response(404, "not_found")
+
+    if resolved == (web_root / "index.html").resolve():
+        try:
+            raw_html = resolved.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return _error_response(500, "index_read_failed")
+        injected_html = _inject_hub_script(raw_html)
+        return web.Response(
+            status=200,
+            text=injected_html,
+            content_type="text/html",
+            charset="utf-8",
+            headers={**COI_HEADERS, "Cache-Control": "no-cache"},
+        )
 
     resp = web.FileResponse(path=resolved)
     resp.headers["Content-Type"] = _guess_content_type(resolved)

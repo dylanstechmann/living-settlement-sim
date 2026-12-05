@@ -40,7 +40,10 @@ def _setup_hub_config(
 
     if with_web_files:
         web_dir.mkdir(parents=True, exist_ok=True)
-        (web_dir / "index.html").write_text("<!doctype html><html><body>OK</body></html>\n", encoding="utf-8")
+        (web_dir / "index.html").write_text(
+            "<!doctype html><html><head><title>Sim</title></head><body>OK</body></html>\n",
+            encoding="utf-8",
+        )
         (web_dir / "app.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
         (web_dir / ".env").write_text("SHOULD_NOT_SERVE=1\n", encoding="utf-8")
 
@@ -308,6 +311,36 @@ async def test_static_coop_coep_headers_fallback_and_hub_js(tmp_path: Path, aioh
     assert r_idx.headers["Cross-Origin-Opener-Policy"] == "same-origin"
     assert r_idx.headers["Cross-Origin-Embedder-Policy"] == "credentialless"
     assert r_idx.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+    idx_text = await r_idx.text()
+    assert idx_text.count('<script src="/hub.js"></script>') == 1
+    assert idx_text.index('<script src="/hub.js"></script>') < idx_text.index("</head>")
+
+    # Serving /index.html explicitly also injects once without mutating file on disk
+    r_idx2 = await client.get("/index.html")
+    assert r_idx2.status == 200
+    assert r_idx2.headers["Cross-Origin-Opener-Policy"] == "same-origin"
+    assert r_idx2.headers["Cross-Origin-Embedder-Policy"] == "credentialless"
+    assert (await r_idx2.text()).count('<script src="/hub.js"></script>') == 1
+    assert "/hub.js" not in (cfg.web_dir / "index.html").read_text(encoding="utf-8")
+
+    # Subdirectory HTML (e.g. st/index.html) is NOT injected with /hub.js
+    (cfg.web_dir / "st").mkdir(parents=True, exist_ok=True)
+    (cfg.web_dir / "st" / "index.html").write_text(
+        "<!doctype html><html><head></head><body>ST</body></html>\n",
+        encoding="utf-8",
+    )
+    r_sub = await client.get("/st/index.html")
+    assert r_sub.status == 200
+    assert "/hub.js" not in (await r_sub.text())
+
+    # If root index.html already contains /hub.js, do not inject a duplicate tag
+    (cfg.web_dir / "index.html").write_text(
+        '<!doctype html><html><head><script src="/hub.js"></script></head><body>OK</body></html>\n',
+        encoding="utf-8",
+    )
+    r_dup = await client.get("/")
+    assert r_dup.status == 200
+    assert (await r_dup.text()).count('<script src="/hub.js"></script>') == 1
 
     r_wasm = await client.get("/app.wasm")
     assert r_wasm.status == 200

@@ -445,21 +445,23 @@ def build_frame_ancestors_sources(
     lan: bool = False,
     request_host: str | None = None,
 ) -> str:
-    """Build CSP frame-ancestors sources allowing the main hub origin to embed lab frames."""
+    """Build CSP3-valid frame-ancestors sources allowing the main hub origin to embed lab frames.
+
+    W3C CSP3 host-source grammar does not permit bracketed IPv6 literals (e.g. [::1]);
+    Chromium logs a console error if one appears in frame-ancestors.
+    """
     sources: list[str] = [
         "'self'",
         f"http://127.0.0.1:{hub_port}",
         f"http://localhost:{hub_port}",
-        f"http://[::1]:{hub_port}",
     ]
     if lan and request_host:
         parsed = _parse_host_header(request_host.strip(), "http")
         if parsed is not None:
             hostname, _ = parsed
-            if hostname not in LOOPBACK_HOSTS and all(ch.isalnum() or ch in ".-:" for ch in hostname):
-                host_fmt = f"[{hostname}]" if ":" in hostname else hostname
+            if hostname not in LOOPBACK_HOSTS and ":" not in hostname and all(ch.isalnum() or ch in ".-" for ch in hostname):
                 for scheme in ("http", "https"):
-                    src = f"{scheme}://{host_fmt}:{hub_port}"
+                    src = f"{scheme}://{hostname}:{hub_port}"
                     if src not in sources:
                         sources.append(src)
     return " ".join(sources)

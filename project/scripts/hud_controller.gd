@@ -19,6 +19,7 @@ const MODAL_PANELS: Array[String] = [
 	"soft_contact",
 	"biome",
 	"motor_lab",
+	"lab_workbench",
 ]
 
 const PANEL_ALIASES := {
@@ -74,6 +75,9 @@ const PANEL_ALIASES := {
 	"motorlab": "motor_lab",
 	"anthro": "motor_lab",
 	"anthro_lab": "motor_lab",
+	"workbench": "lab_workbench",
+	"hub": "lab_workbench",
+	"lab_console": "lab_workbench",
 }
 
 const WEATHER_OPTION_ITEMS: Array[Dictionary] = [
@@ -110,6 +114,7 @@ var activity_entities: ActivityEntities3D = null
 var mujoco_bridge: MuJoCoBridge = null
 var dialogue_bridge: DialogueBridge = null
 var anthro_bridge: AnthroBridge = null
+var hub_client: HubClient = null
 
 var active_panel: String = ""
 var chat_log: Array[Dictionary] = []
@@ -135,6 +140,9 @@ var _top_stack: VBoxContainer = null
 var _top_bar: PanelContainer = null
 var _hazard_ticker: PanelContainer = null
 var _interact_prompt: PanelContainer = null
+var _workbench_prompt: PanelContainer = null
+var _btn_workbench_prompt: Button = null
+var _workbench_prompt_repo_id: String = ""
 var _status_toast: PanelContainer = null
 var _status_toast_label: Label = null
 var _modal_backdrop: Control = null
@@ -161,6 +169,7 @@ var _lbl_battery: Label = null
 var _bar_battery: ProgressBar = null
 var _lbl_water: Label = null
 var _lbl_crops: Label = null
+var _btn_hub_status: Button = null
 var _btn_camera: Button = null
 var _btn_build: Button = null
 var _btn_quality_badge: Button = null
@@ -227,6 +236,8 @@ var _provider_status_label: Label = null
 
 # BioLabsPanel controls
 var _bio_tabs: TabContainer = null
+var _bio_wb_repo_opt: OptionButton = null
+var _bio_wb_repo_ids: Array[String] = []
 var _bp_press_slider: HSlider = null
 var _bp_press_spin: SpinBox = null
 var _bp_temp_slider: HSlider = null
@@ -345,6 +356,28 @@ var _ml_telemetry_label: Label = null
 var _ml_joints_label: Label = null
 var _ml_status_label: Label = null
 
+# Lab Workbench / Hub drawer controls (Offline static hint + Native desktop workbench)
+var _selected_workbench_repo_id: String = "humanoid-robotics"
+var _wb_repo_opt: OptionButton = null
+var _wb_repo_ids: Array[String] = []
+var _wb_conn_badge: Label = null
+var _wb_offline_card: PanelContainer = null
+var _wb_offline_hint_label: Label = null
+var _wb_offline_cmd_edit: LineEdit = null
+var _wb_offline_facts_label: RichTextLabel = null
+var _wb_auth_card: PanelContainer = null
+var _wb_token_input: LineEdit = null
+var _wb_auth_status_label: Label = null
+var _wb_live_box: VBoxContainer = null
+var _wb_git_status_label: RichTextLabel = null
+var _wb_open_browser_btn: Button = null
+var _wb_actions_box: VBoxContainer = null
+var _wb_commit_summary_input: LineEdit = null
+var _wb_commit_notes_input: LineEdit = null
+var _wb_merge_btn: Button = null
+var _wb_live_status_label: Label = null
+var _wb_last_actions_sig: String = ""
+
 # Satellite Desk controls
 var _sat_status_badge: Label = null
 var _sat_metrics_label: Label = null
@@ -450,7 +483,8 @@ func setup(
 	p_voice_bridge: VoiceBridge = null,
 	p_activity_entities: ActivityEntities3D = null,
 	p_mujoco_bridge: MuJoCoBridge = null,
-	p_dialogue_bridge: DialogueBridge = null
+	p_dialogue_bridge: DialogueBridge = null,
+	p_hub_client: HubClient = null
 ) -> void:
 	sim = p_sim
 	player = p_player
@@ -481,6 +515,11 @@ func setup(
 		var mab: Variant = main_ref.get("anthro_bridge")
 		if mab is AnthroBridge:
 			anthro_bridge = mab as AnthroBridge
+	hub_client = p_hub_client
+	if hub_client == null and main_ref != null:
+		var mhc: Variant = main_ref.get("hub_client")
+		if mhc is HubClient:
+			hub_client = mhc as HubClient
 
 	_ensure_ui_built()
 	_connect_viewport_resize()
@@ -543,6 +582,8 @@ func _input(event: InputEvent) -> void:
 	if not ke.pressed or ke.echo:
 		return
 	if ke.physical_keycode == KEY_ESCAPE or ke.keycode == KEY_ESCAPE:
+		if active_panel.is_empty() and hub_client != null and hub_client.workbench_open:
+			return
 		if not active_panel.is_empty():
 			close_all_panels()
 			_mark_input_handled()
@@ -665,6 +706,13 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 			_interact_prompt.offset_bottom = -428.0
 		if _btn_interact_prompt != null:
 			_btn_interact_prompt.add_theme_font_size_override("font_size", 26)
+		if _workbench_prompt != null:
+			_workbench_prompt.offset_left = -280.0
+			_workbench_prompt.offset_right = 280.0
+			_workbench_prompt.offset_top = -560.0
+			_workbench_prompt.offset_bottom = -500.0
+		if _btn_workbench_prompt != null:
+			_btn_workbench_prompt.add_theme_font_size_override("font_size", 22)
 	else:
 		if _mobile_dpad_panel != null:
 			_mobile_dpad_panel.offset_left = 18.0
@@ -703,6 +751,13 @@ func apply_responsive_mobile_layout(viewport_size: Vector2 = Vector2.ZERO) -> bo
 			_interact_prompt.offset_bottom = -86.0
 		if _btn_interact_prompt != null:
 			_btn_interact_prompt.remove_theme_font_size_override("font_size")
+		if _workbench_prompt != null:
+			_workbench_prompt.offset_left = -220.0
+			_workbench_prompt.offset_right = 220.0
+			_workbench_prompt.offset_top = -172.0
+			_workbench_prompt.offset_bottom = -134.0
+		if _btn_workbench_prompt != null:
+			_btn_workbench_prompt.remove_theme_font_size_override("font_size")
 
 	return _mobile_portrait_layout_active
 
@@ -830,6 +885,9 @@ func open_panel(panel_name: String) -> bool:
 		if anthro_bridge != null and not anthro_bridge.motor_lab_open:
 			anthro_bridge.open_motor_lab(_selected_motor_lab_robot)
 		sync_motor_lab_controls_from_bridge()
+	elif key == "lab_workbench":
+		_populate_workbench_repo_selectors()
+		_refresh_lab_workbench_panel()
 	elif key == "chat":
 		sync_voice_controls_from_bridge()
 		_refresh_chat_provider_controls()
@@ -893,6 +951,17 @@ func open_activities_tab(tab_key: String) -> bool:
 	return true
 
 
+func open_lab_workbench(repo_id: String = "") -> bool:
+	var clean := repo_id.strip_edges()
+	if not clean.is_empty():
+		_selected_workbench_repo_id = clean
+	elif hub_client != null:
+		var all_r := hub_client.get_all_repos()
+		if not all_r.is_empty():
+			_selected_workbench_repo_id = str(all_r[0].get("id", "humanoid-robotics"))
+	return open_panel("lab_workbench")
+
+
 func close_all_panels() -> void:
 	_ensure_ui_built()
 	var prev_panel := active_panel
@@ -902,6 +971,8 @@ func close_all_panels() -> void:
 	_stop_soft_contact_play_if_running()
 	if prev_panel == "motor_lab" and anthro_bridge != null and anthro_bridge.motor_lab_open:
 		anthro_bridge.close_motor_lab()
+	if prev_panel == "lab_workbench" and hub_client != null and hub_client.workbench_open:
+		hub_client.set_workbench_state(false, hub_client.workbench_repo_id)
 
 	if _modal_backdrop != null:
 		_modal_backdrop.visible = false
@@ -921,6 +992,12 @@ func close_all_panels() -> void:
 		_provider_model_input.release_focus()
 	if _sc_sidecar_url_input != null and _sc_sidecar_url_input.has_focus():
 		_sc_sidecar_url_input.release_focus()
+	if _wb_token_input != null and _wb_token_input.has_focus():
+		_wb_token_input.release_focus()
+	if _wb_commit_summary_input != null and _wb_commit_summary_input.has_focus():
+		_wb_commit_summary_input.release_focus()
+	if _wb_commit_notes_input != null and _wb_commit_notes_input.has_focus():
+		_wb_commit_notes_input.release_focus()
 	if is_inside_tree():
 		var vp := get_viewport()
 		if vp != null:
@@ -1839,7 +1916,17 @@ func save_to_slot(slot_path: String = DEFAULT_SAVE_SLOT_PATH) -> Dictionary:
 	if _save_status_label != null:
 		_save_status_label.text = msg
 		_save_status_label.add_theme_color_override("font_color", COL_EMERALD)
-	return {"ok": true, "path": slot_path, "bytes": raw.length()}
+	var hub_sync: Dictionary = {"local_only": true}
+	if hub_client != null and hub_client.connection_state == "connected" and hub_client.authenticated and hub_client.role == "owner":
+		var slot_id := "slot1"
+		var base := slot_path.get_file().get_basename()
+		if base.contains("slot"):
+			var idx := base.find("slot")
+			var cand := base.substr(idx)
+			if HubClient.is_valid_slot_name(cand):
+				slot_id = cand
+		hub_sync = hub_client.save_slot_to_hub(slot_id, raw)
+	return {"ok": true, "path": slot_path, "bytes": raw.length(), "hub_sync": hub_sync}
 
 
 func load_from_slot(slot_path: String = DEFAULT_SAVE_SLOT_PATH) -> Dictionary:
@@ -1897,6 +1984,8 @@ func refresh_hud() -> void:
 			_refresh_biome_panel()
 		"motor_lab":
 			_refresh_motor_lab_panel()
+		"lab_workbench":
+			_refresh_lab_workbench_panel()
 	_syncing_ui = false
 
 
@@ -1967,6 +2056,35 @@ func _refresh_top_bar() -> void:
 		var c_col := COL_RED if sim.hydro.crop_health_pct < 45.0 else (COL_AMBER if sim.hydro.crop_health_pct < 82.0 else COL_EMERALD)
 		_lbl_crops.add_theme_color_override("font_color", c_col)
 
+	if _btn_hub_status != null:
+		var h_state := hub_client.connection_state if hub_client != null else "offline_static"
+		var h_text := "Hub: Local Offline"
+		var h_col := COL_BORDER
+		var h_active := false
+		match h_state:
+			"connected":
+				h_text = "Hub: Connected"
+				h_col = COL_EMERALD
+				h_active = true
+			"unauthenticated":
+				h_text = "Hub: Sign In"
+				h_col = COL_AMBER
+				h_active = true
+			"connecting":
+				h_text = "Hub: Connecting"
+				h_col = COL_CYAN
+				h_active = false
+			"reconnecting":
+				h_text = "Hub: Reconnecting"
+				h_col = COL_AMBER
+				h_active = false
+			_:
+				h_text = "Hub: Local Offline"
+				h_col = COL_BORDER
+				h_active = false
+		_btn_hub_status.text = h_text
+		_style_top_chip_button(_btn_hub_status, h_col, h_active)
+
 	if _btn_camera != null and player != null:
 		var mode_tag := "3rd" if player.camera_mode == "third_person" else "1st"
 		_btn_camera.text = "[V] %s" % mode_tag
@@ -2028,20 +2146,47 @@ func _refresh_hazard_ticker() -> void:
 
 
 func _refresh_interact_prompt() -> void:
-	if _interact_prompt == null or _btn_interact_prompt == null:
-		return
-	if player == null or not active_panel.is_empty() or (build_mode != null and build_mode.active):
-		_interact_prompt.visible = false
-		return
-	var focused := player.get_focused_interactable()
-	if focused.is_empty():
-		_interact_prompt.visible = false
-		return
-	var prompt_text := str(focused.get("prompt", ""))
-	if prompt_text.is_empty():
-		prompt_text = "[E] %s" % str(focused.get("label", "Interact"))
-	_btn_interact_prompt.text = prompt_text
-	_interact_prompt.visible = true
+	var blocked := (
+		player == null
+		or not active_panel.is_empty()
+		or (build_mode != null and build_mode.active)
+		or (hub_client != null and hub_client.workbench_open)
+	)
+	if _interact_prompt != null and _btn_interact_prompt != null:
+		if blocked:
+			_interact_prompt.visible = false
+		else:
+			var focused := player.get_focused_interactable()
+			if focused.is_empty():
+				_interact_prompt.visible = false
+			else:
+				var prompt_text := str(focused.get("prompt", ""))
+				if prompt_text.is_empty():
+					prompt_text = "[E] %s" % str(focused.get("label", "Interact"))
+				_btn_interact_prompt.text = prompt_text
+				_interact_prompt.visible = true
+
+	if _workbench_prompt != null and _btn_workbench_prompt != null:
+		if blocked or hub_client == null:
+			_workbench_prompt.visible = false
+			_workbench_prompt_repo_id = ""
+		else:
+			var p_pos := player.global_position if player.is_inside_tree() else player.position
+			var nearest := hub_client.get_nearest_lab_zone(p_pos)
+			if nearest.is_empty() or not (nearest.get("primary_repo", null) is Dictionary):
+				_workbench_prompt.visible = false
+				_workbench_prompt_repo_id = ""
+			else:
+				var prepo := nearest["primary_repo"] as Dictionary
+				var rid := str(prepo.get("id", ""))
+				var zrepos: Variant = nearest.get("repos", [])
+				var extra_cnt := (zrepos as Array).size() - 1 if zrepos is Array else 0
+				_workbench_prompt_repo_id = rid
+				if extra_cnt > 0:
+					_btn_workbench_prompt.text = "[F] Open %s workbench (+%d)" % [rid, extra_cnt]
+				else:
+					_btn_workbench_prompt.text = "[F] Open %s workbench" % rid
+				_workbench_prompt.visible = true
 
 
 func _refresh_grow_console_readouts() -> void:
@@ -3189,6 +3334,21 @@ func _build_top_telemetry_bar() -> void:
 	_lbl_crops.add_theme_font_size_override("font_size", 13)
 	row1.add_child(_lbl_crops)
 
+	_btn_hub_status = Button.new()
+	_btn_hub_status.name = "HubStatusButton"
+	_btn_hub_status.text = "Hub: Local Offline"
+	_btn_hub_status.tooltip_text = "Local Settlement Hub status & Lab Workbench launcher [F]"
+	_btn_hub_status.add_theme_font_size_override("font_size", 11)
+	_configure_non_modal_button(_btn_hub_status)
+	_style_top_chip_button(_btn_hub_status, COL_BORDER, false)
+	_btn_hub_status.pressed.connect(func() -> void:
+		if main_ref != null and main_ref.has_method("open_lab_workbench"):
+			main_ref.call("open_lab_workbench", "")
+		else:
+			open_lab_workbench("")
+	)
+	row1.add_child(_btn_hub_status)
+
 	# Row 2: Compact Time Speed, Weather, Mode Badges & Quick Console Launchers (fits single row at 1280px)
 	var row2 := HFlowContainer.new()
 	row2.name = "ControlsRow"
@@ -3421,6 +3581,34 @@ func _build_interact_prompt() -> void:
 			player.trigger_virtual_interact()
 	)
 	_interact_prompt.add_child(_btn_interact_prompt)
+
+	_workbench_prompt = PanelContainer.new()
+	_workbench_prompt.name = "WorkbenchPrompt"
+	_workbench_prompt.anchor_left = 0.5
+	_workbench_prompt.anchor_right = 0.5
+	_workbench_prompt.anchor_top = 1.0
+	_workbench_prompt.anchor_bottom = 1.0
+	_workbench_prompt.offset_left = -220.0
+	_workbench_prompt.offset_right = 220.0
+	_workbench_prompt.offset_top = -172.0
+	_workbench_prompt.offset_bottom = -134.0
+	_workbench_prompt.visible = false
+	_workbench_prompt.mouse_filter = Control.MOUSE_FILTER_STOP
+	_workbench_prompt.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.12, 0.15, 0.92), COL_EMERALD, 18, 2, 14, 5))
+	_root.add_child(_workbench_prompt)
+
+	_btn_workbench_prompt = Button.new()
+	_btn_workbench_prompt.name = "WorkbenchPromptButton"
+	_btn_workbench_prompt.flat = true
+	_btn_workbench_prompt.text = "[F] Open workbench"
+	_configure_non_modal_button(_btn_workbench_prompt)
+	_btn_workbench_prompt.pressed.connect(func() -> void:
+		if main_ref != null and main_ref.has_method("open_lab_workbench"):
+			main_ref.call("open_lab_workbench", _workbench_prompt_repo_id)
+		else:
+			open_lab_workbench(_workbench_prompt_repo_id)
+	)
+	_workbench_prompt.add_child(_btn_workbench_prompt)
 
 
 func _build_build_mode_bar() -> void:
@@ -3743,6 +3931,7 @@ func _build_modal_layer() -> void:
 	_build_soft_contact_modal()
 	_build_offworld_biome_modal()
 	_build_motor_lab_modal()
+	_build_lab_workbench_modal()
 
 
 func _create_modal_shell(node_name: String, panel_key: String, title_text: String, accent: Color, width_px: float, height_px: float) -> VBoxContainer:
@@ -4724,6 +4913,37 @@ func _build_settings_save_modal() -> void:
 
 func _build_bio_labs_modal() -> void:
 	var outer := _create_modal_shell("BioLabsPanel", "bio_labs", "BIO & PROTOTYPE LABS CONSOLE (NO SAFETY LOCKOUTS)", COL_CYAN, 820.0, 540.0)
+
+	var wb_bar := HBoxContainer.new()
+	wb_bar.name = "LabsWorkbenchBar"
+	wb_bar.add_theme_constant_override("separation", 8)
+	outer.add_child(wb_bar)
+
+	var wb_lbl := Label.new()
+	wb_lbl.text = "Repo Workbench:"
+	wb_lbl.add_theme_font_size_override("font_size", 12)
+	wb_lbl.add_theme_color_override("font_color", COL_MUTED)
+	wb_bar.add_child(wb_lbl)
+
+	_bio_wb_repo_opt = OptionButton.new()
+	_bio_wb_repo_opt.name = "LabsWorkbenchRepoSelector"
+	_bio_wb_repo_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wb_bar.add_child(_bio_wb_repo_opt)
+
+	var wb_open_btn := Button.new()
+	wb_open_btn.name = "LabsOpenWorkbenchButton"
+	wb_open_btn.text = "Workbench [F]"
+	_style_chip_button(wb_open_btn, COL_EMERALD, true)
+	wb_open_btn.pressed.connect(func() -> void:
+		var chosen := _selected_workbench_repo_id
+		if _bio_wb_repo_opt != null and _bio_wb_repo_opt.selected >= 0 and _bio_wb_repo_opt.selected < _bio_wb_repo_ids.size():
+			chosen = _bio_wb_repo_ids[_bio_wb_repo_opt.selected]
+		if main_ref != null and main_ref.has_method("open_lab_workbench"):
+			main_ref.call("open_lab_workbench", chosen)
+		else:
+			open_lab_workbench(chosen)
+	)
+	wb_bar.add_child(wb_open_btn)
 
 	_bio_tabs = TabContainer.new()
 	_bio_tabs.name = "BioLabsTabs"
@@ -7932,4 +8152,400 @@ func _refresh_motor_lab_panel() -> void:
 
 	if _ml_status_label != null:
 		_ml_status_label.text = str(st.get("status_message", ""))
+
+
+# ==============================================================================
+# Milestone 7 Task 8: Lab Workbench Drawer (Offline Hint + Native Desktop Hub)
+# ==============================================================================
+
+func _build_lab_workbench_modal() -> void:
+	var outer := _create_modal_shell(
+		"LabWorkbenchPanel",
+		"lab_workbench",
+		"LOCAL SETTLEMENT HUB - LAB WORKBENCH",
+		COL_EMERALD,
+		820.0,
+		560.0
+	)
+
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 8)
+	outer.add_child(top_row)
+
+	var r_lbl := Label.new()
+	r_lbl.text = "Repository:"
+	r_lbl.add_theme_font_size_override("font_size", 12)
+	r_lbl.add_theme_color_override("font_color", COL_MUTED)
+	top_row.add_child(r_lbl)
+
+	_wb_repo_opt = OptionButton.new()
+	_wb_repo_opt.name = "WorkbenchRepoOption"
+	_wb_repo_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_wb_repo_opt.item_selected.connect(func(idx: int) -> void:
+		if idx >= 0 and idx < _wb_repo_ids.size():
+			_selected_workbench_repo_id = _wb_repo_ids[idx]
+			_wb_last_actions_sig = ""
+			if hub_client != null:
+				hub_client.set_workbench_state(true, _selected_workbench_repo_id)
+			_refresh_lab_workbench_panel()
+	)
+	top_row.add_child(_wb_repo_opt)
+
+	_wb_conn_badge = Label.new()
+	_wb_conn_badge.name = "WorkbenchConnectionBadge"
+	_wb_conn_badge.text = "offline_static"
+	_wb_conn_badge.add_theme_font_size_override("font_size", 12)
+	_wb_conn_badge.add_theme_color_override("font_color", COL_MUTED)
+	top_row.add_child(_wb_conn_badge)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer.add_child(scroll)
+
+	var body := VBoxContainer.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 10)
+	scroll.add_child(body)
+
+	# 1. Offline / Static GitHub Pages Hint Card
+	_wb_offline_card = PanelContainer.new()
+	_wb_offline_card.name = "WorkbenchOfflineCard"
+	_wb_offline_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_AMBER, 8, 1, 12, 10))
+	body.add_child(_wb_offline_card)
+
+	var off_vb := VBoxContainer.new()
+	off_vb.add_theme_constant_override("separation", 6)
+	_wb_offline_card.add_child(off_vb)
+
+	_wb_offline_hint_label = Label.new()
+	_wb_offline_hint_label.name = "WorkbenchOfflineHintLabel"
+	_wb_offline_hint_label.text = HubClient.OFFLINE_WORKBENCH_HINT
+	_wb_offline_hint_label.add_theme_font_size_override("font_size", 14)
+	_wb_offline_hint_label.add_theme_color_override("font_color", COL_AMBER)
+	_wb_offline_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	off_vb.add_child(_wb_offline_hint_label)
+
+	var cmd_lbl := Label.new()
+	cmd_lbl.text = "Quickstart command (runs locally with isolated git worktrees, zero changes to GitHub Pages):"
+	cmd_lbl.add_theme_font_size_override("font_size", 12)
+	cmd_lbl.add_theme_color_override("font_color", COL_MUTED)
+	cmd_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	off_vb.add_child(cmd_lbl)
+
+	_wb_offline_cmd_edit = LineEdit.new()
+	_wb_offline_cmd_edit.name = "WorkbenchQuickstartCommand"
+	_wb_offline_cmd_edit.text = HubClient.LOCAL_HUB_QUICKSTART_CMD
+	_wb_offline_cmd_edit.editable = false
+	off_vb.add_child(_wb_offline_cmd_edit)
+
+	_wb_offline_facts_label = RichTextLabel.new()
+	_wb_offline_facts_label.name = "WorkbenchOfflineFacts"
+	_wb_offline_facts_label.bbcode_enabled = true
+	_wb_offline_facts_label.fit_content = true
+	_wb_offline_facts_label.scroll_active = false
+	off_vb.add_child(_wb_offline_facts_label)
+
+	# 2. Unauthenticated Sign-In Card (Native Desktop)
+	_wb_auth_card = PanelContainer.new()
+	_wb_auth_card.name = "WorkbenchAuthCard"
+	_wb_auth_card.visible = false
+	_wb_auth_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_CYAN, 8, 1, 12, 10))
+	body.add_child(_wb_auth_card)
+
+	var auth_vb := VBoxContainer.new()
+	auth_vb.add_theme_constant_override("separation", 6)
+	_wb_auth_card.add_child(auth_vb)
+
+	var auth_title := Label.new()
+	auth_title.text = "Sign In to Local Settlement Hub"
+	auth_title.add_theme_font_size_override("font_size", 14)
+	auth_title.add_theme_color_override("font_color", COL_CYAN)
+	auth_vb.add_child(auth_title)
+
+	var auth_row := HBoxContainer.new()
+	auth_row.add_theme_constant_override("separation", 8)
+	auth_vb.add_child(auth_row)
+
+	_wb_token_input = LineEdit.new()
+	_wb_token_input.name = "WorkbenchTokenInput"
+	_wb_token_input.secret = true
+	_wb_token_input.placeholder_text = "Paste owner.token from ~/.local/share/living-settlement-hub/owner.token"
+	_wb_token_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	auth_row.add_child(_wb_token_input)
+
+	var auth_btn := Button.new()
+	auth_btn.name = "WorkbenchSignInButton"
+	auth_btn.text = "Sign In"
+	_style_chip_button(auth_btn, COL_EMERALD, true)
+	auth_btn.pressed.connect(func() -> void:
+		if hub_client != null and _wb_token_input != null:
+			var raw_tok := _wb_token_input.text.strip_edges()
+			_wb_token_input.text = ""
+			var res := hub_client.login_with_token(raw_tok)
+			if _wb_auth_status_label != null:
+				_wb_auth_status_label.text = "Authenticating..." if bool(res.get("ok", false)) else str(res.get("error", "auth_failed"))
+			_refresh_lab_workbench_panel()
+	)
+	auth_row.add_child(auth_btn)
+
+	_wb_auth_status_label = Label.new()
+	_wb_auth_status_label.add_theme_font_size_override("font_size", 11)
+	_wb_auth_status_label.add_theme_color_override("font_color", COL_MUTED)
+	auth_vb.add_child(_wb_auth_status_label)
+
+	# 3. Live Connected Native Desktop Box
+	_wb_live_box = VBoxContainer.new()
+	_wb_live_box.name = "WorkbenchLiveBox"
+	_wb_live_box.visible = false
+	_wb_live_box.add_theme_constant_override("separation", 8)
+	body.add_child(_wb_live_box)
+
+	var git_card := PanelContainer.new()
+	git_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	_wb_live_box.add_child(git_card)
+
+	var git_vb := VBoxContainer.new()
+	git_vb.add_theme_constant_override("separation", 6)
+	git_card.add_child(git_vb)
+
+	_wb_git_status_label = RichTextLabel.new()
+	_wb_git_status_label.name = "WorkbenchGitStatus"
+	_wb_git_status_label.bbcode_enabled = true
+	_wb_git_status_label.fit_content = true
+	_wb_git_status_label.scroll_active = false
+	git_vb.add_child(_wb_git_status_label)
+
+	var live_btn_row := HBoxContainer.new()
+	live_btn_row.add_theme_constant_override("separation", 8)
+	git_vb.add_child(live_btn_row)
+
+	_wb_open_browser_btn = Button.new()
+	_wb_open_browser_btn.name = "WorkbenchOpenInBrowserButton"
+	_wb_open_browser_btn.text = "Open in Browser"
+	_style_chip_button(_wb_open_browser_btn, COL_CYAN, true)
+	_wb_open_browser_btn.pressed.connect(_on_workbench_open_in_browser_pressed)
+	live_btn_row.add_child(_wb_open_browser_btn)
+
+	var btn_refresh := Button.new()
+	btn_refresh.text = "Refresh Hub"
+	btn_refresh.pressed.connect(func() -> void:
+		if hub_client != null:
+			hub_client.refresh_all()
+	)
+	live_btn_row.add_child(btn_refresh)
+
+	_wb_merge_btn = Button.new()
+	_wb_merge_btn.name = "WorkbenchMergeButton"
+	_wb_merge_btn.text = "Merge to Checkout"
+	_style_chip_button(_wb_merge_btn, COL_AMBER, false)
+	_wb_merge_btn.pressed.connect(func() -> void:
+		if hub_client != null:
+			var mres := hub_client.merge_repo(_selected_workbench_repo_id, false)
+			if _wb_live_status_label != null:
+				_wb_live_status_label.text = "Merge requested..." if bool(mres.get("ok", false)) else ("Merge refused: %s" % str(mres.get("detail", mres.get("error", "error"))))
+	)
+	live_btn_row.add_child(_wb_merge_btn)
+
+	_wb_actions_box = VBoxContainer.new()
+	_wb_actions_box.name = "WorkbenchActionsBox"
+	_wb_actions_box.add_theme_constant_override("separation", 4)
+	_wb_live_box.add_child(_wb_actions_box)
+
+	var commit_card := PanelContainer.new()
+	commit_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	_wb_live_box.add_child(commit_card)
+
+	var c_vb := VBoxContainer.new()
+	c_vb.add_theme_constant_override("separation", 6)
+	commit_card.add_child(c_vb)
+
+	var c_title := Label.new()
+	c_title.text = "Commit Session to Worktree (settlement-sim/live)"
+	c_title.add_theme_font_size_override("font_size", 12)
+	c_title.add_theme_color_override("font_color", COL_CYAN)
+	c_vb.add_child(c_title)
+
+	_wb_commit_summary_input = LineEdit.new()
+	_wb_commit_summary_input.name = "WorkbenchCommitSummary"
+	_wb_commit_summary_input.placeholder_text = "Session summary (required)..."
+	c_vb.add_child(_wb_commit_summary_input)
+
+	_wb_commit_notes_input = LineEdit.new()
+	_wb_commit_notes_input.name = "WorkbenchCommitNotes"
+	_wb_commit_notes_input.placeholder_text = "Optional notes..."
+	c_vb.add_child(_wb_commit_notes_input)
+
+	var c_btn := Button.new()
+	c_btn.name = "WorkbenchCommitSessionButton"
+	c_btn.text = "Commit Session"
+	_style_chip_button(c_btn, COL_EMERALD, true)
+	c_btn.pressed.connect(func() -> void:
+		if hub_client != null and _wb_commit_summary_input != null:
+			var sum_txt := _wb_commit_summary_input.text.strip_edges()
+			var notes_txt := _wb_commit_notes_input.text.strip_edges() if _wb_commit_notes_input != null else ""
+			var cres := hub_client.commit_session(_selected_workbench_repo_id, sum_txt, notes_txt)
+			if bool(cres.get("ok", false)):
+				_wb_commit_summary_input.text = ""
+				if _wb_commit_notes_input != null:
+					_wb_commit_notes_input.text = ""
+			if _wb_live_status_label != null:
+				_wb_live_status_label.text = "Session committed." if bool(cres.get("ok", false)) else str(cres.get("error", "commit_failed"))
+	)
+	c_vb.add_child(c_btn)
+
+	_wb_live_status_label = Label.new()
+	_wb_live_status_label.name = "WorkbenchLiveStatus"
+	_wb_live_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_wb_live_status_label.add_theme_font_size_override("font_size", 11)
+	_wb_live_status_label.add_theme_color_override("font_color", COL_MUTED)
+	_wb_live_box.add_child(_wb_live_status_label)
+
+	_populate_workbench_repo_selectors()
+
+
+func _populate_workbench_repo_selectors() -> void:
+	var repos: Array[Dictionary] = []
+	if hub_client != null:
+		repos = hub_client.get_all_repos()
+	if repos.is_empty():
+		for item in HubClient.STATIC_REPO_CATALOG:
+			repos.append(item)
+
+	var new_ids: Array[String] = []
+	for r in repos:
+		new_ids.append(str(r.get("id", "")))
+
+	if _wb_repo_opt != null and new_ids != _wb_repo_ids:
+		_wb_repo_ids = new_ids.duplicate()
+		_wb_repo_opt.clear()
+		for r in repos:
+			_wb_repo_opt.add_item("%s [%s]" % [str(r.get("title", r.get("id", ""))), str(r.get("zone_id", ""))])
+	if _bio_wb_repo_opt != null and new_ids != _bio_wb_repo_ids:
+		_bio_wb_repo_ids = new_ids.duplicate()
+		_bio_wb_repo_opt.clear()
+		for r in repos:
+			_bio_wb_repo_opt.add_item("%s (%s)" % [str(r.get("id", "")), str(r.get("zone_id", ""))])
+
+	var sel_idx := _wb_repo_ids.find(_selected_workbench_repo_id)
+	if sel_idx < 0 and not _wb_repo_ids.is_empty():
+		sel_idx = 0
+		_selected_workbench_repo_id = _wb_repo_ids[0]
+	if _wb_repo_opt != null and sel_idx >= 0 and _wb_repo_opt.selected != sel_idx:
+		_wb_repo_opt.select(sel_idx)
+	if _bio_wb_repo_opt != null and sel_idx >= 0 and _bio_wb_repo_opt.selected != sel_idx:
+		_bio_wb_repo_opt.select(sel_idx)
+
+
+func _on_workbench_open_in_browser_pressed() -> void:
+	if hub_client == null:
+		return
+	var repo := hub_client.get_repo(_selected_workbench_repo_id)
+	var url := str(repo.get("lab_url", "")).strip_edges()
+	if not HubClient.validate_shell_open_url(url, hub_client.hub_base_url, hub_client.allow_lan):
+		show_toast("Refused non-loopback or invalid lab URL.", true)
+		return
+	OS.shell_open(url)
+	show_toast("Opened %s in browser." % _selected_workbench_repo_id, false)
+
+
+func _refresh_lab_workbench_panel() -> void:
+	_populate_workbench_repo_selectors()
+	var h_state := hub_client.connection_state if hub_client != null else "offline_static"
+	if _wb_conn_badge != null:
+		_wb_conn_badge.text = h_state
+		var col := COL_EMERALD if h_state == "connected" else (COL_AMBER if h_state == "unauthenticated" or h_state == "reconnecting" else COL_MUTED)
+		_wb_conn_badge.add_theme_color_override("font_color", col)
+
+	var repo: Dictionary = hub_client.get_repo(_selected_workbench_repo_id) if hub_client != null else {}
+	var is_offline := (h_state == "offline_static")
+	var is_unauth := (h_state == "unauthenticated")
+	var is_live := (not is_offline and not is_unauth)
+
+	if _wb_offline_card != null:
+		_wb_offline_card.visible = is_offline
+	if _wb_auth_card != null:
+		_wb_auth_card.visible = is_unauth
+	if _wb_live_box != null:
+		_wb_live_box.visible = is_live
+
+	if is_offline and _wb_offline_facts_label != null:
+		var title := _escape_bbcode(str(repo.get("title", _selected_workbench_repo_id)))
+		var zone := _escape_bbcode(str(repo.get("zone_id", "")))
+		var desc := _escape_bbcode(str(repo.get("description", "")))
+		var ui_kind := _escape_bbcode(str(repo.get("ui_kind", "cli")))
+		var lines: Array[String] = [
+			"[b]%s[/b] ([color=#38bdf8]%s[/color] | UI: %s)" % [title, zone, ui_kind],
+			desc,
+		]
+		var akeys: Variant = repo.get("anchor_keys", [])
+		if akeys is Array and not (akeys as Array).is_empty() and hub_client != null and hub_client.live_overlay != null:
+			lines.append("[b]Pinned Catalog Anchors:[/b]")
+			for ak_var in (akeys as Array):
+				var ak := str(ak_var)
+				var aval: Variant = hub_client.live_overlay.get_anchor(ak, null)
+				if aval != null:
+					lines.append("  - %s = %s" % [_escape_bbcode(ak), _escape_bbcode(str(aval))])
+		_wb_offline_facts_label.text = "\n".join(lines)
+		return
+
+	if is_live and _wb_git_status_label != null:
+		var u_branch := str(repo.get("user_branch", "-")) if repo.get("user_branch", null) != null else "-"
+		var u_head := str(repo.get("user_head", "-")).left(8) if repo.get("user_head", null) != null else "-"
+		var s_head := str(repo.get("sim_head", "-")).left(8) if repo.get("sim_head", null) != null else "-"
+		var sync_st := str(repo.get("sync_state", "unknown"))
+		var dirty_txt := "dirty" if bool(repo.get("user_dirty", false)) else "clean"
+		var ahead_n := int(repo.get("ahead", 0))
+		var behind_n := int(repo.get("behind", 0))
+		var err_str := str(repo.get("last_error", "")) if repo.get("last_error", null) != null else ""
+		var lines_live: Array[String] = [
+			"[b]%s[/b]  |  Sync: [color=#22c55e]%s[/color]" % [_escape_bbcode(str(repo.get("title", _selected_workbench_repo_id))), _escape_bbcode(sync_st)],
+			"Branch: %s (%s)  |  User HEAD: %s  |  Sim HEAD: %s  |  +%d / -%d" % [_escape_bbcode(u_branch), dirty_txt, _escape_bbcode(u_head), _escape_bbcode(s_head), ahead_n, behind_n],
+		]
+		if not err_str.is_empty():
+			lines_live.append("[color=#ef4444]Error: %s[/color]" % _escape_bbcode(err_str))
+		_wb_git_status_label.text = "\n".join(lines_live)
+
+		if _wb_open_browser_btn != null:
+			var lurl := str(repo.get("lab_url", ""))
+			_wb_open_browser_btn.disabled = lurl.is_empty()
+
+		if _wb_actions_box != null:
+			var actions: Variant = repo.get("actions", [])
+			var act_ids: Array[String] = []
+			if actions is Array:
+				for a_var in (actions as Array):
+					if a_var is Dictionary:
+						act_ids.append(str((a_var as Dictionary).get("id", "")))
+			var sig := "%s:%s" % [_selected_workbench_repo_id, ",".join(act_ids)]
+			if sig != _wb_last_actions_sig:
+				_wb_last_actions_sig = sig
+				for ch in _wb_actions_box.get_children():
+					_wb_actions_box.remove_child(ch)
+					ch.queue_free()
+				if actions is Array and not (actions as Array).is_empty():
+					var ahdr := Label.new()
+					ahdr.text = "Allowlisted Actions:"
+					ahdr.add_theme_font_size_override("font_size", 12)
+					ahdr.add_theme_color_override("font_color", COL_CYAN)
+					_wb_actions_box.add_child(ahdr)
+					var arow := HFlowContainer.new()
+					arow.add_theme_constant_override("h_separation", 6)
+					arow.add_theme_constant_override("v_separation", 6)
+					_wb_actions_box.add_child(arow)
+					for a_var in (actions as Array):
+						if not (a_var is Dictionary):
+							continue
+						var ad := a_var as Dictionary
+						var aid := str(ad.get("id", ""))
+						var albl := str(ad.get("label", aid))
+						var abtn := Button.new()
+						abtn.text = albl
+						_style_chip_button(abtn, COL_CYAN, false)
+						abtn.pressed.connect(func() -> void:
+							if hub_client != null:
+								var ares := hub_client.trigger_action(_selected_workbench_repo_id, aid, {})
+								if _wb_live_status_label != null:
+									_wb_live_status_label.text = "Running %s..." % aid if bool(ares.get("ok", false)) else str(ares.get("error", "action_failed"))
+						)
+						arow.add_child(abtn)
 

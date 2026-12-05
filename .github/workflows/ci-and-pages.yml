@@ -52,6 +52,9 @@ jobs:
       - name: Verify 1024px WebP PBR surface texture sets and manifest
         run: uv run assets_pipeline/build_pbr_textures.py --check
 
+      - name: Run Local Settlement Hub Python test suite (aiohttp, worktrees, lab proxy, xterm PTY)
+        run: uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
+
       - name: Cache pinned Godot 4.7.2-stable binary and export templates
         uses: actions/cache@v4
         with:
@@ -73,7 +76,7 @@ jobs:
       - name: Install pinned @mujoco/mujoco 4.1.0 WASM runtime & verify SHA-256
         run: bash tools/install_mujoco_wasm.sh
 
-      - name: Import Godot project & run headless test suites (29 suites)
+      - name: Import Godot project & run headless test suites (30 suites)
         run: |
           "${{ steps.godot.outputs.bin }}" --headless --path ./project --import --quit
           "${{ steps.godot.outputs.bin }}" --headless --path ./project --script res://tests/run_tests.gd
@@ -91,6 +94,9 @@ jobs:
 
       - name: Run Playwright E2E verifier (iOS ST + COI Guard + Desktop MT + 1024px PBR Textures + 29 Tier-1 GLBs + MuJoCo 4.1.0 WASM + Off-World Biomes + WebGPU LLM Worker)
         run: node tools/verify_web.cjs --dist dist/web --shots-dir dist/web-verify-screenshots
+
+      - name: Run Playwright Local Settlement Hub E2E verifier (COOP/COEP + cross-port iframe + worktree action + watcher + CLI xterm)
+        run: node tools/verify_hub.cjs --dist dist/web --shots-dir dist/web-verify-screenshots
 
       - name: Upload Linux desktop build artifact
         uses: actions/upload-artifact@v4

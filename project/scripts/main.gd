@@ -33,6 +33,11 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     anthroAllFinite: true,
     motorLabOpen: false,
     anthroState: {},
+    hubState: "offline_static",
+    hubRepoCount: 0,
+    hubLiveAnchors: 0,
+    workbenchOpen: false,
+    workbenchRepoId: "",
     buildModeActive: false,
     activePanel: "",
     qualityTier: "medium",
@@ -179,6 +184,11 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         anthroAllFinite: this.anthroAllFinite,
         motorLabOpen: this.motorLabOpen,
         anthroState: this.anthroState,
+        hubState: this.hubState,
+        hubRepoCount: this.hubRepoCount,
+        hubLiveAnchors: this.hubLiveAnchors,
+        workbenchOpen: this.workbenchOpen,
+        workbenchRepoId: this.workbenchRepoId,
         buildModeActive: this.buildModeActive,
         activePanel: this.activePanel,
         qualityTier: this.qualityTier,
@@ -287,6 +297,18 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     setLlmModel: function(modelName) { return this._call("setLlmModel", [modelName]); },
     sendRobotDialogueAsync: function(robotId, text) { return this._call("sendRobotDialogueAsync", [robotId, text]); },
     sendRobotChat: function(robotId, text) { return this._call("sendRobotChat", [robotId, text]); },
+    openLabWorkbench: function(repoId) {
+      return arguments.length >= 1
+        ? this._call("openLabWorkbench", [repoId])
+        : this._call("openLabWorkbench", []);
+    },
+    closeLabWorkbench: function() { return this._call("closeLabWorkbench", []); },
+    getHubSnapshot: function() { return this._call("getHubSnapshot", []); },
+    setWorkbenchOverlayOpen: function(isOpen, repoId) {
+      return arguments.length >= 2
+        ? this._call("setWorkbenchOverlayOpen", [isOpen, repoId])
+        : this._call("setWorkbenchOverlayOpen", [isOpen]);
+    },
     setPlayerPose: function(x, y, z, yawDeg, pitchDeg) {
       if (arguments.length >= 5) return this._call("setPlayerPose", [x, y, z, yawDeg, pitchDeg]);
       return arguments.length >= 4
@@ -309,6 +331,7 @@ var voice_bridge: VoiceBridge = null
 var dialogue_bridge: DialogueBridge = null
 var mujoco_bridge: MuJoCoBridge = null
 var anthro_bridge: AnthroBridge = null
+var hub_client: HubClient = null
 var consequence_vfx: ConsequenceVfx = null
 var build_mode: BuildModeController = null
 var hud: HudController = null
@@ -340,6 +363,7 @@ func _ready() -> void:
 	dialogue_bridge = get_node_or_null("DialogueBridge") as DialogueBridge
 	mujoco_bridge = get_node_or_null("MuJoCoBridge") as MuJoCoBridge
 	anthro_bridge = get_node_or_null("AnthroBridge") as AnthroBridge
+	hub_client = get_node_or_null("HubClient") as HubClient
 	consequence_vfx = get_node_or_null("ConsequenceVfx") as ConsequenceVfx
 	build_mode = get_node_or_null("BuildModeController") as BuildModeController
 	hud = get_node_or_null("HudLayer") as HudController
@@ -368,6 +392,11 @@ func _ready() -> void:
 		anthro_bridge = AnthroBridge.new()
 		anthro_bridge.name = "AnthroBridge"
 		add_child(anthro_bridge)
+
+	if hub_client == null:
+		hub_client = HubClient.new()
+		hub_client.name = "HubClient"
+		add_child(hub_client)
 
 	if build_mode == null:
 		build_mode = BuildModeController.new()
@@ -418,6 +447,8 @@ func _ready() -> void:
 		mujoco_bridge.setup(sim)
 	if anthro_bridge != null:
 		anthro_bridge.setup(sim, robot_visuals)
+	if hub_client != null:
+		hub_client.setup(sim, anthro_bridge)
 
 	# 6. Wire BuildModeController & ConsequenceVfx
 	if build_mode != null:
@@ -429,10 +460,12 @@ func _ready() -> void:
 
 	# 7. Wire HudController
 	if hud != null:
-		hud.setup(sim, player, build_mode, quality_manager, self, voice_bridge, activity_entities, mujoco_bridge, dialogue_bridge)
+		hud.setup(sim, player, build_mode, quality_manager, self, voice_bridge, activity_entities, mujoco_bridge, dialogue_bridge, hub_client)
 
-	# 8. Connect inter-subsystem signals
+	# 8. Connect inter-subsystem signals & start hub detection
 	_connect_signals()
+	if hub_client != null:
+		hub_client.detect_and_connect()
 
 	# 9. Register Web JS test bridge on Web exports and publish initial ready state
 	is_ready = true
@@ -445,6 +478,8 @@ func _connect_signals() -> void:
 	if player != null:
 		if not player.interact_requested.is_connected(_on_player_interact_requested):
 			player.interact_requested.connect(_on_player_interact_requested)
+		if not player.workbench_open_requested.is_connected(_on_player_workbench_open_requested):
+			player.workbench_open_requested.connect(_on_player_workbench_open_requested)
 		if not player.build_mode_toggle_requested.is_connected(_on_player_build_mode_toggle_requested):
 			player.build_mode_toggle_requested.connect(_on_player_build_mode_toggle_requested)
 		if not player.chat_open_requested.is_connected(_on_player_chat_open_requested):
@@ -495,6 +530,24 @@ func _connect_signals() -> void:
 			anthro_bridge.state_changed.connect(_on_anthro_state_changed)
 		if not anthro_bridge.twitch_completed.is_connected(_on_anthro_state_changed):
 			anthro_bridge.twitch_completed.connect(_on_anthro_state_changed)
+
+	if hub_client != null:
+		if not hub_client.connection_changed.is_connected(_on_hub_connection_changed):
+			hub_client.connection_changed.connect(_on_hub_connection_changed)
+		if not hub_client.repos_updated.is_connected(_on_hub_repos_updated):
+			hub_client.repos_updated.connect(_on_hub_repos_updated)
+		if not hub_client.repo_updated.is_connected(_on_hub_repo_updated):
+			hub_client.repo_updated.connect(_on_hub_repo_updated)
+		if not hub_client.repo_needs_attention.is_connected(_on_hub_repo_needs_attention):
+			hub_client.repo_needs_attention.connect(_on_hub_repo_needs_attention)
+		if not hub_client.feeds_updated.is_connected(_on_hub_feeds_updated):
+			hub_client.feeds_updated.connect(_on_hub_feeds_updated)
+		if not hub_client.anthro_model_updated.is_connected(_on_hub_anthro_model_updated):
+			hub_client.anthro_model_updated.connect(_on_hub_anthro_model_updated)
+		if not hub_client.workbench_overlay_changed.is_connected(_on_hub_workbench_overlay_changed):
+			hub_client.workbench_overlay_changed.connect(_on_hub_workbench_overlay_changed)
+		if not hub_client.save_sync_completed.is_connected(_on_hub_save_sync_completed):
+			hub_client.save_sync_completed.connect(_on_hub_save_sync_completed)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1461,6 +1514,130 @@ func _on_player_build_mode_toggle_requested() -> void:
 		build_mode.toggle_active()
 
 
+func _on_player_workbench_open_requested() -> void:
+	if hud != null and not hud.get_active_panel().is_empty():
+		return
+	if hub_client != null and hub_client.workbench_open:
+		return
+	var p_pos := player.global_position if (player != null and player.is_inside_tree()) else Vector3(0.0, -7.9, 2.0)
+	var nearest := hub_client.get_nearest_lab_zone(p_pos) if hub_client != null else {}
+	if nearest.is_empty():
+		return
+	var primary: Variant = nearest.get("primary_repo", {})
+	var target_id := str((primary as Dictionary).get("id", "")) if primary is Dictionary else ""
+	if not target_id.is_empty():
+		open_lab_workbench(target_id)
+
+
+func open_lab_workbench(repo_id: String = "") -> Dictionary:
+	var target_id := repo_id.strip_edges()
+	if target_id.is_empty() and hub_client != null:
+		var p_pos := player.global_position if (player != null and player.is_inside_tree()) else Vector3(0.0, -7.9, 2.0)
+		var nearest := hub_client.get_nearest_lab_zone(p_pos)
+		if not nearest.is_empty() and nearest.get("primary_repo", null) is Dictionary:
+			target_id = str((nearest["primary_repo"] as Dictionary).get("id", ""))
+		if target_id.is_empty():
+			var all_repos := hub_client.get_all_repos()
+			if not all_repos.is_empty():
+				target_id = str(all_repos[0].get("id", "humanoid-robotics"))
+	if target_id.is_empty():
+		target_id = "humanoid-robotics"
+
+	var use_web_overlay := (
+		OS.has_feature("web")
+		and hub_client != null
+		and hub_client.connection_state != "offline_static"
+	)
+	if use_web_overlay:
+		if hud != null and not hud.get_active_panel().is_empty():
+			hud.close_all_panels()
+		if build_mode != null and build_mode.active:
+			build_mode.set_active(false)
+		hub_client.open_web_workbench(target_id)
+		if player != null:
+			player.set_ui_captures_input(true)
+		_hud_dirty = true
+		_push_js_bridge_state()
+		return {
+			"ok": true,
+			"mode": "web_overlay",
+			"repo_id": target_id,
+			"connection_state": hub_client.connection_state,
+		}
+
+	if hud != null:
+		hud.open_lab_workbench(target_id)
+	if hub_client != null:
+		hub_client.set_workbench_state(true, target_id)
+	_hud_dirty = true
+	_push_js_bridge_state()
+	return {
+		"ok": true,
+		"mode": "godot_drawer",
+		"repo_id": target_id,
+		"connection_state": hub_client.connection_state if hub_client != null else "offline_static",
+	}
+
+
+func close_lab_workbench() -> Dictionary:
+	if hub_client != null:
+		hub_client.close_web_workbench()
+		hub_client.set_workbench_state(false, hub_client.workbench_repo_id)
+	if hud != null and hud.get_active_panel() == "lab_workbench":
+		hud.close_all_panels()
+	elif player != null and (hud == null or hud.get_active_panel().is_empty()):
+		player.set_ui_captures_input(false)
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return {"ok": true, "workbench_open": false}
+
+
+func set_workbench_overlay_open(is_open: bool, repo_id: String = "") -> Dictionary:
+	if hub_client != null:
+		hub_client.set_workbench_state(is_open, repo_id)
+	if player != null:
+		if is_open:
+			player.set_ui_captures_input(true)
+		elif hud == null or hud.get_active_panel().is_empty():
+			player.set_ui_captures_input(false)
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return {
+		"ok": true,
+		"workbench_open": is_open,
+		"repo_id": hub_client.workbench_repo_id if hub_client != null else repo_id,
+	}
+
+
+func get_hub_snapshot() -> Dictionary:
+	if hub_client != null:
+		return hub_client.get_hub_snapshot()
+	return {
+		"connection_state": "offline_static",
+		"authenticated": false,
+		"role": "",
+		"repo_count": 0,
+		"live_anchor_count": 0,
+		"workbench_open": false,
+		"workbench_repo_id": "",
+	}
+
+
+func sync_save_slot_to_hub(slot: String = "slot1", raw_json: String = "") -> Dictionary:
+	if hub_client == null:
+		return {"ok": false, "local_only": true, "reason": "hub_unavailable"}
+	if hub_client.connection_state != "connected" or not hub_client.authenticated or hub_client.role != "owner":
+		return {"ok": false, "local_only": true, "reason": "hub_not_connected_as_owner"}
+	var payload_str := raw_json
+	if payload_str.is_empty() and sim != null:
+		payload_str = sim.serialize_save_json()
+	return hub_client.save_slot_to_hub(slot, payload_str)
+
+
 func _on_player_chat_open_requested() -> void:
 	if hud == null:
 		return
@@ -1567,6 +1744,72 @@ func _on_anthro_state_changed(_state: Dictionary) -> void:
 	_hud_dirty = true
 	if hud != null:
 		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_connection_changed(_state: String, _role: String) -> void:
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_repos_updated(_repos: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_repo_updated(_repo_id: String, _repo_dict: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_repo_needs_attention(repo_id: String, repo_dict: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		var reason := str(repo_dict.get("reason", "needs_attention"))
+		hud.show_toast("Hub Attention [%s]: %s" % [repo_id, reason], true)
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_feeds_updated(_feeds: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_anthro_model_updated(payload: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		var digest := str(payload.get("anthro_digest", "")).left(10)
+		hud.show_toast("Anthro-01 live model updated (%s)" % digest, false)
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_workbench_overlay_changed(is_open: bool, _repo_id: String) -> void:
+	if player != null:
+		if is_open:
+			player.set_ui_captures_input(true)
+		elif hud == null or hud.get_active_panel().is_empty():
+			player.set_ui_captures_input(false)
+	_hud_dirty = true
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_save_sync_completed(slot: String, ok: bool, info: Dictionary) -> void:
+	if ok and hud != null:
+		var ver := int(info.get("version", 0))
+		hud.show_toast("Synced save '%s' to Local Hub (v%d)." % [slot, ver], false)
+	_hud_dirty = true
 	_push_js_bridge_state()
 
 
@@ -1816,6 +2059,7 @@ func get_bridge_state() -> Dictionary:
 		}
 
 	var anthro_st := get_anthro_state()
+	var hub_snap := get_hub_snapshot()
 
 	return {
 		"ready": is_ready,
@@ -1836,6 +2080,11 @@ func get_bridge_state() -> Dictionary:
 		"anthroAllFinite": bool(anthro_st.get("anthroAllFinite", true)),
 		"motorLabOpen": bool(anthro_st.get("motorLabOpen", false)),
 		"anthroState": anthro_st,
+		"hubState": str(hub_snap.get("connection_state", "offline_static")),
+		"hubRepoCount": int(hub_snap.get("repo_count", 0)),
+		"hubLiveAnchors": int(hub_snap.get("live_anchor_count", 0)),
+		"workbenchOpen": bool(hub_snap.get("workbench_open", false)) or (hud != null and hud.get_active_panel() == "lab_workbench"),
+		"workbenchRepoId": str(hub_snap.get("workbench_repo_id", "")),
 		"buildModeActive": build_mode.active if build_mode != null else false,
 		"activePanel": hud.get_active_panel() if hud != null else "",
 		"qualityTier": quality_manager.current_tier if quality_manager != null else "medium",
@@ -2274,6 +2523,21 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 		"setLlmModel":
 			var m_name := _arg_str(args, 0, "")
 			result = set_llm_model(m_name)
+
+		"openLabWorkbench":
+			var wb_rid := _arg_str(args, 0, "")
+			result = open_lab_workbench(wb_rid)
+
+		"closeLabWorkbench":
+			result = close_lab_workbench()
+
+		"getHubSnapshot":
+			result = get_hub_snapshot()
+
+		"setWorkbenchOverlayOpen":
+			var wb_open := _arg_bool(args, 0, false)
+			var wb_id := _arg_str(args, 1, "")
+			result = set_workbench_overlay_open(wb_open, wb_id)
 
 		"setPlayerPose":
 			if player != null:

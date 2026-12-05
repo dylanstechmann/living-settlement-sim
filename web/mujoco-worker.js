@@ -634,13 +634,15 @@ function validateSameOriginRelativeUrl(rawUrl) {
   if (
     clean.includes('://') ||
     clean.startsWith('//') ||
-    clean.startsWith('/') ||
     clean.includes('..') ||
+    clean.includes('\\') ||
     /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)
   ) {
     throw new Error(`loadAnthro rejected non-relative or external xmlUrl: ${clean}`);
   }
-  if (!/^\.\/[a-zA-Z0-9_./-]+$/.test(clean)) {
+  const isStaticRel = /^\.\/[a-zA-Z0-9_./-]+$/.test(clean);
+  const isHubRawRel = /^\/files\/humanoid-robotics\/[a-zA-Z0-9_./-]+\?raw=1$/.test(clean) && !clean.includes('//');
+  if (!isStaticRel && !isHubRawRel) {
     throw new Error(`loadAnthro rejected invalid relative xmlUrl: ${clean}`);
   }
   const baseHref = self.location && self.location.href ? self.location.href : 'http://127.0.0.1/';
@@ -1111,7 +1113,7 @@ async function handleLoadAnthro(msg) {
   }
 
   const mod = await ensureMujoco();
-  const resp = await fetch(resolvedHref, { cache: 'no-cache' });
+  const resp = await fetch(resolvedHref, { cache: 'no-cache', credentials: 'same-origin' });
   if (!resp.ok) {
     throw new Error(`loadAnthro failed to fetch ${resolvedHref}: HTTP ${resp.status}`);
   }

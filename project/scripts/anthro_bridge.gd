@@ -9,6 +9,8 @@ const RIG_MANIFEST_PATH := "res://data/anthro/rig-manifest.json"
 const SMOKE_POLICY_PATH := "res://data/anthro/policies/smoke_untrained.json"
 const PHYSICS_XML_WEB_URL := "./anthro/anthro01_physics.xml"
 const PHYSICS_XML_PIN_KEY := "web/anthro/anthro01_physics.xml"
+const LIVE_ANTHRO_FILES_PREFIX := "/files/humanoid-robotics/"
+const LIVE_ANTHRO_PHYSICS_REL_PATH := "robots/anthro-01/model/anthro01_physics.xml"
 
 const EXACT_WRAP_MAX_DISTANCE_M := 8.0
 const KINEMATICS_INTERVAL_S := 1.0 / 15.0
@@ -64,6 +66,11 @@ var loaded_physics_sha256: String = ""
 var mujoco_version: String = "4.1.0"
 var sidecar_url: String = DEFAULT_SIDECAR_URL
 var status_message: String = "Anthro-01 Kinematic Preview"
+var live_anthro_digest: String = ""
+var live_policies: Array[Dictionary] = []
+var live_physics_xml_url: String = ""
+var live_physics_sha256: String = ""
+var live_hot_reload_count: int = 0
 
 var _data_loaded: bool = false
 var _muscle_groups_ordered: Array[String] = []
@@ -391,6 +398,164 @@ static func _is_valid_sha256_hex(digest: String) -> bool:
 		if not is_digit and not is_hex_lower:
 			return false
 	return true
+
+
+static func is_valid_live_anthro_url(raw_url: String) -> bool:
+	var clean := raw_url.strip_edges()
+	if clean.is_empty():
+		return false
+	if not clean.begins_with(LIVE_ANTHRO_FILES_PREFIX) or not clean.ends_with("?raw=1"):
+		return false
+	if clean.contains("://") or clean.contains("..") or clean.contains("\\") or clean.contains("//"):
+		return false
+	var rel := clean.substr(LIVE_ANTHRO_FILES_PREFIX.length(), clean.length() - LIVE_ANTHRO_FILES_PREFIX.length() - "?raw=1".length())
+	if rel.is_empty() or rel.begins_with("/") or rel.ends_with("/"):
+		return false
+	for i in range(rel.length()):
+		var c := rel.unicode_at(i)
+		var ok := (
+			(c >= 48 and c <= 57)
+			or (c >= 65 and c <= 90)
+			or (c >= 97 and c <= 122)
+			or c == 45
+			or c == 46
+			or c == 47
+			or c == 95
+		)
+		if not ok:
+			return false
+	return true
+
+
+func apply_live_anthro_update(payload: Dictionary) -> Dictionary:
+	ensure_data_loaded()
+	if payload.is_empty():
+		return {"ok": false, "reason": "empty_payload", "reloaded": false}
+
+	var src: Dictionary = payload
+	if payload.has("data") and payload["data"] is Dictionary and not payload.has("anthro_digest"):
+		src = payload["data"] as Dictionary
+
+	var explicit_url := str(src.get("physics_xml_url", "")).strip_edges()
+	var explicit_sha := str(src.get("physics_xml_sha256", "")).strip_edges().to_lower()
+	var file_digests: Dictionary = {}
+	if src.get("file_digests", null) is Dictionary:
+		file_digests = src["file_digests"] as Dictionary
+
+	var candidate_url := explicit_url
+	var candidate_sha := explicit_sha
+
+	if not candidate_url.is_empty():
+		if not is_valid_live_anthro_url(candidate_url):
+			return {
+				"ok": false,
+				"reason": "invalid_live_anthro_url",
+				"reloaded": false,
+			}
+	elif file_digests.has(LIVE_ANTHRO_PHYSICS_REL_PATH):
+		candidate_url = "%s%s?raw=1" % [LIVE_ANTHRO_FILES_PREFIX, LIVE_ANTHRO_PHYSICS_REL_PATH]
+
+	if candidate_sha.is_empty() and file_digests.has(LIVE_ANTHRO_PHYSICS_REL_PATH):
+		candidate_sha = str(file_digests[LIVE_ANTHRO_PHYSICS_REL_PATH]).strip_edges().to_lower()
+
+	if not explicit_sha.is_empty() and not _is_valid_sha256_hex(explicit_sha):
+		return {
+			"ok": false,
+			"reason": "invalid_physics_sha256",
+			"reloaded": false,
+		}
+	if not candidate_url.is_empty() and not _is_valid_sha256_hex(candidate_sha):
+		if not explicit_url.is_empty():
+			return {
+				"ok": false,
+				"reason": "invalid_physics_sha256",
+				"reloaded": false,
+			}
+		candidate_url = ""
+		candidate_sha = ""
+
+	var new_digest := str(src.get("anthro_digest", "")).strip_edges().to_lower()
+	if not new_digest.is_empty() and not _is_valid_sha256_hex(new_digest):
+		return {
+			"ok": false,
+			"reason": "invalid_anthro_digest",
+			"reloaded": false,
+		}
+
+	var parsed_policies: Array[Dictionary] = []
+	var pol_raw: Variant = src.get("policies", null)
+	if pol_raw is Array:
+		for item_var in (pol_raw as Array):
+			if item_var is Dictionary:
+				var pd := item_var as Dictionary
+				var p_rel := str(pd.get("rel_path", "")).strip_edges()
+				var p_sha := str(pd.get("sha256", "")).strip_edges().to_lower()
+				if not p_sha.is_empty() and not _is_valid_sha256_hex(p_sha):
+					continue
+				var p_url := ""
+				if not p_rel.is_empty():
+					var test_url := "%s%s?raw=1" % [LIVE_ANTHRO_FILES_PREFIX, p_rel]
+					if is_valid_live_anthro_url(test_url):
+						p_url = test_url
+				parsed_policies.append({
+					"name": str(pd.get("name", "")),
+					"task": str(pd.get("task", "")),
+					"quality": str(pd.get("quality", "")),
+					"rel_path": p_rel,
+					"raw_url": p_url,
+					"sha256": p_sha,
+				})
+
+	var prev_digest := live_anthro_digest
+	var digest_changed := (not new_digest.is_empty() and new_digest != prev_digest)
+	if not new_digest.is_empty():
+		live_anthro_digest = new_digest
+	if pol_raw is Array:
+		live_policies = parsed_policies
+
+	var reloaded := false
+	if not candidate_url.is_empty() and _is_valid_sha256_hex(candidate_sha):
+		var current_active_sha := loaded_physics_sha256 if not loaded_physics_sha256.is_empty() else expected_physics_sha256
+		live_physics_xml_url = candidate_url
+		live_physics_sha256 = candidate_sha
+		if candidate_sha != current_active_sha:
+			if OS.has_feature("web") and not _web_worker_failed and (anthro_loaded or motor_lab_open):
+				_refresh_web_capability()
+				var a_obj: Variant = _get_web_anthro_interface()
+				if a_obj != null and not _web_worker_failed:
+					var standing_json := JSON.stringify(_packed64_to_array(_standing_qpos))
+					var groups_json := JSON.stringify(_muscle_group_names_map)
+					var dispatched: Variant = a_obj.requestLoadAnthro(
+						candidate_url,
+						candidate_sha,
+						standing_json,
+						groups_json
+					)
+					if _js_call_succeeded(dispatched):
+						anthro_loading = true
+						live_hot_reload_count += 1
+						reloaded = true
+						status_message = "Hot-reloading live Anthro-01 model..."
+
+	var state := get_state()
+	state_changed.emit(state)
+	return {
+		"ok": true,
+		"reloaded": reloaded,
+		"digest_changed": digest_changed,
+		"anthro_digest": live_anthro_digest,
+		"policy_count": live_policies.size(),
+		"live_physics_xml_url": live_physics_xml_url,
+		"live_physics_sha256": live_physics_sha256,
+	}
+
+
+func clear_live_anthro_metadata() -> void:
+	live_anthro_digest = ""
+	live_policies.clear()
+	live_physics_xml_url = ""
+	live_physics_sha256 = ""
+	state_changed.emit(get_state())
 
 
 func load_anthro_in_worker() -> Dictionary:
@@ -910,6 +1075,9 @@ func get_state() -> Dictionary:
 		"backend_label": backend_label,
 		"expected_physics_sha256": expected_physics_sha256,
 		"loaded_physics_sha256": loaded_physics_sha256,
+		"live_anthro_digest": live_anthro_digest,
+		"live_policy_count": live_policies.size(),
+		"live_hot_reload_count": live_hot_reload_count,
 		"sidecar_url": sidecar_url,
 		"status_message": status_message,
 	}

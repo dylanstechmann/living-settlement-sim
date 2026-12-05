@@ -1,4 +1,4 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=15 format=3]
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/quality_manager.gd" id="2_quality"]
@@ -13,6 +13,7 @@
 [ext_resource type="Script" path="res://scripts/mujoco_bridge.gd" id="11_mujoco"]
 [ext_resource type="Script" path="res://scripts/dialogue_bridge.gd" id="12_dialogue"]
 [ext_resource type="Script" path="res://scripts/anthro_bridge.gd" id="13_anthro"]
+[ext_resource type="Script" path="res://scripts/hub_client.gd" id="14_hub"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -49,6 +50,9 @@ script = ExtResource("11_mujoco")
 
 [node name="AnthroBridge" type="Node" parent="."]
 script = ExtResource("13_anthro")
+
+[node name="HubClient" type="Node" parent="."]
+script = ExtResource("14_hub")
 
 [node name="ConsequenceVfx" type="Node3D" parent="."]
 script = ExtResource("6_vfx")

@@ -3,6 +3,7 @@ extends CharacterBody3D
 
 signal camera_mode_changed(mode: String)
 signal interact_requested(interactable: Dictionary)
+signal workbench_open_requested()
 signal build_mode_toggle_requested()
 signal chat_open_requested()
 signal pause_toggle_requested()
@@ -582,6 +583,13 @@ func trigger_virtual_interact() -> bool:
 	return false
 
 
+func trigger_virtual_workbench() -> bool:
+	if is_ui_input_captured():
+		return false
+	workbench_open_requested.emit()
+	return true
+
+
 func get_virtual_input_state() -> Dictionary:
 	return {
 		"move": _virtual_move_input,
@@ -661,6 +669,18 @@ func handle_hotkey_event(event: InputEvent) -> bool:
 		if not focused.is_empty():
 			interact_requested.emit(focused)
 		return true
+	if event is InputEventKey:
+		var ke := event as InputEventKey
+		if (
+			ke.pressed
+			and not ke.echo
+			and not ke.ctrl_pressed
+			and not ke.alt_pressed
+			and not ke.meta_pressed
+			and (ke.physical_keycode == KEY_F or ke.keycode == KEY_F)
+		):
+			workbench_open_requested.emit()
+			return true
 	if event.is_action_pressed("jump"):
 		_jump_buffer_timer = JUMP_BUFFER_TIME_S
 		return true

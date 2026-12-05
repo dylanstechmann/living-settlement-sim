@@ -1,0 +1,842 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+const { execFileSync, spawn } = require('child_process');
+const zlib = require('zlib');
+
+function parseArgs(argv) {
+  const opts = {
+    distDir: path.resolve(process.cwd(), 'dist/web'),
+    shotsDir: path.resolve(process.cwd(), 'dist/web-verify-screenshots'),
+    timeoutMs: 90000,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--dist' && i + 1 < argv.length) {
+      opts.distDir = path.resolve(argv[++i]);
+    } else if (arg === '--shots-dir' && i + 1 < argv.length) {
+      opts.shotsDir = path.resolve(argv[++i]);
+    } else if (arg === '--no-shots') {
+      opts.shotsDir = null;
+    } else if (arg === '--timeout-ms' && i + 1 < argv.length) {
+      opts.timeoutMs = Number(argv[++i]);
+    } else if (arg === '-h' || arg === '--help') {
+      console.log(
+        'Usage: node tools/verify_hub.cjs [--dist DIR] [--shots-dir DIR | --no-shots] [--timeout-ms MS]'
+      );
+      process.exit(0);
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  return opts;
+}
+
+function assert(cond, msg) {
+  if (!cond) {
+    throw new Error(`Assertion failed: ${msg}`);
+  }
+}
+
+function resolvePlaywright() {
+  const candidates = [];
+  if (process.env.PLAYWRIGHT_PATH) candidates.push(process.env.PLAYWRIGHT_PATH);
+  if (process.env.PLAYWRIGHT_NODE_PATH) candidates.push(process.env.PLAYWRIGHT_NODE_PATH);
+  if (process.env.NODE_PATH) {
+    for (const entry of process.env.NODE_PATH.split(path.delimiter)) {
+      if (entry) candidates.push(entry);
+    }
+  }
+  candidates.push(
+    path.resolve(process.cwd(), 'node_modules'),
+    path.resolve(__dirname, '..', 'node_modules')
+  );
+  try {
+    const globalRoot = execFileSync('npm', ['root', '-g'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (globalRoot) candidates.push(globalRoot);
+  } catch (_) {
+    // Ignore npm lookup failure in restricted environments.
+  }
+
+  for (const base of candidates) {
+    for (const pkg of ['playwright', 'playwright-core']) {
+      const target = base.endsWith(pkg) ? base : path.join(base, pkg);
+      if (fs.existsSync(target)) {
+        return require(target);
+      }
+    }
+  }
+  try {
+    return require('playwright');
+  } catch (_) {
+    return require('playwright-core');
+  }
+}
+
+function resolveChromiumExecutable(pw) {
+  const envExec = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  if (envExec && fs.existsSync(envExec)) {
+    return envExec;
+  }
+  if (pw && pw.chromium && typeof pw.chromium.executablePath === 'function') {
+    const defaultExec = pw.chromium.executablePath();
+    if (defaultExec && fs.existsSync(defaultExec)) {
+      return defaultExec;
+    }
+  }
+  const cacheDir = path.join(os.homedir(), '.cache', 'ms-playwright');
+  if (fs.existsSync(cacheDir)) {
+    const entries = fs
+      .readdirSync(cacheDir)
+      .filter((d) => d.startsWith('chromium-'))
+      .sort()
+      .reverse();
+    for (const entry of entries) {
+      for (const rel of ['chrome-linux64/chrome', 'chrome-linux/chrome']) {
+        const candidate = path.join(cacheDir, entry, rel);
+        if (fs.existsSync(candidate)) {
+          return candidate;
+        }
+      }
+    }
+  }
+  throw new Error('Unable to locate headless Chromium executable for Playwright.');
+}
+
+function resolveHubCommand(repoRoot, hubArgs) {
+  const hubScript = path.join(repoRoot, 'hub', 'settlement_hub.py');
+  if (process.env.SETTLEMENT_HUB_PYTHON) {
+    return {
+      bin: process.env.SETTLEMENT_HUB_PYTHON,
+      args: ['-B', hubScript, ...hubArgs],
+    };
+  }
+  try {
+    execFileSync('uv', ['--version'], { stdio: 'ignore' });
+    return {
+      bin: 'uv',
+      args: ['run', '--no-project', hubScript, ...hubArgs],
+    };
+  } catch (_) {
+    return {
+      bin: 'python3',
+      args: ['-B', hubScript, ...hubArgs],
+    };
+  }
+}
+
+function allocateFreePorts(count) {
+  return new Promise((resolve, reject) => {
+    const servers = [];
+    const ports = [];
+    function openNext() {
+      if (ports.length >= count) {
+        let pending = servers.length;
+        for (const s of servers) {
+          s.close(() => {
+            pending -= 1;
+            if (pending === 0) {
+              resolve(ports);
+            }
+          });
+        }
+        return;
+      }
+      const srv = net.createServer();
+      srv.unref();
+      srv.on('error', (err) => {
+        for (const s of servers) {
+          try {
+            s.close();
+          } catch (_) {
+            // Ignore cleanup errors.
+          }
+        }
+        reject(err);
+      });
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        servers.push(srv);
+        ports.push(addr.port);
+        openNext();
+      });
+    }
+    openNext();
+  });
+}
+
+function gitRun(cwd, args) {
+  return execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH || '',
+      HOME: process.env.HOME || '',
+      LC_ALL: 'C',
+      GIT_TERMINAL_PROMPT: '0',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function initTempGitRepo(wsDir, repoName, files) {
+  const repoDir = path.join(wsDir, repoName);
+  fs.mkdirSync(repoDir, { recursive: true });
+  gitRun(repoDir, ['init', '-b', 'main']);
+  gitRun(repoDir, ['config', 'user.name', 'Hub E2E Test']);
+  gitRun(repoDir, ['config', 'user.email', 'hub-e2e@localhost.invalid']);
+  gitRun(repoDir, ['config', 'commit.gpgsign', 'false']);
+
+  for (const [relPath, content] of Object.entries(files)) {
+    const full = path.join(repoDir, relPath);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content, 'utf8');
+  }
+  gitRun(repoDir, ['add', '-A']);
+  gitRun(repoDir, ['commit', '-m', `Initial commit for ${repoName}`]);
+  return repoDir;
+}
+
+function commitTempFile(repoDir, relPath, content, msg) {
+  const full = path.join(repoDir, relPath);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, 'utf8');
+  gitRun(repoDir, ['add', relPath]);
+  gitRun(repoDir, ['commit', '-m', msg]);
+  return gitRun(repoDir, ['rev-parse', 'HEAD']);
+}
+
+function httpGetJson(urlStr) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(urlStr, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let body = null;
+        try {
+          body = JSON.parse(text);
+        } catch (_) {
+          body = text;
+        }
+        resolve({ status: res.statusCode || 0, body });
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(3000, () => {
+      req.destroy(new Error('health check timeout'));
+    });
+  });
+}
+
+async function waitForHubHealth(hubPort, proc, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  const url = `http://127.0.0.1:${hubPort}/api/health`;
+  while (Date.now() < deadline) {
+    if (proc.exitCode !== null) {
+      throw new Error(`Hub process exited prematurely with code ${proc.exitCode}`);
+    }
+    try {
+      const res = await httpGetJson(url);
+      if (res.status === 200 && res.body && res.body.ok === true) {
+        return;
+      }
+    } catch (_) {
+      // Hub still starting.
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`Timed out waiting for Local Settlement Hub health at ${url}`);
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function analyzePngBuffer(pngBuf) {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (pngBuf.length < 32 || !pngBuf.subarray(0, 8).equals(sig)) {
+    throw new Error('Buffer is not a valid PNG screenshot');
+  }
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatChunks = [];
+  while (offset + 8 <= pngBuf.length) {
+    const length = pngBuf.readUInt32BE(offset);
+    const type = pngBuf.subarray(offset + 4, offset + 8).toString('ascii');
+    const data = pngBuf.subarray(offset + 8, offset + 8 + length);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset += 12 + length;
+  }
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  const decoded = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)];
+    const rowIn = y * (stride + 1) + 1;
+    const rowOut = y * stride;
+    for (let x = 0; x < stride; x += 1) {
+      const val = raw[rowIn + x];
+      const a = x >= bpp ? decoded[rowOut + x - bpp] : 0;
+      const b = y > 0 ? decoded[rowOut - stride + x] : 0;
+      const c = x >= bpp && y > 0 ? decoded[rowOut - stride + x - bpp] : 0;
+      let recon = val;
+      if (filter === 1) recon = (val + a) & 0xff;
+      else if (filter === 2) recon = (val + b) & 0xff;
+      else if (filter === 3) recon = (val + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) recon = (val + paethPredictor(a, b, c)) & 0xff;
+      decoded[rowOut + x] = recon;
+    }
+  }
+  const colors = new Set();
+  let minLuma = 255;
+  let maxLuma = 0;
+  let nonBlackCount = 0;
+  let sampleCount = 0;
+  const stepX = Math.max(1, Math.floor(width / 40));
+  const stepY = Math.max(1, Math.floor(height / 30));
+  for (let y = 0; y < height; y += stepY) {
+    for (let x = 0; x < width; x += stepX) {
+      const idx = y * stride + x * bpp;
+      const r = decoded[idx];
+      const g = decoded[idx + 1];
+      const b = decoded[idx + 2];
+      colors.add(`${r >> 3},${g >> 3},${b >> 3}`);
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (luma > 8) nonBlackCount += 1;
+      sampleCount += 1;
+      if (luma < minLuma) minLuma = luma;
+      if (luma > maxLuma) maxLuma = luma;
+    }
+  }
+  return {
+    width,
+    height,
+    distinctBuckets: colors.size,
+    lumaSpread: Math.round((maxLuma - minLuma) * 100) / 100,
+    nonBlackFraction: Math.round((nonBlackCount / Math.max(1, sampleCount)) * 1000) / 1000,
+  };
+}
+
+async function captureAndVerify(page, shotsDir, filename) {
+  const buf = await page.screenshot({ type: 'png' });
+  const stats = analyzePngBuffer(buf);
+  assert(
+    stats.distinctBuckets >= 8,
+    `${filename} looks blank/uniform (${stats.distinctBuckets} distinct color buckets)`
+  );
+  assert(
+    stats.lumaSpread >= 25,
+    `${filename} has insufficient contrast spread (${stats.lumaSpread})`
+  );
+  assert(
+    stats.nonBlackFraction >= 0.25,
+    `${filename} appears mostly black (${stats.nonBlackFraction})`
+  );
+  if (shotsDir) {
+    fs.mkdirSync(shotsDir, { recursive: true });
+    fs.writeFileSync(path.join(shotsDir, filename), buf);
+  }
+  return stats;
+}
+
+async function waitForCondition(page, fn, arg, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = await page.evaluate(fn, arg);
+    if (val) return val;
+    await page.waitForTimeout(150);
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for: ${label}`);
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const repoRoot = path.resolve(__dirname, '..');
+  assert(
+    fs.existsSync(path.join(opts.distDir, 'index.html')),
+    `Exported dist/web missing at ${opts.distDir}; run bash tools/export_all.sh --target web first`
+  );
+
+  const pw = resolvePlaywright();
+  const chromiumExec = resolveChromiumExecutable(pw);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lss-hub-e2e-'));
+  const tmpWs = path.join(tmpRoot, 'ws');
+  const tmpData = path.join(tmpRoot, 'hub-data');
+  const tmpReg = path.join(tmpRoot, 'registry.json');
+  fs.mkdirSync(tmpWs, { recursive: true });
+
+  let hubProc = null;
+  let browser = null;
+  const hubStderrLines = [];
+
+  try {
+    const [hubPort, staticLabPort, cliLabPort] = await allocateFreePorts(3);
+
+    // Create 2 fresh temporary git repos strictly inside os.tmpdir() (NEVER touching sibling repos).
+    const staticRepoDir = initTempGitRepo(tmpWs, 'demo-static-lab', {
+      'README.md': '# Demo Static Lab\n\nTemporary E2E repository.\n',
+      'site/index.html':
+        '<!DOCTYPE html>\n' +
+        '<html lang="en"><head><meta charset="utf-8"><title>Demo Static Lab</title>' +
+        '<style>body{margin:0;padding:28px;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;}' +
+        '.card{max-width:560px;padding:20px;border-radius:10px;background:#162233;border:1px solid #38bdf8;}' +
+        '#static-lab-ready{display:inline-block;margin-top:10px;padding:6px 12px;border-radius:999px;background:#14532d;color:#bbf7d0;font-weight:700;}</style>' +
+        '</head><body><div class="card"><h1>Demo Static Lab Workbench</h1>' +
+        '<p>Served on dedicated per-lab loopback port under COEP: credentialless + CORP: cross-origin.</p>' +
+        '<div id="static-lab-ready">STATIC_LAB_LOADED_OK</div></div></body></html>\n',
+    });
+
+    initTempGitRepo(tmpWs, 'demo-cli-lab', {
+      'README.md': '# Demo CLI Lab\n\nTemporary E2E CLI repository with vendored xterm.js and file viewer.\n',
+      'notes/protocol.txt': 'Simulated protocol notes for CLI workbench.\n',
+    });
+
+    const registryDoc = {
+      schema: 'living-settlement-hub/registry/1',
+      repos: [
+        {
+          id: 'demo-static-lab',
+          title: 'Demo Static Lab',
+          rel_path: 'demo-static-lab',
+          zone_id: 'robot_workshop',
+          description: 'Temporary static lab for COEP cross-port iframe and action verification.',
+          feed_adapter: 'generic',
+          ui: {
+            kind: 'static',
+            hub_port: staticLabPort,
+            static_dir: 'site',
+          },
+          actions: [
+            {
+              id: 'record_probe',
+              label: 'Run Static Probe',
+              description: 'Run deterministic probe action inside isolated worktree.',
+              argv: ['python3', '-B', '-c', "print('STATIC_ACTION_OK')"],
+              params: {},
+              timeout_sec: 30,
+            },
+          ],
+        },
+        {
+          id: 'demo-cli-lab',
+          title: 'Demo CLI Lab',
+          rel_path: 'demo-cli-lab',
+          zone_id: 'grow_room',
+          description: 'Temporary CLI lab for vendored xterm.js terminal and file viewer verification.',
+          feed_adapter: 'generic',
+          ui: {
+            kind: 'cli',
+            hub_port: cliLabPort,
+          },
+          actions: [
+            {
+              id: 'record_cli',
+              label: 'Run CLI Probe',
+              description: 'Run deterministic CLI action inside isolated worktree.',
+              argv: ['python3', '-B', '-c', "print('CLI_ACTION_OK')"],
+              params: {},
+              timeout_sec: 30,
+            },
+          ],
+        },
+      ],
+    };
+    fs.writeFileSync(tmpReg, JSON.stringify(registryDoc, null, 2) + '\n', 'utf8');
+
+    const hubCmd = resolveHubCommand(repoRoot, [
+      '--workspace',
+      tmpWs,
+      '--registry',
+      tmpReg,
+      '--data-dir',
+      tmpData,
+      '--web-dir',
+      opts.distDir,
+      '--host',
+      '127.0.0.1',
+      '--port',
+      String(hubPort),
+      '--watch-interval',
+      '0.5',
+    ]);
+
+    hubProc = spawn(hubCmd.bin, hubCmd.args, {
+      cwd: repoRoot,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
+    hubProc.stderr.on('data', (chunk) => {
+      hubStderrLines.push(chunk.toString('utf8'));
+    });
+
+    await waitForHubHealth(hubPort, hubProc, 30000);
+
+    const tokenPath = path.join(tmpData, 'owner.token');
+    assert(fs.existsSync(tokenPath), 'owner.token created in temporary data dir');
+    const ownerToken = fs.readFileSync(tokenPath, 'ascii').trim();
+    assert(ownerToken.length >= 32, 'owner.token has sufficient entropy');
+
+    const allowedOrigins = [
+      `http://127.0.0.1:${hubPort}`,
+      `http://127.0.0.1:${staticLabPort}`,
+      `http://127.0.0.1:${cliLabPort}`,
+      `ws://127.0.0.1:${hubPort}`,
+      `ws://127.0.0.1:${staticLabPort}`,
+      `ws://127.0.0.1:${cliLabPort}`,
+    ];
+
+    browser = await pw.chromium.launch({
+      executablePath: chromiumExec,
+      headless: true,
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--use-gl=angle',
+        '--use-angle=swiftshader',
+        '--enable-unsafe-swiftshader',
+        '--enable-webgl',
+        '--ignore-gpu-blocklist',
+      ],
+    });
+
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 720 },
+    });
+    const page = await context.newPage();
+
+    const consoleErrors = [];
+    const pageErrors = [];
+    const httpErrors = [];
+    const requestFailures = [];
+    const externalRequests = [];
+
+    page.on('pageerror', (err) => pageErrors.push(err.message || String(err)));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on('requestfailed', (req) => {
+      const errText = req.failure() ? req.failure().errorText : 'unknown';
+      requestFailures.push(`${req.url()} (${errText})`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400) {
+        httpErrors.push(`http_${res.status()}: ${res.url()}`);
+      }
+    });
+    await page.route('**/*', (route) => {
+      const url = route.request().url();
+      const allowed =
+        url.startsWith('data:') ||
+        url.startsWith('blob:') ||
+        url === 'about:blank' ||
+        allowedOrigins.some((prefix) => url.startsWith(prefix));
+      if (allowed) {
+        return route.continue();
+      }
+      externalRequests.push(url);
+      return route.abort();
+    });
+
+    const hubUrl = `http://127.0.0.1:${hubPort}/`;
+    await page.goto(hubUrl, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
+
+    // Wait for initial Godot boot cleanly so reload never aborts in-flight WASM fetches.
+    await waitForCondition(
+      page,
+      () =>
+        Boolean(
+          window.__SETTLEMENT_HUB__ &&
+            window.__LIVING_SETTLEMENT_HUB__ &&
+            window.__LIVING_SETTLEMENT__ &&
+            window.__LIVING_SETTLEMENT__.ready === true
+        ),
+      null,
+      opts.timeoutMs,
+      'initial unauthenticated Godot + Hub descriptor boot'
+    );
+
+    // Authenticate via in-page POST /api/auth/login (cookie!)
+    const loginRes = await page.evaluate(async (tok) => {
+      const resp = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ token: tok }),
+      });
+      return { status: resp.status, body: await resp.json() };
+    }, ownerToken);
+    assert(
+      loginRes.status === 200 && loginRes.body && loginRes.body.authenticated === true,
+      `in-page cookie login failed: ${JSON.stringify(loginRes)}`
+    );
+
+    // Reload page with authenticated HttpOnly cookie
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
+
+    // Assert COOP/COEP MT isolation intact and Godot boots cleanly with hub connected
+    const bootCheck = await waitForCondition(
+      page,
+      () => {
+        const s = window.__LIVING_SETTLEMENT__;
+        const h = window.__LIVING_SETTLEMENT_HUB__;
+        if (!s || !s.ready || !h) return null;
+        if (s.hubState !== 'connected' || s.hubRepoCount !== 2) return null;
+        return {
+          crossOriginIsolated: Boolean(window.crossOriginIsolated),
+          bootMode: window.__LIVING_SETTLEMENT_BOOT__ ? window.__LIVING_SETTLEMENT_BOOT__.mode : '',
+          hubState: s.hubState,
+          hubRepoCount: s.hubRepoCount,
+        };
+      },
+      null,
+      opts.timeoutMs,
+      'post-reload Godot ready + hubState === connected + hubRepoCount === 2'
+    );
+    assert(bootCheck.crossOriginIsolated === true, 'window.crossOriginIsolated must remain true');
+    assert(bootCheck.bootMode === 'mt', `expected MT boot under hub COOP/COEP, got ${bootCheck.bootMode}`);
+
+    // Open demo-static-lab workbench overlay
+    const openRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.openLabWorkbench('demo-static-lab')
+    );
+    assert(openRes && openRes.ok === true, `openLabWorkbench failed: ${JSON.stringify(openRes)}`);
+
+    await page.locator('#hub-workbench-overlay.open').waitFor({ state: 'visible', timeout: 10000 });
+    const iframeSrcStatic = await page.locator('#hub-workbench-iframe').getAttribute('src');
+    assert(
+      iframeSrcStatic && iframeSrcStatic.startsWith(`http://127.0.0.1:${staticLabPort}/`),
+      `expected static lab iframe src on port ${staticLabPort}, got ${iframeSrcStatic}`
+    );
+
+    // Evaluate inside the cross-port iframe under COEP: credentialless!
+    const staticReadyLoc = page.frameLocator('#hub-workbench-iframe').locator('#static-lab-ready');
+    await staticReadyLoc.waitFor({ state: 'visible', timeout: 15000 });
+    const staticReadyText = (await staticReadyLoc.textContent()).trim();
+    assert(
+      staticReadyText === 'STATIC_LAB_LOADED_OK',
+      `expected STATIC_LAB_LOADED_OK inside cross-port iframe, got ${JSON.stringify(staticReadyText)}`
+    );
+
+    // Capture user checkout HEAD & status BEFORE clicking action
+    const userHeadBefore = gitRun(staticRepoDir, ['rev-parse', 'HEAD']);
+    const userStatusBefore = gitRun(staticRepoDir, ['status', '--porcelain']);
+
+    // Click allowlisted action button (record_probe)
+    await page.locator('#hub-wb-actions button[data-action-id="record_probe"]').click();
+    await waitForCondition(
+      page,
+      () => {
+        const out = document.getElementById('hub-wb-action-output');
+        const h = window.__LIVING_SETTLEMENT_HUB__;
+        const r = h && h.reposById ? h.reposById['demo-static-lab'] : null;
+        return (
+          out &&
+          out.textContent.includes('STATIC_ACTION_OK') &&
+          r &&
+          r.ahead === 1
+        );
+      },
+      null,
+      20000,
+      'record_probe action completion and ahead === 1'
+    );
+
+    // Assert worktree branch settlement-sim/live committed settlement-sim/runs/... while user checkout untouched!
+    const wtDir = path.join(tmpData, 'worktrees', 'demo-static-lab');
+    const wtFiles = gitRun(wtDir, ['show', '--name-only', '--pretty=format:', 'HEAD']);
+    assert(
+      wtFiles.includes('settlement-sim/runs/'),
+      `expected settlement-sim/runs/ artifact in worktree HEAD commit, got:\n${wtFiles}`
+    );
+    const userHeadAfterAction = gitRun(staticRepoDir, ['rev-parse', 'HEAD']);
+    const userStatusAfterAction = gitRun(staticRepoDir, ['status', '--porcelain']);
+    assert(
+      userHeadAfterAction === userHeadBefore,
+      `user checkout HEAD mutated by action (${userHeadBefore} -> ${userHeadAfterAction})`
+    );
+    assert(
+      userStatusAfterAction === userStatusBefore,
+      `user checkout status mutated by action (${userStatusAfterAction})`
+    );
+
+    // Commit directly in temp user checkout -> watcher detects within <= 6s -> WS repo.updated updates sidebar HEAD!
+    const newUserHead = commitTempFile(
+      staticRepoDir,
+      'live_user_note.txt',
+      'Direct commit in temp user checkout.\n',
+      'user live commit for watcher e2e'
+    );
+    const newUserShort = newUserHead.slice(0, 8);
+    await waitForCondition(
+      page,
+      (expectedShort) => {
+        const h = window.__LIVING_SETTLEMENT_HUB__;
+        const gitBox = document.getElementById('hub-wb-git-status');
+        const headBadge = document.getElementById('hub-wb-head');
+        const hasEvent =
+          h &&
+          Array.isArray(h.recentEvents) &&
+          h.recentEvents.some((e) => e.type === 'repo.updated' && e.repo_id === 'demo-static-lab');
+        const sidebarHasSha = gitBox && gitBox.textContent.includes(expectedShort);
+        const topHasSha = headBadge && headBadge.textContent.includes(expectedShort);
+        return Boolean(hasEvent && sidebarHasSha && topHasSha);
+      },
+      newUserShort,
+      6000,
+      `watcher repo.updated WS event and sidebar HEAD ${newUserShort}`
+    );
+
+    const shot1Stats = await captureAndVerify(page, opts.shotsDir, 'hub-01-static-lab-overlay.png');
+
+    // Switch to demo-cli-lab workbench (vendored xterm.js terminal + file viewer)
+    await page.locator('#hub-wb-repo-select').selectOption('demo-cli-lab');
+    await waitForCondition(
+      page,
+      (port) => {
+        const ifr = document.getElementById('hub-workbench-iframe');
+        return Boolean(ifr && String(ifr.getAttribute('src') || '').startsWith(`http://127.0.0.1:${port}/`));
+      },
+      cliLabPort,
+      10000,
+      `switch iframe to demo-cli-lab on port ${cliLabPort}`
+    );
+
+    const cliFrame = page.frameLocator('#hub-workbench-iframe');
+    // Verify both embedded terminal iframe (vendored xterm.js) and read-only files iframe load cleanly
+    const termFrame = cliFrame.frameLocator('iframe[title="Terminal"]');
+    await termFrame.locator('.xterm').waitFor({ state: 'visible', timeout: 15000 });
+    const filesFrame = cliFrame.frameLocator('iframe[title="Worktree Files"]');
+    await filesFrame.locator('a', { hasText: 'README.md' }).waitFor({ state: 'visible', timeout: 15000 });
+    await page.waitForTimeout(500);
+
+    const shot2Stats = await captureAndVerify(page, opts.shotsDir, 'hub-02-cli-lab-overlay.png');
+
+    // Focus overlay shell and close cleanly via Escape key
+    await page.locator('#hub-workbench-overlay').focus();
+    await page.keyboard.press('Escape');
+    await page.locator('#hub-workbench-overlay').waitFor({ state: 'hidden', timeout: 10000 });
+
+    const afterClose = await waitForCondition(
+      page,
+      () => {
+        const s = window.__LIVING_SETTLEMENT__;
+        const h = window.__LIVING_SETTLEMENT_HUB__;
+        if (!s || !h) return null;
+        if (s.workbenchOpen !== false || h.workbenchOpen !== false) return null;
+        return {
+          ready: s.ready,
+          activePanel: s.activePanel,
+          hubState: s.hubState,
+          workbenchOpen: s.workbenchOpen,
+        };
+      },
+      null,
+      5000,
+      'workbench overlay closed and Godot resumed'
+    );
+    assert(afterClose.ready === true && afterClose.activePanel === '', `unexpected post-close state: ${JSON.stringify(afterClose)}`);
+
+    assert(externalRequests.length === 0, `external requests detected: ${externalRequests.join(', ')}`);
+    assert(pageErrors.length === 0, `page errors recorded:\n${pageErrors.join('\n')}`);
+    assert(consoleErrors.length === 0, `console.error recorded:\n${consoleErrors.join('\n')}`);
+    assert(httpErrors.length === 0, `HTTP >= 400 responses:\n${httpErrors.join('\n')}`);
+    assert(requestFailures.length === 0, `failed requests:\n${requestFailures.join('\n')}`);
+
+    const summary = {
+      ok: true,
+      crossOriginIsolated: bootCheck.crossOriginIsolated,
+      bootMode: bootCheck.bootMode,
+      hubState: bootCheck.hubState,
+      hubRepoCount: bootCheck.hubRepoCount,
+      staticLabIframeText: staticReadyText,
+      actionCommittedOnWorktree: true,
+      userCheckoutUntouchedAfterAction: true,
+      watcherDetectedUserCommitSha: newUserShort,
+      cliLabXtermAndFilesLoaded: true,
+      escapeClosedOverlay: true,
+      screenshots: {
+        staticLab: shot1Stats,
+        cliLab: shot2Stats,
+      },
+      errors: {
+        consoleErrors: consoleErrors.length,
+        pageErrors: pageErrors.length,
+        httpErrors: httpErrors.length,
+        requestFailures: requestFailures.length,
+        externalRequests: externalRequests.length,
+      },
+    };
+    console.log(JSON.stringify(summary, null, 2));
+  } catch (err) {
+    if (hubStderrLines.length > 0) {
+      console.error('--- Hub stderr ---\n' + hubStderrLines.join(''));
+    }
+    throw err;
+  } finally {
+    if (browser) {
+      try {
+        await browser.close();
+      } catch (_) {
+        // Ignore close errors.
+      }
+    }
+    if (hubProc && hubProc.exitCode === null) {
+      hubProc.kill('SIGTERM');
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          try {
+            hubProc.kill('SIGKILL');
+          } catch (_) {
+            // Ignore kill errors.
+          }
+          resolve();
+        }, 4000);
+        hubProc.once('exit', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    } catch (_) {
+      // Ignore temp cleanup errors.
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});

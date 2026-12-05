@@ -212,6 +212,276 @@
         display: none;
       }
     }
+
+    #hub-workbench-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      display: none;
+      flex-direction: column;
+      background: rgba(7, 11, 18, 0.97);
+      color: var(--text-main);
+      font-size: 13px;
+    }
+
+    #hub-workbench-overlay.open {
+      display: flex;
+    }
+
+    #hub-workbench-overlay:focus {
+      outline: none;
+    }
+
+    #hub-wb-topbar {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 14px;
+      background: #101928;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .hub-wb-cluster {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    #hub-wb-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+
+    .hub-wb-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #162233;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .hub-wb-pill.synced {
+      border-color: rgba(34, 197, 94, 0.55);
+      background: rgba(34, 197, 94, 0.14);
+      color: #86efac;
+    }
+
+    .hub-wb-pill.ahead {
+      border-color: rgba(56, 189, 248, 0.55);
+      background: rgba(56, 189, 248, 0.14);
+      color: #7dd3fc;
+    }
+
+    .hub-wb-pill.behind {
+      border-color: rgba(245, 158, 11, 0.55);
+      background: rgba(245, 158, 11, 0.14);
+      color: #fde68a;
+    }
+
+    .hub-wb-pill.needs_attention {
+      border-color: rgba(239, 68, 68, 0.65);
+      background: rgba(239, 68, 68, 0.16);
+      color: #fecaca;
+    }
+
+    .hub-wb-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: #162233;
+      color: var(--text-main);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .hub-wb-btn:hover {
+      border-color: var(--accent-cyan);
+      background: #1c2c42;
+    }
+
+    .hub-wb-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .hub-wb-btn.active {
+      border-color: var(--accent-cyan);
+      background: rgba(56, 189, 248, 0.2);
+      color: #e0f2fe;
+    }
+
+    .hub-wb-btn.primary {
+      border-color: rgba(34, 197, 94, 0.6);
+      background: rgba(34, 197, 94, 0.18);
+      color: #dcfce7;
+    }
+
+    .hub-wb-btn.warn {
+      border-color: rgba(245, 158, 11, 0.6);
+      background: rgba(245, 158, 11, 0.16);
+      color: #fef3c7;
+    }
+
+    .hub-wb-btn.danger {
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(239, 68, 68, 0.16);
+      color: #fee2e2;
+    }
+
+    #hub-wb-body {
+      flex: 1 1 auto;
+      display: flex;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    #hub-wb-sidebar {
+      width: 300px;
+      flex: 0 0 300px;
+      background: #0f1724;
+      border-right: 1px solid var(--border);
+      padding: 12px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .hub-wb-card {
+      background: #121c29;
+      border: 1px solid #22344a;
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .hub-wb-card h3 {
+      margin: 0;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--accent-cyan);
+    }
+
+    .hub-wb-kv {
+      display: grid;
+      grid-template-columns: 90px 1fr;
+      gap: 3px 8px;
+      font-size: 12px;
+    }
+
+    .hub-wb-kv .k {
+      color: var(--text-muted);
+    }
+
+    .hub-wb-kv .v {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--text-main);
+      word-break: break-all;
+    }
+
+    .hub-wb-input,
+    .hub-wb-select,
+    .hub-wb-textarea {
+      width: 100%;
+      background: #0b111a;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text-main);
+      padding: 6px 8px;
+      font-size: 12px;
+      font-family: inherit;
+    }
+
+    .hub-wb-textarea {
+      resize: vertical;
+      min-height: 54px;
+    }
+
+    #hub-wb-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .hub-wb-pre {
+      margin: 0;
+      padding: 7px 8px;
+      border-radius: 6px;
+      background: #080d14;
+      border: 1px solid #1e2d42;
+      color: #cbd5e1;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+
+    .hub-wb-note {
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.4;
+    }
+
+    .hub-wb-note.ok {
+      color: #86efac;
+    }
+
+    .hub-wb-note.err {
+      color: #fecaca;
+    }
+
+    #hub-wb-main {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: #0b111a;
+      position: relative;
+    }
+
+    #hub-wb-auth-panel {
+      display: none;
+      margin: auto;
+      width: min(460px, 92%);
+      background: #121c29;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+    }
+
+    #hub-wb-auth-panel h2 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      color: var(--accent-cyan);
+    }
+
+    #hub-workbench-iframe {
+      width: 100%;
+      height: 100%;
+      flex: 1 1 auto;
+      border: 0;
+      background: #0b111a;
+    }
   </style>
 </head>
 <body>
@@ -227,16 +497,16 @@
     <div class="boot-card">
       <div class="boot-header">
         <h1 class="boot-title">Living Settlement Sim</h1>
-        <span id="mode-badge" class="mode-badge">Checking Runtime…</span>
+        <span id="mode-badge" class="mode-badge">Checking Runtime...</span>
       </div>
       <p class="boot-subtitle">
-        Underground Bell Labs–style research settlement &amp; humanoid robotics simulator
+        Underground Bell Labs-style research settlement &amp; humanoid robotics simulator
         (Godot 4.7.2 + Jolt Physics, WebGL 2).
       </p>
       <div class="progress-track">
         <div id="progress-fill" class="progress-fill indeterminate"></div>
       </div>
-      <div id="boot-status">Initializing WebAssembly launcher…</div>
+      <div id="boot-status">Initializing WebAssembly launcher...</div>
       <div id="boot-error" role="alert"></div>
       <div class="boot-footer">
         Personal hobby &amp; learning project (AI-assisted development). Zero external network calls.
@@ -245,6 +515,73 @@
   </div>
 
   <div id="runtime-mode-pill" aria-hidden="true"></div>
+
+  <div id="hub-workbench-overlay" role="dialog" aria-modal="true" aria-label="Lab Workbench" tabindex="-1">
+    <div id="hub-wb-topbar">
+      <div class="hub-wb-cluster">
+        <span id="hub-wb-title">Lab Workbench</span>
+        <span id="hub-wb-zone" class="hub-wb-pill">zone</span>
+        <span id="hub-wb-head" class="hub-wb-pill">HEAD -</span>
+        <span id="hub-wb-sync-badge" class="hub-wb-pill">offline</span>
+      </div>
+      <div id="hub-wb-tabs" class="hub-wb-cluster">
+        <button type="button" class="hub-wb-btn active" data-tab="lab">Lab UI</button>
+        <button type="button" class="hub-wb-btn" data-tab="terminal">Terminal</button>
+        <button type="button" class="hub-wb-btn" data-tab="files">Files</button>
+      </div>
+      <div class="hub-wb-cluster">
+        <button type="button" id="hub-wb-popout" class="hub-wb-btn">Pop Out</button>
+        <button type="button" id="hub-wb-commit-focus" class="hub-wb-btn primary">Commit Session</button>
+        <button type="button" id="hub-wb-close" class="hub-wb-btn danger">Close [Esc]</button>
+      </div>
+    </div>
+    <div id="hub-wb-body">
+      <aside id="hub-wb-sidebar">
+        <div class="hub-wb-card">
+          <h3>Repository</h3>
+          <select id="hub-wb-repo-select" class="hub-wb-select" aria-label="Select repository"></select>
+          <div id="hub-wb-repo-desc" class="hub-wb-note"></div>
+        </div>
+        <div class="hub-wb-card">
+          <h3>Live Git Sync</h3>
+          <div id="hub-wb-git-status" class="hub-wb-kv"></div>
+          <div id="hub-wb-git-error" class="hub-wb-note err"></div>
+        </div>
+        <div class="hub-wb-card">
+          <h3>Allowlisted Actions</h3>
+          <div id="hub-wb-actions"></div>
+          <pre id="hub-wb-action-output" class="hub-wb-pre" style="display: none;"></pre>
+        </div>
+        <form id="hub-wb-commit-form" class="hub-wb-card">
+          <h3>Commit Session</h3>
+          <input id="hub-wb-commit-summary" class="hub-wb-input" type="text" maxlength="500" placeholder="Session summary..." required>
+          <textarea id="hub-wb-commit-notes" class="hub-wb-textarea" placeholder="Optional notes..."></textarea>
+          <button type="submit" id="hub-wb-commit-submit" class="hub-wb-btn primary">Commit to Worktree</button>
+          <div id="hub-wb-commit-status" class="hub-wb-note"></div>
+        </form>
+        <div class="hub-wb-card">
+          <h3>Guarded Merge</h3>
+          <button type="button" id="hub-wb-merge-btn" class="hub-wb-btn warn">Merge to Checkout</button>
+          <div id="hub-wb-merge-status" class="hub-wb-note"></div>
+        </div>
+      </aside>
+      <main id="hub-wb-main">
+        <div id="hub-wb-auth-panel">
+          <h2>Sign In to Local Settlement Hub</h2>
+          <p class="hub-wb-note" style="margin: 0 0 12px;">
+            Enter the owner token from <code>~/.local/share/living-settlement-hub/owner.token</code>
+            to authenticate via an HttpOnly SameSite=Strict session cookie.
+          </p>
+          <form id="hub-wb-auth-form" style="display: flex; flex-direction: column; gap: 10px;">
+            <input id="hub-wb-token-input" class="hub-wb-input" type="password" autocomplete="off" placeholder="Paste owner.token..." required>
+            <button type="submit" id="hub-wb-login-btn" class="hub-wb-btn primary">Sign In</button>
+            <div id="hub-wb-auth-error" class="hub-wb-note err"></div>
+          </form>
+        </div>
+        <iframe id="hub-workbench-iframe" title="Lab Workbench" src="about:blank"></iframe>
+      </main>
+    </div>
+  </div>
 
   <script>
     (function () {
@@ -1323,7 +1660,928 @@
       };
       window.__LIVING_SETTLEMENT_LLM__ = llmBridge;
 
+      // Local Settlement Hub bridge & HTML iframe workbench overlay.
+      // Strictly inert (zero fetch, zero WebSocket) unless window.__SETTLEMENT_HUB__ was injected by the local hub.
+      const hubDesc =
+        window.__SETTLEMENT_HUB__ &&
+        typeof window.__SETTLEMENT_HUB__ === 'object' &&
+        window.__SETTLEMENT_HUB__.enabled === true
+          ? window.__SETTLEMENT_HUB__
+          : null;
+
+      const HUB_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
+      const wbOverlayEl = document.getElementById('hub-workbench-overlay');
+      const wbTitleEl = document.getElementById('hub-wb-title');
+      const wbZoneEl = document.getElementById('hub-wb-zone');
+      const wbHeadEl = document.getElementById('hub-wb-head');
+      const wbSyncBadgeEl = document.getElementById('hub-wb-sync-badge');
+      const wbTabsEl = document.getElementById('hub-wb-tabs');
+      const wbPopoutBtn = document.getElementById('hub-wb-popout');
+      const wbCommitFocusBtn = document.getElementById('hub-wb-commit-focus');
+      const wbCloseBtn = document.getElementById('hub-wb-close');
+      const wbRepoSelectEl = document.getElementById('hub-wb-repo-select');
+      const wbRepoDescEl = document.getElementById('hub-wb-repo-desc');
+      const wbGitStatusEl = document.getElementById('hub-wb-git-status');
+      const wbGitErrorEl = document.getElementById('hub-wb-git-error');
+      const wbActionsEl = document.getElementById('hub-wb-actions');
+      const wbActionOutEl = document.getElementById('hub-wb-action-output');
+      const wbCommitFormEl = document.getElementById('hub-wb-commit-form');
+      const wbCommitSummaryEl = document.getElementById('hub-wb-commit-summary');
+      const wbCommitNotesEl = document.getElementById('hub-wb-commit-notes');
+      const wbCommitStatusEl = document.getElementById('hub-wb-commit-status');
+      const wbMergeBtn = document.getElementById('hub-wb-merge-btn');
+      const wbMergeStatusEl = document.getElementById('hub-wb-merge-status');
+      const wbAuthPanelEl = document.getElementById('hub-wb-auth-panel');
+      const wbAuthFormEl = document.getElementById('hub-wb-auth-form');
+      const wbTokenInputEl = document.getElementById('hub-wb-token-input');
+      const wbAuthErrorEl = document.getElementById('hub-wb-auth-error');
+      const wbIframeEl = document.getElementById('hub-workbench-iframe');
+
+      let hubWs = null;
+      let hubReconnectTimer = null;
+      let hubPageUnloading = false;
+      let hubActiveIframeUrl = 'about:blank';
+
+      function safeHubCallback(cb) {
+        if (typeof cb !== 'function') {
+          return;
+        }
+        try {
+          const args = Array.prototype.slice.call(arguments, 1);
+          cb.apply(null, args);
+        } catch (_) {
+          // Guard JS -> Godot callbacks so no uncaught page error can escape.
+        }
+      }
+
+      function shortSha(sha) {
+        const s = String(sha || '').trim();
+        return s ? s.slice(0, 8) : '-';
+      }
+
+      const hubBridge = {
+        enabled: Boolean(hubDesc),
+        state: hubDesc ? 'connecting' : 'offline_static',
+        authenticated: false,
+        role: '',
+        pushEnabled: Boolean(hubDesc && hubDesc.pushEnabled),
+        spectatorsEnabled: Boolean(hubDesc && hubDesc.spectatorsEnabled),
+        reconnectAttempt: 0,
+        nextReconnectDelaySec: 0,
+        lastError: '',
+        lastEventType: '',
+        reposById: {},
+        feedsPayload: { repos: {}, verified_anchors: {} },
+        workbenchOpen: false,
+        workbenchRepoId: '',
+        activeTab: 'lab',
+        actionRunning: false,
+        lastActionResult: null,
+        lastMergeResult: null,
+        recentEvents: [],
+        _onState: null,
+        _onRepos: null,
+        _onFeeds: null,
+        _onEvent: null,
+        _onWorkbench: null,
+        _onSaveSync: null,
+
+        get hubState() {
+          return this.state;
+        },
+
+        get hubRepoCount() {
+          return Object.keys(this.reposById).length;
+        },
+
+        get hubLiveAnchors() {
+          const va = this.feedsPayload && this.feedsPayload.verified_anchors;
+          return va && typeof va === 'object' ? Object.keys(va).length : 0;
+        },
+
+        _apiBase() {
+          return hubDesc && typeof hubDesc.apiBase === 'string' ? hubDesc.apiBase : '/api';
+        },
+
+        _wsPath() {
+          return hubDesc && typeof hubDesc.wsPath === 'string' ? hubDesc.wsPath : '/api/events';
+        },
+
+        _emitState() {
+          safeHubCallback(
+            this._onState,
+            JSON.stringify({
+              state: this.state,
+              authenticated: this.authenticated,
+              role: this.role,
+              pushEnabled: this.pushEnabled,
+              spectatorsEnabled: this.spectatorsEnabled,
+              reconnectAttempt: this.reconnectAttempt,
+              nextReconnectDelaySec: this.nextReconnectDelaySec,
+              lastError: this.lastError,
+            })
+          );
+        },
+
+        _emitRepos() {
+          const arr = Object.keys(this.reposById)
+            .sort()
+            .map((k) => this.reposById[k]);
+          safeHubCallback(this._onRepos, JSON.stringify({ repos: arr }));
+        },
+
+        _emitFeeds() {
+          safeHubCallback(this._onFeeds, JSON.stringify(this.feedsPayload || {}));
+        },
+
+        _emitWorkbench() {
+          safeHubCallback(
+            this._onWorkbench,
+            JSON.stringify({
+              open: this.workbenchOpen,
+              repoId: this.workbenchRepoId,
+              tab: this.activeTab,
+            })
+          );
+        },
+
+        syncToGodot() {
+          this._emitState();
+          if (Object.keys(this.reposById).length > 0) {
+            this._emitRepos();
+          }
+          if (this.feedsPayload && this.feedsPayload.repos && Object.keys(this.feedsPayload.repos).length > 0) {
+            this._emitFeeds();
+          }
+          if (this.workbenchOpen) {
+            this._emitWorkbench();
+          }
+        },
+
+        getHubSnapshot() {
+          return {
+            enabled: this.enabled,
+            connection_state: this.state,
+            authenticated: this.authenticated,
+            role: this.role,
+            repo_count: this.hubRepoCount,
+            live_anchor_count: this.hubLiveAnchors,
+            last_event_type: this.lastEventType,
+            last_error: this.lastError,
+            workbench_open: this.workbenchOpen,
+            workbench_repo_id: this.workbenchRepoId,
+            active_tab: this.activeTab,
+            repos: this.reposById,
+            recent_events: this.recentEvents.slice(-20),
+          };
+        },
+
+        _replaceReposList(list) {
+          if (!Array.isArray(list)) return;
+          const nextMap = {};
+          for (let i = 0; i < list.length; i += 1) {
+            const item = list[i];
+            if (item && typeof item === 'object' && typeof item.id === 'string' && item.id) {
+              nextMap[item.id] = item;
+            }
+          }
+          this.reposById = nextMap;
+          this._emitRepos();
+          if (this.workbenchOpen) {
+            this._renderWorkbench(false);
+          }
+        },
+
+        _mergeSingleRepo(repoObj) {
+          if (!repoObj || typeof repoObj !== 'object' || !repoObj.id) return;
+          const prev = this.reposById[repoObj.id] || {};
+          this.reposById[repoObj.id] = Object.assign({}, prev, repoObj);
+          if (this.workbenchOpen) {
+            this._renderWorkbench(false);
+          }
+        },
+
+        async _apiFetch(path, opts) {
+          if (!this.enabled) {
+            return { ok: false, status: 0, data: null, error: 'offline_static' };
+          }
+          const reqOpts = Object.assign(
+            {
+              credentials: 'same-origin',
+              cache: 'no-store',
+              headers: { Accept: 'application/json' },
+            },
+            opts || {}
+          );
+          try {
+            const resp = await fetch(this._apiBase() + path, reqOpts);
+            let data = null;
+            try {
+              data = await resp.json();
+            } catch (_) {
+              data = null;
+            }
+            return {
+              ok: resp.ok,
+              status: resp.status,
+              data,
+              error: resp.ok
+                ? ''
+                : (data && (data.detail || data.error)) || 'http_' + String(resp.status),
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              status: 0,
+              data: null,
+              error: err && err.message ? String(err.message) : 'network_error',
+            };
+          }
+        },
+
+        async init() {
+          if (!this.enabled) {
+            this.state = 'offline_static';
+            return;
+          }
+          if (Array.isArray(hubDesc.repos)) {
+            this._replaceReposList(hubDesc.repos);
+          }
+          const res = await this._apiFetch('/auth/status', { method: 'GET' });
+          if (!res.ok || !res.data || typeof res.data !== 'object') {
+            this.state = 'reconnecting';
+            this.lastError = res.error || 'hub_unreachable';
+            this._emitState();
+            this._scheduleReconnect();
+            return;
+          }
+          this.spectatorsEnabled = Boolean(res.data.spectators_enabled);
+          this.pushEnabled = Boolean(res.data.push_enabled);
+          if (res.data.authenticated) {
+            this.authenticated = true;
+            this.role = String(res.data.role || 'owner');
+            this.state = 'connected';
+            this.lastError = '';
+            this._emitState();
+            await this.refreshAll();
+            this._connectWs();
+          } else {
+            this.authenticated = false;
+            this.role = '';
+            this.state = 'unauthenticated';
+            this._emitState();
+          }
+          if (this.workbenchOpen) {
+            this._renderWorkbench(true);
+          }
+        },
+
+        async loginWithToken(rawToken) {
+          const clean = String(rawToken || '').trim();
+          if (!clean) {
+            return { ok: false, error: 'token_required' };
+          }
+          const res = await this._apiFetch('/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ token: clean }),
+          });
+          if (res.ok && res.data && res.data.authenticated) {
+            this.authenticated = true;
+            this.role = String(res.data.role || 'owner');
+            this.state = 'connected';
+            this.lastError = '';
+            this.reconnectAttempt = 0;
+            this.nextReconnectDelaySec = 0;
+            if (wbAuthErrorEl) wbAuthErrorEl.textContent = '';
+            this._emitState();
+            await this.refreshAll();
+            this._connectWs();
+            if (this.workbenchOpen) {
+              this._renderWorkbench(true);
+            }
+            return { ok: true, authenticated: true, role: this.role };
+          }
+          this.authenticated = false;
+          this.role = '';
+          this.state = 'unauthenticated';
+          this.lastError = res.error || 'invalid_token';
+          if (wbAuthErrorEl) wbAuthErrorEl.textContent = 'Sign-in failed: ' + this.lastError;
+          this._emitState();
+          return { ok: false, error: this.lastError };
+        },
+
+        async logout() {
+          this._closeWs();
+          if (this.enabled) {
+            await this._apiFetch('/auth/logout', { method: 'POST' });
+          }
+          this.authenticated = false;
+          this.role = '';
+          this.state = this.enabled ? 'unauthenticated' : 'offline_static';
+          this._emitState();
+          if (this.workbenchOpen) {
+            this._renderWorkbench(true);
+          }
+        },
+
+        async refreshAll() {
+          if (!this.enabled || !this.authenticated) {
+            return { ok: false, error: 'unauthenticated' };
+          }
+          const [rRepos, rFeeds] = await Promise.all([
+            this._apiFetch('/repos', { method: 'GET' }),
+            this._apiFetch('/feeds', { method: 'GET' }),
+          ]);
+          if (rRepos.ok && rRepos.data && Array.isArray(rRepos.data.repos)) {
+            this._replaceReposList(rRepos.data.repos);
+          }
+          if (rFeeds.ok && rFeeds.data && typeof rFeeds.data === 'object') {
+            this.feedsPayload = rFeeds.data;
+            this._emitFeeds();
+          }
+          return { ok: rRepos.ok };
+        },
+
+        async fetchFeeds() {
+          if (!this.enabled || !this.authenticated) return;
+          const rFeeds = await this._apiFetch('/feeds', { method: 'GET' });
+          if (rFeeds.ok && rFeeds.data && typeof rFeeds.data === 'object') {
+            this.feedsPayload = rFeeds.data;
+            this._emitFeeds();
+          }
+        },
+
+        _connectWs() {
+          if (!this.enabled || !this.authenticated || hubPageUnloading) {
+            return;
+          }
+          this._closeWs();
+          const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+          const wsUrl = proto + '//' + window.location.host + this._wsPath();
+          try {
+            const ws = new WebSocket(wsUrl);
+            hubWs = ws;
+            ws.onopen = () => {
+              if (hubWs !== ws) return;
+              this.reconnectAttempt = 0;
+              this.nextReconnectDelaySec = 0;
+              this.state = 'connected';
+              this.lastError = '';
+              this._emitState();
+            };
+            ws.onmessage = (event) => {
+              if (hubWs !== ws) return;
+              let msg = null;
+              try {
+                msg = JSON.parse(String(event.data || ''));
+              } catch (_) {
+                return;
+              }
+              if (!msg || typeof msg !== 'object') return;
+              const evType = String(msg.type || '');
+              this.lastEventType = evType;
+              this.recentEvents.push({ type: evType, repo_id: msg.repo_id || '', ts: msg.ts || '' });
+              if (this.recentEvents.length > 50) {
+                this.recentEvents.shift();
+              }
+              if (evType === 'hub.hello') {
+                this.authenticated = true;
+                this.role = String(msg.role || this.role || 'owner');
+                this.state = 'connected';
+                this._emitState();
+                if (Array.isArray(msg.repos)) {
+                  this._replaceReposList(msg.repos);
+                }
+              } else if (evType === 'repo.updated' && msg.repo) {
+                this._mergeSingleRepo(msg.repo);
+              } else if (evType === 'repo.needs_attention' && msg.repo) {
+                this._mergeSingleRepo(msg.repo);
+              } else if (evType === 'repo.action_completed') {
+                this.lastActionResult = msg;
+              } else if (evType === 'repo.merged') {
+                this.lastMergeResult = msg;
+              } else if (evType === 'anthro.model_updated') {
+                this.fetchFeeds();
+              }
+              safeHubCallback(this._onEvent, JSON.stringify(msg));
+            };
+            ws.onclose = () => {
+              if (hubWs !== ws) return;
+              hubWs = null;
+              if (!hubPageUnloading && this.authenticated) {
+                this.state = 'reconnecting';
+                this._emitState();
+                this._scheduleReconnect();
+              }
+            };
+            ws.onerror = () => {
+              // Handled cleanly in onclose reconnect backoff without throwing uncaught page errors.
+            };
+          } catch (_) {
+            if (!hubPageUnloading && this.authenticated) {
+              this.state = 'reconnecting';
+              this._emitState();
+              this._scheduleReconnect();
+            }
+          }
+        },
+
+        _closeWs() {
+          if (hubReconnectTimer) {
+            clearTimeout(hubReconnectTimer);
+            hubReconnectTimer = null;
+          }
+          if (hubWs) {
+            const old = hubWs;
+            hubWs = null;
+            try {
+              old.onopen = null;
+              old.onmessage = null;
+              old.onclose = null;
+              old.onerror = null;
+              old.close();
+            } catch (_) {
+              // Ignore close errors.
+            }
+          }
+        },
+
+        _scheduleReconnect() {
+          if (hubPageUnloading || hubReconnectTimer) return;
+          const idx = Math.min(this.reconnectAttempt, HUB_BACKOFF_MS.length - 1);
+          const delayMs = HUB_BACKOFF_MS[idx];
+          this.nextReconnectDelaySec = delayMs / 1000;
+          this.reconnectAttempt += 1;
+          this._emitState();
+          hubReconnectTimer = setTimeout(() => {
+            hubReconnectTimer = null;
+            if (!hubPageUnloading) {
+              this.init();
+            }
+          }, delayMs);
+        },
+
+        async triggerAction(repoId, actionId, paramsJsonOrObj) {
+          const rid = String(repoId || this.workbenchRepoId || '').trim();
+          const aid = String(actionId || '').trim();
+          if (!rid || !aid) return { ok: false, error: 'invalid_action' };
+          let paramsObj = {};
+          if (paramsJsonOrObj && typeof paramsJsonOrObj === 'object') {
+            paramsObj = paramsJsonOrObj;
+          } else if (typeof paramsJsonOrObj === 'string' && paramsJsonOrObj.trim()) {
+            try {
+              paramsObj = JSON.parse(paramsJsonOrObj);
+            } catch (_) {
+              paramsObj = {};
+            }
+          }
+          this.actionRunning = true;
+          if (wbActionOutEl) {
+            wbActionOutEl.style.display = 'block';
+            wbActionOutEl.textContent = 'Running ' + aid + '...';
+          }
+          const res = await this._apiFetch(
+            '/repos/' + encodeURIComponent(rid) + '/actions/' + encodeURIComponent(aid),
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ params: paramsObj }),
+            }
+          );
+          this.actionRunning = false;
+          if (res.ok && res.data) {
+            this.lastActionResult = res.data;
+            if (res.data.repo) {
+              this._mergeSingleRepo(res.data.repo);
+            }
+            if (wbActionOutEl) {
+              const run = res.data.run || {};
+              const lines = [
+                'Action: ' + aid + ' | Status: ' + String(run.status || 'ok') + ' | Exit: ' + String(run.exit_code),
+                'Commit: ' + shortSha(run.commit_sha) + ' | Artifact: ' + String(run.artifact_rel_path || ''),
+              ];
+              const snippet = String(res.data.stdout || res.data.stderr || '').trim().slice(0, 600);
+              if (snippet) {
+                lines.push('---');
+                lines.push(snippet);
+              }
+              wbActionOutEl.style.display = 'block';
+              wbActionOutEl.textContent = lines.join('\n');
+            }
+            return { ok: true, data: res.data };
+          }
+          if (wbActionOutEl) {
+            wbActionOutEl.style.display = 'block';
+            wbActionOutEl.textContent = 'Action failed (' + String(res.status) + '): ' + String(res.error);
+          }
+          return res;
+        },
+
+        async commitSession(repoId, summary, notes, metricsJsonOrObj) {
+          const rid = String(repoId || this.workbenchRepoId || '').trim();
+          const cleanSummary = String(summary || '').trim();
+          if (!rid || !cleanSummary) return { ok: false, error: 'summary_required' };
+          let metricsObj = {};
+          if (metricsJsonOrObj && typeof metricsJsonOrObj === 'object') {
+            metricsObj = metricsJsonOrObj;
+          } else if (typeof metricsJsonOrObj === 'string' && metricsJsonOrObj.trim()) {
+            try {
+              metricsObj = JSON.parse(metricsJsonOrObj);
+            } catch (_) {
+              metricsObj = {};
+            }
+          }
+          const res = await this._apiFetch('/repos/' + encodeURIComponent(rid) + '/commit-session', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              summary: cleanSummary,
+              notes: String(notes || ''),
+              metrics: metricsObj,
+            }),
+          });
+          if (res.ok && res.data) {
+            if (res.data.repo) {
+              this._mergeSingleRepo(res.data.repo);
+            }
+            if (wbCommitStatusEl) {
+              wbCommitStatusEl.className = 'hub-wb-note ok';
+              wbCommitStatusEl.textContent =
+                'Committed session ' +
+                shortSha(res.data.session && res.data.session.commit_sha) +
+                ' on settlement-sim/live.';
+            }
+            return { ok: true, data: res.data };
+          }
+          if (wbCommitStatusEl) {
+            wbCommitStatusEl.className = 'hub-wb-note err';
+            wbCommitStatusEl.textContent = 'Commit failed: ' + String(res.error);
+          }
+          return res;
+        },
+
+        async mergeRepo(repoId, pushFlag) {
+          const rid = String(repoId || this.workbenchRepoId || '').trim();
+          if (!rid) return { ok: false, error: 'invalid_repo' };
+          const res = await this._apiFetch('/repos/' + encodeURIComponent(rid) + '/merge', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ push: Boolean(pushFlag) }),
+          });
+          this.lastMergeResult = res;
+          if (res.ok && res.data) {
+            if (res.data.repo) {
+              this._mergeSingleRepo(res.data.repo);
+            }
+            if (wbMergeStatusEl) {
+              wbMergeStatusEl.className = 'hub-wb-note ok';
+              wbMergeStatusEl.textContent = res.data.merged
+                ? 'Merged cleanly into ' + String(res.data.user_branch || 'checkout') + ' (' + shortSha(res.data.merge_commit) + ').'
+                : 'Already up to date.';
+            }
+            return { ok: true, data: res.data };
+          }
+          if (wbMergeStatusEl) {
+            wbMergeStatusEl.className = 'hub-wb-note err';
+            wbMergeStatusEl.textContent = 'Merge refused (' + String(res.status) + '): ' + String(res.error);
+          }
+          return res;
+        },
+
+        async startLab(repoId) {
+          const rid = String(repoId || this.workbenchRepoId || '').trim();
+          if (!rid) return { ok: false, error: 'invalid_repo' };
+          return this._apiFetch('/repos/' + encodeURIComponent(rid) + '/lab/start', { method: 'POST' });
+        },
+
+        async stopLab(repoId) {
+          const rid = String(repoId || this.workbenchRepoId || '').trim();
+          if (!rid) return { ok: false, error: 'invalid_repo' };
+          return this._apiFetch('/repos/' + encodeURIComponent(rid) + '/lab/stop', { method: 'POST' });
+        },
+
+        async saveSlot(slot, rawJson) {
+          const cleanSlot = String(slot || '').trim();
+          const res = await this._apiFetch('/saves/' + encodeURIComponent(cleanSlot), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: String(rawJson || '{}'),
+          });
+          const info = Object.assign({ slot: cleanSlot, ok: res.ok, status: res.status, error: res.error }, res.data || {});
+          safeHubCallback(this._onSaveSync, JSON.stringify(info));
+          return info;
+        },
+
+        async loadSlot(slot, version) {
+          const cleanSlot = String(slot || '').trim();
+          const qs = typeof version === 'number' && version >= 1 ? '?version=' + String(Math.floor(version)) : '';
+          return this._apiFetch('/saves/' + encodeURIComponent(cleanSlot) + qs, { method: 'GET' });
+        },
+
+        _resolveIframeUrl(repo, tab) {
+          if (!repo) return 'about:blank';
+          if (tab === 'terminal') {
+            return String(repo.terminal_url || ('/term/' + encodeURIComponent(repo.id)));
+          }
+          if (tab === 'files') {
+            return String(repo.files_url || ('/files/' + encodeURIComponent(repo.id)));
+          }
+          return String(repo.lab_url || ('/files/' + encodeURIComponent(repo.id)));
+        },
+
+        _renderWorkbench(allowIframeUpdate) {
+          if (!wbOverlayEl) return;
+          const ids = Object.keys(this.reposById).sort();
+          if (!this.workbenchRepoId || !this.reposById[this.workbenchRepoId]) {
+            this.workbenchRepoId = ids.length > 0 ? ids[0] : '';
+          }
+          const repo = this.reposById[this.workbenchRepoId] || null;
+
+          if (wbRepoSelectEl) {
+            const curOpts = Array.from(wbRepoSelectEl.options).map((o) => o.value).join(',');
+            const nextOpts = ids.join(',');
+            if (curOpts !== nextOpts) {
+              wbRepoSelectEl.textContent = '';
+              for (let i = 0; i < ids.length; i += 1) {
+                const r = this.reposById[ids[i]];
+                const opt = document.createElement('option');
+                opt.value = r.id;
+                opt.textContent = (r.title || r.id) + ' [' + (r.zone_id || '') + ']';
+                wbRepoSelectEl.appendChild(opt);
+              }
+            }
+            if (this.workbenchRepoId) {
+              wbRepoSelectEl.value = this.workbenchRepoId;
+            }
+          }
+
+          if (wbTitleEl) wbTitleEl.textContent = repo ? String(repo.title || repo.id) : 'Lab Workbench';
+          if (wbZoneEl) wbZoneEl.textContent = repo ? String(repo.zone_id || 'campus') : '-';
+          if (wbHeadEl) {
+            const br = repo && repo.user_branch ? String(repo.user_branch) : '-';
+            wbHeadEl.textContent = br + ' @ ' + shortSha(repo && repo.user_head);
+          }
+          if (wbSyncBadgeEl) {
+            const st = repo ? String(repo.sync_state || this.state) : this.state;
+            wbSyncBadgeEl.textContent = st;
+            wbSyncBadgeEl.className = 'hub-wb-pill ' + st;
+          }
+          if (wbRepoDescEl) {
+            wbRepoDescEl.textContent = repo ? String(repo.description || '') : '';
+          }
+
+          if (wbGitStatusEl) {
+            wbGitStatusEl.textContent = '';
+            const pairs = repo
+              ? [
+                  ['user_branch', repo.user_branch || '-'],
+                  ['user_head', shortSha(repo.user_head)],
+                  ['sim_head', shortSha(repo.sim_head)],
+                  ['user_dirty', repo.user_dirty ? 'yes (dirty)' : 'clean'],
+                  ['ahead/behind', '+' + String(repo.ahead || 0) + ' / -' + String(repo.behind || 0)],
+                  ['sync_state', String(repo.sync_state || '-')],
+                  ['ui_kind', String(repo.effective_ui_kind || repo.ui_kind || 'cli')],
+                ]
+              : [['status', this.state]];
+            for (let i = 0; i < pairs.length; i += 1) {
+              const kEl = document.createElement('div');
+              kEl.className = 'k';
+              kEl.textContent = pairs[i][0];
+              const vEl = document.createElement('div');
+              vEl.className = 'v';
+              vEl.textContent = String(pairs[i][1]);
+              wbGitStatusEl.appendChild(kEl);
+              wbGitStatusEl.appendChild(vEl);
+            }
+          }
+          if (wbGitErrorEl) {
+            wbGitErrorEl.textContent = repo && repo.last_error ? String(repo.last_error) : '';
+          }
+
+          if (wbActionsEl) {
+            const actions = repo && Array.isArray(repo.actions) ? repo.actions : [];
+            const sig =
+              (repo ? repo.id : '') +
+              '|' +
+              String(this.authenticated) +
+              '|' +
+              String(this.role) +
+              '|' +
+              actions.map((a) => a.id).join(',');
+            if (wbActionsEl.dataset.sig !== sig) {
+              wbActionsEl.dataset.sig = sig;
+              wbActionsEl.textContent = '';
+              if (actions.length === 0) {
+                const emptyNote = document.createElement('div');
+                emptyNote.className = 'hub-wb-note';
+                emptyNote.textContent = 'No allowlisted actions configured for this repo.';
+                wbActionsEl.appendChild(emptyNote);
+              } else {
+                for (let i = 0; i < actions.length; i += 1) {
+                  const act = actions[i];
+                  const btn = document.createElement('button');
+                  btn.type = 'button';
+                  btn.className = 'hub-wb-btn';
+                  btn.dataset.actionId = String(act.id);
+                  btn.textContent = String(act.label || act.id);
+                  btn.title = String(act.description || act.id);
+                  btn.disabled = !this.authenticated || this.role !== 'owner';
+                  btn.addEventListener('click', () => {
+                    this.triggerAction(repo.id, act.id, {});
+                  });
+                  wbActionsEl.appendChild(btn);
+                }
+              }
+            }
+          }
+
+          const isOwner = this.authenticated && this.role === 'owner';
+          if (wbMergeBtn) wbMergeBtn.disabled = !isOwner || !repo;
+          if (wbCommitSummaryEl) wbCommitSummaryEl.disabled = !isOwner || !repo;
+          if (wbCommitNotesEl) wbCommitNotesEl.disabled = !isOwner || !repo;
+
+          if (wbTabsEl) {
+            const tabBtns = wbTabsEl.querySelectorAll('button[data-tab]');
+            for (let i = 0; i < tabBtns.length; i += 1) {
+              const tb = tabBtns[i];
+              tb.classList.toggle('active', tb.dataset.tab === this.activeTab);
+            }
+          }
+
+          if (!this.authenticated) {
+            if (wbAuthPanelEl) wbAuthPanelEl.style.display = 'block';
+            if (wbIframeEl) {
+              wbIframeEl.style.display = 'none';
+              if (hubActiveIframeUrl !== 'about:blank') {
+                hubActiveIframeUrl = 'about:blank';
+                wbIframeEl.src = 'about:blank';
+              }
+            }
+          } else {
+            if (wbAuthPanelEl) wbAuthPanelEl.style.display = 'none';
+            if (wbIframeEl) {
+              wbIframeEl.style.display = 'block';
+              if (allowIframeUpdate) {
+                const nextUrl = this._resolveIframeUrl(repo, this.activeTab);
+                if (nextUrl && nextUrl !== hubActiveIframeUrl) {
+                  hubActiveIframeUrl = nextUrl;
+                  wbIframeEl.src = nextUrl;
+                }
+              }
+            }
+          }
+        },
+
+        openWorkbench(repoId, tab) {
+          if (!this.enabled || !wbOverlayEl) {
+            return false;
+          }
+          if (typeof repoId === 'string' && repoId.trim()) {
+            this.workbenchRepoId = repoId.trim();
+          }
+          if (tab === 'lab' || tab === 'terminal' || tab === 'files') {
+            this.activeTab = tab;
+          }
+          if (document.pointerLockElement && typeof document.exitPointerLock === 'function') {
+            try {
+              document.exitPointerLock();
+            } catch (_) {
+              // Ignore pointer lock exit errors.
+            }
+          }
+          if (canvasEl && typeof canvasEl.blur === 'function') {
+            canvasEl.blur();
+          }
+          this.workbenchOpen = true;
+          wbOverlayEl.classList.add('open');
+          this._renderWorkbench(true);
+          if (!this.authenticated && wbTokenInputEl) {
+            wbTokenInputEl.focus();
+          } else {
+            wbOverlayEl.focus();
+          }
+          this._emitWorkbench();
+          return true;
+        },
+
+        closeWorkbench() {
+          if (!this.workbenchOpen && (!wbOverlayEl || !wbOverlayEl.classList.contains('open'))) {
+            return false;
+          }
+          this.workbenchOpen = false;
+          if (wbOverlayEl) {
+            wbOverlayEl.classList.remove('open');
+          }
+          if (wbIframeEl) {
+            hubActiveIframeUrl = 'about:blank';
+            wbIframeEl.src = 'about:blank';
+          }
+          this._emitWorkbench();
+          if (canvasEl && typeof canvasEl.focus === 'function') {
+            canvasEl.focus();
+          }
+          return true;
+        },
+
+        openLabWorkbench(repoId, tab) {
+          return this.openWorkbench(repoId, tab);
+        },
+
+        closeLabWorkbench() {
+          return this.closeWorkbench();
+        },
+      };
+      window.__LIVING_SETTLEMENT_HUB__ = hubBridge;
+
+      if (wbTabsEl) {
+        wbTabsEl.addEventListener('click', (ev) => {
+          const btn = ev.target && ev.target.closest ? ev.target.closest('button[data-tab]') : null;
+          if (!btn) return;
+          hubBridge.activeTab = btn.dataset.tab || 'lab';
+          hubBridge._renderWorkbench(true);
+          hubBridge._emitWorkbench();
+        });
+      }
+      if (wbRepoSelectEl) {
+        wbRepoSelectEl.addEventListener('change', () => {
+          hubBridge.workbenchRepoId = wbRepoSelectEl.value;
+          if (wbActionOutEl) {
+            wbActionOutEl.style.display = 'none';
+            wbActionOutEl.textContent = '';
+          }
+          if (wbCommitStatusEl) wbCommitStatusEl.textContent = '';
+          if (wbMergeStatusEl) wbMergeStatusEl.textContent = '';
+          hubBridge._renderWorkbench(true);
+          hubBridge._emitWorkbench();
+        });
+      }
+      if (wbPopoutBtn) {
+        wbPopoutBtn.addEventListener('click', () => {
+          const repo = hubBridge.reposById[hubBridge.workbenchRepoId];
+          const url = hubBridge._resolveIframeUrl(repo, hubBridge.activeTab);
+          if (url && url !== 'about:blank') {
+            window.open(url, '_blank', 'noopener');
+          }
+        });
+      }
+      if (wbCommitFocusBtn) {
+        wbCommitFocusBtn.addEventListener('click', () => {
+          if (wbCommitSummaryEl) {
+            wbCommitSummaryEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            wbCommitSummaryEl.focus();
+          }
+        });
+      }
+      if (wbCloseBtn) {
+        wbCloseBtn.addEventListener('click', () => {
+          hubBridge.closeWorkbench();
+        });
+      }
+      if (wbCommitFormEl) {
+        wbCommitFormEl.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const summary = wbCommitSummaryEl ? wbCommitSummaryEl.value : '';
+          const notes = wbCommitNotesEl ? wbCommitNotesEl.value : '';
+          const res = await hubBridge.commitSession(hubBridge.workbenchRepoId, summary, notes, {});
+          if (res && res.ok) {
+            if (wbCommitSummaryEl) wbCommitSummaryEl.value = '';
+            if (wbCommitNotesEl) wbCommitNotesEl.value = '';
+          }
+        });
+      }
+      if (wbMergeBtn) {
+        wbMergeBtn.addEventListener('click', () => {
+          hubBridge.mergeRepo(hubBridge.workbenchRepoId, false);
+        });
+      }
+      if (wbAuthFormEl) {
+        wbAuthFormEl.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const tok = wbTokenInputEl ? wbTokenInputEl.value : '';
+          if (wbTokenInputEl) wbTokenInputEl.value = '';
+          await hubBridge.loginWithToken(tok);
+        });
+      }
+      window.addEventListener(
+        'keydown',
+        (ev) => {
+          if (hubBridge.workbenchOpen && ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            hubBridge.closeWorkbench();
+          }
+        },
+        true
+      );
+
+      if (hubDesc) {
+        hubBridge.init();
+      }
+
       window.addEventListener('pagehide', () => {
+        hubPageUnloading = true;
+        hubBridge._closeWs();
         voiceBridge.stopListening();
         voiceBridge.stopSpeaking();
         mujocoBridge.dispose();
@@ -1368,7 +2626,7 @@
           progressFillEl.style.width = pct + '%';
           const mbCur = (current / (1024 * 1024)).toFixed(1);
           const mbTot = (total / (1024 * 1024)).toFixed(1);
-          setStatus('Streaming WebAssembly & campus assets (' + mbCur + ' / ' + mbTot + ' MB)…');
+          setStatus('Streaming WebAssembly & campus assets (' + mbCur + ' / ' + mbTot + ' MB)...');
         } else {
           progressFillEl.classList.add('indeterminate');
         }
@@ -1422,7 +2680,7 @@
             return await resp.json();
           }
         } catch (_) {
-          // Optional manifest — fall back cleanly when absent.
+          // Optional manifest -- fall back cleanly when absent.
         }
         return null;
       }
@@ -1474,7 +2732,7 @@
         bootState.mode = mode;
         bootState.crossOriginIsolated = Boolean(window.crossOriginIsolated);
         setModeBadge(mode, labelText);
-        setStatus('Loading Godot 4.7.2 (' + labelText + ')…');
+        setStatus('Loading Godot 4.7.2 (' + labelText + ')...');
 
         const manifest = await fetchManifest();
         const fileSizes =
@@ -1567,7 +2825,7 @@
         const forcedFallbackST = safeGetSession(FORCE_ST_KEY) === '1';
 
         // 1. iOS / iPadOS Safari OR explicit ?mode=st / prior MT feature fallback:
-        //    Never enter a Service Worker reload loop — boot Single-Threaded WASM-SIMD directly.
+        //    Never enter a Service Worker reload loop -- boot Single-Threaded WASM-SIMD directly.
         if (forcedMode === 'st' || isIOS || (forcedFallbackST && forcedMode !== 'mt')) {
           const label = isIOS
             ? 'Single-Threaded WASM-SIMD (iOS)'
@@ -1591,8 +2849,8 @@
         const alreadyAttempted = safeGetSession(COI_ATTEMPT_KEY) === '1';
         if (!alreadyAttempted && 'serviceWorker' in navigator && window.isSecureContext) {
           if (safeSetSession(COI_ATTEMPT_KEY, '1')) {
-            setModeBadge('mt', 'Enabling Cross-Origin Isolation…');
-            setStatus('Activating local Cross-Origin Isolation Service Worker (one-time reload)…');
+            setModeBadge('mt', 'Enabling Cross-Origin Isolation...');
+            setStatus('Activating local Cross-Origin Isolation Service Worker (one-time reload)...');
             const activated = await tryRegisterCoiServiceWorker();
             if (activated) {
               window.location.reload();
@@ -1604,7 +2862,7 @@
           return;
         }
 
-        // 4. 1-Reload Guard already tripped (or SW unavailable): NEVER reload again — boot ST immediately.
+        // 4. 1-Reload Guard already tripped (or SW unavailable): NEVER reload again -- boot ST immediately.
         bootState.reloadGuardTripped = alreadyAttempted;
         await bootGodotMode('st', 'Single-Threaded Fallback');
       }

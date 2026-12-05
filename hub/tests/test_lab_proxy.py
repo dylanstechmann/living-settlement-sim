@@ -282,6 +282,7 @@ async def test_static_lab_ui_port_headers_auth_and_confinement(tmp_path: Path, a
             assert "X-Frame-Options" not in resp.headers
             csp = resp.headers["Content-Security-Policy"]
             assert "frame-ancestors 'self'" in csp
+            assert "[::1]" not in csp
             assert f"http://127.0.0.1:{client.port}" in csp
 
         # Subdirectory index.html served cleanly
