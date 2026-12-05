@@ -371,19 +371,53 @@ class WorktreeManager:
 
         if ref_exists:
             existing_wt = await self._find_branch_worktree(user_repo, SIM_REF)
-            if existing_wt is not None and existing_wt.resolve() == wt_path and wt_path.is_dir():
+            if (
+                existing_wt is not None
+                and existing_wt.is_dir()
+                and (existing_wt / ".git").exists()
+                and existing_wt.resolve() == wt_path
+            ):
                 state.worktree_ready = True
                 return wt_path
             if wt_path.exists() and not (wt_path / ".git").exists():
                 shutil.rmtree(wt_path)
             if existing_wt is not None:
-                if existing_wt.is_dir() and existing_wt.resolve() != wt_path:
+                worktrees_root_real = self.worktrees_root.resolve()
+                try:
+                    existing_wt_resolved = existing_wt.resolve(strict=False)
+                except (RuntimeError, OSError):
+                    existing_wt_resolved = None
+
+                if (
+                    existing_wt.is_dir()
+                    and (existing_wt / ".git").exists()
+                    and existing_wt_resolved != wt_path
+                ):
                     state.sync_state = "needs_attention"
                     state.worktree_ready = False
                     state.last_error = f"branch {SIM_BRANCH} is already checked out in another worktree"
                     return None
-                # Prune only when SIM_BRANCH points to a stale/removed worktree path.
-                await _run_git(user_repo, ["worktree", "prune"])
+
+                inside_hub_root = (
+                    existing_wt_resolved is not None
+                    and existing_wt.is_absolute()
+                    and existing_wt_resolved.is_relative_to(worktrees_root_real)
+                    and existing_wt_resolved != worktrees_root_real
+                )
+                if not inside_hub_root:
+                    state.sync_state = "needs_attention"
+                    state.worktree_ready = False
+                    state.last_error = f"branch {SIM_BRANCH} points to a stale worktree outside hub data dir"
+                    return None
+
+                # Remove ONLY the matching stale hub worktree admin entry; never run unscoped `git worktree prune`.
+                assert existing_wt_resolved is not None
+                removed = await self._remove_scoped_stale_worktree_admin(user_repo, existing_wt_resolved)
+                if not removed:
+                    state.sync_state = "needs_attention"
+                    state.worktree_ready = False
+                    state.last_error = f"unable to locate stale worktree admin entry for {SIM_BRANCH}"
+                    return None
             add_res = await _run_git(user_repo, ["worktree", "add", str(wt_path), SIM_BRANCH])
         else:
             if wt_path.exists():
@@ -404,6 +438,78 @@ class WorktreeManager:
 
         state.worktree_ready = True
         return wt_path
+
+    async def _remove_scoped_stale_worktree_admin(self, user_repo: Path, stale_wt_path: Path) -> bool:
+        """Remove ONLY the single stale `.git/worktrees/<name>` admin dir for `stale_wt_path`.
+
+        Never runs unscoped `git worktree prune`, preserving foreign/cross-OS worktrees.
+        """
+        common_res = await _run_git(user_repo, ["rev-parse", "--git-common-dir"])
+        if common_res.returncode != 0:
+            return False
+        raw_common = common_res.stdout_text.strip()
+        if not raw_common:
+            return False
+        common_dir = Path(raw_common)
+        if not common_dir.is_absolute():
+            common_dir = user_repo / common_dir
+        try:
+            common_dir_real = common_dir.resolve()
+        except (RuntimeError, OSError):
+            return False
+
+        worktrees_admin_root = (common_dir_real / "worktrees").resolve()
+        if not worktrees_admin_root.is_dir():
+            return False
+
+        expected_gitdir = (stale_wt_path / ".git").resolve(strict=False)
+        if expected_gitdir.exists():
+            return False
+
+        for admin_dir in sorted(worktrees_admin_root.iterdir(), key=lambda p: p.name):
+            if admin_dir.is_symlink() or not admin_dir.is_dir():
+                continue
+            try:
+                admin_dir_real = admin_dir.resolve()
+            except (RuntimeError, OSError):
+                continue
+            if admin_dir_real.parent != worktrees_admin_root:
+                continue
+
+            gitdir_file = admin_dir_real / "gitdir"
+            if gitdir_file.is_symlink() or not gitdir_file.is_file():
+                continue
+            try:
+                raw_gitdir = gitdir_file.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if not raw_gitdir:
+                continue
+
+            recorded = Path(raw_gitdir)
+            if not recorded.is_absolute():
+                recorded = admin_dir_real / recorded
+            try:
+                recorded_resolved = recorded.resolve(strict=False)
+            except (RuntimeError, OSError):
+                continue
+            if recorded_resolved != expected_gitdir:
+                continue
+
+            head_file = admin_dir_real / "HEAD"
+            if head_file.is_symlink() or not head_file.is_file():
+                continue
+            try:
+                head_text = head_file.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if head_text != f"ref: {SIM_REF}":
+                continue
+
+            shutil.rmtree(admin_dir_real)
+            return True
+
+        return False
 
     async def _find_branch_worktree(self, user_repo: Path, branch_ref: str) -> Path | None:
         res = await _run_git(user_repo, ["worktree", "list", "--porcelain"])

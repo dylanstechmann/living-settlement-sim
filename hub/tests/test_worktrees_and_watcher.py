@@ -493,3 +493,137 @@ async def test_ensure_worktree_lock_free_fast_path(tmp_path: Path, monkeypatch: 
         assert resolved == expected_wt
     finally:
         storage.close()
+
+
+@pytest.mark.asyncio
+async def test_scoped_stale_worktree_recovery_preserves_foreign_prunable_worktrees(tmp_path: Path) -> None:
+    """Tests (a) and (b): foreign prunable worktrees are NEVER pruned during hub init or stale re-attach."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    user_repo = init_temp_repo(ws, "shared-repo", {"README.md": "# Shared\n"})
+
+    # (a) Create a foreign worktree on a different branch and delete its directory so git marks it `prunable`.
+    foreign_wt = tmp_path / "foreign-host-worktree"
+    git_run(user_repo, "worktree", "add", "-b", "foreign-feature", str(foreign_wt), "HEAD")
+    shutil.rmtree(foreign_wt)
+
+    wt_list_before = git_run(user_repo, "worktree", "list", "--porcelain").stdout
+    assert str(foreign_wt.resolve()) in wt_list_before
+    assert "prunable" in wt_list_before
+
+    spec = make_repo_spec(
+        "shared-repo",
+        actions=[
+            {
+                "id": "sim_step",
+                "argv": [sys.executable, "-c", "print('sim-ok')"],
+                "params": {},
+                "timeout_sec": 30,
+            }
+        ],
+    )
+    mgr, storage, _events = _make_manager(tmp_path, ws, [spec])
+    try:
+        # Initial hub startup must NOT prune the foreign prunable worktree.
+        await mgr.initialize()
+        wt_list_after_init = git_run(user_repo, "worktree", "list", "--porcelain").stdout
+        assert str(foreign_wt.resolve()) in wt_list_after_init
+        assert "branch refs/heads/foreign-feature" in wt_list_after_init
+
+        # Create a commit on settlement-sim/live via an action.
+        res = await mgr.run_action("shared-repo", "sim_step", {})
+        sim_commit = res["run"]["commit_sha"]
+        assert sim_commit is not None
+
+        # (b) Delete ONLY the hub's own worktree dir under worktrees_root, then re-attach via ensure_worktree().
+        hub_wt = mgr.get_worktree_path("shared-repo")
+        shutil.rmtree(hub_wt)
+        assert not hub_wt.exists()
+
+        reattached = await mgr.ensure_worktree("shared-repo")
+        assert reattached == hub_wt
+        assert hub_wt.is_dir() and (hub_wt / ".git").exists()
+        # Prior sim commit on settlement-sim/live MUST be preserved!
+        assert git_run(hub_wt, "rev-parse", "HEAD").stdout.strip() == sim_commit
+
+        # Foreign prunable worktree MUST STILL be registered in git worktree list!
+        wt_list_after_reattach = git_run(user_repo, "worktree", "list", "--porcelain").stdout
+        assert str(foreign_wt.resolve()) in wt_list_after_reattach
+        assert "branch refs/heads/foreign-feature" in wt_list_after_reattach
+        assert str(hub_wt.resolve()) in wt_list_after_reattach
+        assert f"branch refs/heads/{SIM_BRANCH}" in wt_list_after_reattach
+    finally:
+        storage.close()
+
+
+@pytest.mark.asyncio
+async def test_stale_sim_branch_worktree_outside_hub_root_is_never_deleted(tmp_path: Path) -> None:
+    """Test (c): if settlement-sim/live points to a stale worktree outside worktrees_root, refuse without pruning."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    user_repo = init_temp_repo(ws, "external-sim-repo", {"README.md": "# Ext\n"})
+
+    # Register settlement-sim/live at an external path OUTSIDE the hub's worktrees_root, then delete that dir.
+    external_wt = tmp_path / "user-external-sim-wt"
+    git_run(user_repo, "worktree", "add", "-b", SIM_BRANCH, str(external_wt), "HEAD")
+    shutil.rmtree(external_wt)
+
+    wt_list_before = git_run(user_repo, "worktree", "list", "--porcelain").stdout
+    assert str(external_wt.resolve()) in wt_list_before
+    assert "prunable" in wt_list_before
+
+    spec = make_repo_spec("external-sim-repo")
+    mgr, storage, _events = _make_manager(tmp_path, ws, [spec])
+    try:
+        result = await mgr.ensure_worktree("external-sim-repo")
+        assert result is None
+        status = mgr.get_repo("external-sim-repo")
+        assert status["sync_state"] == "needs_attention"
+        assert status["worktree_ready"] is False
+        assert status["last_error"] is not None
+        assert "outside hub data dir" in status["last_error"]
+
+        # The external stale worktree entry MUST remain untouched in git worktree list!
+        wt_list_after = git_run(user_repo, "worktree", "list", "--porcelain").stdout
+        assert str(external_wt.resolve()) in wt_list_after
+        assert f"branch refs/heads/{SIM_BRANCH}" in wt_list_after
+    finally:
+        storage.close()
+
+
+@pytest.mark.asyncio
+async def test_windows_style_foreign_worktree_gitdir_preserved_during_hub_reattach(tmp_path: Path) -> None:
+    """Simulated Windows-host prunable admin entry (drive-letter gitdir) is untouched during scoped cleanup."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    user_repo = init_temp_repo(ws, "cross-os-repo", {"README.md": "# Cross OS\n"})
+    head_sha = git_run(user_repo, "rev-parse", "HEAD").stdout.strip()
+
+    # Synthesize a Windows-host linked worktree admin entry matching a shared host/container checkout.
+    win_admin = user_repo / ".git" / "worktrees" / "win-host-wt"
+    win_admin.mkdir(parents=True, exist_ok=True)
+    (win_admin / "commondir").write_text("../..\n", encoding="ascii")
+    (win_admin / "HEAD").write_text(head_sha + "\n", encoding="ascii")
+    (win_admin / "gitdir").write_text("D:/SharedProjects/host-wt/win-host-wt/.git\n", encoding="ascii")
+
+    assert "win-host-wt" in git_run(user_repo, "worktree", "list", "--porcelain").stdout
+
+    spec = make_repo_spec("cross-os-repo")
+    mgr, storage, _events = _make_manager(tmp_path, ws, [spec])
+    try:
+        await mgr.initialize()
+        hub_wt = mgr.get_worktree_path("cross-os-repo")
+        sim_sha = commit_file(hub_wt, "sim_note.txt", "kept\n", "sim note")
+
+        # Delete hub worktree dir and recover via scoped cleanup
+        shutil.rmtree(hub_wt)
+        recovered = await mgr.ensure_worktree("cross-os-repo")
+        assert recovered == hub_wt
+        assert git_run(hub_wt, "rev-parse", "HEAD").stdout.strip() == sim_sha
+
+        # Simulated Windows-host admin dir and worktree entry MUST still exist untouched!
+        assert win_admin.is_dir()
+        assert (win_admin / "gitdir").read_text(encoding="ascii").strip() == "D:/SharedProjects/host-wt/win-host-wt/.git"
+        assert "win-host-wt" in git_run(user_repo, "worktree", "list", "--porcelain").stdout
+    finally:
+        storage.close()
