@@ -1,0 +1,528 @@
+{
+  "schema": "living-settlement-hub/registry/1",
+  "repos": [
+    {
+      "id": "humanoid-robotics",
+      "title": "Humanoid Robotics (Anthro-01)",
+      "rel_path": "humanoid-robotics",
+      "zone_id": "robot_workshop",
+      "description": "Anthro-01 anatomical humanoid endoskeleton model, MuJoCo physics XML, RL policies, and cross-project task contracts.",
+      "feed_adapter": "humanoid_robotics",
+      "ui": {
+        "kind": "cli",
+        "hub_port": 8701
+      },
+      "actions": [
+        {
+          "id": "check_anthro_model",
+          "label": "Verify Anthro-01 Build",
+          "description": "Verify deterministic Anthro-01 model assets and manifest parity.",
+          "argv": [
+            "python3",
+            "-B",
+            "tools/anthro/build_anthro_model.py",
+            "check"
+          ],
+          "params": {},
+          "timeout_sec": 120
+        },
+        {
+          "id": "run_anthro_tests",
+          "label": "Run Anthro-01 Unit Tests",
+          "description": "Run stdlib unittest suite for Anthro-01 model and RL fixtures.",
+          "argv": [
+            "python3",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tests",
+            "-p",
+            "{pattern}"
+          ],
+          "params": {
+            "pattern": {
+              "type": "string",
+              "required": false,
+              "default": "test_anthro*.py",
+              "pattern": "^[A-Za-z0-9_.*-]{1,64}$",
+              "max_length": 64
+            }
+          },
+          "timeout_sec": 120
+        }
+      ]
+    },
+    {
+      "id": "anagen",
+      "title": "ANAGEN Follicle & Tooth Atlas",
+      "rel_path": "anagen",
+      "zone_id": "regen_lab",
+      "description": "Research atlas of hair follicle and tooth mini-organ reconstitution and trial records.",
+      "feed_adapter": "generic",
+      "ui": {
+        "kind": "static",
+        "hub_port": 8702,
+        "static_dir": "docs"
+      },
+      "actions": [
+        {
+          "id": "audit_freshness",
+          "label": "Audit Catalog Freshness",
+          "description": "Check ANAGEN catalog freshness metadata.",
+          "argv": [
+            "node",
+            "scripts/audit-catalog-freshness.mjs"
+          ],
+          "params": {},
+          "timeout_sec": 60
+        },
+        {
+          "id": "run_atlas_tests",
+          "label": "Run Atlas Compare Tests",
+          "description": "Run Node unit tests for atlas comparison helpers.",
+          "argv": [
+            "node",
+            "--test",
+            "scripts/atlas-compare.test.mjs"
+          ],
+          "params": {},
+          "timeout_sec": 60
+        }
+      ]
+    },
+    {
+      "id": "bioprinting-workbench",
+      "title": "Bioprinting Workbench",
+      "rel_path": "bioprinting-workbench",
+      "zone_id": "bioprinting_lab",
+      "description": "Browser-based 3D extrusion bioprinting workbench and virtual-cell research exchange bundles.",
+      "feed_adapter": "bioprinting_workbench",
+      "ui": {
+        "kind": "static",
+        "hub_port": 8703,
+        "static_dir": "."
+      },
+      "actions": [
+        {
+          "id": "check_syntax",
+          "label": "Check JS Syntax",
+          "description": "Validate workbench JavaScript syntax.",
+          "argv": [
+            "node",
+            "scripts/check-syntax.mjs"
+          ],
+          "params": {},
+          "timeout_sec": 60
+        },
+        {
+          "id": "check_provenance",
+          "label": "Check Model Provenance",
+          "description": "Verify model provenance manifest parity.",
+          "argv": [
+            "node",
+            "scripts/build-model-provenance.mjs",
+            "--check"
+          ],
+          "params": {},
+          "timeout_sec": 60
+        },
+        {
+          "id": "check_readiness",
+          "label": "Check Fabrication Readiness",
+          "description": "Verify fabrication readiness metadata checks.",
+          "argv": [
+            "node",
+            "scripts/check-fabrication-readiness.mjs",
+            "--check"
+          ],
+          "params": {},
+          "timeout_sec": 60
+        }
+      ]
+    },
+    {
+      "id": "machine-cad-agent",
+      "title": "Machine CAD Agent (Pocket Pal)",
+      "rel_path": "machine-cad-agent",
+      "zone_id": "robot_workshop",
+      "description": "Rebuildable mechanical CAD with geometry checks, Pocket Pal viewer, and kinematic rehearsal.",
+      "feed_adapter": "generic",
+      "ui": {
+        "kind": "static",
+        "hub_port": 8704,
+        "static_dir": "docs"
+      },
+      "actions": [
+        {
+          "id": "audit_handoffs",
+          "label": "Audit CAD Handoffs",
+          "description": "Run cross-repo handoff contract audit.",
+          "argv": [
+            "python3",
+            "-B",
+            "scripts/audit_handoffs.py"
+          ],
+          "params": {},
+          "timeout_sec": 90
+        }
+      ]
+    },
+    {
+      "id": "uniStemCourseSimulators",
+      "title": "uniStem Course Simulators",
+      "rel_path": "uniStemCourseSimulators",
+      "zone_id": "satellite_desk",
+      "description": "Interactive STEM course plans, foundational simulations, and verification tooling.",
+      "feed_adapter": "generic",
+      "ui": {
+        "kind": "cli",
+        "hub_port": 8705
+      },
+      "actions": [
+        {
+          "id": "course_digest",
+          "label": "Build Course Package Digest",
+          "description": "Compute deterministic digest over course packages.",
+          "argv": [
+            "python3",
+            "-B",
+            "tools/course_package_digest.py"
+          ],
+          "params": {},
+          "timeout_sec": 90
+        },
+        {
+          "id": "check_security",
+          "label": "Run Security Checks",
+          "description": "Run repository security policy checks.",
+          "argv": [
+            "python3",
+            "-B",
+            "tools/check_security.py"
+          ],
+          "params": {},
+          "timeout_sec": 90
+        }
+      ]
+    },
+    {
+      "id": "geroscience-compound-atlas",
+      "title": "Geroscience Compound Atlas",
+      "rel_path": "geroscience-compound-atlas",
+      "zone_id": "bio_wing",
+      "description": "Graded geroscience compound-to-mechanism evidence atlas and predictive benchmark.",
+      "feed_adapter": "generic",
+      "ui": {
+        "kind": "static",
+        "hub_port": 8706,
+        "static_dir": "site"
+      },
+      "actions": [
+        {
+          "id": "run_tests",
+          "label": "Run Pytest Suite",
+          "description": "Run pytest checks for the compound atlas.",
+          "argv": [
+            "python3",
+            "-m",
+            "pytest",
+            "-q"
+          ],
+          "params": {},
+          "timeout_sec": 120
+        }
+      ]
+    },
+    {
+      "id": "follow-me-drone-agent",
+      "title": "Follow-Me Drone Agent",
+      "rel_path": "follow-me-drone-agent",
+      "zone_id": "drone_lab",
+      "description": "Simulation-first follow-me drone planner, R2/R3 3D-printed parts BOM, and SPC tolerance trades.",
+      "feed_adapter": "follow_me_drone_agent",
+      "ui": {
+        "kind": "static",
+        "hub_port": 8707,
+        "static_dir": "site"
+      },
+      "actions": [
+        {
+          "id": "run_tests",
+          "label": "Run Pytest Suite",
+          "description": "Run drone planning and tolerance model tests.",
+          "argv": [
+            "python3",
+            "-m",
+            "pytest",
+            "-q"
+          ],
+          "params": {},
+          "timeout_sec": 120
+        }
+      ]
+    },
+    {
+      "id": "regen-workbench",
+      "title": "Regen Workbench (Research Desk)",
+      "rel_path": "regen-workbench",
+      "zone_id": "regen_lab",
+      "description": "Regenerative biology research desk and offline dry-run virtual-cell adapter registry.",
+      "feed_adapter": "regen_workbench",
+      "ui": {
+        "kind": "command",
+        "hub_port": 8708,
+        "command": [
+          "python3",
+          "-B",
+          "tools/regen_desk.py",
+          "serve",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "18708"
+        ],
+        "upstream_port": 18708,
+        "health_path": "/api/state"
+      },
+      "actions": [
+        {
+          "id": "validate_env",
+          "label": "Validate Environment",
+          "description": "Check local environment readiness for regen-workbench tools.",
+          "argv": [
+            "python3",
+            "-B",
+            "scripts/validate_env.py"
+          ],
+          "params": {},
+          "timeout_sec": 60
+        },
+        {
+          "id": "compare_progress",
+          "label": "Compare Research Progress",
+          "description": "Generate progress comparison summary across runs.",
+          "argv": [
+            "python3",
+            "-B",
+            "tools/compare_progress.py"
+          ],
+          "params": {},
+          "timeout_sec": 90
+        }
+      ]
+    },
+    {
+      "id": "artificial-womb-models",
+      "title": "Artificial Womb Models",
+      "rel_path": "artificial-womb-models",
+      "zone_id": "bio_wing",
+      "description": "Evidence mapping and dimensionless transient-bus failover and hysteresis software fixtures.",
+      "feed_adapter": "artificial_womb_models",
+      "ui": {
+        "kind": "cli",
+        "hub_port": 8709
+      },
+      "actions": [
+        {
+          "id": "run_tests",
+          "label": "Run Pytest Suite",
+          "description": "Run dimensionless fixture verification suite.",
+          "argv": [
+            "python3",
+            "-m",
+            "pytest",
+            "-q"
+          ],
+          "params": {},
+          "timeout_sec": 120
+        }
+      ]
+    },
+    {
+      "id": "diaper-changing-machines",
+      "title": "Diaper-Changing Machines (M01-M10)",
+      "rel_path": "diaper-changing-machines",
+      "zone_id": "bio_wing",
+      "description": "Automated diaper-changing gantry concept studies and M01 mechanical CAD fixtures.",
+      "feed_adapter": "generic",
+      "ui": {
+        "kind": "cli",
+        "hub_port": 8710
+      },
+      "actions": [
+        {
+          "id": "check_m01_tests",
+          "label": "Run M01 Gantry Tests",
+          "description": "Run M01 gantry study verification tests.",
+          "argv": [
+            "python3",
+            "-m",
+            "pytest",
+            "-q",
+            "cad-studies/m01-gantry/tests"
+          ],
+          "params": {},
+          "timeout_sec": 120
+        }
+      ]
+    },
+    {
+      "id": "rural-florida-agriculture",
+      "title": "Rural Florida Agriculture",
+      "rel_path": "rural-florida-agriculture",
+      "zone_id": "grow_room",
+      "description": "Rural Florida microgrid storm resilience, battery sizing, and 30-day hydroponic nutrient ledger.",
+      "feed_adapter": "rural_florida_agriculture",
+      "ui": {
+        "kind": "cli",
+        "hub_port": 8711
+      },
+      "actions": [
+        {
+          "id": "run_tests",
+          "label": "Run Pytest Suite",
+          "description": "Run storm sequence and nutrient ledger verification tests.",
+          "argv": [
+            "python3",
+            "-m",
+            "pytest",
+            "-q"
+          ],
+          "params": {},
+          "timeout_sec": 120
+        }
+      ]
+    },
+    {
+      "id": "habitat-resource-sandbox",
+      "title": "Habitat Resource Sandbox",
+      "rel_path": "habitat-resource-sandbox",
+      "zone_id": "utility_core",
+      "description": "Closed-loop habitat power/water/O2 disruption models, transient bus studies, and off-world ECLSS trades.",
+      "feed_adapter": "habitat_resource_sandbox",
+      "ui": {
+        "kind": "cli",
+        "hub_port": 8712
+      },
+      "actions": [
+        {
+          "id": "run_tests",
+          "label": "Run Habitat Unit Tests",
+          "description": "Run unittest discovery across habitat resource models.",
+          "argv": [
+            "python3",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            ".",
+            "-p",
+            "{pattern}"
+          ],
+          "params": {
+            "pattern": {
+              "type": "string",
+              "required": false,
+              "default": "test_*.py",
+              "pattern": "^[A-Za-z0-9_.*-]{1,64}$",
+              "max_length": 64
+            }
+          },
+          "timeout_sec": 120
+        }
+      ]
+    },
+    {
+      "id": "open-construction-equipment",
+      "title": "Open Construction Equipment (OCE-CTL-01)",
+      "rel_path": "open-construction-equipment",
+      "zone_id": "surface_yard",
+      "description": "OCE-CTL-01 battery-electric track loader concept, workshop campaign energy, and fabrication BOM rollup.",
+      "feed_adapter": "open_construction_equipment",
+      "ui": {
+        "kind": "cli",
+        "hub_port": 8713
+      },
+      "actions": [
+        {
+          "id": "check_all",
+          "label": "Run OCE Verification Checks",
+          "description": "Execute host-only OCE simulation verification suite.",
+          "argv": [
+            "python3",
+            "-B",
+            "tools/check_all.py"
+          ],
+          "params": {},
+          "timeout_sec": 180
+        }
+      ]
+    },
+    {
+      "id": "iris-color-without-contacts",
+      "title": "Iris Color Without Contacts",
+      "rel_path": "iris-color-without-contacts",
+      "zone_id": "bio_wing",
+      "description": "Theoretical analysis of reversible pharmacological modulation of iris melanin pigmentation.",
+      "feed_adapter": "generic",
+      "ui": {
+        "kind": "cli",
+        "hub_port": 8714
+      },
+      "actions": [
+        {
+          "id": "audit_coverage",
+          "label": "Audit Scenario Coverage",
+          "description": "Run scenario coverage audit script.",
+          "argv": [
+            "python3",
+            "-B",
+            "analysis/audit_scenario_coverage.py"
+          ],
+          "params": {},
+          "timeout_sec": 90
+        },
+        {
+          "id": "check_targets",
+          "label": "Check Iris Targets",
+          "description": "Verify iris target definitions and assay inputs.",
+          "argv": [
+            "python3",
+            "-B",
+            "analysis/check_iris_targets.py"
+          ],
+          "params": {},
+          "timeout_sec": 90
+        }
+      ]
+    },
+    {
+      "id": "base-editing-evidence",
+      "title": "Base Editing Evidence",
+      "rel_path": "base-editing-evidence",
+      "zone_id": "bio_wing",
+      "description": "Evidence-scope audits, nucleotide-conversion classifiers, and cell-count denominator analysis.",
+      "feed_adapter": "generic",
+      "ui": {
+        "kind": "cli",
+        "hub_port": 8715
+      },
+      "actions": [
+        {
+          "id": "run_tests",
+          "label": "Run Pytest Suite",
+          "description": "Run base-editing evidence verification tests.",
+          "argv": [
+            "python3",
+            "-m",
+            "pytest",
+            "-q"
+          ],
+          "params": {},
+          "timeout_sec": 120
+        }
+      ]
+    }
+  ]
+}

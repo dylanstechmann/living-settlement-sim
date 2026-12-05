@@ -1,0 +1,842 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#   "aiohttp>=3.10,<4",
+# ]
+# ///
+"""Local Settlement Hub: static COOP/COEP server, API, WebSocket bus, and git worktree sync.
+
+Usage:
+  uv run --no-project hub/settlement_hub.py --workspace .. [flags]
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import mimetypes
+import signal
+import sys
+import webbrowser
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+_HUB_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _HUB_DIR.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from aiohttp import WSMsgType, web  # noqa: E402
+
+from hub.auth import (  # noqa: E402
+    SESSION_COOKIE_NAME,
+    AuthManager,
+    require_same_origin,
+    resolve_data_dir,
+)
+from hub.registry import DEFAULT_REGISTRY_PATH, Registry, load_registry  # noqa: E402
+from hub.storage import (  # noqa: E402
+    MAX_SAVE_BYTES,
+    HubStorage,
+    PayloadTooLargeError,
+    StorageValidationError,
+    utc_now_iso,
+)
+from hub.worktrees import (  # noqa: E402
+    MAX_SESSION_BODY_BYTES,
+    HubOperationError,
+    WorktreeManager,
+)
+
+LOGGER = logging.getLogger("settlement_hub")
+HUB_VERSION = "1"
+
+APP_CONFIG = web.AppKey("hub_config", "HubConfig")
+APP_AUTH = web.AppKey("hub_auth", AuthManager)
+APP_STORAGE = web.AppKey("hub_storage", HubStorage)
+APP_REGISTRY = web.AppKey("hub_registry", Registry)
+APP_WORKTREES = web.AppKey("hub_worktrees", WorktreeManager)
+APP_BUS = web.AppKey("hub_bus", "EventBus")
+
+COI_HEADERS = {
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "credentialless",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "X-Content-Type-Options": "nosniff",
+}
+
+API_HEADERS = {
+    "Cache-Control": "no-store",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "X-Content-Type-Options": "nosniff",
+}
+
+MIME_OVERRIDES = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".pck": "application/octet-stream",
+    ".xml": "application/xml; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".txt": "text/plain; charset=utf-8",
+    ".glb": "model/gltf-binary",
+}
+
+FALLBACK_INDEX_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Living Settlement Hub</title>
+  <script src="/hub.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0b111a; color: #edf4fc; margin: 2rem; line-height: 1.5; }
+    code { background: #162233; padding: 0.15rem 0.4rem; border-radius: 4px; }
+    a { color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <h1>Living Settlement Hub</h1>
+  <p>The hub server is running, but the web build directory does not contain an exported <code>index.html</code> yet.</p>
+  <p>Export the Godot web bundle with <code>./tools/export_all.sh</code> or pass <code>--web-dir &lt;dir&gt;</code>.</p>
+  <p>Liveness endpoint: <a href="/api/health">/api/health</a></p>
+</body>
+</html>
+"""
+
+
+@dataclass(frozen=True)
+class HubConfig:
+    workspace_dir: Path
+    data_dir: Path
+    registry_path: Path
+    web_dir: Path
+    host: str = "127.0.0.1"
+    port: int = 8700
+    lan: bool = False
+    spectators: bool = False
+    push: bool = False
+    open_browser: bool = False
+    watch_interval: float = 5.0
+    start_watcher: bool = True
+
+
+class EventBus:
+    """Broadcasts JSON events to all authenticated WebSocket clients."""
+
+    def __init__(self) -> None:
+        self._clients: set[web.WebSocketResponse] = set()
+
+    def register(self, ws: web.WebSocketResponse) -> None:
+        self._clients.add(ws)
+
+    def unregister(self, ws: web.WebSocketResponse) -> None:
+        self._clients.discard(ws)
+
+    @property
+    def client_count(self) -> int:
+        return len(self._clients)
+
+    async def publish(self, event_type: str, payload: dict[str, Any]) -> None:
+        if not self._clients:
+            return
+        message = json.dumps(
+            {
+                "type": event_type,
+                "ts": utc_now_iso(),
+                **payload,
+            },
+            sort_keys=True,
+            ensure_ascii=True,
+        )
+        stale: list[web.WebSocketResponse] = []
+        for ws in list(self._clients):
+            if ws.closed:
+                stale.append(ws)
+                continue
+            try:
+                await ws.send_str(message)
+            except Exception:
+                stale.append(ws)
+        for ws in stale:
+            self._clients.discard(ws)
+
+    async def close_all(self) -> None:
+        for ws in list(self._clients):
+            self._clients.discard(ws)
+            if not ws.closed:
+                try:
+                    await ws.close(code=1001, message=b"server shutdown")
+                except Exception:
+                    pass
+
+
+def _json_response(payload: Any, *, status: int = 200) -> web.Response:
+    text = json.dumps(payload, sort_keys=True, ensure_ascii=True)
+    return web.Response(
+        status=status,
+        text=text,
+        content_type="application/json",
+        headers=API_HEADERS,
+    )
+
+
+def _error_response(status: int, error: str, detail: str = "") -> web.Response:
+    body: dict[str, Any] = {"error": error}
+    if detail:
+        body["detail"] = detail
+    return _json_response(body, status=status)
+
+
+async def _read_bounded_body(request: web.Request, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.content.iter_chunked(65536):
+        total += len(chunk)
+        if total > max_bytes:
+            raise PayloadTooLargeError(f"request body exceeds {max_bytes} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def handle_health(_request: web.Request) -> web.Response:
+    return _json_response(
+        {
+            "ok": True,
+            "service": "living-settlement-hub",
+            "version": HUB_VERSION,
+        }
+    )
+
+
+async def handle_auth_status(request: web.Request) -> web.Response:
+    auth = request.app[APP_AUTH]
+    cfg = request.app[APP_CONFIG]
+    principal = auth.authenticate_request(request)
+    return _json_response(
+        {
+            "authenticated": principal is not None,
+            "role": principal.role if principal is not None else None,
+            "spectators_enabled": auth.spectators_enabled,
+            "push_enabled": cfg.push,
+        }
+    )
+
+
+async def handle_auth_login(request: web.Request) -> web.Response:
+    require_same_origin(request)
+    auth = request.app[APP_AUTH]
+    try:
+        raw = await _read_bounded_body(request, 8192)
+        body = json.loads(raw.decode("utf-8"))
+    except PayloadTooLargeError:
+        return _error_response(413, "payload_too_large")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return _error_response(400, "invalid_json")
+    if not isinstance(body, dict) or not isinstance(body.get("token"), str):
+        return _error_response(400, "token_required")
+
+    role = auth.verify_raw_token(body["token"].strip())
+    if role is None:
+        return _error_response(401, "invalid_token")
+
+    sid = auth.create_session(role)
+    resp = _json_response({"authenticated": True, "role": role})
+    auth.set_session_cookie(resp, sid, secure=(request.scheme == "https"))
+    return resp
+
+
+async def handle_auth_logout(request: web.Request) -> web.Response:
+    require_same_origin(request)
+    auth = request.app[APP_AUTH]
+    sid = request.cookies.get(SESSION_COOKIE_NAME)
+    auth.revoke_session(sid)
+    resp = _json_response({"authenticated": False})
+    auth.clear_session_cookie(resp)
+    return resp
+
+
+async def handle_list_repos(request: web.Request) -> web.Response:
+    request.app[APP_AUTH].require_auth(request)
+    wt = request.app[APP_WORKTREES]
+    return _json_response({"repos": wt.list_repos()})
+
+
+async def handle_get_repo(request: web.Request) -> web.Response:
+    request.app[APP_AUTH].require_auth(request)
+    repo_id = request.match_info["repo_id"]
+    wt = request.app[APP_WORKTREES]
+    try:
+        return _json_response(wt.get_repo(repo_id))
+    except HubOperationError as exc:
+        return _error_response(exc.status, exc.reason, exc.detail)
+
+
+async def handle_get_repo_feed(request: web.Request) -> web.Response:
+    request.app[APP_AUTH].require_auth(request)
+    repo_id = request.match_info["repo_id"]
+    wt = request.app[APP_WORKTREES]
+    try:
+        return _json_response(wt.get_repo_feed(repo_id))
+    except HubOperationError as exc:
+        return _error_response(exc.status, exc.reason, exc.detail)
+
+
+async def handle_get_all_feeds(request: web.Request) -> web.Response:
+    request.app[APP_AUTH].require_auth(request)
+    wt = request.app[APP_WORKTREES]
+    return _json_response(wt.get_all_feeds())
+
+
+async def handle_run_action(request: web.Request) -> web.Response:
+    require_same_origin(request)
+    request.app[APP_AUTH].require_auth(request, owner_only=True)
+    repo_id = request.match_info["repo_id"]
+    action_id = request.match_info["action_id"]
+    wt = request.app[APP_WORKTREES]
+
+    try:
+        raw = await _read_bounded_body(request, 65536)
+    except PayloadTooLargeError as exc:
+        return _error_response(413, "payload_too_large", str(exc))
+
+    raw_params: Any = {}
+    if raw.strip():
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response(400, "invalid_json")
+        if not isinstance(parsed, dict):
+            return _error_response(400, "invalid_params", "action request body must be a JSON object")
+        if set(parsed.keys()) == {"params"} and isinstance(parsed["params"], dict):
+            raw_params = parsed["params"]
+        elif "params" in parsed and len(parsed) == 1:
+            raw_params = parsed["params"]
+        else:
+            raw_params = parsed
+
+    try:
+        result = await wt.run_action(repo_id, action_id, raw_params)
+    except HubOperationError as exc:
+        return _error_response(exc.status, exc.reason, exc.detail)
+    return _json_response(result)
+
+
+async def handle_commit_session(request: web.Request) -> web.Response:
+    require_same_origin(request)
+    request.app[APP_AUTH].require_auth(request, owner_only=True)
+    repo_id = request.match_info["repo_id"]
+    wt = request.app[APP_WORKTREES]
+
+    try:
+        raw = await _read_bounded_body(request, MAX_SESSION_BODY_BYTES)
+    except PayloadTooLargeError as exc:
+        return _error_response(413, "payload_too_large", str(exc))
+
+    try:
+        result = await wt.commit_session(repo_id, raw)
+    except HubOperationError as exc:
+        return _error_response(exc.status, exc.reason, exc.detail)
+    return _json_response(result, status=201)
+
+
+async def handle_merge_repo(request: web.Request) -> web.Response:
+    require_same_origin(request)
+    request.app[APP_AUTH].require_auth(request, owner_only=True)
+    repo_id = request.match_info["repo_id"]
+    wt = request.app[APP_WORKTREES]
+
+    push_flag = False
+    try:
+        raw = await _read_bounded_body(request, 8192)
+    except PayloadTooLargeError as exc:
+        return _error_response(413, "payload_too_large", str(exc))
+
+    if raw.strip():
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response(400, "invalid_json")
+        if not isinstance(parsed, dict):
+            return _error_response(400, "invalid_body", "merge body must be a JSON object")
+        push_val = parsed.get("push", False)
+        if not isinstance(push_val, bool):
+            return _error_response(400, "invalid_push_flag", "'push' must be a boolean")
+        push_flag = push_val
+
+    try:
+        result = await wt.merge_to_user(repo_id, push=push_flag)
+    except HubOperationError as exc:
+        return _error_response(exc.status, exc.reason, exc.detail)
+    return _json_response(result)
+
+
+async def handle_get_save(request: web.Request) -> web.Response:
+    request.app[APP_AUTH].require_auth(request)
+    storage = request.app[APP_STORAGE]
+    slot = request.match_info["slot"]
+
+    history_param = request.query.get("history", "").lower()
+    version_param = request.query.get("version")
+
+    try:
+        if history_param in ("1", "true", "yes"):
+            versions = storage.get_save_history(slot)
+            if not versions:
+                return _error_response(404, "save_not_found")
+            return _json_response({"slot": slot, "versions": versions})
+
+        version: int | None = None
+        if version_param is not None:
+            try:
+                version = int(version_param)
+            except ValueError:
+                return _error_response(400, "invalid_version", "version must be a positive integer")
+            if version < 1:
+                return _error_response(400, "invalid_version", "version must be >= 1")
+
+        record = storage.get_save(slot, version=version)
+    except StorageValidationError as exc:
+        return _error_response(400, "invalid_slot", str(exc))
+
+    if record is None:
+        return _error_response(404, "save_not_found")
+    return _json_response(record)
+
+
+async def handle_put_save(request: web.Request) -> web.Response:
+    require_same_origin(request)
+    request.app[APP_AUTH].require_auth(request, owner_only=True)
+    storage = request.app[APP_STORAGE]
+    bus = request.app[APP_BUS]
+    slot = request.match_info["slot"]
+    note = request.query.get("note") or request.headers.get("X-Save-Note", "")
+
+    try:
+        raw = await _read_bounded_body(request, MAX_SAVE_BYTES)
+        record = storage.put_save(slot, raw, note=note)
+    except PayloadTooLargeError as exc:
+        return _error_response(413, "payload_too_large", str(exc))
+    except StorageValidationError as exc:
+        return _error_response(400, "invalid_save", str(exc))
+
+    await bus.publish(
+        "save.updated",
+        {
+            "slot": record["slot"],
+            "version": record["version"],
+            "sha256": record["sha256"],
+            "size_bytes": record["size_bytes"],
+            "created_at": record["created_at"],
+        },
+    )
+    return _json_response(record)
+
+
+async def handle_events_ws(request: web.Request) -> web.WebSocketResponse:
+    require_same_origin(request)
+    principal = request.app[APP_AUTH].require_auth(request)
+    bus = request.app[APP_BUS]
+    wt = request.app[APP_WORKTREES]
+
+    ws = web.WebSocketResponse(heartbeat=30.0)
+    await ws.prepare(request)
+    bus.register(ws)
+    try:
+        hello = json.dumps(
+            {
+                "type": "hub.hello",
+                "ts": utc_now_iso(),
+                "role": principal.role,
+                "version": HUB_VERSION,
+                "repos": wt.list_repos(),
+            },
+            sort_keys=True,
+            ensure_ascii=True,
+        )
+        await ws.send_str(hello)
+        async for msg in ws:
+            if msg.type == WSMsgType.ERROR:
+                break
+    finally:
+        bus.unregister(ws)
+    return ws
+
+
+async def handle_hub_js(request: web.Request) -> web.Response:
+    cfg = request.app[APP_CONFIG]
+    registry = request.app[APP_REGISTRY]
+    descriptor = {
+        "apiBase": "/api",
+        "enabled": True,
+        "pushEnabled": cfg.push,
+        "repos": [
+            {
+                "id": r.id,
+                "title": r.title,
+                "zone_id": r.zone_id,
+                "ui_kind": r.ui.kind,
+                "hub_port": r.ui.hub_port,
+            }
+            for r in registry.repos
+        ],
+        "spectatorsEnabled": cfg.spectators,
+        "version": HUB_VERSION,
+        "wsPath": "/api/events",
+    }
+    body = (
+        "/* Living Settlement Hub runtime descriptor (zero tokens or host paths). */\n"
+        "window.__SETTLEMENT_HUB__ = Object.freeze("
+        + json.dumps(descriptor, indent=2, sort_keys=True, ensure_ascii=True)
+        + ");\n"
+    )
+    headers = {
+        **COI_HEADERS,
+        "Cache-Control": "no-store",
+    }
+    return web.Response(
+        status=200,
+        text=body,
+        content_type="text/javascript",
+        charset="utf-8",
+        headers=headers,
+    )
+
+
+def _guess_content_type(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in MIME_OVERRIDES:
+        return MIME_OVERRIDES[ext]
+    guessed, _ = mimetypes.guess_type(path.name)
+    return guessed or "application/octet-stream"
+
+
+async def handle_static(request: web.Request) -> web.StreamResponse:
+    raw_tail = request.match_info.get("tail", "")
+    if raw_tail == "api" or raw_tail.startswith("api/"):
+        return _error_response(404, "not_found")
+
+    web_dir = request.app[APP_CONFIG].web_dir
+    if "\\" in raw_tail or "\x00" in raw_tail:
+        return _error_response(404, "not_found")
+
+    parts = [p for p in raw_tail.split("/") if p]
+    if any(p in (".", "..") or p.startswith(".") for p in parts):
+        return _error_response(404, "not_found")
+
+    if not web_dir.is_dir():
+        if not parts:
+            return web.Response(
+                status=200,
+                text=FALLBACK_INDEX_HTML,
+                content_type="text/html",
+                charset="utf-8",
+                headers=COI_HEADERS,
+            )
+        return _error_response(404, "not_found")
+
+    web_root = web_dir.resolve()
+    target = web_root.joinpath(*parts) if parts else (web_root / "index.html")
+    resolved = target.resolve()
+    if not resolved.is_relative_to(web_root):
+        return _error_response(404, "not_found")
+    if resolved.is_dir():
+        resolved = (resolved / "index.html").resolve()
+        if not resolved.is_relative_to(web_root):
+            return _error_response(404, "not_found")
+
+    if not resolved.is_file():
+        if not parts:
+            return web.Response(
+                status=200,
+                text=FALLBACK_INDEX_HTML,
+                content_type="text/html",
+                charset="utf-8",
+                headers=COI_HEADERS,
+            )
+        return _error_response(404, "not_found")
+
+    resp = web.FileResponse(path=resolved)
+    resp.headers["Content-Type"] = _guess_content_type(resolved)
+    for k, v in COI_HEADERS.items():
+        resp.headers[k] = v
+    return resp
+
+
+def create_app(config: HubConfig) -> web.Application:
+    """Create and wire the aiohttp Settlement Hub application."""
+    data_dir = config.data_dir.resolve()
+    (data_dir / "logs").mkdir(parents=True, exist_ok=True)
+    (data_dir / "worktrees").mkdir(parents=True, exist_ok=True)
+
+    registry = load_registry(config.registry_path, workspace_dir=config.workspace_dir)
+    auth = AuthManager(data_dir, spectators_enabled=config.spectators)
+    storage = HubStorage(data_dir / "hub.db")
+    bus = EventBus()
+    worktrees = WorktreeManager(
+        workspace_dir=config.workspace_dir,
+        data_dir=data_dir,
+        registry=registry,
+        storage=storage,
+        emit_event=bus.publish,
+        push_enabled=config.push,
+        watch_interval=config.watch_interval,
+    )
+
+    app = web.Application(client_max_size=MAX_SAVE_BYTES + 65536)
+    app[APP_CONFIG] = config
+    app[APP_AUTH] = auth
+    app[APP_STORAGE] = storage
+    app[APP_REGISTRY] = registry
+    app[APP_WORKTREES] = worktrees
+    app[APP_BUS] = bus
+
+    app.router.add_get("/api/health", handle_health)
+    app.router.add_get("/api/auth/status", handle_auth_status)
+    app.router.add_post("/api/auth/login", handle_auth_login)
+    app.router.add_post("/api/auth/logout", handle_auth_logout)
+    app.router.add_get("/api/repos", handle_list_repos)
+    app.router.add_get("/api/repos/{repo_id}", handle_get_repo)
+    app.router.add_get("/api/repos/{repo_id}/feed", handle_get_repo_feed)
+    app.router.add_get("/api/feeds", handle_get_all_feeds)
+    app.router.add_post("/api/repos/{repo_id}/actions/{action_id}", handle_run_action)
+    app.router.add_post("/api/repos/{repo_id}/commit-session", handle_commit_session)
+    app.router.add_post("/api/repos/{repo_id}/merge", handle_merge_repo)
+    app.router.add_get("/api/saves/{slot}", handle_get_save)
+    app.router.add_put("/api/saves/{slot}", handle_put_save)
+    app.router.add_get("/api/events", handle_events_ws)
+    app.router.add_get("/hub.js", handle_hub_js)
+    app.router.add_get("/", handle_static)
+    app.router.add_get("/{tail:.*}", handle_static)
+
+    async def _on_startup(application: web.Application) -> None:
+        wt_mgr = application[APP_WORKTREES]
+        await wt_mgr.initialize()
+        if application[APP_CONFIG].start_watcher:
+            wt_mgr.start_watcher()
+
+    async def _on_shutdown(application: web.Application) -> None:
+        await application[APP_WORKTREES].stop_watcher()
+        await application[APP_BUS].close_all()
+
+    async def _on_cleanup(application: web.Application) -> None:
+        await application[APP_WORKTREES].stop_watcher()
+        application[APP_STORAGE].close()
+
+    app.on_startup.append(_on_startup)
+    app.on_shutdown.append(_on_shutdown)
+    app.on_cleanup.append(_on_cleanup)
+    return app
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="settlement_hub.py",
+        description="Local Settlement Hub server with isolated git worktree repo sync and COOP/COEP web hosting.",
+    )
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=None,
+        help="Workspace directory containing sibling repositories (default: parent of repo root / '..').",
+    )
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="Bind host address (default: 127.0.0.1, or 0.0.0.0 when --lan is passed).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8700,
+        help="Bind TCP port (default: 8700).",
+    )
+    parser.add_argument(
+        "--lan",
+        action="store_true",
+        help="Bind to 0.0.0.0 for LAN access (prints a security warning; off by default).",
+    )
+    parser.add_argument(
+        "--spectators",
+        action="store_true",
+        help="Enable read-only spectator.token authentication (off by default).",
+    )
+    parser.add_argument(
+        "--push",
+        action="store_true",
+        help="Allow guarded merge requests with {\"push\": true} to push to git remotes (off by default).",
+    )
+    parser.add_argument(
+        "--open",
+        dest="open_browser",
+        action="store_true",
+        help="Open the local hub URL in the default browser after startup.",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="External hub data directory (overrides SETTLEMENT_HUB_DATA_DIR and XDG/APPDATA default).",
+    )
+    parser.add_argument(
+        "--registry",
+        type=Path,
+        default=DEFAULT_REGISTRY_PATH,
+        help="Path to repository registry JSON (default: hub/registry.default.json).",
+    )
+    parser.add_argument(
+        "--web-dir",
+        type=Path,
+        default=_REPO_ROOT / "dist" / "web",
+        help="Directory of exported Godot web assets to serve at '/' (default: <repo_root>/dist/web).",
+    )
+    parser.add_argument(
+        "--watch-interval",
+        type=float,
+        default=5.0,
+        help="Repository watcher poll interval in seconds (default: 5.0).",
+    )
+    return parser
+
+
+def parse_config(argv: list[str] | None = None) -> HubConfig:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    if args.port < 1 or args.port > 65535:
+        parser.error("--port must be between 1 and 65535")
+    if args.watch_interval <= 0:
+        parser.error("--watch-interval must be > 0")
+
+    workspace_dir = args.workspace.expanduser().resolve() if args.workspace is not None else _REPO_ROOT.parent.resolve()
+    data_dir = resolve_data_dir(args.data_dir)
+    if args.host is not None:
+        host = args.host
+    elif args.lan:
+        host = "0.0.0.0"
+    else:
+        host = "127.0.0.1"
+
+    return HubConfig(
+        workspace_dir=workspace_dir,
+        data_dir=data_dir,
+        registry_path=args.registry.expanduser().resolve(),
+        web_dir=args.web_dir.expanduser().resolve(),
+        host=host,
+        port=args.port,
+        lan=bool(args.lan),
+        spectators=bool(args.spectators),
+        push=bool(args.push),
+        open_browser=bool(args.open_browser),
+        watch_interval=float(args.watch_interval),
+        start_watcher=True,
+    )
+
+
+class _TokenRedactingFilter(logging.Filter):
+    """Defense-in-depth filter ensuring raw auth tokens never appear in log records."""
+
+    def __init__(self, auth: AuthManager) -> None:
+        super().__init__()
+        self._auth = auth
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        redacted = self._auth.redact_text(msg)
+        if redacted != msg:
+            record.msg = redacted
+            record.args = ()
+        return True
+
+
+def configure_hub_logging(data_dir: Path, auth: AuthManager) -> logging.FileHandler:
+    """Attach a token-redacting log filter and file handler under <data_dir>/logs/hub.log."""
+    logs_dir = data_dir / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    redact_filter = _TokenRedactingFilter(auth)
+
+    root_logger = logging.getLogger("settlement_hub")
+    if root_logger.level == logging.NOTSET:
+        root_logger.setLevel(logging.INFO)
+    root_logger.addFilter(redact_filter)
+
+    file_handler = logging.FileHandler(logs_dir / "hub.log", encoding="utf-8")
+    file_handler.setLevel(logging.INFO)
+    file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    file_handler.addFilter(redact_filter)
+    root_logger.addHandler(file_handler)
+    return file_handler
+
+
+async def _serve(config: HubConfig) -> int:
+    app = create_app(config)
+    auth = app[APP_AUTH]
+    file_handler = configure_hub_logging(config.data_dir, auth)
+
+    # Never log raw token values; log only the file path and 0600 permissions.
+    LOGGER.info("Owner token file: %s (mode 0600)", auth.owner_token_path)
+    if auth.spectators_enabled:
+        LOGGER.info("Spectator token file: %s (mode 0600)", auth.spectator_token_path)
+    if config.lan or config.host == "0.0.0.0":
+        LOGGER.warning(
+            "LAN binding enabled on %s:%d; ensure firewall rules restrict access and protect owner.token.",
+            config.host,
+            config.port,
+        )
+
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, host=config.host, port=config.port)
+    await site.start()
+
+    browse_host = "127.0.0.1" if config.host in ("0.0.0.0", "::") else config.host
+    url = f"http://{browse_host}:{config.port}/"
+    LOGGER.info("Living Settlement Hub listening on %s", url)
+    if config.open_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            LOGGER.warning("Could not launch web browser automatically for %s", url)
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
+
+    try:
+        await stop_event.wait()
+    finally:
+        await runner.cleanup()
+        logging.getLogger("settlement_hub").removeHandler(file_handler)
+        file_handler.close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    config = parse_config(argv)
+    try:
+        return asyncio.run(_serve(config))
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
