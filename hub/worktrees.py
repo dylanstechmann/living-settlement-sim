@@ -305,6 +305,13 @@ class WorktreeManager:
         self._get_entry(repo_id)
         return (self.worktrees_root / repo_id).resolve()
 
+    async def ensure_worktree(self, repo_id: str) -> Path | None:
+        """Ensure the isolated worktree for `repo_id` exists, returning its Path or None."""
+        entry = self._get_entry(repo_id)
+        async with self._locks[entry.id]:
+            state = self._states[entry.id]
+            return await self._ensure_worktree_unlocked(entry, state)
+
     def _resolve_user_repo(self, entry: RepoEntry) -> Path | None:
         try:
             path = resolve_contained_path(self.workspace_dir, entry.rel_path, allow_root=False)

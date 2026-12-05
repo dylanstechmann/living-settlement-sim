@@ -437,3 +437,54 @@ class AuthManager:
         if self._spectator_token and self._spectator_token in out:
             out = out.replace(self._spectator_token, "[REDACTED]")
         return out
+
+
+def build_frame_ancestors_sources(
+    hub_port: int,
+    *,
+    lan: bool = False,
+    request_host: str | None = None,
+) -> str:
+    """Build CSP frame-ancestors sources allowing the main hub origin to embed lab frames."""
+    sources: list[str] = [
+        "'self'",
+        f"http://127.0.0.1:{hub_port}",
+        f"http://localhost:{hub_port}",
+        f"http://[::1]:{hub_port}",
+    ]
+    if lan and request_host:
+        parsed = _parse_host_header(request_host.strip(), "http")
+        if parsed is not None:
+            hostname, _ = parsed
+            if hostname not in LOOPBACK_HOSTS and all(ch.isalnum() or ch in ".-:" for ch in hostname):
+                host_fmt = f"[{hostname}]" if ":" in hostname else hostname
+                for scheme in ("http", "https"):
+                    src = f"{scheme}://{host_fmt}:{hub_port}"
+                    if src not in sources:
+                        sources.append(src)
+    return " ".join(sources)
+
+
+def rewrite_csp_frame_ancestors(
+    existing_csp: str | None,
+    *,
+    hub_port: int,
+    lan: bool = False,
+    request_host: str | None = None,
+) -> str:
+    """Strip any existing frame-ancestors CSP directive and append hub-allowing frame-ancestors."""
+    fa = f"frame-ancestors {build_frame_ancestors_sources(hub_port, lan=lan, request_host=request_host)}"
+    if not existing_csp or not existing_csp.strip():
+        return fa
+    kept: list[str] = []
+    for part in existing_csp.split(";"):
+        stripped = part.strip()
+        if not stripped:
+            continue
+        directive_name = stripped.split(None, 1)[0].lower()
+        if directive_name == "frame-ancestors":
+            continue
+        kept.append(stripped)
+    kept.append(fa)
+    return "; ".join(kept)
+

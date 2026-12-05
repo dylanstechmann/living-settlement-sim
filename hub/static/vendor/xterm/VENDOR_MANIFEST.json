@@ -1,0 +1,50 @@
+{
+  "files": {
+    "LICENSE": {
+      "bytes": 1261,
+      "content_type": "text/plain; charset=utf-8",
+      "package": "@xterm/xterm",
+      "sha256": "b569f629d00f2626a8100df2a1798210535621e42164dfd426a6fe5aac7b0ccd",
+      "upstream_path": "LICENSE",
+      "version": "6.0.0"
+    },
+    "addon-fit.js": {
+      "bytes": 1521,
+      "content_type": "text/javascript; charset=utf-8",
+      "package": "@xterm/addon-fit",
+      "sha256": "ba3ea256ce0620a0992a197d6c9baea64823fc93d8da07a9e366ca9943c18527",
+      "upstream_path": "lib/addon-fit.js",
+      "version": "0.11.0"
+    },
+    "xterm.css": {
+      "bytes": 7112,
+      "content_type": "text/css; charset=utf-8",
+      "package": "@xterm/xterm",
+      "sha256": "854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6",
+      "upstream_path": "css/xterm.css",
+      "version": "6.0.0"
+    },
+    "xterm.js": {
+      "bytes": 488663,
+      "content_type": "text/javascript; charset=utf-8",
+      "package": "@xterm/xterm",
+      "sha256": "14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972",
+      "upstream_path": "lib/xterm.js",
+      "version": "6.0.0"
+    }
+  },
+  "license": "MIT",
+  "packages": {
+    "@xterm/addon-fit": {
+      "license": "MIT",
+      "repository": "https://github.com/xtermjs/xterm.js",
+      "version": "0.11.0"
+    },
+    "@xterm/xterm": {
+      "license": "MIT",
+      "repository": "https://github.com/xtermjs/xterm.js",
+      "version": "6.0.0"
+    }
+  },
+  "schema": "living-settlement-hub/vendor-manifest/1"
+}

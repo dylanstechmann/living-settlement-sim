@@ -43,6 +43,12 @@ from hub.auth import (  # noqa: E402
     require_valid_host,
     resolve_data_dir,
 )
+from hub.file_viewer import make_file_viewer_handler  # noqa: E402
+from hub.lab_ui import (  # noqa: E402
+    DEFAULT_LAB_IDLE_TIMEOUT_SEC,
+    DEFAULT_LAB_STARTUP_TIMEOUT_SEC,
+    LabProcessManager,
+)
 from hub.registry import DEFAULT_REGISTRY_PATH, Registry, load_registry  # noqa: E402
 from hub.storage import (  # noqa: E402
     MAX_SAVE_BYTES,
@@ -51,6 +57,13 @@ from hub.storage import (  # noqa: E402
     PayloadTooLargeError,
     StorageValidationError,
     utc_now_iso,
+)
+from hub.terminal import (  # noqa: E402
+    TerminalManager,
+    VendorXtermAssets,
+    load_vendor_xterm_assets,
+    make_terminal_handlers,
+    make_vendor_xterm_handler,
 )
 from hub.worktrees import (  # noqa: E402
     MAX_SESSION_BODY_BYTES,
@@ -68,6 +81,10 @@ APP_STORAGE = web.AppKey("hub_storage", HubStorage)
 APP_REGISTRY = web.AppKey("hub_registry", Registry)
 APP_WORKTREES = web.AppKey("hub_worktrees", WorktreeManager)
 APP_BUS = web.AppKey("hub_bus", "EventBus")
+APP_VENDOR = web.AppKey("hub_vendor", VendorXtermAssets)
+APP_TERMINALS = web.AppKey("hub_terminals", TerminalManager)
+APP_LABS = web.AppKey("hub_labs", LabProcessManager)
+APP_EFFECTIVE_PORT = web.AppKey("hub_effective_port", list)
 
 COI_HEADERS = {
     "Cross-Origin-Opener-Policy": "same-origin",
@@ -142,6 +159,11 @@ class HubConfig:
     open_browser: bool = False
     watch_interval: float = 5.0
     start_watcher: bool = True
+    lab_idle_timeout: float = DEFAULT_LAB_IDLE_TIMEOUT_SEC
+    lab_startup_timeout: float = DEFAULT_LAB_STARTUP_TIMEOUT_SEC
+    bind_lab_ports: bool = False
+    ephemeral_lab_ports: bool = False
+    posix_pty_enabled: bool | None = None
 
 
 class EventBus:
@@ -243,6 +265,16 @@ def _require_auth_with_origin(request: web.Request, *, owner_only: bool) -> Auth
 
 @web.middleware
 async def _host_guard_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    transport = getattr(request, "transport", None)
+    if transport is not None:
+        try:
+            sockname = transport.get_extra_info("sockname")
+        except Exception:
+            sockname = None
+        if isinstance(sockname, (tuple, list)) and len(sockname) >= 2:
+            if isinstance(sockname[1], int) and not isinstance(sockname[1], bool) and sockname[1] > 0:
+                request.app[APP_EFFECTIVE_PORT][0] = sockname[1]
+
     if request.path.startswith("/api/"):
         cfg = request.app[APP_CONFIG]
         require_valid_host(
@@ -323,10 +355,21 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
     return resp
 
 
+def _enrich_repo_dict(request: web.Request, repo_dict: dict[str, Any]) -> dict[str, Any]:
+    labs = request.app[APP_LABS]
+    extra = labs.get_repo_lab_fields(
+        repo_dict["id"],
+        scheme=request.scheme,
+        request_host=request.headers.get("Host"),
+    )
+    return {**repo_dict, **extra}
+
+
 async def handle_list_repos(request: web.Request) -> web.Response:
     request.app[APP_AUTH].require_auth(request)
     wt = request.app[APP_WORKTREES]
-    return _json_response({"repos": wt.list_repos()})
+    repos = [_enrich_repo_dict(request, r) for r in wt.list_repos()]
+    return _json_response({"repos": repos})
 
 
 async def handle_get_repo(request: web.Request) -> web.Response:
@@ -334,7 +377,53 @@ async def handle_get_repo(request: web.Request) -> web.Response:
     repo_id = request.match_info["repo_id"]
     wt = request.app[APP_WORKTREES]
     try:
-        return _json_response(wt.get_repo(repo_id))
+        return _json_response(_enrich_repo_dict(request, wt.get_repo(repo_id)))
+    except HubOperationError as exc:
+        return _error_response(exc.status, exc.reason, exc.detail)
+
+
+async def handle_get_repo_lab(request: web.Request) -> web.Response:
+    request.app[APP_AUTH].require_auth(request)
+    repo_id = request.match_info["repo_id"]
+    labs = request.app[APP_LABS]
+    try:
+        return _json_response(
+            labs.get_lab_status(
+                repo_id,
+                scheme=request.scheme,
+                request_host=request.headers.get("Host"),
+            )
+        )
+    except HubOperationError as exc:
+        return _error_response(exc.status, exc.reason, exc.detail)
+
+
+async def handle_start_repo_lab(request: web.Request) -> web.Response:
+    _require_auth_with_origin(request, owner_only=True)
+    repo_id = request.match_info["repo_id"]
+    labs = request.app[APP_LABS]
+    try:
+        status = await labs.start_lab(
+            repo_id,
+            scheme=request.scheme,
+            request_host=request.headers.get("Host"),
+        )
+        return _json_response(status)
+    except HubOperationError as exc:
+        return _error_response(exc.status, exc.reason, exc.detail)
+
+
+async def handle_stop_repo_lab(request: web.Request) -> web.Response:
+    _require_auth_with_origin(request, owner_only=True)
+    repo_id = request.match_info["repo_id"]
+    labs = request.app[APP_LABS]
+    try:
+        status = await labs.stop_lab(
+            repo_id,
+            scheme=request.scheme,
+            request_host=request.headers.get("Host"),
+        )
+        return _json_response(status)
     except HubOperationError as exc:
         return _error_response(exc.status, exc.reason, exc.detail)
 
@@ -515,7 +604,7 @@ async def handle_events_ws(request: web.Request) -> web.WebSocketResponse:
                 "ts": utc_now_iso(),
                 "role": principal.role,
                 "version": HUB_VERSION,
-                "repos": wt.list_repos(),
+                "repos": [_enrich_repo_dict(request, r) for r in wt.list_repos()],
             },
             sort_keys=True,
             ensure_ascii=True,
@@ -533,6 +622,8 @@ async def handle_events_ws(request: web.Request) -> web.WebSocketResponse:
 async def handle_hub_js(request: web.Request) -> web.Response:
     cfg = request.app[APP_CONFIG]
     registry = request.app[APP_REGISTRY]
+    labs = request.app[APP_LABS]
+    req_host = request.headers.get("Host")
     descriptor = {
         "apiBase": "/api",
         "enabled": True,
@@ -542,8 +633,7 @@ async def handle_hub_js(request: web.Request) -> web.Response:
                 "id": r.id,
                 "title": r.title,
                 "zone_id": r.zone_id,
-                "ui_kind": r.ui.kind,
-                "hub_port": r.ui.hub_port,
+                **labs.get_repo_lab_fields(r.id, scheme=request.scheme, request_host=req_host),
             }
             for r in registry.repos
         ],
@@ -580,7 +670,7 @@ def _guess_content_type(path: Path) -> str:
 
 async def handle_static(request: web.Request) -> web.StreamResponse:
     raw_tail = request.match_info.get("tail", "")
-    if raw_tail == "api" or raw_tail.startswith("api/"):
+    if raw_tail in ("api", "term", "files") or raw_tail.startswith(("api/", "term/", "files/")):
         return _error_response(404, "not_found")
 
     cfg = request.app[APP_CONFIG]
@@ -655,6 +745,28 @@ def create_app(config: HubConfig) -> web.Application:
         push_enabled=config.push,
         watch_interval=config.watch_interval,
     )
+    vendor_assets = load_vendor_xterm_assets()
+    terminals = TerminalManager(posix_pty_enabled=config.posix_pty_enabled)
+    effective_port_box = [config.port]
+
+    def _effective_hub_port() -> int:
+        return effective_port_box[0]
+
+    labs = LabProcessManager(
+        registry=registry,
+        auth=auth,
+        worktrees=worktrees,
+        terminals=terminals,
+        vendor_assets=vendor_assets,
+        data_dir=data_dir,
+        host=config.host,
+        lan=config.lan,
+        hub_port_getter=_effective_hub_port,
+        idle_timeout_sec=config.lab_idle_timeout,
+        startup_timeout_sec=config.lab_startup_timeout,
+        bind_lab_ports=config.bind_lab_ports,
+        ephemeral_lab_ports=config.ephemeral_lab_ports,
+    )
 
     app = web.Application(
         middlewares=[_host_guard_middleware],
@@ -666,6 +778,33 @@ def create_app(config: HubConfig) -> web.Application:
     app[APP_REGISTRY] = registry
     app[APP_WORKTREES] = worktrees
     app[APP_BUS] = bus
+    app[APP_VENDOR] = vendor_assets
+    app[APP_TERMINALS] = terminals
+    app[APP_LABS] = labs
+    app[APP_EFFECTIVE_PORT] = effective_port_box
+
+    loopback_only = _loopback_only_for(config)
+    handle_vendor = make_vendor_xterm_handler(vendor_assets)
+    handle_term_page, handle_term_ws = make_terminal_handlers(
+        auth=auth,
+        registry=registry,
+        worktrees=worktrees,
+        terminals=terminals,
+        hub_port_getter=_effective_hub_port,
+        lan=config.lan,
+        loopback_only=loopback_only,
+        bound_port_getter=_effective_hub_port,
+        on_activity=labs.mark_activity,
+    )
+    handle_files = make_file_viewer_handler(
+        auth=auth,
+        registry=registry,
+        worktrees=worktrees,
+        hub_port_getter=_effective_hub_port,
+        lan=config.lan,
+        loopback_only=loopback_only,
+        bound_port_getter=_effective_hub_port,
+    )
 
     app.router.add_get("/api/health", handle_health)
     app.router.add_get("/api/auth/status", handle_auth_status)
@@ -673,6 +812,9 @@ def create_app(config: HubConfig) -> web.Application:
     app.router.add_post("/api/auth/logout", handle_auth_logout)
     app.router.add_get("/api/repos", handle_list_repos)
     app.router.add_get("/api/repos/{repo_id}", handle_get_repo)
+    app.router.add_get("/api/repos/{repo_id}/lab", handle_get_repo_lab)
+    app.router.add_post("/api/repos/{repo_id}/lab/start", handle_start_repo_lab)
+    app.router.add_post("/api/repos/{repo_id}/lab/stop", handle_stop_repo_lab)
     app.router.add_get("/api/repos/{repo_id}/feed", handle_get_repo_feed)
     app.router.add_get("/api/feeds", handle_get_all_feeds)
     app.router.add_post("/api/repos/{repo_id}/actions/{action_id}", handle_run_action)
@@ -681,6 +823,12 @@ def create_app(config: HubConfig) -> web.Application:
     app.router.add_get("/api/saves/{slot}", handle_get_save)
     app.router.add_put("/api/saves/{slot}", handle_put_save)
     app.router.add_get("/api/events", handle_events_ws)
+    app.router.add_get("/static/vendor/xterm/{filename:.*}", handle_vendor)
+    app.router.add_get("/term/{repo_id}", handle_term_page)
+    app.router.add_get("/term/{repo_id}/ws", handle_term_ws)
+    app.router.add_get("/files/{repo_id}", handle_files)
+    app.router.add_get("/files/{repo_id}/", handle_files)
+    app.router.add_get("/files/{repo_id}/{rel_path:.*}", handle_files)
     app.router.add_get("/hub.js", handle_hub_js)
     app.router.add_get("/", handle_static)
     app.router.add_get("/{tail:.*}", handle_static)
@@ -690,13 +838,18 @@ def create_app(config: HubConfig) -> web.Application:
         await wt_mgr.initialize()
         if application[APP_CONFIG].start_watcher:
             wt_mgr.start_watcher()
+        await application[APP_LABS].start()
 
     async def _on_shutdown(application: web.Application) -> None:
         await application[APP_WORKTREES].stop_watcher()
+        await application[APP_TERMINALS].close_all()
+        await application[APP_LABS].stop_all()
         await application[APP_BUS].close_all()
 
     async def _on_cleanup(application: web.Application) -> None:
         await application[APP_WORKTREES].stop_watcher()
+        await application[APP_TERMINALS].close_all()
+        await application[APP_LABS].stop_all()
         application[APP_STORAGE].close()
 
     app.on_startup.append(_on_startup)
@@ -772,6 +925,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=5.0,
         help="Repository watcher poll interval in seconds (default: 5.0).",
     )
+    parser.add_argument(
+        "--lab-idle-timeout",
+        type=float,
+        default=DEFAULT_LAB_IDLE_TIMEOUT_SEC,
+        help="Idle timeout in seconds before stopping on-demand lab UI processes (default: 900.0).",
+    )
     return parser
 
 
@@ -782,6 +941,8 @@ def parse_config(argv: list[str] | None = None) -> HubConfig:
         parser.error("--port must be between 1 and 65535")
     if not math.isfinite(args.watch_interval) or args.watch_interval <= 0:
         parser.error("--watch-interval must be a finite number > 0")
+    if not math.isfinite(args.lab_idle_timeout) or args.lab_idle_timeout <= 0:
+        parser.error("--lab-idle-timeout must be a finite number > 0")
 
     workspace_dir = args.workspace.expanduser().resolve() if args.workspace is not None else _REPO_ROOT.parent.resolve()
     data_dir = resolve_data_dir(args.data_dir)
@@ -805,6 +966,9 @@ def parse_config(argv: list[str] | None = None) -> HubConfig:
         open_browser=bool(args.open_browser),
         watch_interval=float(args.watch_interval),
         start_watcher=True,
+        lab_idle_timeout=float(args.lab_idle_timeout),
+        bind_lab_ports=True,
+        ephemeral_lab_ports=False,
     )
 
 
@@ -884,28 +1048,28 @@ async def _serve(config: HubConfig) -> int:
         )
 
     runner = web.AppRunner(app, access_log=None)
-    await runner.setup()
-    site = web.TCPSite(runner, host=config.host, port=config.port)
-    await site.start()
-
-    browse_host = "127.0.0.1" if config.host in ("0.0.0.0", "::") else config.host
-    url = f"http://{browse_host}:{config.port}/"
-    LOGGER.info("Living Settlement Hub listening on %s", url)
-    if config.open_browser:
-        try:
-            webbrowser.open(url)
-        except Exception:
-            LOGGER.warning("Could not launch web browser automatically for %s", url)
-
-    stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except NotImplementedError:
-            pass
-
     try:
+        await runner.setup()
+        site = web.TCPSite(runner, host=config.host, port=config.port)
+        await site.start()
+
+        browse_host = "127.0.0.1" if config.host in ("0.0.0.0", "::") else config.host
+        url = f"http://{browse_host}:{config.port}/"
+        LOGGER.info("Living Settlement Hub listening on %s", url)
+        if config.open_browser:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                LOGGER.warning("Could not launch web browser automatically for %s", url)
+
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, stop_event.set)
+            except NotImplementedError:
+                pass
+
         await stop_event.wait()
     finally:
         await runner.cleanup()
