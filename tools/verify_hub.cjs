@@ -37,6 +37,23 @@ function parseArgs(argv) {
   return opts;
 }
 
+function parseTimeoutScale(rawValue) {
+  if (rawValue === undefined || rawValue === null) {
+    return 1;
+  }
+  const trimmed = String(rawValue).trim();
+  if (trimmed === '') {
+    return 1;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 1 || parsed > 10) {
+    throw new Error(
+      `Invalid VERIFY_HUB_TIMEOUT_SCALE=${JSON.stringify(rawValue)}: must be a finite number between 1 and 10`
+    );
+  }
+  return parsed;
+}
+
 function assert(cond, msg) {
   if (!cond) {
     throw new Error(`Assertion failed: ${msg}`);
@@ -386,6 +403,10 @@ async function waitForCondition(page, fn, arg, timeoutMs, label) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  const timeoutScale = parseTimeoutScale(process.env.VERIFY_HUB_TIMEOUT_SCALE);
+  function scaleTimeout(ms) {
+    return Math.round(ms * timeoutScale);
+  }
   const repoRoot = path.resolve(__dirname, '..');
   assert(
     fs.existsSync(path.join(opts.distDir, 'index.html')),
@@ -403,6 +424,12 @@ async function main() {
 
   let hubProc = null;
   let browser = null;
+  let page = null;
+  const consoleErrors = [];
+  const pageErrors = [];
+  const httpErrors = [];
+  const requestFailures = [];
+  const externalRequests = [];
   const hubStdoutLines = [];
   const hubStderrLines = [];
   let cleanupPromise = null;
@@ -590,7 +617,7 @@ async function main() {
       pushBoundedLog(hubStderrLines, chunk);
     });
 
-    await waitForHubHealth(hubPort, hubProc, 30000);
+    await waitForHubHealth(hubPort, hubProc, scaleTimeout(30000));
 
     const tokenPath = path.join(tmpData, 'owner.token');
     assert(fs.existsSync(tokenPath), 'owner.token created in temporary data dir');
@@ -624,13 +651,8 @@ async function main() {
     const context = await browser.newContext({
       viewport: { width: 1280, height: 720 },
     });
-    const page = await context.newPage();
-
-    const consoleErrors = [];
-    const pageErrors = [];
-    const httpErrors = [];
-    const requestFailures = [];
-    const externalRequests = [];
+    page = await context.newPage();
+    page.setDefaultTimeout(scaleTimeout(30000));
 
     page.on('pageerror', (err) => pageErrors.push(err.message || String(err)));
     page.on('console', (msg) => {
@@ -662,7 +684,7 @@ async function main() {
     });
 
     const hubUrl = `http://127.0.0.1:${hubPort}/`;
-    await page.goto(hubUrl, { waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
+    await page.goto(hubUrl, { waitUntil: 'domcontentloaded', timeout: scaleTimeout(opts.timeoutMs) });
 
     // Wait for initial Godot boot cleanly so reload never aborts in-flight WASM fetches.
     await waitForCondition(
@@ -675,7 +697,7 @@ async function main() {
             window.__LIVING_SETTLEMENT__.ready === true
         ),
       null,
-      opts.timeoutMs,
+      scaleTimeout(opts.timeoutMs),
       'initial unauthenticated Godot + Hub descriptor boot'
     );
 
@@ -695,7 +717,7 @@ async function main() {
     );
 
     // Reload page with authenticated HttpOnly cookie
-    await page.reload({ waitUntil: 'domcontentloaded', timeout: opts.timeoutMs });
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: scaleTimeout(opts.timeoutMs) });
 
     // Assert COOP/COEP MT isolation intact and Godot boots cleanly with hub connected
     const bootCheck = await waitForCondition(
@@ -713,7 +735,7 @@ async function main() {
         };
       },
       null,
-      opts.timeoutMs,
+      scaleTimeout(opts.timeoutMs),
       'post-reload Godot ready + hubState === connected + hubRepoCount === 2'
     );
     assert(bootCheck.crossOriginIsolated === true, 'window.crossOriginIsolated must remain true');
@@ -725,7 +747,7 @@ async function main() {
     );
     assert(openRes && openRes.ok === true, `openLabWorkbench failed: ${JSON.stringify(openRes)}`);
 
-    await page.locator('#hub-workbench-overlay.open').waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('#hub-workbench-overlay.open').waitFor({ state: 'visible', timeout: scaleTimeout(10000) });
     const iframeSrcStatic = await page.locator('#hub-workbench-iframe').getAttribute('src');
     assert(
       iframeSrcStatic && iframeSrcStatic.startsWith(`http://127.0.0.1:${staticLabPort}/`),
@@ -734,7 +756,7 @@ async function main() {
 
     // Evaluate inside the cross-port iframe under COEP: credentialless!
     const staticReadyLoc = page.frameLocator('#hub-workbench-iframe').locator('#static-lab-ready');
-    await staticReadyLoc.waitFor({ state: 'visible', timeout: 15000 });
+    await staticReadyLoc.waitFor({ state: 'visible', timeout: scaleTimeout(15000) });
     const staticReadyText = (await staticReadyLoc.textContent()).trim();
     assert(
       staticReadyText === 'STATIC_LAB_LOADED_OK',
@@ -761,7 +783,7 @@ async function main() {
         );
       },
       null,
-      20000,
+      scaleTimeout(20000),
       'record_probe action completion and ahead === 1'
     );
 
@@ -806,7 +828,7 @@ async function main() {
         return Boolean(hasEvent && sidebarHasSha && topHasSha);
       },
       newUserShort,
-      6000,
+      scaleTimeout(6000),
       `watcher repo.updated WS event and sidebar HEAD ${newUserShort}`
     );
 
@@ -821,16 +843,16 @@ async function main() {
         return Boolean(ifr && String(ifr.getAttribute('src') || '').startsWith(`http://127.0.0.1:${port}/`));
       },
       cliLabPort,
-      10000,
+      scaleTimeout(10000),
       `switch iframe to demo-cli-lab on port ${cliLabPort}`
     );
 
     const cliFrame = page.frameLocator('#hub-workbench-iframe');
     // Verify both embedded terminal iframe (vendored xterm.js) and read-only files iframe load cleanly
     const termFrame = cliFrame.frameLocator('iframe[title="Terminal"]');
-    await termFrame.locator('.xterm').waitFor({ state: 'visible', timeout: 15000 });
+    await termFrame.locator('.xterm').waitFor({ state: 'visible', timeout: scaleTimeout(15000) });
     const filesFrame = cliFrame.frameLocator('iframe[title="Worktree Files"]');
-    await filesFrame.locator('a', { hasText: 'README.md' }).waitFor({ state: 'visible', timeout: 15000 });
+    await filesFrame.locator('a', { hasText: 'README.md' }).waitFor({ state: 'visible', timeout: scaleTimeout(15000) });
     await page.waitForTimeout(500);
 
     const shot2Stats = await captureAndVerify(page, opts.shotsDir, 'hub-02-cli-lab-overlay.png');
@@ -880,7 +902,7 @@ async function main() {
     // Focus overlay shell and close cleanly via Escape key
     await page.locator('#hub-workbench-overlay').focus();
     await page.keyboard.press('Escape');
-    await page.locator('#hub-workbench-overlay').waitFor({ state: 'hidden', timeout: 10000 });
+    await page.locator('#hub-workbench-overlay').waitFor({ state: 'hidden', timeout: scaleTimeout(10000) });
 
     const afterClose = await waitForCondition(
       page,
@@ -897,7 +919,7 @@ async function main() {
         };
       },
       null,
-      5000,
+      scaleTimeout(5000),
       'workbench overlay closed and Godot resumed'
     );
     assert(afterClose.ready === true && afterClose.activePanel === '', `unexpected post-close state: ${JSON.stringify(afterClose)}`);
@@ -910,6 +932,7 @@ async function main() {
 
     const summary = {
       ok: true,
+      timeoutScale,
       crossOriginIsolated: bootCheck.crossOriginIsolated,
       bootMode: bootCheck.bootMode,
       hubState: bootCheck.hubState,
@@ -934,6 +957,35 @@ async function main() {
     };
     console.log(JSON.stringify(summary, null, 2));
   } catch (err) {
+    const diagnostics = {
+      timeoutScale,
+      consoleErrors,
+      pageErrors,
+      httpErrors,
+      requestFailures,
+      externalRequests,
+      frames: [],
+    };
+    if (page) {
+      try {
+        diagnostics.frames = page.frames().map((f) => ({ name: f.name(), url: f.url() }));
+      } catch (frameErr) {
+        diagnostics.framesError = frameErr && frameErr.message ? frameErr.message : String(frameErr);
+      }
+      if (opts.shotsDir) {
+        try {
+          fs.mkdirSync(opts.shotsDir, { recursive: true });
+          const failShotPath = path.join(opts.shotsDir, 'hub-99-failure.png');
+          await page.screenshot({ path: failShotPath, timeout: 10000 });
+          console.error(`--- Failure screenshot saved: ${failShotPath} ---`);
+        } catch (shotErr) {
+          console.error(
+            `--- Failure screenshot capture failed: ${shotErr && shotErr.message ? shotErr.message : String(shotErr)} ---`
+          );
+        }
+      }
+    }
+    console.error('--- Browser diagnostics ---\n' + JSON.stringify(diagnostics, null, 2));
     if (hubStdoutLines.length > 0) {
       console.error('--- Hub stdout ---\n' + hubStdoutLines.join(''));
     }

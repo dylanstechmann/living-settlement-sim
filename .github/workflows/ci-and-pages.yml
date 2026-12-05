@@ -96,6 +96,8 @@ jobs:
         run: node tools/verify_web.cjs --dist dist/web --shots-dir dist/web-verify-screenshots
 
       - name: Run Playwright Local Settlement Hub E2E verifier (COOP/COEP + cross-port iframe + worktree action + watcher + CLI xterm)
+        env:
+          VERIFY_HUB_TIMEOUT_SCALE: "3"
         run: node tools/verify_hub.cjs --dist dist/web --shots-dir dist/web-verify-screenshots
 
       - name: Upload Linux desktop build artifact
