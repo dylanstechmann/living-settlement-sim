@@ -39,6 +39,7 @@ from hub.auth import (  # noqa: E402
     AuthManager,
     AuthPrincipal,
     ensure_private_dir,
+    is_valid_host_header,
     require_same_origin,
     require_valid_host,
     resolve_data_dir,
@@ -355,12 +356,23 @@ async def handle_auth_logout(request: web.Request) -> web.Response:
     return resp
 
 
+def _safe_request_host(request: web.Request) -> str | None:
+    cfg = request.app[APP_CONFIG]
+    if not is_valid_host_header(
+        request,
+        loopback_only=_loopback_only_for(cfg),
+        bound_port=request.app[APP_EFFECTIVE_PORT][0],
+    ):
+        return None
+    return request.headers.get("Host")
+
+
 def _enrich_repo_dict(request: web.Request, repo_dict: dict[str, Any]) -> dict[str, Any]:
     labs = request.app[APP_LABS]
     extra = labs.get_repo_lab_fields(
         repo_dict["id"],
         scheme=request.scheme,
-        request_host=request.headers.get("Host"),
+        request_host=_safe_request_host(request),
     )
     return {**repo_dict, **extra}
 
@@ -623,7 +635,7 @@ async def handle_hub_js(request: web.Request) -> web.Response:
     cfg = request.app[APP_CONFIG]
     registry = request.app[APP_REGISTRY]
     labs = request.app[APP_LABS]
-    req_host = request.headers.get("Host")
+    req_host = _safe_request_host(request)
     descriptor = {
         "apiBase": "/api",
         "enabled": True,
@@ -784,6 +796,7 @@ def create_app(config: HubConfig) -> web.Application:
     app[APP_EFFECTIVE_PORT] = effective_port_box
 
     loopback_only = _loopback_only_for(config)
+    allow_non_loopback_ancestors = not loopback_only
     handle_vendor = make_vendor_xterm_handler(vendor_assets)
     handle_term_page, handle_term_ws = make_terminal_handlers(
         auth=auth,
@@ -791,7 +804,7 @@ def create_app(config: HubConfig) -> web.Application:
         worktrees=worktrees,
         terminals=terminals,
         hub_port_getter=_effective_hub_port,
-        lan=config.lan,
+        lan=allow_non_loopback_ancestors,
         loopback_only=loopback_only,
         bound_port_getter=_effective_hub_port,
         on_activity=labs.mark_activity,
@@ -801,7 +814,7 @@ def create_app(config: HubConfig) -> web.Application:
         registry=registry,
         worktrees=worktrees,
         hub_port_getter=_effective_hub_port,
-        lan=config.lan,
+        lan=allow_non_loopback_ancestors,
         loopback_only=loopback_only,
         bound_port_getter=_effective_hub_port,
     )

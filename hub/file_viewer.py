@@ -229,9 +229,10 @@ def resolve_worktree_path(
 def _read_regular_file_bounded(resolved: Path, max_bytes: int) -> tuple[bytes, int, bool]:
     """Safely read a regular file without following final symlinks, returning (data, total_size, truncated)."""
     nofollow = getattr(os, "O_NOFOLLOW", 0)
+    nonblock = getattr(os, "O_NONBLOCK", 0)
     try:
         if os.name != "nt":
-            fd = os.open(str(resolved), os.O_RDONLY | nofollow)
+            fd = os.open(str(resolved), os.O_RDONLY | nofollow | nonblock)
             try:
                 st = os.fstat(fd)
                 if not stat.S_ISREG(st.st_mode):

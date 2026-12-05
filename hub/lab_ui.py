@@ -24,6 +24,7 @@ from hub.auth import (
     AuthManager,
     _parse_host_header,
     build_frame_ancestors_sources,
+    is_same_origin_request,
     require_same_origin,
     require_valid_host,
     rewrite_csp_frame_ancestors,
@@ -62,19 +63,22 @@ HOP_BY_HOP_HEADERS = frozenset(
     }
 )
 
+SAFE_HTTP_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
 STRIP_PROXY_REQUEST_HEADERS = HOP_BY_HOP_HEADERS | frozenset(
     {
         "host",
         "cookie",
         "authorization",
         "content-length",
+        "origin",
+        "referer",
     }
 )
 
 STRIP_PROXY_WS_HEADERS = frozenset(
     {
         *STRIP_PROXY_REQUEST_HEADERS,
-        "origin",
         "sec-websocket-key",
         "sec-websocket-version",
         "sec-websocket-extensions",
@@ -142,6 +146,30 @@ def _connection_header_tokens(headers: Any) -> set[str]:
 def _is_websocket_upgrade(request: web.BaseRequest) -> bool:
     raw = request.headers.get("Upgrade", "")
     return "websocket" in {tok.strip().lower() for tok in raw.split(",") if tok.strip()}
+
+
+def _is_hub_reserved_path(path: str) -> bool:
+    return (
+        path in ("/files", "/term", "/static/vendor/xterm")
+        or path.startswith(("/files/", "/term/", "/static/vendor/xterm/"))
+    )
+
+
+def _open_private_log_file(path: Path) -> Any:
+    """Open a lab log file safely with O_NOFOLLOW and 0600 permissions on POSIX."""
+    if path.is_symlink():
+        raise PermissionError(f"Refusing to write symlinked lab log: {path.name}")
+    if os.name != "nt":
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow
+        fd = os.open(str(path), flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            return os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+    return path.open("wb")
 
 
 def _browse_host_for(request_host: str | None, fallback_host: str, scheme: str) -> str:
@@ -308,9 +336,11 @@ class LabProcessManager:
         self.hub_port_getter = hub_port_getter
         self.idle_timeout_sec = float(idle_timeout_sec)
         self.startup_timeout_sec = float(startup_timeout_sec)
+        self.max_proxy_response_bytes = MAX_PROXY_RESPONSE_BYTES
         self.bind_lab_ports = bool(bind_lab_ports)
         self.ephemeral_lab_ports = bool(ephemeral_lab_ports)
         self._loopback_only = (not self.lan) and (self.host.strip().lower().strip("[]") in LOOPBACK_HOSTS)
+        self._allow_non_loopback_ancestors = not self._loopback_only
 
         self._states: dict[str, _LabState] = {
             entry.id: _LabState(entry=entry, effective_ui_kind=entry.ui.kind)
@@ -512,7 +542,7 @@ class LabProcessManager:
         written = 0
         truncated_noted = False
         try:
-            with log_path.open("wb") as fh:
+            with _open_private_log_file(log_path) as fh:
                 while True:
                     chunk = await stream.read(4096)
                     if not chunk:
@@ -658,33 +688,37 @@ class LabProcessManager:
                 return False
 
             state.proc = proc
-            state.log_task = asyncio.create_task(
-                self._drain_lab_logs(repo_id, proc.stdout),
-                name=f"lab_log_{repo_id}",
-            )
+            try:
+                state.log_task = asyncio.create_task(
+                    self._drain_lab_logs(repo_id, proc.stdout),
+                    name=f"lab_log_{repo_id}",
+                )
 
-            health_path = entry.ui.health_path or "/"
-            health_url = f"http://127.0.0.1:{entry.ui.upstream_port}{health_path}"
-            client = self._ensure_http_client()
-            deadline = time.monotonic() + self.startup_timeout_sec
+                health_path = entry.ui.health_path or "/"
+                health_url = f"http://127.0.0.1:{entry.ui.upstream_port}{health_path}"
+                client = self._ensure_http_client()
+                deadline = time.monotonic() + self.startup_timeout_sec
 
-            while time.monotonic() < deadline:
-                if proc.returncode is not None:
-                    break
-                remaining = max(0.05, deadline - time.monotonic())
-                try:
-                    timeout = aiohttp.ClientTimeout(total=min(1.0, remaining))
-                    async with client.get(health_url, timeout=timeout, allow_redirects=False) as resp:
-                        await resp.read()
-                        if 200 <= resp.status < 400:
-                            state.running = True
-                            state.effective_ui_kind = "command"
-                            state.fallback_reason = None
-                            state.last_activity = time.monotonic()
-                            return True
-                except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
-                    pass
-                await asyncio.sleep(0.08)
+                while time.monotonic() < deadline:
+                    if proc.returncode is not None:
+                        break
+                    remaining = max(0.05, deadline - time.monotonic())
+                    try:
+                        timeout = aiohttp.ClientTimeout(total=min(1.0, remaining))
+                        async with client.get(health_url, timeout=timeout, allow_redirects=False) as resp:
+                            await resp.content.read(65536)
+                            if 200 <= resp.status < 400:
+                                state.running = True
+                                state.effective_ui_kind = "command"
+                                state.fallback_reason = None
+                                state.last_activity = time.monotonic()
+                                return True
+                    except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+                        pass
+                    await asyncio.sleep(0.08)
+            except BaseException:
+                await self._stop_process_unlocked(state)
+                raise
 
             rc = proc.returncode
             await self._stop_process_unlocked(state)
@@ -748,7 +782,7 @@ class LabProcessManager:
                         resp.headers["Content-Security-Policy"] = rewrite_csp_frame_ancestors(
                             resp.headers.get("Content-Security-Policy"),
                             hub_port=hub_port,
-                            lan=self.lan,
+                            lan=self._allow_non_loopback_ancestors,
                             request_host=req_host,
                         )
                 return resp
@@ -761,8 +795,8 @@ class LabProcessManager:
                 )
                 principal = self.auth.require_auth(request, owner_only=False)
                 is_ws = _is_websocket_upgrade(request)
-                is_mutation = request.method.upper() in ("POST", "PUT", "DELETE", "PATCH")
-                if is_mutation and principal.role != "owner":
+                is_mutation = request.method.upper() not in SAFE_HTTP_METHODS
+                if (is_mutation or is_ws) and principal.role != "owner":
                     raise web.HTTPForbidden(
                         text='{"error": "owner_role_required"}',
                         content_type="application/json",
@@ -793,7 +827,7 @@ class LabProcessManager:
             worktrees=self.worktrees,
             terminals=self.terminals,
             hub_port_getter=self.hub_port_getter,
-            lan=self.lan,
+            lan=self._allow_non_loopback_ancestors,
             loopback_only=self._loopback_only,
             bound_port_getter=_bound_port_getter,
             allowed_repo_id=repo_id,
@@ -804,7 +838,7 @@ class LabProcessManager:
             registry=self.registry,
             worktrees=self.worktrees,
             hub_port_getter=self.hub_port_getter,
-            lan=self.lan,
+            lan=self._allow_non_loopback_ancestors,
             loopback_only=self._loopback_only,
             bound_port_getter=_bound_port_getter,
             allowed_repo_id=repo_id,
@@ -818,6 +852,19 @@ class LabProcessManager:
         app.router.add_get("/files/{repo_id}/{rel_path:.*}", handle_files)
 
         async def _handle_lab_root(request: web.Request) -> web.StreamResponse:
+            if _is_hub_reserved_path(request.path):
+                if request.method.upper() not in ("GET", "HEAD"):
+                    return web.Response(
+                        status=405,
+                        text='{"error": "method_not_allowed"}',
+                        content_type="application/json",
+                        headers={"Allow": "GET, HEAD"},
+                    )
+                return web.Response(
+                    status=404,
+                    text='{"error": "not_found"}',
+                    content_type="application/json",
+                )
             return await self._dispatch_lab_request(state, request)
 
         app.router.add_route("*", "/", _handle_lab_root)
@@ -839,15 +886,17 @@ class LabProcessManager:
         request: web.Request,
         *,
         is_owner: bool,
+        banner_reason: str | None = None,
     ) -> web.Response:
+        effective_reason = banner_reason if banner_reason is not None else state.fallback_reason
         if request.method.upper() not in ("GET", "HEAD"):
             return web.Response(
-                status=503 if state.fallback_reason else 405,
+                status=503 if effective_reason else 405,
                 text=json.dumps(
                     {
                         "error": "cli_workbench_read_only",
                         "effective_ui_kind": "cli",
-                        "fallback_reason": state.fallback_reason,
+                        "fallback_reason": effective_reason,
                     },
                     sort_keys=True,
                     ensure_ascii=True,
@@ -857,11 +906,11 @@ class LabProcessManager:
         body = _render_cli_workbench_html(
             state.entry,
             is_owner=is_owner,
-            fallback_reason=state.fallback_reason,
+            fallback_reason=effective_reason,
         )
         fa = build_frame_ancestors_sources(
             self.hub_port_getter(),
-            lan=self.lan,
+            lan=self._allow_non_loopback_ancestors,
             request_host=request.headers.get("Host"),
         )
         return web.Response(
@@ -919,6 +968,15 @@ class LabProcessManager:
                 content_type="application/json",
             )
 
+        if not static_root.is_dir():
+            if not request.match_info.get("tail", "").strip("/"):
+                return self._serve_cli_workbench(state, request, is_owner=is_owner)
+            return web.Response(
+                status=404,
+                text='{"error": "not_found"}',
+                content_type="application/json",
+            )
+
         tail = request.match_info.get("tail", "")
         try:
             resolved, _ = resolve_worktree_path(static_root, tail, raw_url_path=request.raw_path)
@@ -957,13 +1015,32 @@ class LabProcessManager:
         *,
         is_owner: bool,
     ) -> web.StreamResponse:
-        ok = await self.ensure_command_running(state.entry.id, force_retry=False)
-        if not ok:
-            return self._serve_cli_workbench(state, request, is_owner=is_owner)
+        if not is_owner:
+            # Spectators must never trigger lazy subprocess startup on a stopped command lab.
+            if not (state.running and state.proc is not None and state.proc.returncode is None):
+                return self._serve_cli_workbench(
+                    state,
+                    request,
+                    is_owner=False,
+                    banner_reason="Lab process is stopped; only the hub owner can start on-demand lab UIs.",
+                )
+        else:
+            ok = await self.ensure_command_running(state.entry.id, force_retry=False)
+            if not ok:
+                return self._serve_cli_workbench(state, request, is_owner=True)
 
         if _is_websocket_upgrade(request):
             return await self._proxy_websocket(state, request)
         return await self._proxy_http(state, request, is_owner=is_owner)
+
+    @staticmethod
+    def _abort_request_transport(request: web.BaseRequest) -> None:
+        transport = getattr(request, "transport", None)
+        if transport is not None and not transport.is_closing():
+            try:
+                transport.close()
+            except Exception:
+                pass
 
     async def _proxy_http(
         self,
@@ -999,11 +1076,20 @@ class LabProcessManager:
                 continue
             fwd_headers.append((k, v))
         fwd_headers.append(("Host", f"127.0.0.1:{upstream_port}"))
+        # Rewrite validated same-origin browser Origin to match upstream Host for upstream CSRF checks.
+        if is_same_origin_request(
+            request,
+            require_origin=True,
+            loopback_only=self._loopback_only,
+            bound_port=state.bound_port or state.entry.ui.hub_port,
+        ):
+            fwd_headers.append(("Origin", f"http://127.0.0.1:{upstream_port}"))
 
         raw_path = request.raw_path if request.raw_path.startswith("/") else f"/{request.raw_path}"
         upstream_url = f"http://127.0.0.1:{upstream_port}{raw_path}"
         client = self._ensure_http_client()
         timeout = aiohttp.ClientTimeout(total=PROXY_REQUEST_TIMEOUT_SEC)
+        out: web.StreamResponse | None = None
 
         try:
             async with client.request(
@@ -1015,14 +1101,27 @@ class LabProcessManager:
                 timeout=timeout,
             ) as up_resp:
                 state.last_activity = time.monotonic()
-                up_hop = _connection_header_tokens(up_resp.headers)
+                if (
+                    up_resp.content_length is not None
+                    and up_resp.content_length > self.max_proxy_response_bytes
+                ):
+                    return web.Response(
+                        status=502,
+                        text=json.dumps(
+                            {"error": "upstream_response_too_large"},
+                            sort_keys=True,
+                            ensure_ascii=True,
+                        ),
+                        content_type="application/json",
+                    )
 
+                up_hop = _connection_header_tokens(up_resp.headers)
                 out = web.StreamResponse(status=up_resp.status, reason=up_resp.reason)
-                existing_csp: str | None = None
+                csp_policies: list[str] = []
                 for k, v in up_resp.headers.items():
                     kl = k.lower()
                     if kl == "content-security-policy":
-                        existing_csp = f"{existing_csp}; {v}" if existing_csp else v
+                        csp_policies.append(v)
                         continue
                     if kl in STRIP_PROXY_RESPONSE_HEADERS or kl in up_hop:
                         continue
@@ -1039,12 +1138,13 @@ class LabProcessManager:
                         )
                     out.headers.add(k, v)
 
+                existing_csp = ", ".join(csp_policies) if csp_policies else None
                 out.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
                 out.headers["Cross-Origin-Embedder-Policy"] = "credentialless"
                 out.headers["Content-Security-Policy"] = rewrite_csp_frame_ancestors(
                     existing_csp,
                     hub_port=self.hub_port_getter(),
-                    lan=self.lan,
+                    lan=self._allow_non_loopback_ancestors,
                     request_host=request.headers.get("Host"),
                 )
 
@@ -1053,13 +1153,18 @@ class LabProcessManager:
                     sent = 0
                     async for chunk in up_resp.content.iter_chunked(65536):
                         sent += len(chunk)
-                        if sent > MAX_PROXY_RESPONSE_BYTES:
-                            break
+                        if sent > self.max_proxy_response_bytes:
+                            self._abort_request_transport(request)
+                            return out
                         state.last_activity = time.monotonic()
                         await out.write(chunk)
                 await out.write_eof()
                 return out
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ConnectionResetError) as exc:
+            if out is not None and out.prepared:
+                LOGGER.warning("Upstream HTTP stream interrupted mid-response for %s: %s", state.entry.id, exc)
+                self._abort_request_transport(request)
+                return out
             LOGGER.warning("Upstream HTTP proxy error for %s: %s", state.entry.id, exc)
             async with state.lock:
                 if state.proc is not None and state.proc.returncode is not None:
@@ -1081,12 +1186,12 @@ class LabProcessManager:
             return web.Response(status=502, text='{"error": "upstream_unavailable"}', content_type="application/json")
 
         extra_hop = _connection_header_tokens(request.headers)
-        fwd_headers: dict[str, str] = {}
+        fwd_headers: list[tuple[str, str]] = []
         for k, v in request.headers.items():
             kl = k.lower()
             if kl in STRIP_PROXY_WS_HEADERS or kl in extra_hop:
                 continue
-            fwd_headers[k] = v
+            fwd_headers.append((k, v))
 
         raw_protocols = request.headers.get("Sec-WebSocket-Protocol", "")
         protocols = tuple(p.strip() for p in raw_protocols.split(",") if p.strip())
@@ -1117,7 +1222,7 @@ class LabProcessManager:
         downstream_ws.headers["Cross-Origin-Embedder-Policy"] = "credentialless"
         try:
             await downstream_ws.prepare(request)
-        except Exception:
+        except BaseException:
             await upstream_ws.close()
             raise
 
@@ -1146,20 +1251,21 @@ class LabProcessManager:
         t_c2u = asyncio.create_task(_c2u(), name=f"ws_c2u_{state.entry.id}")
         t_u2c = asyncio.create_task(_u2c(), name=f"ws_u2c_{state.entry.id}")
         try:
-            _done, pending = await asyncio.wait({t_c2u, t_u2c}, return_when=asyncio.FIRST_COMPLETED)
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(t_c2u, t_u2c, return_exceptions=True)
+            await asyncio.wait({t_c2u, t_u2c}, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            for task in (t_c2u, t_u2c):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(t_c2u, t_u2c, return_exceptions=True)
             self._active_ws.discard(downstream_ws)
             if not upstream_ws.closed:
                 try:
-                    await upstream_ws.close()
+                    await asyncio.wait_for(upstream_ws.close(), timeout=1.0)
                 except Exception:
                     pass
             if not downstream_ws.closed:
                 try:
-                    await downstream_ws.close()
+                    await asyncio.wait_for(downstream_ws.close(), timeout=1.0)
                 except Exception:
                     pass
         return downstream_ws

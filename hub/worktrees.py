@@ -306,10 +306,13 @@ class WorktreeManager:
         return (self.worktrees_root / repo_id).resolve()
 
     async def ensure_worktree(self, repo_id: str) -> Path | None:
-        """Ensure the isolated worktree for `repo_id` exists, returning its Path or None."""
+        """Ensure the isolated worktree for `repo_id` exists, using a lock-free fast path when ready."""
         entry = self._get_entry(repo_id)
+        state = self._states[entry.id]
+        wt_path = (self.worktrees_root / entry.id).resolve()
+        if state.worktree_ready and wt_path.is_dir() and (wt_path / ".git").exists():
+            return wt_path
         async with self._locks[entry.id]:
-            state = self._states[entry.id]
             return await self._ensure_worktree_unlocked(entry, state)
 
     def _resolve_user_repo(self, entry: RepoEntry) -> Path | None:

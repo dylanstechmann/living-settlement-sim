@@ -465,3 +465,31 @@ async def test_guarded_merge_guards_clean_merge_and_push_flag(tmp_path: Path) ->
         assert git_run(bare_remote, "rev-parse", "refs/heads/main").stdout.strip() == res["merge_commit"]
     finally:
         storage_push.close()
+
+
+@pytest.mark.asyncio
+async def test_ensure_worktree_lock_free_fast_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import hub.worktrees as wt_mod
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    init_temp_repo(ws, "fast-repo", {"README.md": "# Fast\n"})
+
+    mgr, storage, _events = _make_manager(tmp_path, ws, [make_repo_spec("fast-repo")])
+    try:
+        await mgr.initialize()
+        expected_wt = mgr.get_worktree_path("fast-repo")
+        assert mgr.get_repo("fast-repo")["worktree_ready"] is True
+
+        async def _fail_git(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("ensure_worktree fast path must not invoke git")
+
+        monkeypatch.setattr(wt_mod, "_run_git", _fail_git)
+
+        # Even while the per-repo lock is held, ensure_worktree returns immediately via the lock-free fast path
+        async with mgr._locks["fast-repo"]:
+            resolved = await asyncio.wait_for(mgr.ensure_worktree("fast-repo"), timeout=1.0)
+        assert resolved == expected_wt
+    finally:
+        storage.close()

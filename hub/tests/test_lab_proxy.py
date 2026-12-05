@@ -53,14 +53,59 @@ async def handle_echo(request: web.Request) -> web.Response:
         "query": dict(request.query),
         "has_cookie": "Cookie" in request.headers,
         "has_authorization": "Authorization" in request.headers,
+        "origin": request.headers.get("Origin"),
+        "referer": request.headers.get("Referer"),
+        "host": request.headers.get("Host"),
         "x_custom": request.headers.get("X-Custom", ""),
         "pid": os.getpid(),
     }
     resp = web.json_response(payload)
     resp.headers["X-Frame-Options"] = "DENY"
-    resp.headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'"
+    resp.headers["Content-Security-Policy"] = (
+        "default-src 'self'; frame-ancestors 'none', "
+        "script-src 'self'; frame-ancestors https://other.example"
+    )
     resp.headers.add("Set-Cookie", "settlement_hub_session=hijacked; Path=/")
     resp.headers.add("Set-Cookie", "lab_pref=1; Path=/")
+    return resp
+
+
+async def handle_strict_origin(request: web.Request) -> web.Response:
+    host = request.headers.get("Host", "")
+    origin = request.headers.get("Origin", "")
+    if origin != f"http://{host}":
+        return web.json_response({"error": "origin_mismatch", "host": host, "origin": origin}, status=403)
+    data = await request.json()
+    return web.json_response(
+        {
+            "ok": True,
+            "host": host,
+            "origin": origin,
+            "referer": request.headers.get("Referer"),
+            "data": data,
+        }
+    )
+
+
+async def handle_oversized_cl(_request: web.Request) -> web.Response:
+    return web.Response(status=200, body=b"X" * 16384, content_type="application/octet-stream")
+
+
+async def handle_stream_oversized(request: web.Request) -> web.StreamResponse:
+    resp = web.StreamResponse(status=200, headers={"Content-Type": "application/octet-stream"})
+    await resp.prepare(request)
+    for _ in range(16):
+        await resp.write(b"Z" * 1024)
+    await resp.write_eof()
+    return resp
+
+
+async def handle_stream_abort(request: web.Request) -> web.StreamResponse:
+    resp = web.StreamResponse(status=200, headers={"Content-Type": "text/plain"})
+    await resp.prepare(request)
+    await resp.write(b"FIRST_CHUNK")
+    if request.transport is not None:
+        request.transport.abort()
     return resp
 
 
@@ -102,6 +147,10 @@ app = web.Application()
 app.router.add_get("/health", handle_health)
 app.router.add_get("/echo", handle_echo)
 app.router.add_post("/submit", handle_submit)
+app.router.add_post("/strict-origin", handle_strict_origin)
+app.router.add_get("/oversized-cl", handle_oversized_cl)
+app.router.add_get("/stream-oversized", handle_stream_oversized)
+app.router.add_get("/stream-abort", handle_stream_abort)
 app.router.add_get("/ws", handle_ws)
 web.run_app(app, host="127.0.0.1", port=port, access_log=None, print=lambda *_a, **_k: None)
 """
@@ -187,6 +236,13 @@ async def test_static_lab_ui_port_headers_auth_and_confinement(tmp_path: Path, a
     assert '"files_url": "/files/static-lab"' in js_text
     assert owner_token not in js_text
     assert str(tmp_path) not in js_text
+
+    # Spoofed Host header on /hub.js must NOT be reflected into lab_url in loopback mode
+    r_hub_js_spoof = await client.get("/hub.js", headers={"Host": f"evil.example:{client.port}"})
+    assert r_hub_js_spoof.status == 200
+    spoof_js = await r_hub_js_spoof.text()
+    assert "evil.example" not in spoof_js
+    assert f"http://127.0.0.1:{lab_port}/" in spoof_js
 
     # Plant escaping symlinks inside worktree docs/
     wt = app[APP_WORKTREES].get_worktree_path("static-lab")
@@ -363,12 +419,49 @@ async def test_command_lab_http_ws_proxy_header_stripping_and_idle_reaper(
     session_cookie_val = r_login.cookies[SESSION_COOKIE_NAME].value
 
     async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as raw_http:
-        # First GET lazily starts dummy_lab.py, health-checks it, and proxies response
+        # 1) Spectator GET on a stopped command lab must NOT launch the subprocess
+        async with raw_http.get(
+            f"{lab_base}/",
+            headers={"Authorization": f"Bearer {spectator_token}"},
+        ) as resp:
+            assert resp.status == 200
+            body = await resp.text()
+            assert "stopped" in body.lower()
+            assert "Owner Only" in body
+        assert (await (await client.get("/api/repos/cmd-lab/lab", headers=owner_hdrs)).json())["running"] is False
+
+        # 2) Non-GET/HEAD requests to hub-reserved prefixes on a stopped command lab return 405 without launching upstream
+        for method, reserved_path in (
+            ("POST", "/files/cmd-lab/dummy_lab.py"),
+            ("POST", "/term/cmd-lab"),
+            ("DELETE", "/static/vendor/xterm/xterm.js"),
+        ):
+            async with raw_http.request(
+                method,
+                f"{lab_base}{reserved_path}",
+                headers={"Authorization": f"Bearer {owner_token}", "Origin": lab_base},
+            ) as resp:
+                assert resp.status == 405, f"expected 405 for {method} {reserved_path}, got {resp.status}"
+                assert resp.headers["Cross-Origin-Resource-Policy"] == "cross-origin"
+                assert resp.headers["Cross-Origin-Embedder-Policy"] == "credentialless"
+        assert (await (await client.get("/api/repos/cmd-lab/lab", headers=owner_hdrs)).json())["running"] is False
+
+        # 3) Spectator custom non-safe HTTP method (MKCOL) blocked with 403 via safe-method allowlist
+        async with raw_http.request(
+            "MKCOL",
+            f"{lab_base}/anything",
+            headers={"Authorization": f"Bearer {spectator_token}", "Origin": lab_base},
+        ) as resp:
+            assert resp.status == 403
+
+        # First owner GET lazily starts dummy_lab.py, health-checks it, and proxies response
         async with raw_http.get(
             f"{lab_base}/echo?k=1",
             headers={
                 "Cookie": f"{SESSION_COOKIE_NAME}={session_cookie_val}",
                 "Authorization": f"Bearer {owner_token}",
+                "Origin": "https://evil.example",  # cross-origin on GET must be stripped, not rewritten
+                "Referer": "https://evil.example/page",
                 "X-Custom": "hub-proxy-test",
             },
         ) as resp:
@@ -378,27 +471,64 @@ async def test_command_lab_http_ws_proxy_header_stripping_and_idle_reaper(
             assert "X-Frame-Options" not in resp.headers
             csp = resp.headers["Content-Security-Policy"]
             assert "default-src 'self'" in csp
+            assert "script-src 'self'" in csp
             assert "frame-ancestors 'none'" not in csp
-            assert "frame-ancestors 'self'" in csp
+            assert "https://other.example" not in csp
+            assert csp.count("frame-ancestors 'self'") == 2
             set_cookies = resp.headers.getall("Set-Cookie", [])
             assert all(SESSION_COOKIE_NAME not in sc for sc in set_cookies)
             assert any("lab_pref=1" in sc for sc in set_cookies)
             data = await resp.json()
             assert data["query"] == {"k": "1"}
             assert data["x_custom"] == "hub-proxy-test"
-            # Neither session cookie nor Bearer token leaked to upstream!
+            # Neither session cookie, Bearer token, nor cross-origin Origin/Referer leaked to upstream!
             assert data["has_cookie"] is False
             assert data["has_authorization"] is False
+            assert data["origin"] is None
+            assert data["referer"] is None
             spawned_pid = int(data["pid"])
 
-        # Lab log file was created under data_dir/logs/
-        assert (data_dir / "logs" / "lab-cmd-lab.log").is_file()
+        # Lab log file was created under data_dir/logs/ with 0600 permissions on POSIX
+        lab_log = data_dir / "logs" / "lab-cmd-lab.log"
+        assert lab_log.is_file()
+        if os.name != "nt":
+            import stat
 
-        # Spectator mutation blocked (403)
+            assert stat.S_IMODE(lab_log.stat().st_mode) == 0o600
+
+        # Upstream enforcing Origin == http://Host succeeds cleanly via hub proxy rewrite (strips Referer)
+        async with raw_http.post(
+            f"{lab_base}/strict-origin",
+            json={"check": "origin_parity"},
+            headers={
+                "Cookie": f"{SESSION_COOKIE_NAME}={session_cookie_val}",
+                "Origin": lab_base,
+                "Referer": f"{lab_base}/panel",
+            },
+        ) as resp:
+            assert resp.status == 200
+            so_data = await resp.json()
+            assert so_data["ok"] is True
+            assert so_data["host"] == f"127.0.0.1:{upstream_port}"
+            assert so_data["origin"] == f"http://127.0.0.1:{upstream_port}"
+            assert so_data["referer"] is None
+            assert so_data["data"] == {"check": "origin_parity"}
+
+        # Spectator mutation and spectator WebSocket blocked (403) even while command lab is running
         async with raw_http.post(
             f"{lab_base}/submit",
             json={"x": 1},
             headers={"Authorization": f"Bearer {spectator_token}", "Origin": lab_base},
+        ) as resp:
+            assert resp.status == 403
+        async with raw_http.get(
+            f"{lab_base}/ws",
+            headers={
+                "Upgrade": "websocket",
+                "Connection": "Upgrade",
+                "Authorization": f"Bearer {spectator_token}",
+                "Origin": lab_base,
+            },
         ) as resp:
             assert resp.status == 403
 
@@ -475,6 +605,44 @@ async def test_command_lab_http_ws_proxy_header_stripping_and_idle_reaper(
 
             await ws_conn.send_bytes(b"\x01\x02\x03")
             assert await asyncio.wait_for(ws_conn.receive_bytes(), timeout=5.0) == b"bin:\x01\x02\x03"
+
+        # Stream corruption prevention: oversized Content-Length -> clean 502 before prepare;
+        # mid-stream cap exceedance & abrupt upstream abort must fail cleanly without smuggling HTTP/1.1 502.
+        orig_cap = app[APP_LABS].max_proxy_response_bytes
+        app[APP_LABS].max_proxy_response_bytes = 4096
+        try:
+            async with raw_http.get(
+                f"{lab_base}/oversized-cl",
+                headers={"Authorization": f"Bearer {owner_token}"},
+            ) as resp:
+                assert resp.status == 502
+                assert resp.headers["Cross-Origin-Resource-Policy"] == "cross-origin"
+                assert resp.headers["Cross-Origin-Embedder-Policy"] == "credentialless"
+                assert (await resp.json())["error"] == "upstream_response_too_large"
+
+            # Chunked response exceeding cap aborts transport so client sees truncation error (no forged EOF)
+            with pytest.raises(aiohttp.ClientError):
+                async with raw_http.get(
+                    f"{lab_base}/stream-oversized",
+                    headers={"Authorization": f"Bearer {owner_token}"},
+                ) as resp:
+                    assert resp.status == 200
+                    await resp.read()
+
+            # Upstream aborting mid-chunked stream fails cleanly without smuggling HTTP/1.1 502 into body
+            partial = bytearray()
+            with pytest.raises(aiohttp.ClientError):
+                async with raw_http.get(
+                    f"{lab_base}/stream-abort",
+                    headers={"Authorization": f"Bearer {owner_token}"},
+                ) as resp:
+                    assert resp.status == 200
+                    async for chunk in resp.content.iter_any():
+                        partial.extend(chunk)
+            assert b"HTTP/1.1 502" not in partial
+            assert b"upstream_bad_gateway" not in partial
+        finally:
+            app[APP_LABS].max_proxy_response_bytes = orig_cap
 
     # Wait for idle reaper (idle_timeout=0.5s) to stop spawned process cleanly
     deadline = time.monotonic() + 5.0
@@ -621,3 +789,66 @@ async def test_failing_command_lab_falls_back_to_cli_and_cli_flags(tmp_path: Pat
     assert st_broken["effective_ui_kind"] == "cli"
     assert st_broken["running"] is False
     assert st_broken["fallback_reason"]
+
+
+@pytest.mark.asyncio
+async def test_command_lab_cancellation_during_startup_cleans_up_unready_process(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    init_temp_repo(ws, "slow-cmd", {"README.md": "# Slow\n"})
+    unused_port = _pick_free_port()
+    reg_path = write_registry_file(
+        tmp_path / "registry.json",
+        [
+            make_repo_spec(
+                "slow-cmd",
+                hub_port=8710,
+                ui={
+                    "kind": "command",
+                    "hub_port": 8710,
+                    # Sleeps forever without listening on upstream_port so health check polls until cancelled
+                    "command": [sys.executable, "-c", "import time; time.sleep(60)"],
+                    "upstream_port": unused_port,
+                    "health_path": "/health",
+                },
+            )
+        ],
+    )
+    cfg = HubConfig(
+        workspace_dir=ws,
+        data_dir=tmp_path / "hub-data",
+        registry_path=reg_path,
+        web_dir=tmp_path / "dist-web",
+        watch_interval=60.0,
+        start_watcher=False,
+        lab_startup_timeout=10.0,
+        bind_lab_ports=True,
+        ephemeral_lab_ports=True,
+    )
+    app = create_app(cfg)
+    _client = await aiohttp_client(app)
+    labs = app[APP_LABS]
+
+    task = asyncio.create_task(labs.ensure_command_running("slow-cmd", force_retry=True))
+    # Wait until subprocess is spawned and polling health
+    deadline = time.monotonic() + 3.0
+    spawned_pid: int | None = None
+    while time.monotonic() < deadline:
+        proc = labs._states["slow-cmd"].proc
+        if proc is not None and proc.pid:
+            spawned_pid = proc.pid
+            break
+        await asyncio.sleep(0.02)
+    assert spawned_pid is not None
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # Unready process must have been terminated, reaped, and cleared from state
+    assert labs._states["slow-cmd"].proc is None
+    assert labs._states["slow-cmd"].running is False
+    with pytest.raises(ProcessLookupError):
+        os.kill(spawned_pid, 0)

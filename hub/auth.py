@@ -472,19 +472,22 @@ def rewrite_csp_frame_ancestors(
     lan: bool = False,
     request_host: str | None = None,
 ) -> str:
-    """Strip any existing frame-ancestors CSP directive and append hub-allowing frame-ancestors."""
+    """Strip any existing frame-ancestors CSP directive(s) across policies and set hub-allowing frame-ancestors."""
     fa = f"frame-ancestors {build_frame_ancestors_sources(hub_port, lan=lan, request_host=request_host)}"
     if not existing_csp or not existing_csp.strip():
         return fa
-    kept: list[str] = []
-    for part in existing_csp.split(";"):
-        stripped = part.strip()
-        if not stripped:
-            continue
-        directive_name = stripped.split(None, 1)[0].lower()
-        if directive_name == "frame-ancestors":
-            continue
-        kept.append(stripped)
-    kept.append(fa)
-    return "; ".join(kept)
+    rewritten_policies: list[str] = []
+    for policy in existing_csp.split(","):
+        kept: list[str] = []
+        for part in policy.split(";"):
+            stripped = part.strip()
+            if not stripped:
+                continue
+            directive_name = stripped.split(None, 1)[0].lower()
+            if directive_name == "frame-ancestors":
+                continue
+            kept.append(stripped)
+        kept.append(fa)
+        rewritten_policies.append("; ".join(kept))
+    return ", ".join(rewritten_policies) if rewritten_policies else fa
 

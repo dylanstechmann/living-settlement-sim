@@ -301,7 +301,7 @@ class PosixPtySession:
                 close_fds=True,
                 preexec_fn=_attach_ctty,
             )
-        except Exception:
+        except BaseException:
             os.close(master_fd)
             raise
         finally:
@@ -310,12 +310,28 @@ class PosixPtySession:
             except OSError:
                 pass
 
-        os.set_blocking(master_fd, False)
         self._master_fd = master_fd
         self._proc = proc
-        self._loop.add_reader(master_fd, self._on_master_readable)
-        self._reader_attached = True
-        self._writer_task = asyncio.create_task(self._pump_output(), name=f"pty_out_{self.repo_id}")
+        try:
+            os.set_blocking(master_fd, False)
+            self._loop.add_reader(master_fd, self._on_master_readable)
+            self._reader_attached = True
+            self._writer_task = asyncio.create_task(self._pump_output(), name=f"pty_out_{self.repo_id}")
+        except BaseException:
+            if self._reader_attached and self._master_fd is not None:
+                try:
+                    self._loop.remove_reader(self._master_fd)
+                except Exception:
+                    pass
+                self._reader_attached = False
+            if self._master_fd is not None:
+                fd = self._master_fd
+                self._master_fd = None
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            raise
 
     def _signal_eof(self) -> None:
         if self._reader_attached and self._master_fd is not None:
@@ -667,20 +683,25 @@ def _render_terminal_html(repo_id: str, repo_title: str, *, posix_pty_enabled: b
         '      setStatus("Connecting...", "");\n'
         '      const proto = location.protocol === "https:" ? "wss://" : "ws://";\n'
         '      const url = proto + location.host + "/term/" + encodeURIComponent(REPO_ID) + "/ws";\n'
-        "      ws = new WebSocket(url);\n"
-        "      ws.addEventListener(\"open\", function () {\n"
+        "      const sock = new WebSocket(url);\n"
+        "      ws = sock;\n"
+        '      sock.addEventListener("open", function () {\n'
+        "        if (sock !== ws) return;\n"
         '        setStatus("Connected", "ok");\n'
         "        sendResize();\n"
         "        term.focus();\n"
         "      });\n"
-        "      ws.addEventListener(\"message\", function (ev) {\n"
+        '      sock.addEventListener("message", function (ev) {\n'
+        "        if (sock !== ws) return;\n"
         '        if (typeof ev.data === "string") { term.write(ev.data); }\n'
         "      });\n"
-        "      ws.addEventListener(\"close\", function (ev) {\n"
+        '      sock.addEventListener("close", function (ev) {\n'
+        "        if (sock !== ws) return;\n"
         '        setStatus("Disconnected (" + ev.code + ")", "err");\n'
         "        if (ev.reason) { term.writeln(\"\\r\\n[\" + ev.reason + \"]\"); }\n"
         "      });\n"
-        "      ws.addEventListener(\"error\", function () {\n"
+        '      sock.addEventListener("error", function () {\n'
+        "        if (sock !== ws) return;\n"
         '        setStatus("Connection Error", "err");\n'
         "      });\n"
         "    }\n"
@@ -859,7 +880,7 @@ def make_terminal_handlers(
         ws.headers["Cross-Origin-Embedder-Policy"] = "credentialless"
         try:
             await ws.prepare(request)
-        except Exception:
+        except BaseException:
             terminals.release_pending_slot()
             raise
 
@@ -875,10 +896,15 @@ def make_terminal_handlers(
             session.start()
         except Exception as exc:
             terminals.release_pending_slot()
+            await session.close()
             LOGGER.warning("Failed to spawn PTY for %s: %s", repo_id, exc)
             if not ws.closed:
                 await ws.close(code=1011, message=b"failed to start terminal")
             return ws
+        except BaseException:
+            terminals.release_pending_slot()
+            await session.close()
+            raise
 
         terminals.register(session)
         try:
