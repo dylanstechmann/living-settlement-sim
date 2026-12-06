@@ -126,6 +126,7 @@ class RepoUISpec:
     kind: str
     hub_port: int
     static_dir: str | None = None
+    static_index: str = "index.html"
     command: tuple[str, ...] | None = None
     upstream_port: int | None = None
     health_path: str | None = None
@@ -137,6 +138,8 @@ class RepoUISpec:
         }
         if self.kind == "static":
             out["static_dir"] = self.static_dir
+            if self.static_index != "index.html":
+                out["static_index"] = self.static_index
         elif self.kind == "command":
             out["command"] = list(self.command or ())
             out["upstream_port"] = self.upstream_port
@@ -452,7 +455,25 @@ def _parse_ui(raw: Any, *, ctx: str) -> RepoUISpec:
             field_name=f"{ctx}.ui.static_dir",
             allow_dot=True,
         )
-        return RepoUISpec(kind="static", hub_port=hub_port, static_dir=static_dir)
+        raw_index = raw.get("static_index")
+        if raw_index is None:
+            static_index = "index.html"
+        else:
+            static_index = validate_relative_subpath(
+                raw_index,
+                field_name=f"{ctx}.ui.static_index",
+                allow_dot=False,
+            )
+            if not static_index.lower().endswith((".html", ".htm")):
+                raise RegistryError(
+                    f"{ctx}.ui.static_index: must be a relative .html/.htm path (got {static_index!r})"
+                )
+        return RepoUISpec(
+            kind="static",
+            hub_port=hub_port,
+            static_dir=static_dir,
+            static_index=static_index,
+        )
 
     if kind == "command":
         command = _parse_argv_list(raw.get("command"), ctx=f"{ctx}.ui.command")

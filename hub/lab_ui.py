@@ -983,10 +983,13 @@ class LabProcessManager:
             if not resolved.is_relative_to(wt_real):
                 raise FileViewerError(403, "path_escape", "resolved static file escapes worktree")
             if resolved.is_dir():
-                idx_rel = f"{tail.rstrip('/')}/index.html" if tail.strip("/") else "index.html"
+                if tail.strip("/"):
+                    idx_rel = f"{tail.rstrip('/')}/index.html"
+                else:
+                    idx_rel = state.entry.ui.static_index or "index.html"
                 resolved, _ = resolve_worktree_path(static_root, idx_rel)
                 if not resolved.is_relative_to(wt_real):
-                    raise FileViewerError(403, "path_escape", "resolved index.html escapes worktree")
+                    raise FileViewerError(403, "path_escape", f"resolved {idx_rel} escapes worktree")
         except FileViewerError as exc:
             if exc.status == 404 and not tail.strip("/"):
                 return self._serve_cli_workbench(state, request, is_owner=is_owner)

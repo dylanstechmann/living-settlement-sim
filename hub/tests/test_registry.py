@@ -66,6 +66,7 @@ def test_default_registry_loads_all_15_repos_cleanly() -> None:
             assert repo.ui.health_path and repo.ui.health_path.startswith("/")
         if repo.ui.kind == "static":
             assert repo.ui.static_dir is not None
+            assert repo.ui.static_index.lower().endswith((".html", ".htm"))
         for act in repo.actions.values():
             if act.argv[0] == "python3":
                 assert "-B" in act.argv, f"python3 action {repo.id}/{act.id} missing -B"
@@ -178,6 +179,34 @@ def test_registry_rejects_duplicates_and_invalid_ids_and_ui_kinds() -> None:
                 make_repo_spec("repo-a", ui={"kind": "static", "hub_port": 8701, "static_dir": "../etc"})
             )
         )
+
+    # Valid custom static_index vs invalid traversal / non-html
+    reg_custom = validate_registry_data(
+        _base_registry(
+            make_repo_spec(
+                "repo-a",
+                ui={
+                    "kind": "static",
+                    "hub_port": 8701,
+                    "static_dir": "docs",
+                    "static_index": "iris-research-explorer.html",
+                },
+            )
+        )
+    )
+    assert reg_custom.by_id["repo-a"].ui.static_index == "iris-research-explorer.html"
+    assert reg_custom.by_id["repo-a"].ui.to_public_dict()["static_index"] == "iris-research-explorer.html"
+
+    for bad_idx in ("../escape.html", "/etc/passwd.html", ".", "script.py", "data.json", ""):
+        with pytest.raises(RegistryError):
+            validate_registry_data(
+                _base_registry(
+                    make_repo_spec(
+                        "repo-a",
+                        ui={"kind": "static", "hub_port": 8701, "static_dir": "docs", "static_index": bad_idx},
+                    )
+                )
+            )
 
     # Invalid action IDs
     for bad_aid in ["UpperCase", "bad space", "bad/slash", "bad.dot", "", "a" * 65]:

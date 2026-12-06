@@ -481,11 +481,13 @@
       "title": "Reversible Iris Color Change",
       "rel_path": "reversible-iris-color-change",
       "zone_id": "bio_wing",
-      "description": "Theoretical analysis of reversible pharmacological modulation of iris melanin pigmentation.",
+      "description": "Reversible pharmacological modulation of iris melanin pigmentation with coupled PK-optics modeling and interactive research explorer.",
       "feed_adapter": "generic",
       "ui": {
-        "kind": "cli",
-        "hub_port": 8714
+        "kind": "static",
+        "hub_port": 8714,
+        "static_dir": "docs",
+        "static_index": "iris-research-explorer.html"
       },
       "actions": [
         {
