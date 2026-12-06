@@ -4,7 +4,7 @@ The **Living Settlement Hub** (`hub/settlement_hub.py`) is a local, self-hosted 
 
 > **Project Framing & Provenance Notice**
 > - This hub is part of a **personal hobby and learning project** developed with **AI-assisted coding and verification**.
-> - Agent-run test runs, hub actions, and recorded worktree artifacts (`settlement-sim/runs/...`, `settlement-sim/sessions/...`, `experiments/settlement_runs/...`) are distinct from work personally reviewed or merged by the repository owner.
+> - Agent-run test runs, hub actions, recorded worktree telemetry artifacts (`settlement-sim/runs/...`, `settlement-sim/sessions/...`, `experiments/settlement_artifacts/...`), and curated contribution bundles (`experiments/settlement_runs/...`) are distinct from work personally reviewed or merged by the repository owner.
 
 ## Quickstart
 
@@ -73,18 +73,21 @@ When the simulator is hosted through the Local Settlement Hub and signed in as o
 
 On static GitHub Pages (or before owner sign-in), these buttons fail closed offline (`hub_offline` or `owner_auth_required`) with zero outbound network requests and zero console or HTTP errors.
 
-## Two-Way Game-to-Repo Artifacts, Auto-Discovered RL Policies & Opt-In `/spectator` Gallery (Milestone 9)
+## Two-Way Artifacts, Curated Promotions, Sync Status & Opt-In `/spectator` Gallery (Milestones 9-11)
 
-- **Owner-Only Two-Way Experiment Artifact Persistence (`POST /api/repos/<repo_id>/artifacts`):**
-  - Authenticated owner sessions (cookie + same-origin `Origin` header, or `Authorization: Bearer <owner.token>`) can save in-game experiment reports from the Workshop Experiments (`humanoid-robotics`), Bioprinting (`bioprinting-workbench`), and Grow Room (`rural-florida-agriculture`) consoles directly into the target repository's isolated `settlement-sim/live` worktree under `experiments/settlement_runs/<filename>`.
-  - Strict guardrails enforce `^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(json|md)$` (rejecting `/`, `\`, `..`, leading `.`, and Windows reserved device names), `<= 1 MiB` UTF-8 content, valid JSON for `.json` payloads, `O_NOFOLLOW` symlink rejection, single-file `--only` git commits on `settlement-sim/live`, and `repo.artifact_saved` WebSocket broadcasts. Your primary repository checkout is **never** modified automatically.
+- **Owner-Only Telemetry Artifacts (`POST /api/repos/<repo_id>/artifacts` -> `experiments/settlement_artifacts/`):**
+  - Authenticated owner sessions (cookie + same-origin `Origin` header, or `Authorization: Bearer <owner.token>`) can save in-game telemetry reports from Workshop Experiments (`humanoid-robotics`), Bioprinting (`bioprinting-workbench`), Regen (`regen-workbench`), and Grow Room (`rural-florida-agriculture`) directly into the target repository's isolated `settlement-sim/live` worktree under `experiments/settlement_artifacts/<filename>`.
+  - Strict guardrails enforce `^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(json|md)$` (rejecting `/`, `\`, `..`, leading `.`, and Windows reserved device names), `<= 1 MiB` UTF-8 content, valid JSON for `.json` payloads, raw-save/forbidden-flag/prototype-key/host-path hygiene checks, `O_NOFOLLOW` symlink rejection, single-file `--only` git commits on `settlement-sim/live`, and `repo.artifact_saved` WebSocket broadcasts. Your primary repository checkout is **never** modified automatically.
   - On static GitHub Pages without a local hub, `"Save Run to Live Repo"` buttons stay cleanly disabled (`hub_offline`) with zero outbound network requests.
+- **Curated Multi-Repo Contribution Promotion & Sync Status (`POST /api/repos/<repo_id>/promote`, `GET /api/sync-status`, `GET /api/promotions`, `GET /api/saves`):**
+  - Curated `settlement-sim/contribution/1` promotion bundles write strictly into `experiments/settlement_runs/<contribution_id>.json` on isolated `settlement-sim/live` branches, separated from raw telemetry artifacts (`experiments/settlement_artifacts/`), enforcing reserved-stem guards (`schema.*`, `example_*`, `readme`), overwrite-different `409` rejection, and repo-aware direction/domain-boundary validation across all 6 synced companion labs (`humanoid-robotics`, `reversible-iris-color-change`, `base-editing-hub`, `bioprinting-workbench`, `anagen`, `regen-workbench`).
+  - Promoted bundles are recorded in the SQLite `promotions` ledger and exposed alongside pinned-vs-live drift states (`pinned`, `dirty`, `ahead`, `behind`, `drifted`, `missing`) and intake readiness via `GET /api/sync-status`, `GET /api/promotions`, `GET /api/saves`, and the Workbench **Sync & Promotion** tab.
 - **Auto-Discovered Anthro-01 RL Policies (`GET /api/anthro/policies` & `GET /api/anthro/policies/<policy_id>`):**
   - Scans `humanoid-robotics` (worktree + checkout, read-only, skipping symlinks) across `robots/anthro-01/policies/*.json` and `rl/runs/**/*.json` (depth `<= 3`, `<= 32` entries, `<= 16 MiB` per file), validating `humanoid-robotics/anthro-policy/1` schema/dimensions (`1515 -> 416`), rejecting prototype-pollution keys, caching metadata by `(path, mtime_ns, size)`, and disambiguating duplicate stems with multi-segment paths and deterministic hash suffixes.
   - Served with `Cross-Origin-Resource-Policy: cross-origin` so the COOP/COEP Motor Lab can list `[Hub]` checkpoints (`Refresh Hub Policies`) alongside client-side `"Load Policy JSON..."`.
 - **Opt-In Read-Only `/spectator` Research Gallery (`GET /spectator`, `GET /api/spectator/summary`):**
   - Strictly **disabled by default**: both `/spectator` and `/api/spectator/summary` return `HTTP 403` (`spectators_disabled`) unless the hub is explicitly launched with `--spectators`.
-  - When enabled (`uv run hub/settlement_hub.py --workspace .. --spectators`), serves a dark Bell Labs read-only dashboard (`hub/static/spectator.html` + `hub/static/spectator.js`) with strict `Content-Security-Policy`, `X-Frame-Options: DENY`, and `X-Content-Type-Options: nosniff`, displaying sanitized repository sync status, artifact counts, discovered RL policy summaries, and latest save metadata with zero write controls, zero terminal links, zero host paths, and zero tokens.
+  - When enabled (`uv run hub/settlement_hub.py --workspace .. --spectators`), serves a dark Bell Labs read-only dashboard (`hub/static/spectator.html` + `hub/static/spectator.js`) with strict `Content-Security-Policy`, `X-Frame-Options: DENY`, and `X-Content-Type-Options: nosniff`, displaying sanitized repository sync status, pinned SHA & drift state, intake readiness, promotion & artifact counts, recent promoted contributions, discovered RL policy summaries, and latest save metadata with zero write controls, zero terminal links, zero host paths, and zero tokens.
   - **Exposure Note:** `--spectators` permits unauthenticated read-only access to `/spectator` and `/api/spectator/summary` on the bound interface; keep the hub on `127.0.0.1` unless you intentionally combine it with `--lan`.
 
 ## CLI Flags Reference
@@ -149,7 +152,7 @@ Layout inside `<data_dir>`:
 > When the hub initializes a registered repository, it creates a local branch named `settlement-sim/live` and registers an isolated git worktree under `<data_dir>/worktrees/<repo_id>` inside that repository's `.git/worktrees/` metadata.
 >
 > - The hub **never edits your working tree or checks out / modifies your active branches** automatically.
-> - All action outputs (`settlement-sim/runs/<run_id>/...`), lab session logs (`settlement-sim/sessions/<session_id>.json`), and saved simulation experiment artifacts (`experiments/settlement_runs/<filename>`) are committed exclusively to `settlement-sim/live` inside the hub's isolated worktree.
+> - All action outputs (`settlement-sim/runs/<run_id>/...`), lab session logs (`settlement-sim/sessions/<session_id>.json`), telemetry artifacts (`experiments/settlement_artifacts/<filename>`), and curated promotion bundles (`experiments/settlement_runs/<contribution_id>.json`) are committed exclusively to `settlement-sim/live` inside the hub's isolated worktree.
 > - Every `--watch-interval` seconds (default `5.0 s`), the background watcher checks your active branch `HEAD` and cleanly fast-forwards or rebases `settlement-sim/live` when safe, or marks `sync_state: "needs_attention"` (emitting `repo.needs_attention` with `reason: "rebase_conflict"`) without touching your checkout.
 > - Merging `settlement-sim/live` back into your working branch happens **only** when the owner explicitly triggers guarded Merge (`POST /api/repos/<repo_id>/merge`) or merges manually with git. Guarded Merge refuses with HTTP `409` unless your user checkout is completely clean (no modified, staged, or untracked files) and merges conflict-free.
 
@@ -190,7 +193,7 @@ The hub is designed to run locally on a personal laptop or workstation with zero
 ## Running Hub Tests
 
 ```bash
-# Hub Python unit & integration tests (95 tests, including M9 artifacts, policies, spectator gallery & Windows launchers)
+# Hub Python unit & integration tests (113 tests, including M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync & ledger & Windows launchers)
 uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
 # Playwright live hub + Godot web E2E test (isolated temporary git repos)

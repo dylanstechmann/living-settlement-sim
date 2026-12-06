@@ -326,8 +326,11 @@
               <th scope="col">Repository</th>
               <th scope="col">Zone</th>
               <th scope="col">Sync State</th>
+              <th scope="col">Pinned / Drift</th>
               <th scope="col">HEAD SHA</th>
               <th scope="col">Latest Action</th>
+              <th scope="col">Promotions</th>
+              <th scope="col">Intake</th>
               <th scope="col">Artifacts</th>
             </tr>
           </thead>
@@ -335,6 +338,26 @@
         </table>
       </div>
       <p id="reposEmpty" class="empty-note" hidden>No repositories registered.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="promotionsHeading">
+      <h2 id="promotionsHeading">Recent Promoted Contributions (Read-Only)</h2>
+      <div class="table-container" tabindex="0" role="region" aria-labelledby="promotionsHeading">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Contribution ID</th>
+              <th scope="col">Target Repo</th>
+              <th scope="col">Direction</th>
+              <th scope="col">Provenance</th>
+              <th scope="col">Review Status</th>
+              <th scope="col">Created (UTC)</th>
+            </tr>
+          </thead>
+          <tbody id="promotionsBody"></tbody>
+        </table>
+      </div>
+      <p id="promotionsEmpty" class="empty-note" hidden>No promoted contributions recorded yet.</p>
     </section>
 
     <section class="panel" aria-labelledby="policiesHeading">

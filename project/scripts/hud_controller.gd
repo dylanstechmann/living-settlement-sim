@@ -251,6 +251,9 @@ var _bp_uv_spin: SpinBox = null
 var _bp_hood_chk: CheckBox = null
 var _bp_readout_label: RichTextLabel = null
 var _bp_warnings_label: RichTextLabel = null
+var _bp_promote_btn: Button = null
+var _bp_export_contrib_btn: Button = null
+var _bp_promote_status_label: Label = null
 
 var _regen_adapter_opt: OptionButton = null
 var _regen_adapter_ids: Array[String] = []
@@ -260,6 +263,9 @@ var _regen_co2_slider: HSlider = null
 var _regen_co2_spin: SpinBox = null
 var _regen_readout_label: RichTextLabel = null
 var _regen_warnings_label: RichTextLabel = null
+var _regen_promote_btn: Button = null
+var _regen_export_contrib_btn: Button = null
+var _regen_promote_status_label: Label = null
 
 var _womb_red_chk: CheckBox = null
 var _womb_thresh_slider: HSlider = null
@@ -498,6 +504,9 @@ var _wb_commit_notes_input: LineEdit = null
 var _wb_commit_btn: Button = null
 var _wb_merge_btn: Button = null
 var _wb_live_status_label: Label = null
+var _wb_sync_summary_label: RichTextLabel = null
+var _wb_sync_refresh_btn: Button = null
+var _wb_open_sync_tab_btn: Button = null
 var _wb_last_actions_sig: String = ""
 
 # Satellite Desk controls
@@ -2260,6 +2269,24 @@ func build_lab_artifact_payload(lab_key: String = "workshop_experiments") -> Dic
 			"filename": "bioprint-day%03d_batch.json" % day_num,
 			"content": JSON.stringify(doc, "  "),
 		}
+	if clean_key == "regen":
+		var rg_data: Dictionary = sim.bio_labs.regen.duplicate(true) if (sim != null and sim.bio_labs != null) else {}
+		var doc := {
+			"schema": "living-settlement-sim/regen-telemetry/1",
+			"lab_key": "regen",
+			"day": day_num,
+			"sim_hours": sim_h,
+			"biome_id": biome,
+			"simulation_only": true,
+			"scientific_review": "not_established_by_this_tool",
+			"regen": rg_data,
+		}
+		return {
+			"lab_key": "regen",
+			"repo_id": "regen-workbench",
+			"filename": "regen-day%03d_assay.json" % day_num,
+			"content": JSON.stringify(doc, "  "),
+		}
 	if clean_key == "grow":
 		var hydro_data: Dictionary = {}
 		if sim != null and sim.hydro != null:
@@ -2381,15 +2408,24 @@ func build_promotion_bundle(
 	var clean_lab := lab_key.strip_edges().to_lower()
 	if clean_lab.is_empty():
 		clean_lab = "workshop_experiments"
+	var repo_id := HubClient.map_lab_key_to_repo_id(clean_lab)
+	if repo_id.is_empty():
+		var raw_target := lab_key.strip_edges()
+		if RobotFleetSim.REPO_PROMOTION_DIRECTIONS.has(raw_target):
+			repo_id = raw_target
+		else:
+			repo_id = "humanoid-robotics"
 
+	var allowed_dirs := RobotFleetSim.get_allowed_promotion_directions(repo_id)
+	var default_dir := allowed_dirs[0] if not allowed_dirs.is_empty() else "benchmark_run"
 	var resolved_dir := direction.strip_edges().to_lower()
-	if resolved_dir.is_empty() and _ws_promote_direction_opt != null and _ws_promote_direction_opt.selected >= 0:
+	if resolved_dir.is_empty() and repo_id == "humanoid-robotics" and _ws_promote_direction_opt != null and _ws_promote_direction_opt.selected >= 0:
 		resolved_dir = str(_ws_promote_direction_opt.get_item_metadata(_ws_promote_direction_opt.selected))
-	if not RobotFleetSim.VALID_PROMOTION_DIRECTIONS.has(resolved_dir):
-		resolved_dir = "benchmark_run"
+	if not allowed_dirs.has(resolved_dir):
+		resolved_dir = default_dir
 
 	var resolved_notes := notes
-	if resolved_notes.strip_edges().is_empty() and _ws_promote_notes_input != null:
+	if resolved_notes.strip_edges().is_empty() and repo_id == "humanoid-robotics" and _ws_promote_notes_input != null:
 		resolved_notes = _ws_promote_notes_input.text
 
 	var sim_res: Dictionary = {"sim_sha": "", "pinned": false, "source": "unpinned_offline"}
@@ -2406,11 +2442,11 @@ func build_promotion_bundle(
 
 	var resolved_repo_sha := ""
 	if hub_client != null:
-		resolved_repo_sha = hub_client.resolve_repo_sha(clean_lab, repo_sha)
+		resolved_repo_sha = hub_client.resolve_repo_sha(repo_id, repo_sha)
 	elif RobotFleetSim.is_valid_nonzero_hex_sha(repo_sha):
 		resolved_repo_sha = repo_sha.strip_edges().to_lower()
 	else:
-		resolved_repo_sha = RobotFleetSim._read_pinned_anthro_repo_sha()
+		resolved_repo_sha = RobotFleetSim.read_pinned_companion_repo_sha(repo_id)
 
 	var is_hub_conn := (hub_client != null and hub_client.is_hub_connected())
 	var author_mode := "single_user" if is_hub_conn else "external_contributor"
@@ -2422,7 +2458,75 @@ func build_promotion_bundle(
 	var save_seed := "d%03d-h%.2f-c%.2f-f%d" % [day_num, float(sim.clock.sim_hours), float(sim.economy.cash_usd), sim.robots.robots.size()]
 	var save_id := "save7-day%03d-%s" % [day_num, save_seed.sha256_text().substr(0, 8)]
 
-	var bundle := sim.robots.build_promotion_bundle_payload({
+	var custom_metrics: Dictionary = {}
+	if repo_id == "bioprinting-workbench":
+		var bp: Dictionary = sim.bio_labs.bioprinting if sim.bio_labs != null else {}
+		custom_metrics = {
+			"source_surface": "godot_bio_labs_panel",
+			"day_count": day_num,
+			"sim_hours": snappedf(float(sim.clock.sim_hours), 0.01),
+			"biome_id": str(sim.biome_id),
+			"nozzle_pressure_kpa": snappedf(float(bp.get("nozzle_pressure_kpa", 65.0)), 0.1),
+			"printhead_temp_c": snappedf(float(bp.get("printhead_temp_c", 37.0)), 0.1),
+			"uv_crosslink_mw_cm2": snappedf(float(bp.get("uv_crosslink_mw_cm2", 18.0)), 0.1),
+			"sterile_hood_on": bool(bp.get("sterile_hood_on", true)),
+			"completed_constructs": int(bp.get("completed_constructs", 0)),
+			"claimsTissueViability": false,
+			"claimsPrintability": false,
+			"biologicalMaterialPresent": false,
+			"clinicalOrSurgicalRelease": false,
+			"publicationReviewStatus": "not-approved",
+		}
+	elif repo_id == "regen-workbench":
+		var rg: Dictionary = sim.bio_labs.regen if sim.bio_labs != null else {}
+		custom_metrics = {
+			"source_surface": "godot_bio_labs_panel",
+			"day_count": day_num,
+			"sim_hours": snappedf(float(sim.clock.sim_hours), 0.01),
+			"biome_id": str(sim.biome_id),
+			"selected_adapter": str(rg.get("selected_adapter", "cellgemma")),
+			"incubator_temp_c": snappedf(float(rg.get("incubator_temp_c", 37.0)), 0.1),
+			"incubator_co2_pct": snappedf(float(rg.get("incubator_co2_pct", 5.0)), 0.1),
+			"completed_assays": int(rg.get("completed_assays", 0)),
+			"scientific_review": "not_established_by_this_tool",
+			"confirmatory_claim_allowed": false,
+			"physical_or_clinical_authorization": false,
+			"clinical_or_cosmetic_intervention_authorized": false,
+		}
+	elif repo_id == "reversible-iris-color-change":
+		custom_metrics = {
+			"source_surface": "godot_bio_labs_panel",
+			"day_count": day_num,
+			"sim_hours": snappedf(float(sim.clock.sim_hours), 0.01),
+			"biome_id": str(sim.biome_id),
+			"human_intervention_authorized": false,
+			"confirmatory_claim_allowed": false,
+			"pooled_across_scenarios": false,
+			"missing_strata_coerced_to_zero": false,
+		}
+	elif repo_id == "base-editing-hub":
+		custom_metrics = {
+			"source_surface": "godot_bio_labs_panel",
+			"day_count": day_num,
+			"sim_hours": snappedf(float(sim.clock.sim_hours), 0.01),
+			"biome_id": str(sim.biome_id),
+			"guide_design_or_protocol_provided": false,
+			"personal_genome_accepted": false,
+			"clinical_or_therapeutic_authorized": false,
+			"confirmatory_claim_allowed": false,
+		}
+	elif repo_id == "anagen":
+		custom_metrics = {
+			"source_surface": "godot_bio_labs_panel",
+			"day_count": day_num,
+			"sim_hours": snappedf(float(sim.clock.sim_hours), 0.01),
+			"biome_id": str(sim.biome_id),
+			"authorizing": false,
+			"human_owner_approval_required": true,
+		}
+
+	var payload_opts: Dictionary = {
+		"repo_id": repo_id,
 		"day_count": day_num,
 		"sim_hours": float(sim.clock.sim_hours),
 		"biome_id": str(sim.biome_id),
@@ -2435,7 +2539,11 @@ func build_promotion_bundle(
 		"direction": resolved_dir,
 		"notes": resolved_notes,
 		"append_unpinned_note": true,
-	})
+	}
+	if not custom_metrics.is_empty():
+		payload_opts["custom_metrics"] = custom_metrics
+
+	var bundle := sim.robots.build_promotion_bundle_payload(payload_opts)
 	var json_text := JSON.stringify(bundle, "  ", true)
 	var cid := str(bundle.get("contribution_id", "contrib-run"))
 	var pinned := bool(sim_res.get("pinned", false))
@@ -2446,6 +2554,7 @@ func build_promotion_bundle(
 	return {
 		"ok": true,
 		"lab_key": clean_lab,
+		"repo_id": repo_id,
 		"contribution_id": cid,
 		"filename": "%s.json" % cid,
 		"bundle": bundle,
@@ -2484,9 +2593,15 @@ func request_export_promotion_bundle(
 	if not warn.is_empty():
 		msg = "%s %s" % [msg, warn]
 	show_toast(msg, false)
-	if _ws_status_label != null:
+	if _ws_status_label != null and (lab_key == "workshop_experiments" or lab_key == "workshop" or lab_key == "humanoid-robotics"):
 		_ws_status_label.text = msg
 		_ws_status_label.add_theme_color_override("font_color", COL_AMBER if not warn.is_empty() else COL_EMERALD)
+	elif lab_key == "bioprinting" and _bp_promote_status_label != null:
+		_bp_promote_status_label.text = msg
+		_bp_promote_status_label.add_theme_color_override("font_color", COL_AMBER if not warn.is_empty() else COL_EMERALD)
+	elif lab_key == "regen" and _regen_promote_status_label != null:
+		_regen_promote_status_label.text = msg
+		_regen_promote_status_label.add_theme_color_override("font_color", COL_AMBER if not warn.is_empty() else COL_EMERALD)
 	built["downloaded"] = downloaded
 	built["message"] = msg
 	return built
@@ -2517,9 +2632,15 @@ func request_promote_run_direction(
 		var reason := "hub_offline" if offline else "owner_auth_required"
 		var hint := HubClient.OFFLINE_PROMOTE_HINT if offline else HubClient.OWNER_AUTH_PROMOTE_HINT
 		show_toast(hint, false)
-		if _ws_status_label != null:
+		if _ws_status_label != null and (lab_key == "workshop_experiments" or lab_key == "workshop" or lab_key == "humanoid-robotics"):
 			_ws_status_label.text = hint
 			_ws_status_label.add_theme_color_override("font_color", COL_AMBER)
+		elif lab_key == "bioprinting" and _bp_promote_status_label != null:
+			_bp_promote_status_label.text = hint
+			_bp_promote_status_label.add_theme_color_override("font_color", COL_AMBER)
+		elif lab_key == "regen" and _regen_promote_status_label != null:
+			_regen_promote_status_label.text = hint
+			_regen_promote_status_label.add_theme_color_override("font_color", COL_AMBER)
 		return {
 			"ok": false,
 			"reason": reason,
@@ -2534,21 +2655,28 @@ func request_promote_run_direction(
 	if _last_promotion_dispatch_result.is_empty() and hub_client != null:
 		_last_promotion_dispatch_result = hub_client.promote_contribution(lab_key, bundle_json, auto_commit)
 	var async_or_unhandled := _last_promotion_dispatch_result.is_empty() or bool(_last_promotion_dispatch_result.get("async_pending", false))
+	var target_promo_lbl: Label = null
+	if lab_key == "bioprinting":
+		target_promo_lbl = _bp_promote_status_label
+	elif lab_key == "regen":
+		target_promo_lbl = _regen_promote_status_label
+	else:
+		target_promo_lbl = _ws_status_label
 	if async_or_unhandled:
 		var ok_msg := "Queued promotion %s (%d bytes) for Local Hub." % [cid, bundle_json.length()]
 		show_toast(ok_msg, false)
-		if _ws_status_label != null:
-			_ws_status_label.text = ok_msg
-			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
-	elif _ws_status_label != null:
+		if target_promo_lbl != null:
+			target_promo_lbl.text = ok_msg
+			target_promo_lbl.add_theme_color_override("font_color", COL_EMERALD)
+	elif target_promo_lbl != null:
 		if bool(_last_promotion_dispatch_result.get("ok", false)):
 			var rel := str(_last_promotion_dispatch_result.get("relpath", cid + ".json"))
-			_ws_status_label.text = "Promoted %s onto settlement-sim/live." % rel
-			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+			target_promo_lbl.text = "Promoted %s onto settlement-sim/live." % rel
+			target_promo_lbl.add_theme_color_override("font_color", COL_EMERALD)
 		else:
 			var err_s := str(_last_promotion_dispatch_result.get("error", _last_promotion_dispatch_result.get("reason", "promotion_failed")))
-			_ws_status_label.text = "Promotion failed: %s" % err_s
-			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+			target_promo_lbl.text = "Promotion failed: %s" % err_s
+			target_promo_lbl.add_theme_color_override("font_color", COL_RED)
 	return {
 		"ok": true,
 		"reason": "queued",
@@ -3272,7 +3400,7 @@ func _refresh_workshop_panel() -> void:
 		)
 		_ws_exp_save_repo_btn.disabled = not is_hub_owner
 		if is_hub_owner:
-			_ws_exp_save_repo_btn.tooltip_text = "Save experiment runs JSON to humanoid-robotics/experiments/settlement_runs/ on settlement-sim/live"
+			_ws_exp_save_repo_btn.tooltip_text = "Save experiment runs JSON to humanoid-robotics/experiments/settlement_artifacts/ on settlement-sim/live"
 		elif conn_state == "offline_static" or conn_state == "connecting" or conn_state == "reconnecting":
 			_ws_exp_save_repo_btn.tooltip_text = HubClient.OFFLINE_ARTIFACT_HINT
 		else:
@@ -3919,6 +4047,30 @@ func _refresh_bio_labs_panel() -> void:
 			["regen_"],
 			"No active regen incubator hazards. Offline dry-run metadata only."
 		)
+
+	var is_bio_hub_owner := (
+		hub_client != null
+		and hub_client.connection_state == "connected"
+		and hub_client.authenticated
+		and hub_client.role == "owner"
+	)
+	var bio_conn_state := hub_client.connection_state if hub_client != null else "offline_static"
+	if _bp_promote_btn != null:
+		_bp_promote_btn.disabled = not is_bio_hub_owner
+		if is_bio_hub_owner:
+			_bp_promote_btn.tooltip_text = "Promote curated settlement-sim/contribution/1 bundle to bioprinting-workbench/experiments/settlement_runs/ on settlement-sim/live"
+		elif bio_conn_state == "offline_static" or bio_conn_state == "connecting" or bio_conn_state == "reconnecting":
+			_bp_promote_btn.tooltip_text = HubClient.OFFLINE_PROMOTE_HINT
+		else:
+			_bp_promote_btn.tooltip_text = HubClient.OWNER_AUTH_PROMOTE_HINT
+	if _regen_promote_btn != null:
+		_regen_promote_btn.disabled = not is_bio_hub_owner
+		if is_bio_hub_owner:
+			_regen_promote_btn.tooltip_text = "Promote curated settlement-sim/contribution/1 bundle to regen-workbench/experiments/settlement_runs/ on settlement-sim/live"
+		elif bio_conn_state == "offline_static" or bio_conn_state == "connecting" or bio_conn_state == "reconnecting":
+			_regen_promote_btn.tooltip_text = HubClient.OFFLINE_PROMOTE_HINT
+		else:
+			_regen_promote_btn.tooltip_text = HubClient.OWNER_AUTH_PROMOTE_HINT
 
 	var wb: Dictionary = bl.womb
 	if _womb_readout_label != null:
@@ -6596,6 +6748,39 @@ func _build_bio_labs_modal() -> void:
 		"BioLabSaveArtifactBtn"
 	)
 
+	var bp_promo_row := HBoxContainer.new()
+	bp_promo_row.add_theme_constant_override("separation", 8)
+	bp_box.add_child(bp_promo_row)
+
+	_bp_promote_btn = Button.new()
+	_bp_promote_btn.name = "BioprintPromoteContribBtn"
+	_bp_promote_btn.text = "Promote Bioprint Direction"
+	_bp_promote_btn.disabled = true
+	_bp_promote_btn.tooltip_text = HubClient.OFFLINE_PROMOTE_HINT
+	_style_chip_button(_bp_promote_btn, COL_EMERALD, false)
+	_bp_promote_btn.pressed.connect(func() -> void:
+		request_promote_run_direction("bioprinting")
+	)
+	bp_promo_row.add_child(_bp_promote_btn)
+
+	_bp_export_contrib_btn = Button.new()
+	_bp_export_contrib_btn.name = "BioprintExportContribBtn"
+	_bp_export_contrib_btn.text = "Export Contribution Bundle"
+	_bp_export_contrib_btn.tooltip_text = "Export curated settlement-sim/contribution/1 JSON for bioprinting-workbench (offline-ready)"
+	_style_chip_button(_bp_export_contrib_btn, COL_CYAN, false)
+	_bp_export_contrib_btn.pressed.connect(func() -> void:
+		request_export_promotion_bundle("bioprinting")
+	)
+	bp_promo_row.add_child(_bp_export_contrib_btn)
+
+	_bp_promote_status_label = Label.new()
+	_bp_promote_status_label.name = "BioprintPromoteStatusLabel"
+	_bp_promote_status_label.text = "Curated bioprinting promotions write to bioprinting-workbench/experiments/settlement_runs/ (simulation-only)."
+	_bp_promote_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_bp_promote_status_label.add_theme_font_size_override("font_size", 11)
+	_bp_promote_status_label.add_theme_color_override("font_color", COL_MUTED)
+	bp_box.add_child(_bp_promote_status_label)
+
 	# --- Tab 1: Regen / Virtual Cell ---
 	var rg_scroll := ScrollContainer.new()
 	rg_scroll.name = "RegenTab"
@@ -6686,7 +6871,46 @@ func _build_bio_labs_modal() -> void:
 	_regen_warnings_label.scroll_active = false
 	rg_wc.add_child(_regen_warnings_label)
 
-	_build_lab_experiment_card(rg_box, "regen", "RegenLabRunExperimentBtn", "RegenLabExperimentStatusLabel")
+	_build_lab_experiment_card(
+		rg_box,
+		"regen",
+		"RegenLabRunExperimentBtn",
+		"RegenLabExperimentStatusLabel",
+		"RegenLabSaveArtifactBtn"
+	)
+
+	var rg_promo_row := HBoxContainer.new()
+	rg_promo_row.add_theme_constant_override("separation", 8)
+	rg_box.add_child(rg_promo_row)
+
+	_regen_promote_btn = Button.new()
+	_regen_promote_btn.name = "RegenPromoteContribBtn"
+	_regen_promote_btn.text = "Promote Regen Direction"
+	_regen_promote_btn.disabled = true
+	_regen_promote_btn.tooltip_text = HubClient.OFFLINE_PROMOTE_HINT
+	_style_chip_button(_regen_promote_btn, COL_EMERALD, false)
+	_regen_promote_btn.pressed.connect(func() -> void:
+		request_promote_run_direction("regen")
+	)
+	rg_promo_row.add_child(_regen_promote_btn)
+
+	_regen_export_contrib_btn = Button.new()
+	_regen_export_contrib_btn.name = "RegenExportContribBtn"
+	_regen_export_contrib_btn.text = "Export Contribution Bundle"
+	_regen_export_contrib_btn.tooltip_text = "Export curated settlement-sim/contribution/1 JSON for regen-workbench (offline-ready)"
+	_style_chip_button(_regen_export_contrib_btn, COL_CYAN, false)
+	_regen_export_contrib_btn.pressed.connect(func() -> void:
+		request_export_promotion_bundle("regen")
+	)
+	rg_promo_row.add_child(_regen_export_contrib_btn)
+
+	_regen_promote_status_label = Label.new()
+	_regen_promote_status_label.name = "RegenPromoteStatusLabel"
+	_regen_promote_status_label.text = "Curated regen promotions write to regen-workbench/experiments/settlement_runs/ (scientific_review: not_established_by_this_tool)."
+	_regen_promote_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_regen_promote_status_label.add_theme_font_size_override("font_size", 11)
+	_regen_promote_status_label.add_theme_color_override("font_color", COL_MUTED)
+	rg_box.add_child(_regen_promote_status_label)
 
 	# --- Tab 2: Artificial Womb (Synthetic Failover & Hysteresis Bench) ---
 	var wb_scroll := ScrollContainer.new()
@@ -9759,7 +9983,7 @@ func _refresh_lab_experiment_strip(lab_key: String) -> void:
 			art_btn.tooltip_text = HubClient.OWNER_AUTH_ARTIFACT_HINT
 		else:
 			var art_repo := HubClient.map_lab_key_to_repo_id(clean_key)
-			art_btn.tooltip_text = "Save telemetry JSON to %s/experiments/settlement_runs/ on settlement-sim/live" % art_repo
+			art_btn.tooltip_text = "Save telemetry JSON to %s/experiments/settlement_artifacts/ on settlement-sim/live" % art_repo
 
 	if lbl != null:
 		if status_str != "idle":
@@ -10576,6 +10800,56 @@ func _build_lab_workbench_modal() -> void:
 	_wb_live_status_label.add_theme_color_override("font_color", COL_MUTED)
 	_wb_live_box.add_child(_wb_live_status_label)
 
+	# 4. Multi-Repo Sync & Promotion Status Summary Card (works offline via pins & live via Hub)
+	var sync_card := PanelContainer.new()
+	sync_card.name = "WorkbenchSyncCard"
+	sync_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_CYAN, 8, 1, 12, 8))
+	body.add_child(sync_card)
+
+	var sync_vb := VBoxContainer.new()
+	sync_vb.add_theme_constant_override("separation", 6)
+	sync_card.add_child(sync_vb)
+
+	var sync_hdr_row := HBoxContainer.new()
+	sync_hdr_row.add_theme_constant_override("separation", 8)
+	sync_vb.add_child(sync_hdr_row)
+
+	var sync_title := Label.new()
+	sync_title.text = "MULTI-REPO SYNC & PROMOTION STATUS (6 PINNED LABS)"
+	sync_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sync_title.add_theme_font_size_override("font_size", 12)
+	sync_title.add_theme_color_override("font_color", COL_CYAN)
+	sync_hdr_row.add_child(sync_title)
+
+	_wb_sync_refresh_btn = Button.new()
+	_wb_sync_refresh_btn.name = "WorkbenchRefreshSyncBtn"
+	_wb_sync_refresh_btn.text = "Refresh Sync"
+	_style_chip_button(_wb_sync_refresh_btn, COL_CYAN, false)
+	_wb_sync_refresh_btn.pressed.connect(func() -> void:
+		if hub_client != null and hub_client.is_hub_connected():
+			hub_client.fetch_sync_status()
+			hub_client.fetch_promotions()
+		_refresh_lab_workbench_panel()
+	)
+	sync_hdr_row.add_child(_wb_sync_refresh_btn)
+
+	_wb_open_sync_tab_btn = Button.new()
+	_wb_open_sync_tab_btn.name = "WorkbenchOpenSyncTabBtn"
+	_wb_open_sync_tab_btn.text = "Open Sync & Promotion Tab"
+	_style_chip_button(_wb_open_sync_tab_btn, COL_EMERALD, false)
+	_wb_open_sync_tab_btn.pressed.connect(func() -> void:
+		if hub_client != null:
+			hub_client.open_web_workbench(_selected_workbench_repo_id, "sync")
+	)
+	sync_hdr_row.add_child(_wb_open_sync_tab_btn)
+
+	_wb_sync_summary_label = RichTextLabel.new()
+	_wb_sync_summary_label.name = "WorkbenchSyncSummaryLabel"
+	_wb_sync_summary_label.bbcode_enabled = true
+	_wb_sync_summary_label.fit_content = true
+	_wb_sync_summary_label.scroll_active = false
+	sync_vb.add_child(_wb_sync_summary_label)
+
 	_populate_workbench_repo_selectors()
 
 
@@ -10662,6 +10936,7 @@ func _refresh_lab_workbench_panel() -> void:
 				if aval != null:
 					lines.append("  - %s = %s" % [_escape_bbcode(ak), _escape_bbcode(str(aval))])
 		_wb_offline_facts_label.text = "\n".join(lines)
+		_refresh_workbench_sync_summary(false)
 		return
 
 	if is_unauth and _wb_auth_status_label != null:
@@ -10669,6 +10944,7 @@ func _refresh_lab_workbench_panel() -> void:
 			_wb_auth_status_label.text = "Sign-in failed: %s" % hub_client.last_error
 		elif _wb_auth_status_label.text.begins_with("Sign-in failed:"):
 			_wb_auth_status_label.text = ""
+		_refresh_workbench_sync_summary(false)
 
 	if is_live and _wb_git_status_label != null:
 		var is_owner := (hub_client != null and hub_client.authenticated and hub_client.role == "owner")
@@ -10741,4 +11017,72 @@ func _refresh_lab_workbench_panel() -> void:
 									_wb_live_status_label.text = "Running %s..." % aid if bool(ares.get("ok", false)) else str(ares.get("error", "action_failed"))
 						)
 						arow.add_child(abtn)
+		_refresh_workbench_sync_summary(true)
+
+
+func _refresh_workbench_sync_summary(is_live: bool) -> void:
+	if _wb_sync_refresh_btn != null:
+		_wb_sync_refresh_btn.disabled = not (is_live and hub_client != null and hub_client.is_hub_connected())
+	if _wb_open_sync_tab_btn != null:
+		_wb_open_sync_tab_btn.visible = OS.has_feature("web")
+		_wb_open_sync_tab_btn.disabled = not (is_live and hub_client != null and hub_client.is_hub_connected())
+	if _wb_sync_summary_label == null:
+		return
+
+	var lines: Array[String] = []
+	var live_payload: Dictionary = hub_client.get_sync_status() if (is_live and hub_client != null) else {}
+	var live_rows: Variant = live_payload.get("repos", [])
+	if is_live and live_rows is Array and not (live_rows as Array).is_empty():
+		var summary_d: Dictionary = live_payload.get("summary", {}) if live_payload.get("summary", null) is Dictionary else {}
+		lines.append(
+			"[b]Live Hub Sync:[/b] %d pinned labs | %d intake-ready | %d promoted contributions" % [
+				int(summary_d.get("pinned_repos", 0)),
+				int(summary_d.get("intake_ready", 0)),
+				int(summary_d.get("total_promotions", 0)),
+			]
+		)
+		for row_var in (live_rows as Array):
+			if not (row_var is Dictionary):
+				continue
+			var row := row_var as Dictionary
+			if not bool(row.get("pinned", false)):
+				continue
+			var rid := str(row.get("repo_id", ""))
+			var pin_s := str(row.get("pinned_sha", "")).left(8)
+			var drift := str(row.get("drift_state", "unknown"))
+			var intake := "ready" if bool(row.get("intake_ready", false)) else "pending"
+			var prom_n := maxi(int(row.get("promoted_count", 0)), int(row.get("ledger_promotion_count", 0)))
+			var col := "#22c55e" if drift == "pinned" else ("#f59e0b" if drift != "missing" else "#ef4444")
+			lines.append(
+				"  - [b]%s[/b]: pin %s | drift [color=%s]%s[/color] | intake %s | promoted %d" % [
+					_escape_bbcode(rid),
+					_escape_bbcode(pin_s if not pin_s.is_empty() else "-"),
+					col,
+					_escape_bbcode(drift),
+					intake,
+					prom_n,
+				]
+			)
+	else:
+		lines.append("[b]Offline Pinned Companion Labs (Outside->Inside manifests):[/b]")
+		var synced_ids: Array[String] = [
+			"humanoid-robotics",
+			"anagen",
+			"base-editing-hub",
+			"bioprinting-workbench",
+			"regen-workbench",
+			"reversible-iris-color-change",
+		]
+		for rid in synced_ids:
+			var sha := RobotFleetSim.read_pinned_companion_repo_sha(rid)
+			var short_s := sha.left(8) if not sha.is_empty() else "unpinned"
+			var dirs := RobotFleetSim.get_allowed_promotion_directions(rid)
+			lines.append(
+				"  - [b]%s[/b]: pin [color=#38bdf8]%s[/color] | directions: %s" % [
+					_escape_bbcode(rid),
+					_escape_bbcode(short_s),
+					_escape_bbcode(", ".join(dirs)),
+				]
+			)
+	_wb_sync_summary_label.text = "\n".join(lines)
 

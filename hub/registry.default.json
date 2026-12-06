@@ -51,6 +51,19 @@
             }
           },
           "timeout_sec": 120
+        },
+        {
+          "id": "audit_settlement_run",
+          "label": "Audit Settlement Intake Runs",
+          "description": "Validate promoted settlement-sim/contribution/1 bundles in experiments/settlement_runs/.",
+          "argv": [
+            "python3",
+            "-B",
+            "-c",
+            "import sys; sys.path.insert(0, 'src'); from humanoid_robotics.cli import main; raise SystemExit(main(['audit-settlement-run', 'experiments/settlement_runs']))"
+          ],
+          "params": {},
+          "timeout_sec": 60
         }
       ]
     },
@@ -60,7 +73,7 @@
       "rel_path": "anagen",
       "zone_id": "regen_lab",
       "description": "Research atlas of hair follicle and tooth mini-organ reconstitution and trial records.",
-      "feed_adapter": "generic",
+      "feed_adapter": "anagen",
       "ui": {
         "kind": "static",
         "hub_port": 8702,
@@ -86,6 +99,18 @@
             "node",
             "--test",
             "scripts/atlas-compare.test.mjs"
+          ],
+          "params": {},
+          "timeout_sec": 60
+        },
+        {
+          "id": "audit_settlement_run",
+          "label": "Audit Settlement Intake Runs",
+          "description": "Validate promoted settlement-sim/contribution/1 bundles in experiments/settlement_runs/.",
+          "argv": [
+            "node",
+            "scripts/audit-settlement-run.mjs",
+            "experiments/settlement_runs"
           ],
           "params": {},
           "timeout_sec": 60
@@ -136,6 +161,18 @@
             "node",
             "scripts/check-fabrication-readiness.mjs",
             "--check"
+          ],
+          "params": {},
+          "timeout_sec": 60
+        },
+        {
+          "id": "audit_settlement_run",
+          "label": "Audit Settlement Intake Runs",
+          "description": "Validate promoted settlement-sim/contribution/1 bundles in experiments/settlement_runs/.",
+          "argv": [
+            "node",
+            "scripts/audit-settlement-run.mjs",
+            "experiments/settlement_runs"
           ],
           "params": {},
           "timeout_sec": 60
@@ -295,27 +332,47 @@
       "actions": [
         {
           "id": "validate_env",
-          "label": "Validate Environment",
-          "description": "Check local environment readiness for regen-workbench tools.",
+          "label": "Verify Research Progress Suite",
+          "description": "Run pure-stdlib Research Desk progress and artifact verification tests (no PyYAML required).",
           "argv": [
             "python3",
             "-B",
-            "scripts/validate_env.py"
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "tests",
+            "-p",
+            "test_research_progress.py",
+            "-v"
           ],
           "params": {},
           "timeout_sec": 60
         },
         {
           "id": "compare_progress",
-          "label": "Compare Research Progress",
-          "description": "Generate progress comparison summary across runs.",
+          "label": "Verify Curated Progress Pins",
+          "description": "Verify Research Desk curated progress cards and local byte pins offline.",
           "argv": [
             "python3",
             "-B",
-            "tools/compare_progress.py"
+            "tools/research_progress.py"
           ],
           "params": {},
           "timeout_sec": 90
+        },
+        {
+          "id": "audit_settlement_run",
+          "label": "Audit Settlement Intake Runs",
+          "description": "Validate promoted settlement-sim/contribution/1 bundles in experiments/settlement_runs/.",
+          "argv": [
+            "python3",
+            "-B",
+            "tools/settlement_intake.py",
+            "experiments/settlement_runs"
+          ],
+          "params": {},
+          "timeout_sec": 60
         }
       ]
     },
@@ -482,7 +539,7 @@
       "rel_path": "reversible-iris-color-change",
       "zone_id": "bio_wing",
       "description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (Waves 1-6 coupled PK-optics, LHS/PRCC uncertainty, structural/regimen stress tests, Gate G0b, and live GitHub Pages / offline HTML explorer).",
-      "feed_adapter": "generic",
+      "feed_adapter": "reversible_iris_color_change",
       "ui": {
         "kind": "static",
         "hub_port": 8714,
@@ -503,13 +560,13 @@
           "timeout_sec": 90
         },
         {
-          "id": "check_targets",
-          "label": "Check Iris Targets",
-          "description": "Verify iris target definitions and assay inputs.",
+          "id": "verify_artifacts",
+          "label": "Verify Pinned Artifacts",
+          "description": "Verify pinned computational artifact SHA-256 receipts offline.",
           "argv": [
             "python3",
             "-B",
-            "analysis/check_iris_targets.py"
+            "analysis/verify_artifacts.py"
           ],
           "params": {},
           "timeout_sec": 90
@@ -526,6 +583,19 @@
           ],
           "params": {},
           "timeout_sec": 90
+        },
+        {
+          "id": "audit_settlement_run",
+          "label": "Audit Settlement Intake Runs",
+          "description": "Validate promoted settlement-sim/contribution/1 bundles in experiments/settlement_runs/.",
+          "argv": [
+            "python3",
+            "-B",
+            "analysis/settlement_intake.py",
+            "experiments/settlement_runs"
+          ],
+          "params": {},
+          "timeout_sec": 60
         }
       ]
     },
@@ -535,7 +605,7 @@
       "rel_path": "base-editing-hub",
       "zone_id": "bio_wing",
       "description": "CRISPR, DNA/RNA base and prime editing workbench, GRCh38 locus analyzer, diploid mosaicism simulator, and primary-literature evidence catalog.",
-      "feed_adapter": "generic",
+      "feed_adapter": "base_editing_hub",
       "ui": {
         "kind": "static",
         "hub_port": 8715,
@@ -553,6 +623,19 @@
           ],
           "params": {},
           "timeout_sec": 120
+        },
+        {
+          "id": "audit_settlement_run",
+          "label": "Audit Settlement Intake Runs",
+          "description": "Validate promoted settlement-sim/contribution/1 bundles in experiments/settlement_runs/.",
+          "argv": [
+            "python3",
+            "-B",
+            "scripts/audit_settlement_run.py",
+            "experiments/settlement_runs"
+          ],
+          "params": {},
+          "timeout_sec": 60
         }
       ]
     }

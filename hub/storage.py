@@ -104,6 +104,27 @@ class HubStorage:
                 );
                 CREATE INDEX IF NOT EXISTS idx_sessions_repo_created
                     ON sessions(repo_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS promotions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    contribution_id TEXT NOT NULL,
+                    repo_id TEXT NOT NULL,
+                    save_id TEXT NOT NULL,
+                    save_version INTEGER,
+                    sim_sha TEXT NOT NULL,
+                    repo_sha TEXT NOT NULL,
+                    direction TEXT NOT NULL,
+                    author_mode TEXT NOT NULL,
+                    author_handle TEXT NOT NULL,
+                    relpath TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    commit_sha TEXT,
+                    created_at TEXT NOT NULL,
+                    review_status TEXT NOT NULL DEFAULT 'pending_owner_review',
+                    UNIQUE(repo_id, contribution_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_promotions_repo_id
+                    ON promotions(repo_id, id DESC);
                 """
             )
 
@@ -419,3 +440,218 @@ class HubStorage:
             }
             for r in rows
         ]
+
+    def list_save_slots(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Return latest metadata for every saved slot stored in Hub SQLite."""
+        lim = max(1, min(int(limit), 200))
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT sv.slot, sv.version, sv.sha256, sv.size_bytes, sv.payload_json, sv.note, sv.created_at
+                FROM save_versions sv
+                INNER JOIN (
+                    SELECT slot, MAX(version) AS max_ver
+                    FROM save_versions
+                    GROUP BY slot
+                ) latest
+                ON sv.slot = latest.slot AND sv.version = latest.max_ver
+                ORDER BY sv.id DESC
+                LIMIT ?;
+                """,
+                (lim,),
+            ).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                doc = json.loads(row["payload_json"])
+            except ValueError:
+                doc = {}
+            if not isinstance(doc, dict):
+                doc = {}
+
+            day_num = 1
+            clock = doc.get("clock")
+            if (
+                isinstance(clock, dict)
+                and isinstance(clock.get("sim_hours"), (int, float))
+                and not isinstance(clock.get("sim_hours"), bool)
+                and float(clock["sim_hours"]) >= 0.0
+            ):
+                day_num = int(float(clock["sim_hours"]) // 24.0) + 1
+            elif (
+                isinstance(doc.get("sim_hours"), (int, float))
+                and not isinstance(doc.get("sim_hours"), bool)
+                and float(doc["sim_hours"]) >= 0.0
+            ):
+                day_num = int(float(doc["sim_hours"]) // 24.0) + 1
+            elif isinstance(doc.get("day"), int) and not isinstance(doc.get("day"), bool) and int(doc["day"]) >= 1:
+                day_num = int(doc["day"])
+
+            raw_biome = doc.get("biome_id")
+            biome_id = str(raw_biome).strip()[:64] if isinstance(raw_biome, str) and raw_biome.strip() else "earth_underground_fl"
+            robots_section = doc.get("robots")
+            exp_count = 0
+            fleet_count = 0
+            if isinstance(robots_section, dict):
+                if isinstance(robots_section.get("robots"), dict):
+                    fleet_count = len(robots_section["robots"])
+                if isinstance(robots_section.get("experiment_runs"), list):
+                    exp_count = len(robots_section["experiment_runs"])
+
+            results.append(
+                {
+                    "slot": str(row["slot"]),
+                    "version": int(row["version"]),
+                    "sha256": str(row["sha256"]),
+                    "size_bytes": int(row["size_bytes"]),
+                    "note": str(row["note"] or ""),
+                    "created_at": str(row["created_at"]),
+                    "schema": str(doc.get("schema") or "unknown")[:64],
+                    "day": day_num,
+                    "biome_id": biome_id,
+                    "fleet_count": fleet_count,
+                    "experiment_count": exp_count,
+                }
+            )
+        return results
+
+    def record_promotion(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Insert or update a promoted contribution ledger row in SQLite."""
+        contribution_id = str(record["contribution_id"])
+        repo_id = str(record["repo_id"])
+        save_id = str(record["save_id"])
+        raw_sv = record.get("save_version")
+        save_version = int(raw_sv) if isinstance(raw_sv, int) and not isinstance(raw_sv, bool) and raw_sv >= 1 else None
+        sim_sha = str(record["sim_sha"])
+        repo_sha = str(record["repo_sha"])
+        direction = str(record["direction"])
+        author_mode = str(record["author_mode"])
+        author_handle = str(record["author_handle"])
+        relpath = str(record["relpath"])
+        sha256 = str(record["sha256"])
+        commit_sha = str(record.get("commit_sha") or "") or None
+        created_at = str(record.get("created_at") or utc_now_iso())
+        review_status = str(record.get("review_status") or "pending_owner_review")
+
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                self._conn.execute(
+                    """
+                    INSERT INTO promotions (
+                        contribution_id, repo_id, save_id, save_version,
+                        sim_sha, repo_sha, direction, author_mode, author_handle,
+                        relpath, sha256, commit_sha, created_at, review_status
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(repo_id, contribution_id) DO UPDATE SET
+                        save_version = COALESCE(excluded.save_version, promotions.save_version),
+                        commit_sha = COALESCE(excluded.commit_sha, promotions.commit_sha),
+                        review_status = CASE
+                            WHEN excluded.commit_sha IS NOT NULL OR promotions.commit_sha IS NOT NULL THEN excluded.review_status
+                            ELSE promotions.review_status
+                        END;
+                    """,
+                    (
+                        contribution_id,
+                        repo_id,
+                        save_id,
+                        save_version,
+                        sim_sha,
+                        repo_sha,
+                        direction,
+                        author_mode,
+                        author_handle,
+                        relpath,
+                        sha256,
+                        commit_sha,
+                        created_at,
+                        review_status,
+                    ),
+                )
+                self._conn.execute("COMMIT;")
+            except BaseException:
+                self._conn.execute("ROLLBACK;")
+                raise
+
+        return {
+            "contribution_id": contribution_id,
+            "repo_id": repo_id,
+            "save_id": save_id,
+            "save_version": save_version,
+            "sim_sha": sim_sha,
+            "repo_sha": repo_sha,
+            "direction": direction,
+            "author_mode": author_mode,
+            "author_handle": author_handle,
+            "relpath": relpath,
+            "sha256": sha256,
+            "commit_sha": commit_sha or "",
+            "created_at": created_at,
+            "review_status": review_status,
+        }
+
+    def list_promotions(
+        self,
+        *,
+        repo_id: str | None = None,
+        author_mode: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        lim = max(1, min(int(limit), 200))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if repo_id:
+            clauses.append("repo_id = ?")
+            params.append(str(repo_id))
+        if author_mode:
+            clauses.append("author_mode = ?")
+            params.append(str(author_mode))
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(lim)
+
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT contribution_id, repo_id, save_id, save_version,
+                       sim_sha, repo_sha, direction, author_mode, author_handle,
+                       relpath, sha256, commit_sha, created_at, review_status
+                FROM promotions
+                {where_sql}
+                ORDER BY id DESC
+                LIMIT ?;
+                """,
+                tuple(params),
+            ).fetchall()
+
+        return [
+            {
+                "contribution_id": r["contribution_id"],
+                "repo_id": r["repo_id"],
+                "save_id": r["save_id"],
+                "save_version": r["save_version"],
+                "sim_sha": r["sim_sha"],
+                "repo_sha": r["repo_sha"],
+                "direction": r["direction"],
+                "author_mode": r["author_mode"],
+                "author_handle": r["author_handle"],
+                "relpath": r["relpath"],
+                "sha256": r["sha256"],
+                "commit_sha": r["commit_sha"] or "",
+                "created_at": r["created_at"],
+                "review_status": r["review_status"],
+            }
+            for r in rows
+        ]
+
+    def get_promotion_counts_by_repo(self) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT repo_id, COUNT(*) AS cnt
+                FROM promotions
+                GROUP BY repo_id;
+                """
+            ).fetchall()
+        return {str(r["repo_id"]): int(r["cnt"]) for r in rows}

@@ -156,19 +156,19 @@ async def test_artifact_owner_write_and_auto_commit_on_live_branch(tmp_path: Pat
     body = await resp.json()
     assert body["ok"] is True
     assert body["repo_id"] == "humanoid-robotics"
-    assert body["relpath"] == "experiments/settlement_runs/exp-0001_atlas.json"
+    assert body["relpath"] == "experiments/settlement_artifacts/exp-0001_atlas.json"
     assert body["sha256"] == hashlib.sha256(payload_text.encode("utf-8")).hexdigest()
     assert body["bytes"] == len(payload_text.encode("utf-8"))
     assert body["committed"] is True
     assert isinstance(body["commit_sha"], str) and len(body["commit_sha"]) == 40
 
     wt_path = wt_mgr.get_worktree_path("humanoid-robotics")
-    saved_file = wt_path / "experiments" / "settlement_runs" / "exp-0001_atlas.json"
+    saved_file = wt_path / "experiments" / "settlement_artifacts" / "exp-0001_atlas.json"
     assert saved_file.is_file()
     assert saved_file.read_text(encoding="utf-8") == payload_text
     assert git_run(wt_path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() == "settlement-sim/live"
     committed_files = git_run(wt_path, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").stdout.splitlines()
-    assert committed_files == ["experiments/settlement_runs/exp-0001_atlas.json"]
+    assert committed_files == ["experiments/settlement_artifacts/exp-0001_atlas.json"]
 
 
 @pytest.mark.asyncio
@@ -218,7 +218,7 @@ async def test_artifact_broadcasts_ws_event(tmp_path: Path, aiohttp_client: Any)
             break
     assert seen_ev is not None
     assert seen_ev["repo_id"] == "humanoid-robotics"
-    assert seen_ev["relpath"] == "experiments/settlement_runs/ws_check.json"
+    assert seen_ev["relpath"] == "experiments/settlement_artifacts/ws_check.json"
     assert seen_ev["committed"] is True
     await ws.close()
 
@@ -273,7 +273,7 @@ async def test_artifact_markdown_without_auto_commit(tmp_path: Path, aiohttp_cli
     assert body["committed"] is False
     assert body["commit_sha"] is None
     wt_path = wt_mgr.get_worktree_path("humanoid-robotics")
-    assert (wt_path / "experiments" / "settlement_runs" / "notes_day01.md").is_file()
+    assert (wt_path / "experiments" / "settlement_artifacts" / "notes_day01.md").is_file()
 
 
 @pytest.mark.asyncio
@@ -415,7 +415,7 @@ async def test_artifact_rejects_symlink_escape_400(tmp_path: Path, aiohttp_clien
     client = await aiohttp_client(app)
 
     wt_path = wt_mgr.get_worktree_path("humanoid-robotics")
-    runs_dir = wt_path / "experiments" / "settlement_runs"
+    runs_dir = wt_path / "experiments" / "settlement_artifacts"
     runs_dir.mkdir(parents=True, exist_ok=True)
     outside_file = tmp_path / "outside_target.json"
     outside_file.write_text('{"safe": true}\n', encoding="utf-8")
@@ -742,10 +742,10 @@ async def test_artifact_rejects_parent_dir_symlinks_400(tmp_path: Path, aiohttp_
     assert body_exp["error"] == "symlink_rejected"
     assert str(tmp_path) not in json.dumps(body_exp)
 
-    # 2. Symlink at experiments/settlement_runs/
+    # 2. Symlink at experiments/settlement_artifacts/
     wt_bp = wt_mgr.get_worktree_path("bioprinting-workbench")
     (wt_bp / "experiments").mkdir(parents=True, exist_ok=True)
-    (wt_bp / "experiments" / "settlement_runs").symlink_to(outside_dir)
+    (wt_bp / "experiments" / "settlement_artifacts").symlink_to(outside_dir)
     r_runs = await client.post(
         "/api/repos/bioprinting-workbench/artifacts",
         headers=headers,
@@ -784,7 +784,7 @@ async def test_artifact_single_file_commit_leaves_dirty_staged_and_unstaged_file
     assert body["committed"] is True
 
     committed_files = git_run(wt_path, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").stdout.splitlines()
-    assert committed_files == ["experiments/settlement_runs/only_this.json"]
+    assert committed_files == ["experiments/settlement_artifacts/only_this.json"]
 
     # Unrelated staged & unstaged files MUST remain untouched in index & working tree!
     st_lines = git_run(wt_path, "status", "--porcelain").stdout.splitlines()

@@ -1,0 +1,67 @@
+{
+  "domain_summary": {
+    "assembly": "GRCh38 + IRGSP-1.0",
+    "bundle_schema_id": "baseevidence-web-bundle/1",
+    "ensembl_release": 116,
+    "evidence_tier": "in_silico_or_synthetic_only",
+    "manifest_schema": "baseevidence-perturbation-request-pack/1",
+    "safety_boundaries": {
+      "clinical_or_therapeutic_authorized": false,
+      "confirmatory_claim_allowed": false,
+      "guide_design_or_protocol_provided": false,
+      "in_silico_and_literature_only": true,
+      "personal_genome_accepted": false
+    },
+    "sample_loci": [
+      "ANGPTL3",
+      "APOC3",
+      "AR",
+      "B2M",
+      "CFTR",
+      "CIITA",
+      "COL7A1",
+      "DKK1",
+      "FGFR3",
+      "HBB",
+      "HBG1",
+      "HERC2",
+      "IDUA",
+      "KCNJ13",
+      "LMNA",
+      "OCA2",
+      "OCA2",
+      "OsALS",
+      "OsSD1",
+      "PAH",
+      "PCSK9",
+      "SRD5A2",
+      "TRAC",
+      "TYR"
+    ]
+  },
+  "schema": "living-settlement-sim/companion-lab-summary/1",
+  "source_commit_sha": "420b507e43be7e05979394b01cb04b5c6bc752d2",
+  "source_files": {
+    "docs/data/hub-bundle.json": {
+      "source_bytes": 172584,
+      "source_sha256": "fe536f8cdaa3ee576c068472bf28e8a4111b0e34ea37adf3241952e74f537b45"
+    },
+    "examples/settlement-007/perturbation-pack/manifest.json": {
+      "source_bytes": 6025,
+      "source_sha256": "c33eca5218f2084ce2a5b9c3799721b506ae058fffaf584e567b02a68202d9ff"
+    }
+  },
+  "source_ref": "origin/main",
+  "source_repo": "base-editing-hub",
+  "verified_anchors": {
+    "beh_ensembl_release": 116,
+    "beh_loci_count": 24,
+    "beh_modality_supplement_studies": 10,
+    "beh_observation_count": 54,
+    "beh_perturbation_fixture_count": 4,
+    "beh_recorded_denominators": 27,
+    "beh_study_count": 23,
+    "beh_undocumented_denominators": 27
+  },
+  "zone_id": "bio_wing"
+}

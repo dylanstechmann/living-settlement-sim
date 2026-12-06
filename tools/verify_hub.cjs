@@ -1010,20 +1010,20 @@ async function main() {
         artifactRes.body &&
         artifactRes.body.ok === true &&
         artifactRes.body.committed === true &&
-        artifactRes.body.relpath === 'experiments/settlement_runs/e2e_m9_run.json' &&
+        artifactRes.body.relpath === 'experiments/settlement_artifacts/e2e_m9_run.json' &&
         typeof artifactRes.body.commit_sha === 'string' &&
         /^[0-9a-f]{40}$/.test(artifactRes.body.commit_sha),
       `M9 artifact POST failed: ${JSON.stringify(artifactRes)}`
     );
-    const artifactDiskPath = path.join(wtDir, 'experiments', 'settlement_runs', 'e2e_m9_run.json');
+    const artifactDiskPath = path.join(wtDir, 'experiments', 'settlement_artifacts', 'e2e_m9_run.json');
     assert(
       fs.existsSync(artifactDiskPath),
       `expected committed artifact file in isolated worktree: ${artifactDiskPath}`
     );
     const wtArtifactFiles = gitRun(wtDir, ['show', '--name-only', '--pretty=format:', 'HEAD']);
     assert(
-      wtArtifactFiles.includes('experiments/settlement_runs/e2e_m9_run.json'),
-      `expected experiments/settlement_runs/e2e_m9_run.json in worktree HEAD commit, got:\n${wtArtifactFiles}`
+      wtArtifactFiles.includes('experiments/settlement_artifacts/e2e_m9_run.json'),
+      `expected experiments/settlement_artifacts/e2e_m9_run.json in worktree HEAD commit, got:\n${wtArtifactFiles}`
     );
     const userHeadAfterArtifact = gitRun(staticRepoDir, ['rev-parse', 'HEAD']);
     const userStatusAfterArtifact = gitRun(staticRepoDir, ['status', '--porcelain']);
@@ -1162,6 +1162,73 @@ async function main() {
       `user checkout mutated by M10 promote (head ${userHeadBeforePromote} -> ${userHeadAfterPromote}, status=${userStatusAfterPromote})`
     );
 
+    // Milestone 11 Hub Sync & Promotion Status Panel, Ledger, /api/sync-status, /api/promotions, /api/saves
+    const m11Apis = await page.evaluate(async () => {
+      const [rSync, rPromos, rSaves] = await Promise.all([
+        fetch('/api/sync-status', { credentials: 'same-origin', headers: { Accept: 'application/json' } }),
+        fetch('/api/promotions?limit=20', { credentials: 'same-origin', headers: { Accept: 'application/json' } }),
+        fetch('/api/saves', { credentials: 'same-origin', headers: { Accept: 'application/json' } }),
+      ]);
+      return {
+        syncStatus: rSync.status,
+        syncBody: await rSync.json(),
+        promosStatus: rPromos.status,
+        promosBody: await rPromos.json(),
+        savesStatus: rSaves.status,
+        savesBody: await rSaves.json(),
+      };
+    });
+    assert(
+      m11Apis.syncStatus === 200 &&
+        m11Apis.syncBody &&
+        m11Apis.syncBody.ok === true &&
+        Array.isArray(m11Apis.syncBody.repos) &&
+        m11Apis.syncBody.repos.length >= 2 &&
+        m11Apis.syncBody.summary &&
+        Number(m11Apis.syncBody.summary.total_promotions) >= 1,
+      `M11 GET /api/sync-status failed: ${JSON.stringify(m11Apis.syncBody)}`
+    );
+    assert(
+      m11Apis.promosStatus === 200 &&
+        m11Apis.promosBody &&
+        m11Apis.promosBody.ok === true &&
+        Array.isArray(m11Apis.promosBody.promotions) &&
+        m11Apis.promosBody.promotions.some((p) => p && p.contribution_id === 'e2e-m10-promo-001'),
+      `M11 GET /api/promotions missing promoted record: ${JSON.stringify(m11Apis.promosBody)}`
+    );
+    assert(
+      m11Apis.savesStatus === 200 &&
+        m11Apis.savesBody &&
+        m11Apis.savesBody.ok === true &&
+        Array.isArray(m11Apis.savesBody.slots),
+      `M11 GET /api/saves failed: ${JSON.stringify(m11Apis.savesBody)}`
+    );
+
+    await page.evaluate(async () => {
+      window.__LIVING_SETTLEMENT_HUB__.openWorkbench('demo-static-lab', 'sync');
+      await window.__LIVING_SETTLEMENT_HUB__.fetchSyncStatus();
+    });
+    await page.waitForFunction(
+      () => {
+        const p = document.getElementById('hub-wb-sync-panel');
+        const tb = document.getElementById('hub-sync-table-body');
+        const lb = document.getElementById('hub-promo-ledger-body');
+        return (
+          Boolean(p) &&
+          window.getComputedStyle(p).display !== 'none' &&
+          Boolean(tb) &&
+          tb.querySelectorAll('tr').length >= 2 &&
+          Boolean(lb) &&
+          lb.textContent.includes('e2e-m10-promo-001')
+        );
+      },
+      null,
+      { timeout: scaleTimeout(10000) }
+    );
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT_HUB__.closeWorkbench();
+    });
+
     // Milestone 9 Hub Capability 2: GET /api/anthro/policies -> HTTP 200 + CORP: cross-origin + valid JSON array
     const anthroPoliciesRes = await page.evaluate(async () => {
       const resp = await fetch('/api/anthro/policies', {
@@ -1293,6 +1360,10 @@ async function main() {
         Array.isArray(optInSpectatorSummaryRes.body.repos) &&
         optInSpectatorSummaryRes.body.repos.length === 1 &&
         optInSpectatorSummaryRes.body.repos[0].id === 'demo-spectator-lab' &&
+        typeof optInSpectatorSummaryRes.body.repos[0].drift_state === 'string' &&
+        typeof optInSpectatorSummaryRes.body.repos[0].intake_ready === 'boolean' &&
+        Boolean(optInSpectatorSummaryRes.body.sync_summary) &&
+        Array.isArray(optInSpectatorSummaryRes.body.recent_promotions) &&
         Array.isArray(optInSpectatorSummaryRes.body.anthro_policies) &&
         !optInSpectatorSummaryRes.text.includes(specOwnerToken),
       `opt-in --spectators GET /api/spectator/summary invalid: ${JSON.stringify({

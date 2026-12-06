@@ -1,0 +1,64 @@
+{
+  "domain_summary": {
+    "coupled_schema": "reversible-iris-color-change/coupled-pk-optics/1",
+    "gate_criteria_schema_version": "1.1",
+    "gate_ids": [
+      "gate_1_old_pigment_labeling",
+      "gate_2_free_compound_validation",
+      "gate_3_ampyrone_solubility"
+    ],
+    "generated_date": "2026-12-06",
+    "parameter_order": [
+      "corneal_uptake_fraction",
+      "hydrolysis_to_aqueous_ratio",
+      "melanin_capacity",
+      "base_binding_Kd",
+      "hypothetical_native_pigment_half_time",
+      "hypothetical_added_disposal_half_time",
+      "persistent_fraction"
+    ],
+    "safety_boundaries": {
+      "confirmatory_claim_allowed": false,
+      "human_intervention_authorized": false,
+      "pooled_across_scenarios": false,
+      "simulation_only": true
+    },
+    "scenario_ids": [
+      "cationic_depot_C100_plus_disposal",
+      "cationic_depot_C10_plus_disposal",
+      "diacetate_plus_disposal",
+      "diacetate_plus_disposal_persistent25",
+      "diacetate_synthesis_only",
+      "dipivalate_slow_unmask_plus_disposal"
+    ],
+    "uncertainty_schema": "reversible-iris-color-change/pk-optics-uncertainty/1"
+  },
+  "schema": "living-settlement-sim/companion-lab-summary/1",
+  "source_commit_sha": "eb61db54f0b025344fb5bca2d72977decb0557f4",
+  "source_files": {
+    "analysis/coupled-pk-optics-run-2026-12-06/summary.json": {
+      "source_bytes": 8283,
+      "source_sha256": "223b7db04441879c38aa22d256da73aaa42ff6bf64760edb900334083f42d3cc"
+    },
+    "analysis/gate_criteria.json": {
+      "source_bytes": 4413,
+      "source_sha256": "ce3c52322065695cc926b78c3cc00901d7a078d1d63c809fb72cb410eb848f96"
+    },
+    "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": {
+      "source_bytes": 32685,
+      "source_sha256": "fc18958fceb28a19c9a3934a5856bc4d823ea7c8464fac18fb9d8efd1adb3360"
+    }
+  },
+  "source_ref": "origin/agy/settlement-007",
+  "source_repo": "reversible-iris-color-change",
+  "verified_anchors": {
+    "iris_clear_shift_scenario_count": 10,
+    "iris_coupled_scenario_count": 12,
+    "iris_gate_count": 3,
+    "iris_lhs_samples_per_regimen": 128,
+    "iris_max_peak_delta_e00": 18.88,
+    "iris_ode_integrations": 256,
+    "iris_uncertainty_eval_rows": 512
+  },
+  "zone_id": "bio_wing"
+}

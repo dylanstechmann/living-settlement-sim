@@ -1,0 +1,843 @@
+#!/usr/bin/env python3
+"""Read-only committed-ref sync & verification tool for companion research labs.
+
+Reads committed domain artifacts strictly from Git object storage
+(`git show <sha>:<path>`) across five priority companion repositories -- never
+reading uncommitted working-tree files -- and emits compact canonical ASCII
+summary extracts plus an exact SHA-256/byte-size pin manifest in
+`project/data/companions/companion-labs-pin.json` with zero host path leaks.
+
+Usage:
+  python3 -B tools/sync_companion_labs.py [--workspace PATH] [--repo ID] [--ref ID=REF]
+  python3 -B tools/sync_companion_labs.py --check [--workspace PATH] [--repo ID] [--ref ID=REF]
+  python3 -B tools/sync_companion_labs.py --check --offline
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Callable
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_WORKSPACE_DIR = REPO_ROOT.parent
+
+COMPANIONS_DIR_REL = "/".join(("project", "data", "companions"))
+COMPANION_PIN_REL = f"{COMPANIONS_DIR_REL}/companion-labs-pin.json"
+COMPANION_PIN_SCHEMA = "living-settlement-sim/companion-labs-pin/1"
+COMPANION_SUMMARY_SCHEMA = "living-settlement-sim/companion-lab-summary/1"
+ZERO_GIT_SHA = "0" * 40
+
+FORBIDDEN_HOST_TOKENS: tuple[str, ...] = (
+    "/" + "workspace/",
+    "/" + "home/",
+    "/" + "Users/",
+    "C:" + "\\",
+)
+WINDOWS_HOST_DRIVE_RE = re.compile(r"(?:^|[^A-Za-z0-9_])[A-Za-z]:\\")
+FORBIDDEN_ATLAS_SLUG = "-".join(("geroscience", "compound", "atlas"))
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def is_hex(value: Any, length: int) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(rf"[0-9a-f]{{{length}}}", value))
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-standard JSON constant not allowed: {token}")
+
+
+def render_json(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
+
+
+def write_bytes_atomic(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    try:
+        tmp_path.write_bytes(payload)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _has_host_path(text: str) -> bool:
+    if any(tok in text for tok in FORBIDDEN_HOST_TOKENS):
+        return True
+    return WINDOWS_HOST_DRIVE_RE.search(text) is not None
+
+
+def _scan_no_host_paths(node: Any, label: str) -> None:
+    stack: list[Any] = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if isinstance(k, str) and _has_host_path(k):
+                    raise ValueError(f"Forbidden host path token in key of {label}")
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+                elif isinstance(v, str) and _has_host_path(v):
+                    raise ValueError(f"Forbidden host path token in string of {label}")
+        elif isinstance(cur, list):
+            for item in cur:
+                if isinstance(item, (dict, list)):
+                    stack.append(item)
+                elif isinstance(item, str) and _has_host_path(item):
+                    raise ValueError(f"Forbidden host path token in array item of {label}")
+
+
+def validate_ascii_json_bytes(rel_label: str, raw: bytes) -> dict[str, Any]:
+    if len(raw) == 0:
+        raise ValueError(f"Empty JSON artifact: {rel_label}")
+    if any(b >= 128 for b in raw):
+        raise ValueError(f"Non-ASCII bytes found in {rel_label}")
+    text = raw.decode("ascii")
+    if _has_host_path(text):
+        raise ValueError(f"Forbidden host path token found in {rel_label}")
+    parsed = json.loads(text, parse_constant=_reject_json_constant)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Expected JSON object in {rel_label}")
+    return parsed
+
+
+def parse_upstream_json(rel_label: str, raw: bytes) -> dict[str, Any]:
+    if len(raw) == 0:
+        raise ValueError(f"Empty upstream artifact: {rel_label}")
+    text = raw.decode("utf-8")
+    parsed = json.loads(text, parse_constant=_reject_json_constant)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Expected JSON object in upstream {rel_label}")
+    _scan_no_host_paths(parsed, rel_label)
+    return parsed
+
+
+def validate_git_ref(ref: str) -> str:
+    cleaned = ref.strip()
+    if not cleaned or cleaned != ref:
+        raise ValueError(f"Invalid git ref: {ref!r}")
+    if cleaned.startswith("-") or "\x00" in cleaned or any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"Invalid git ref: {ref!r}")
+    return cleaned
+
+
+def is_git_repo(source_dir: Path) -> bool:
+    if not source_dir.is_dir():
+        return False
+    inside = subprocess.run(
+        ["git", "-C", str(source_dir), "rev-parse", "--is-inside-work-tree"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        return False
+    toplevel = subprocess.run(
+        ["git", "-C", str(source_dir), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if toplevel.returncode != 0:
+        return False
+    try:
+        return Path(toplevel.stdout.strip()).resolve() == source_dir.resolve()
+    except OSError:
+        return False
+
+
+def resolve_source_commit_sha(source_dir: Path, ref: str) -> str:
+    validated_ref = validate_git_ref(ref)
+    if not is_git_repo(source_dir):
+        raise RuntimeError(f"Source path is not a valid git repository root: {source_dir.name}")
+    proc = subprocess.run(
+        ["git", "-C", str(source_dir), "rev-parse", "--verify", f"{validated_ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Failed to resolve git ref {validated_ref!r} in {source_dir.name}: {proc.stderr.strip()}"
+        )
+    sha = proc.stdout.strip().lower()
+    if not is_hex(sha, 40) or sha == ZERO_GIT_SHA:
+        raise RuntimeError(f"Unexpected git commit SHA from {source_dir.name}: {sha!r}")
+    return sha
+
+
+def commit_exists_in_repo(source_dir: Path, commit_sha: str) -> bool:
+    if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
+        return False
+    proc = subprocess.run(
+        ["git", "-C", str(source_dir), "cat-file", "-e", f"{commit_sha}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def read_git_blob(source_dir: Path, commit_sha: str, repo_rel: str) -> bytes:
+    proc = subprocess.run(
+        ["git", "-C", str(source_dir), "show", f"{commit_sha}:{repo_rel}"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Missing git object {commit_sha[:12]}:{repo_rel} in {source_dir.name}: {err}")
+    return proc.stdout
+
+
+def _ascii_safe(text: Any, max_len: int = 240) -> str:
+    raw = str(text or "")
+    cleaned = raw.encode("ascii", "replace").decode("ascii").replace("\r", " ").replace("\n", " ").strip()
+    return cleaned[:max_len]
+
+
+# ==============================================================================
+# Per-Repo Deterministic Summary Extractors (Pure ASCII Output)
+# ==============================================================================
+
+
+def _extract_iris(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    coupled = docs["analysis/coupled-pk-optics-run-2026-12-06/summary.json"]
+    uncert = docs["analysis/pk-optics-uncertainty-run-2026-12-06/summary.json"]
+    gates_doc = docs["analysis/gate_criteria.json"]
+
+    scenarios = coupled.get("scenarios", [])
+    if not isinstance(scenarios, list) or not scenarios:
+        raise ValueError("Iris coupled summary requires non-empty scenarios list")
+
+    scenario_ids: list[str] = []
+    peak_deltas: list[float] = []
+    clear_shift_count = 0
+    for sc in scenarios:
+        if not isinstance(sc, dict):
+            continue
+        sid = _ascii_safe(sc.get("scenario_id", ""), 80)
+        if sid and sid not in scenario_ids:
+            scenario_ids.append(sid)
+        p_de = sc.get("peak_delta_E00")
+        if isinstance(p_de, (int, float)) and not isinstance(p_de, bool):
+            peak_deltas.append(float(p_de))
+        if sc.get("crosses_clear_shift_de00_ge_5") is True:
+            clear_shift_count += 1
+
+    gates_obj = gates_doc.get("gates", {})
+    gate_ids = sorted(_ascii_safe(k, 80) for k in gates_obj.keys()) if isinstance(gates_obj, dict) else []
+
+    anchors: dict[str, Any] = {
+        "iris_coupled_scenario_count": int(coupled.get("scenario_count", len(scenarios))),
+        "iris_clear_shift_scenario_count": clear_shift_count,
+        "iris_max_peak_delta_e00": round(max(peak_deltas), 4) if peak_deltas else 0.0,
+        "iris_lhs_samples_per_regimen": int(uncert["sample_count_per_regimen"]),
+        "iris_ode_integrations": int(uncert["ode_integration_count"]),
+        "iris_uncertainty_eval_rows": int(uncert["evaluation_row_count"]),
+        "iris_gate_count": len(gate_ids),
+    }
+    domain_summary: dict[str, Any] = {
+        "coupled_schema": _ascii_safe(coupled.get("schema", "")),
+        "uncertainty_schema": _ascii_safe(uncert.get("schema", "")),
+        "gate_criteria_schema_version": _ascii_safe(gates_doc.get("schema_version", "")),
+        "generated_date": _ascii_safe(coupled.get("generated_date", "")),
+        "scenario_ids": sorted(scenario_ids),
+        "parameter_order": [_ascii_safe(p, 80) for p in uncert.get("parameter_order", []) if isinstance(p, str)],
+        "gate_ids": gate_ids,
+        "safety_boundaries": {
+            "confirmatory_claim_allowed": False,
+            "human_intervention_authorized": False,
+            "pooled_across_scenarios": False,
+            "simulation_only": True,
+        },
+    }
+    return anchors, domain_summary
+
+
+def _extract_base_editing_hub(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    bundle = docs["docs/data/hub-bundle.json"]
+    manifest = docs["examples/settlement-007/perturbation-pack/manifest.json"]
+
+    if bundle.get("schema_id") != "baseevidence-web-bundle/1":
+        raise ValueError(f"Unexpected base-editing-hub bundle schema_id={bundle.get('schema_id')!r}")
+    counts = bundle.get("counts", {})
+    if not isinstance(counts, dict):
+        raise ValueError("base-editing-hub bundle missing counts dict")
+
+    fixtures = manifest.get("fixtures", [])
+    fixture_count = len(fixtures) if isinstance(fixtures, list) else 0
+    loci_list = bundle.get("loci", [])
+    sample_loci = sorted(
+        _ascii_safe(item.get("gene") or item.get("id") or "", 48)
+        for item in (loci_list if isinstance(loci_list, list) else [])
+        if isinstance(item, dict) and (item.get("gene") or item.get("id"))
+    )[:24]
+
+    anchors: dict[str, Any] = {
+        "beh_loci_count": int(counts["loci"]),
+        "beh_study_count": int(counts["studies"]),
+        "beh_observation_count": int(counts["observations"]),
+        "beh_modality_supplement_studies": int(counts["modality_supplement_studies"]),
+        "beh_recorded_denominators": int(counts["recorded_denominators"]),
+        "beh_undocumented_denominators": int(counts["undocumented_denominators"]),
+        "beh_ensembl_release": int(bundle["ensembl_release"]),
+        "beh_perturbation_fixture_count": fixture_count,
+    }
+    domain_summary: dict[str, Any] = {
+        "bundle_schema_id": _ascii_safe(bundle.get("schema_id", "")),
+        "manifest_schema": _ascii_safe(manifest.get("schema", "")),
+        "assembly": _ascii_safe(bundle.get("assembly", "")),
+        "ensembl_release": int(bundle["ensembl_release"]),
+        "evidence_tier": _ascii_safe(manifest.get("evidence_tier", "")),
+        "sample_loci": sample_loci,
+        "safety_boundaries": {
+            "clinical_or_therapeutic_authorized": False,
+            "confirmatory_claim_allowed": False,
+            "guide_design_or_protocol_provided": False,
+            "in_silico_and_literature_only": bool(bundle.get("in_silico_and_literature_only", True)),
+            "personal_genome_accepted": False,
+        },
+    }
+    return anchors, domain_summary
+
+
+def _extract_bioprinting(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    bundle = docs["examples/settlement-007/virtual-cell-exchange/bundle.json"]
+    hyps = bundle.get("hypotheses", [])
+    if not isinstance(hyps, list):
+        raise ValueError("bioprinting bundle hypotheses must be a list")
+    arts = bundle.get("artifacts", [])
+    queries = bundle.get("queries", [])
+
+    anchors: dict[str, Any] = {
+        "bioprint_hypothesis_count": len(hyps),
+        "bioprint_exchange_artifact_count": len(arts) if isinstance(arts, list) else 0,
+        "bioprint_exchange_query_count": len(queries) if isinstance(queries, list) else 0,
+    }
+    domain_summary: dict[str, Any] = {
+        "schema": _ascii_safe(bundle.get("schema", "")),
+        "bundle_id": _ascii_safe(bundle.get("bundleId", "")),
+        "publication_review_status": _ascii_safe(bundle.get("publicationReviewStatus", "not-approved")),
+        "hypothesis_ids": sorted(
+            _ascii_safe(h.get("id", ""), 80) for h in hyps if isinstance(h, dict) and h.get("id")
+        ),
+        "safety_boundaries": {
+            "biologicalMaterialPresent": False,
+            "claimsPrintability": False,
+            "claimsTissueViability": False,
+            "clinicalOrSurgicalRelease": False,
+            "publicationReviewStatus": "not-approved",
+        },
+    }
+    return anchors, domain_summary
+
+
+def _extract_anagen(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    vdphl = docs["docs/data/vdphl01.json"]
+    checklist = docs["examples/settlement-007/owner-review-refresh-checklist.json"]
+
+    # Guard against forbidden cross-repo coupling in extracted data.
+    if FORBIDDEN_ATLAS_SLUG in json.dumps(vdphl) or FORBIDDEN_ATLAS_SLUG in json.dumps(checklist):
+        raise ValueError("anagen extract must not couple to forbidden atlas slug")
+
+    reg_ids = vdphl.get("registryIds", [])
+    review = vdphl.get("review", {})
+    sources = review.get("sources", []) if isinstance(review, dict) else []
+    summary = checklist.get("summary", {})
+    if not isinstance(summary, dict):
+        raise ValueError("anagen checklist missing summary object")
+
+    anchors: dict[str, Any] = {
+        "anagen_vdphl01_registry_study_count": len(reg_ids) if isinstance(reg_ids, list) else 0,
+        "anagen_vdphl01_source_count": len(sources) if isinstance(sources, list) else 0,
+        "anagen_atlas_2026_09_28_entries": int(summary["atlas_2026_09_28_entry_count"]),
+        "anagen_atlas_2026_11_12_entries": int(summary["atlas_2026_11_12_entry_count"]),
+        "anagen_earliest_days_remaining": int(summary["earliest_days_remaining"]),
+        "anagen_imminent_deadlines_30d": int(summary["imminent_deadlines_within_30_days"]),
+    }
+    domain_summary: dict[str, Any] = {
+        "checklist_schema": _ascii_safe(checklist.get("schema", "")),
+        "as_of_date": _ascii_safe(checklist.get("as_of_date", "")),
+        "vdphl01_id": _ascii_safe(vdphl.get("id", "")),
+        "vdphl01_status": _ascii_safe(vdphl.get("status", "")),
+        "vdphl01_review_date": _ascii_safe(review.get("date", "") if isinstance(review, dict) else ""),
+        "registry_nct_ids": sorted(
+            _ascii_safe(item.get("id", ""), 32)
+            for item in (reg_ids if isinstance(reg_ids, list) else [])
+            if isinstance(item, dict) and item.get("id")
+        ),
+        "safety_boundaries": {
+            "authorizing": False,
+            "human_owner_approval_required": True,
+            "static_pages_untouched": bool(checklist.get("static_pages_untouched", True)),
+        },
+    }
+    return anchors, domain_summary
+
+
+def _extract_regen(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    adapters_doc = docs["config/virtual-cell-adapters.json"]
+    raw_adapters = adapters_doc.get("adapters", [])
+    if not isinstance(raw_adapters, list) or not raw_adapters:
+        raise ValueError("regen virtual-cell-adapters.json missing adapters list")
+
+    adapter_ids = sorted(
+        {_ascii_safe(entry.get("adapter_id", ""), 64) for entry in raw_adapters if isinstance(entry, dict)}
+        - {""}
+    )
+    anchors: dict[str, Any] = {
+        "regen_virtual_cell_adapter_count": len(raw_adapters),
+        "regen_unique_adapter_ids": len(adapter_ids),
+    }
+    domain_summary: dict[str, Any] = {
+        "schema_version": _ascii_safe(adapters_doc.get("schema_version", "")),
+        "evidence_tier_ceiling": _ascii_safe(adapters_doc.get("evidence_tier_ceiling", "")),
+        "updated_on": _ascii_safe(adapters_doc.get("updated_on", "")),
+        "adapter_ids": adapter_ids,
+        "safety_boundaries": {
+            "clinical_or_cosmetic_intervention_authorized": False,
+            "confirmatory_claim_allowed": False,
+            "physical_or_clinical_authorization": False,
+            "remote_execution_via_desk_allowed": bool(adapters_doc.get("remote_execution_via_desk_allowed", False)),
+            "scientific_review": _ascii_safe(
+                adapters_doc.get("scientific_review", "not_established_by_this_tool")
+            ),
+        },
+    }
+    return anchors, domain_summary
+
+
+ExtractorFn = Callable[[dict[str, dict[str, Any]]], tuple[dict[str, Any], dict[str, Any]]]
+
+COMPANION_SPECS: dict[str, dict[str, Any]] = {
+    "reversible-iris-color-change": {
+        "default_ref": "origin/agy/settlement-007",
+        "zone_id": "bio_wing",
+        "sources": (
+            "analysis/coupled-pk-optics-run-2026-12-06/summary.json",
+            "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json",
+            "analysis/gate_criteria.json",
+        ),
+        "extractor": _extract_iris,
+    },
+    "base-editing-hub": {
+        "default_ref": "origin/main",
+        "zone_id": "bio_wing",
+        "sources": (
+            "docs/data/hub-bundle.json",
+            "examples/settlement-007/perturbation-pack/manifest.json",
+        ),
+        "extractor": _extract_base_editing_hub,
+    },
+    "bioprinting-workbench": {
+        "default_ref": "origin/agy/settlement-007",
+        "zone_id": "bioprinting_lab",
+        "sources": (
+            "examples/settlement-007/virtual-cell-exchange/bundle.json",
+        ),
+        "extractor": _extract_bioprinting,
+    },
+    "anagen": {
+        "default_ref": "origin/agy/settlement-007",
+        "zone_id": "regen_lab",
+        "sources": (
+            "docs/data/vdphl01.json",
+            "examples/settlement-007/owner-review-refresh-checklist.json",
+        ),
+        "extractor": _extract_anagen,
+    },
+    "regen-workbench": {
+        "default_ref": "origin/agy/settlement-007",
+        "zone_id": "regen_lab",
+        "sources": (
+            "config/virtual-cell-adapters.json",
+        ),
+        "extractor": _extract_regen,
+    },
+}
+
+
+def summary_relpath_for(repo_id: str) -> str:
+    return f"{COMPANIONS_DIR_REL}/{repo_id}.summary.json"
+
+
+def _build_repo_extract(
+    repo_id: str,
+    source_dir: Path,
+    commit_sha: str,
+    source_ref: str,
+) -> tuple[dict[str, Any], bytes, dict[str, Any]]:
+    spec = COMPANION_SPECS[repo_id]
+    sources_meta: dict[str, dict[str, Any]] = {}
+    parsed_docs: dict[str, dict[str, Any]] = {}
+
+    for src_rel in sorted(spec["sources"]):
+        raw = read_git_blob(source_dir, commit_sha, src_rel)
+        parsed = parse_upstream_json(f"{repo_id}:{src_rel}", raw)
+        parsed_docs[src_rel] = parsed
+        sources_meta[src_rel] = {
+            "source_bytes": len(raw),
+            "source_sha256": sha256_bytes(raw),
+        }
+
+    extractor: ExtractorFn = spec["extractor"]
+    verified_anchors, domain_summary = extractor(parsed_docs)
+
+    summary_payload: dict[str, Any] = {
+        "domain_summary": domain_summary,
+        "schema": COMPANION_SUMMARY_SCHEMA,
+        "source_commit_sha": commit_sha,
+        "source_files": sources_meta,
+        "source_ref": source_ref,
+        "source_repo": repo_id,
+        "verified_anchors": verified_anchors,
+        "zone_id": spec["zone_id"],
+    }
+    summary_bytes = render_json(summary_payload).encode("ascii")
+    validate_ascii_json_bytes(summary_relpath_for(repo_id), summary_bytes)
+
+    pin_entry: dict[str, Any] = {
+        "source_commit_sha": commit_sha,
+        "source_files": sources_meta,
+        "source_ref": source_ref,
+        "source_repo": repo_id,
+        "summary_bytes": len(summary_bytes),
+        "summary_relpath": summary_relpath_for(repo_id),
+        "summary_sha256": sha256_bytes(summary_bytes),
+        "verified_anchors": verified_anchors,
+        "zone_id": spec["zone_id"],
+    }
+    return summary_payload, summary_bytes, pin_entry
+
+
+def run_sync(
+    workspace_dir: Path,
+    *,
+    repo_filter: list[str] | None = None,
+    ref_overrides: dict[str, str] | None = None,
+    dest_root: Path | None = None,
+) -> int:
+    dest = REPO_ROOT if dest_root is None else dest_root
+    pin_path = dest / COMPANION_PIN_REL
+    selected = sorted(repo_filter) if repo_filter else sorted(COMPANION_SPECS.keys())
+    overrides = ref_overrides or {}
+
+    existing_repos: dict[str, Any] = {}
+    if repo_filter and pin_path.is_file():
+        try:
+            existing_pin = validate_ascii_json_bytes(COMPANION_PIN_REL, pin_path.read_bytes())
+            if isinstance(existing_pin.get("repos"), dict):
+                existing_repos = dict(existing_pin["repos"])
+        except Exception as exc:
+            print(f"ERROR: cannot load existing {COMPANION_PIN_REL}: {exc}", file=sys.stderr)
+            return 1
+
+    staged_summaries: list[tuple[str, bytes]] = []
+    repos_pin: dict[str, Any] = dict(existing_repos)
+
+    for repo_id in selected:
+        spec = COMPANION_SPECS[repo_id]
+        source_dir = workspace_dir / repo_id
+        ref = overrides.get(repo_id, spec["default_ref"])
+        try:
+            commit_sha = resolve_source_commit_sha(source_dir, ref)
+            _summary_doc, summary_bytes, pin_entry = _build_repo_extract(repo_id, source_dir, commit_sha, ref)
+        except Exception as exc:
+            print(f"ERROR ({repo_id}): {exc}", file=sys.stderr)
+            return 1
+        staged_summaries.append((summary_relpath_for(repo_id), summary_bytes))
+        repos_pin[repo_id] = pin_entry
+
+    pin_payload: dict[str, Any] = {
+        "repos": {rid: repos_pin[rid] for rid in sorted(repos_pin.keys())},
+        "schema": COMPANION_PIN_SCHEMA,
+    }
+    pin_bytes = render_json(pin_payload).encode("ascii")
+    try:
+        validate_ascii_json_bytes(COMPANION_PIN_REL, pin_bytes)
+    except Exception as exc:
+        print(f"ERROR: invalid generated pin: {exc}", file=sys.stderr)
+        return 1
+
+    for rel, raw in staged_summaries:
+        write_bytes_atomic(dest / rel, raw)
+    write_bytes_atomic(pin_path, pin_bytes)
+
+    total_bytes = sum(len(raw) for _rel, raw in staged_summaries)
+    print(
+        f"SYNCED ({len(selected)} companion labs): {len(staged_summaries)} ASCII summary extracts "
+        f"({total_bytes} bytes) + {COMPANION_PIN_REL}"
+    )
+    return 0
+
+
+def run_check(
+    workspace_dir: Path,
+    *,
+    explicit_workspace: bool,
+    offline: bool,
+    repo_filter: list[str] | None = None,
+    ref_overrides: dict[str, str] | None = None,
+    dest_root: Path | None = None,
+) -> int:
+    dest = REPO_ROOT if dest_root is None else dest_root
+    pin_path = dest / COMPANION_PIN_REL
+    overrides = ref_overrides or {}
+
+    if not pin_path.is_file():
+        print(f"FAIL: missing pin file: {COMPANION_PIN_REL}", file=sys.stderr)
+        return 1
+
+    pin_raw = pin_path.read_bytes()
+    try:
+        pin = validate_ascii_json_bytes(COMPANION_PIN_REL, pin_raw)
+    except Exception as exc:
+        print(f"FAIL: invalid {COMPANION_PIN_REL}: {exc}", file=sys.stderr)
+        return 1
+
+    errors: list[str] = []
+    if pin.get("schema") != COMPANION_PIN_SCHEMA:
+        errors.append(f"{COMPANION_PIN_REL}: schema={pin.get('schema')!r} != {COMPANION_PIN_SCHEMA!r}")
+
+    expected_pin_bytes = render_json(pin).encode("ascii")
+    if pin_raw != expected_pin_bytes:
+        errors.append(f"{COMPANION_PIN_REL}: formatting differs from canonical sorted ASCII JSON")
+
+    repos_map = pin.get("repos")
+    expected_repo_ids = sorted(COMPANION_SPECS.keys())
+    if not isinstance(repos_map, dict):
+        errors.append(f"{COMPANION_PIN_REL}: 'repos' must be a JSON object")
+        repos_map = {}
+    elif sorted(repos_map.keys()) != expected_repo_ids:
+        errors.append(
+            f"{COMPANION_PIN_REL}: 'repos' keys mismatch (expected {expected_repo_ids}, got {sorted(repos_map.keys())})"
+        )
+
+    selected = sorted(repo_filter) if repo_filter else expected_repo_ids
+    live_checked = 0
+    offline_checked = 0
+
+    for repo_id in selected:
+        spec = COMPANION_SPECS[repo_id]
+        entry = repos_map.get(repo_id)
+        if not isinstance(entry, dict):
+            errors.append(f"{COMPANION_PIN_REL}: missing entry for {repo_id}")
+            continue
+
+        if entry.get("source_repo") != repo_id:
+            errors.append(f"{repo_id}: source_repo={entry.get('source_repo')!r} != {repo_id!r}")
+        commit_sha = entry.get("source_commit_sha")
+        if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
+            errors.append(f"{repo_id}: invalid 40-hex source_commit_sha={commit_sha!r}")
+        source_ref = entry.get("source_ref")
+        if not isinstance(source_ref, str) or not source_ref.strip():
+            errors.append(f"{repo_id}: missing source_ref")
+
+        expected_rel = summary_relpath_for(repo_id)
+        if entry.get("summary_relpath") != expected_rel:
+            errors.append(f"{repo_id}: summary_relpath={entry.get('summary_relpath')!r} != {expected_rel!r}")
+        pinned_sbytes = entry.get("summary_bytes")
+        pinned_ssha = entry.get("summary_sha256")
+        if isinstance(pinned_sbytes, bool) or not isinstance(pinned_sbytes, int) or pinned_sbytes <= 0:
+            errors.append(f"{repo_id}: invalid summary_bytes={pinned_sbytes!r}")
+        if not is_hex(pinned_ssha, 64):
+            errors.append(f"{repo_id}: invalid summary_sha256={pinned_ssha!r}")
+
+        src_files = entry.get("source_files")
+        expected_src_keys = sorted(spec["sources"])
+        if not isinstance(src_files, dict) or sorted(src_files.keys()) != expected_src_keys:
+            errors.append(f"{repo_id}: source_files mismatch (expected {expected_src_keys})")
+        else:
+            for srel, smeta in src_files.items():
+                if not isinstance(smeta, dict):
+                    errors.append(f"{repo_id}:{srel}: source metadata must be a dict")
+                    continue
+                sb = smeta.get("source_bytes")
+                sh = smeta.get("source_sha256")
+                if isinstance(sb, bool) or not isinstance(sb, int) or sb <= 0:
+                    errors.append(f"{repo_id}:{srel}: invalid source_bytes={sb!r}")
+                if not is_hex(sh, 64):
+                    errors.append(f"{repo_id}:{srel}: invalid source_sha256={sh!r}")
+
+        summary_path = dest / expected_rel
+        if not summary_path.is_file():
+            errors.append(f"missing summary file: {expected_rel}")
+            continue
+        summary_raw = summary_path.read_bytes()
+        try:
+            summary_doc = validate_ascii_json_bytes(expected_rel, summary_raw)
+        except Exception as exc:
+            errors.append(str(exc))
+            continue
+
+        if summary_doc.get("schema") != COMPANION_SUMMARY_SCHEMA:
+            errors.append(f"{expected_rel}: invalid schema={summary_doc.get('schema')!r}")
+        if summary_doc.get("source_commit_sha") != commit_sha:
+            errors.append(f"{expected_rel}: source_commit_sha differs from pin")
+        if summary_raw != render_json(summary_doc).encode("ascii"):
+            errors.append(f"{expected_rel}: formatting differs from canonical sorted ASCII JSON")
+        if len(summary_raw) != pinned_sbytes:
+            errors.append(f"{expected_rel}: byte size {len(summary_raw)} != pinned {pinned_sbytes}")
+        if sha256_bytes(summary_raw) != pinned_ssha:
+            errors.append(f"{expected_rel}: sha256 {sha256_bytes(summary_raw)} != pinned {pinned_ssha}")
+
+        # Optional live committed-object verification (never reads dirty working trees)
+        use_live = False
+        verify_sha: str | None = None
+        source_dir = workspace_dir / repo_id
+        if not offline:
+            if repo_id in overrides:
+                try:
+                    target_sha = resolve_source_commit_sha(source_dir, overrides[repo_id])
+                except (RuntimeError, ValueError) as exc:
+                    errors.append(f"{repo_id}: {exc}")
+                    continue
+                if commit_sha != target_sha:
+                    errors.append(
+                        f"{repo_id}: pinned source_commit_sha={commit_sha!r} != --ref {overrides[repo_id]!r} ({target_sha})"
+                    )
+                verify_sha = target_sha
+                use_live = True
+            elif explicit_workspace:
+                if not is_git_repo(source_dir):
+                    errors.append(f"{repo_id}: explicit workspace source is not a valid git repo")
+                    continue
+                if not isinstance(commit_sha, str) or not commit_exists_in_repo(source_dir, commit_sha):
+                    errors.append(f"{repo_id}: pinned commit {commit_sha!r} not found in explicit source repo")
+                    continue
+                verify_sha = commit_sha
+                use_live = True
+            else:
+                if (
+                    source_dir.is_dir()
+                    and is_git_repo(source_dir)
+                    and isinstance(commit_sha, str)
+                    and commit_exists_in_repo(source_dir, commit_sha)
+                ):
+                    verify_sha = commit_sha
+                    use_live = True
+
+        if use_live and verify_sha is not None and isinstance(source_ref, str):
+            live_checked += 1
+            try:
+                _live_doc, live_summary_bytes, live_pin = _build_repo_extract(
+                    repo_id, source_dir, verify_sha, source_ref
+                )
+            except Exception as exc:
+                errors.append(f"{repo_id} live check failed: {exc}")
+            else:
+                if live_summary_bytes != summary_raw:
+                    errors.append(
+                        f"{expected_rel}: summary drift vs committed git object {repo_id}@{verify_sha[:12]}"
+                    )
+                if live_pin["source_files"] != src_files:
+                    errors.append(
+                        f"{repo_id}: raw upstream source_files SHA-256/byte drift vs {verify_sha[:12]}"
+                    )
+        else:
+            offline_checked += 1
+
+    if errors:
+        for err in errors:
+            print(f"FAIL: {err}", file=sys.stderr)
+        return 1
+
+    mode_label = (
+        f"source-repo={live_checked}, pinned-offline={offline_checked}"
+        if live_checked > 0
+        else "pinned-offline"
+    )
+    print(f"OK ({mode_label}): verified {len(selected)} companion lab pins against {COMPANION_PIN_REL}")
+    return 0
+
+
+def _parse_ref_overrides(raw_refs: list[str]) -> dict[str, str]:
+    overrides: dict[str, str] = {}
+    for item in raw_refs:
+        if "=" not in item:
+            raise ValueError(f"--ref must use REPO_ID=REF syntax, got {item!r}")
+        rid, ref = item.split("=", 1)
+        rid = rid.strip()
+        if rid not in COMPANION_SPECS:
+            raise ValueError(f"Unknown companion repo id in --ref: {rid!r} (expected one of {sorted(COMPANION_SPECS)})")
+        overrides[rid] = validate_git_ref(ref)
+    return overrides
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Sync or verify pinned committed-ref summaries from the five companion research labs."
+    )
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=None,
+        help="Optional parent workspace directory containing sibling companion repos (default: ..).",
+    )
+    parser.add_argument(
+        "--repo",
+        action="append",
+        choices=sorted(COMPANION_SPECS.keys()),
+        default=None,
+        help="Optional companion repo ID to sync/check (repeatable; defaults to all five).",
+    )
+    parser.add_argument(
+        "--ref",
+        action="append",
+        default=[],
+        help="Override git ref for a repo as REPO_ID=REF (repeatable).",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify companion pins and ASCII extracts (and live git objects when sibling repos exist).",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Force pinned-offline verification mode (requires --check; ignores sibling repos).",
+    )
+    args = parser.parse_args(argv)
+    if args.offline and not args.check:
+        parser.error("--offline can only be used together with --check")
+    if args.offline and args.ref:
+        parser.error("--offline cannot be used together with --ref")
+    try:
+        args.ref_overrides = _parse_ref_overrides(args.ref)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    explicit_workspace = args.workspace is not None
+    workspace_dir = args.workspace.resolve() if explicit_workspace else DEFAULT_WORKSPACE_DIR
+    if args.check:
+        return run_check(
+            workspace_dir,
+            explicit_workspace=explicit_workspace,
+            offline=args.offline,
+            repo_filter=args.repo,
+            ref_overrides=args.ref_overrides,
+        )
+    return run_sync(
+        workspace_dir,
+        repo_filter=args.repo,
+        ref_overrides=args.ref_overrides,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

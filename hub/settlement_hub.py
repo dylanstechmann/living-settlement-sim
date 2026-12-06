@@ -580,16 +580,87 @@ async def handle_promote_repo_contribution(request: web.Request) -> web.Response
                 "auto_commit query param must be a boolean (0/1/true/false)",
             )
 
+    save_version: int | None = None
+    raw_sv = request.query.get("save_version")
+    if raw_sv is not None and raw_sv.strip():
+        try:
+            save_version = int(raw_sv.strip())
+        except ValueError:
+            return _error_response(400, "invalid_save_version", "save_version must be a positive integer")
+        if not (1 <= save_version <= MAX_SQLITE_INT):
+            return _error_response(400, "invalid_save_version", "save_version must be a positive integer")
+
     try:
         raw = await _read_bounded_body(request, MAX_PROMOTION_BYTES)
     except PayloadTooLargeError as exc:
         return _error_response(413, "payload_too_large", str(exc))
 
     try:
-        result = await wt.promote_contribution(repo_id, raw, auto_commit=auto_commit)
+        result = await wt.promote_contribution(repo_id, raw, auto_commit=auto_commit, save_version=save_version)
     except HubOperationError as exc:
         return _error_response(exc.status, exc.reason, exc.detail)
     return _json_response(result, status=200)
+
+
+async def handle_sync_status(request: web.Request) -> web.Response:
+    request.app[APP_AUTH].require_auth(request)
+    wt = request.app[APP_WORKTREES]
+    status = await wt.get_sync_status()
+    return _json_response(status)
+
+
+async def handle_list_promotions(request: web.Request) -> web.Response:
+    request.app[APP_AUTH].require_auth(request)
+    storage = request.app[APP_STORAGE]
+    registry = request.app[APP_REGISTRY]
+
+    repo_id = request.query.get("repo_id")
+    if repo_id is not None:
+        repo_id = repo_id.strip() or None
+        if repo_id is not None and registry.get(repo_id) is None:
+            return _error_response(404, "unknown_repo", f"unknown repository {repo_id!r}")
+
+    author_mode = request.query.get("author_mode")
+    if author_mode is not None:
+        author_mode = author_mode.strip() or None
+        if author_mode is not None and author_mode not in ("single_user", "external_contributor"):
+            return _error_response(
+                400,
+                "invalid_author_mode",
+                "author_mode must be 'single_user' or 'external_contributor'",
+            )
+
+    limit = 50
+    raw_lim = request.query.get("limit")
+    if raw_lim is not None and raw_lim.strip():
+        try:
+            limit = int(raw_lim.strip())
+        except ValueError:
+            return _error_response(400, "invalid_limit", "limit must be an integer between 1 and 200")
+        if limit < 1 or limit > 200:
+            return _error_response(400, "invalid_limit", "limit must be an integer between 1 and 200")
+
+    promotions = await asyncio.to_thread(
+        storage.list_promotions,
+        repo_id=repo_id,
+        author_mode=author_mode,
+        limit=limit,
+    )
+    return _json_response(
+        {
+            "ok": True,
+            "generated_at": utc_now_iso(),
+            "total": len(promotions),
+            "promotions": promotions,
+        }
+    )
+
+
+async def handle_list_saves(request: web.Request) -> web.Response:
+    request.app[APP_AUTH].require_auth(request)
+    storage = request.app[APP_STORAGE]
+    slots = await asyncio.to_thread(storage.list_save_slots, limit=50)
+    return _json_response({"ok": True, "slots": slots})
 
 
 async def handle_list_anthro_policies(request: web.Request) -> web.Response:
@@ -640,11 +711,26 @@ async def handle_spectator_summary(request: web.Request) -> web.Response:
         )
     wt = request.app[APP_WORKTREES]
     storage = request.app[APP_STORAGE]
-    repos, policies, latest_save_meta = await asyncio.gather(
-        asyncio.to_thread(wt.get_spectator_repo_summaries),
+    sync_status, policies, latest_save_meta, raw_promotions = await asyncio.gather(
+        wt.get_sync_status(),
         asyncio.to_thread(wt.list_anthro_policies),
         asyncio.to_thread(storage.get_latest_save_meta),
+        asyncio.to_thread(storage.list_promotions, limit=20),
     )
+    sync_by_id = {r["repo_id"]: r for r in sync_status.get("repos", []) if isinstance(r, dict) and r.get("repo_id")}
+    repos = await asyncio.to_thread(wt.get_spectator_repo_summaries, sync_rows_by_id=sync_by_id)
+    safe_promotions = [
+        {
+            "contribution_id": str(p.get("contribution_id") or ""),
+            "repo_id": str(p.get("repo_id") or ""),
+            "direction": str(p.get("direction") or ""),
+            "author_mode": str(p.get("author_mode") or ""),
+            "review_status": str(p.get("review_status") or ""),
+            "created_at": str(p.get("created_at") or ""),
+            "commit_sha": str(p.get("commit_sha") or "")[:12],
+        }
+        for p in raw_promotions
+    ]
     return _json_response(
         {
             "ok": True,
@@ -652,6 +738,8 @@ async def handle_spectator_summary(request: web.Request) -> web.Response:
             "generated_at": utc_now_iso(),
             "hub_version": HUB_VERSION,
             "repos": repos,
+            "sync_summary": sync_status.get("summary", {}),
+            "recent_promotions": safe_promotions,
             "anthro_policies": policies,
             "latest_save_meta": latest_save_meta,
         }
@@ -1065,9 +1153,12 @@ def create_app(config: HubConfig) -> web.Application:
     app.router.add_post("/api/repos/{repo_id}/artifacts", handle_save_repo_artifact)
     app.router.add_post("/api/repos/{repo_id}/promote", handle_promote_repo_contribution)
     app.router.add_post("/api/repos/{repo_id}/merge", handle_merge_repo)
+    app.router.add_get("/api/sync-status", handle_sync_status)
+    app.router.add_get("/api/promotions", handle_list_promotions)
     app.router.add_get("/api/anthro/policies", handle_list_anthro_policies)
     app.router.add_get("/api/anthro/policies/{policy_id:.+}", handle_get_anthro_policy)
     app.router.add_get("/api/spectator/summary", handle_spectator_summary)
+    app.router.add_get("/api/saves", handle_list_saves)
     app.router.add_get("/api/saves/{slot}", handle_get_save)
     app.router.add_put("/api/saves/{slot}", handle_put_save)
     app.router.add_get("/api/events", handle_events_ws)

@@ -1,0 +1,41 @@
+{
+  "domain_summary": {
+    "adapter_ids": [
+      "arc-stack",
+      "arc-state-se",
+      "arc-state-st",
+      "bionemo-nim",
+      "c2s-scale",
+      "cellgemma",
+      "fold-japanfold",
+      "luna",
+      "omtx",
+      "tahoe-x1"
+    ],
+    "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+    "safety_boundaries": {
+      "clinical_or_cosmetic_intervention_authorized": false,
+      "confirmatory_claim_allowed": false,
+      "physical_or_clinical_authorization": false,
+      "remote_execution_via_desk_allowed": false,
+      "scientific_review": "not_established_by_this_tool"
+    },
+    "schema_version": "regen-virtual-cell-adapters/1",
+    "updated_on": "2026-12-02"
+  },
+  "schema": "living-settlement-sim/companion-lab-summary/1",
+  "source_commit_sha": "18ae42adb51345035a620dfe2548ecb54d69c206",
+  "source_files": {
+    "config/virtual-cell-adapters.json": {
+      "source_bytes": 16135,
+      "source_sha256": "dfe708976c80548e7461a1fb339664057edce9e6729e2744d58c03ff7e8222bd"
+    }
+  },
+  "source_ref": "origin/agy/settlement-007",
+  "source_repo": "regen-workbench",
+  "verified_anchors": {
+    "regen_unique_adapter_ids": 10,
+    "regen_virtual_cell_adapter_count": 11
+  },
+  "zone_id": "regen_lab"
+}
