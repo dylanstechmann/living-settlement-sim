@@ -477,9 +477,9 @@
       ]
     },
     {
-      "id": "iris-color-without-contacts",
-      "title": "Iris Color Without Contacts",
-      "rel_path": "iris-color-without-contacts",
+      "id": "reversible-iris-color-change",
+      "title": "Reversible Iris Color Change",
+      "rel_path": "reversible-iris-color-change",
       "zone_id": "bio_wing",
       "description": "Theoretical analysis of reversible pharmacological modulation of iris melanin pigmentation.",
       "feed_adapter": "generic",

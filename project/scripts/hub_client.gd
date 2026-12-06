@@ -197,8 +197,8 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"anchor_keys": ["oce_fab_hours_per_week"],
 	},
 	{
-		"id": "iris-color-without-contacts",
-		"title": "Iris Color Without Contacts",
+		"id": "reversible-iris-color-change",
+		"title": "Reversible Iris Color Change",
 		"zone_id": "bio_wing",
 		"description": "Theoretical analysis of reversible pharmacological modulation of iris melanin pigmentation.",
 		"feed_adapter": "generic",

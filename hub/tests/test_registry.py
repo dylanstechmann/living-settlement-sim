@@ -49,7 +49,7 @@ def test_default_registry_loads_all_15_repos_cleanly() -> None:
         "rural-florida-agriculture",
         "habitat-resource-sandbox",
         "open-construction-equipment",
-        "iris-color-without-contacts",
+        "reversible-iris-color-change",
         "base-editing-evidence",
     }
     assert {r.id for r in reg.repos} == expected_ids
