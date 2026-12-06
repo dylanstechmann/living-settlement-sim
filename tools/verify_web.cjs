@@ -2695,6 +2695,66 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: offline refreshHubAnthroPolicies() must return ok:false/hub_offline, got ${JSON.stringify(offlinePoliciesRes)}`
     );
 
+    const buildMetaCheck = await page.evaluate(async () => {
+      const bm = window.__LIVING_SETTLEMENT_BUILD__ || null;
+      const manifestResp = await fetch('./build-manifest.json');
+      const manifest = manifestResp.ok ? await manifestResp.json() : null;
+      return { bm, manifest };
+    });
+    assert(
+      buildMetaCheck &&
+        buildMetaCheck.bm &&
+        typeof buildMetaCheck.bm.simSha === 'string' &&
+        buildMetaCheck.manifest &&
+        typeof buildMetaCheck.manifest.simSha === 'string' &&
+        buildMetaCheck.bm.simSha === buildMetaCheck.manifest.simSha &&
+        buildMetaCheck.bm.simSha !== '0000000000000000000000000000000000000000',
+      `Pass C: window.__LIVING_SETTLEMENT_BUILD__.simSha / build-manifest.json invalid: ${JSON.stringify(buildMetaCheck)}`
+    );
+
+    const offlinePromoteRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.promoteRunDirection(
+        'workshop_experiments',
+        'Offline fail-closed check',
+        'benchmark_run'
+      )
+    );
+    assert(
+      offlinePromoteRes &&
+        offlinePromoteRes.ok === false &&
+        (offlinePromoteRes.reason === 'hub_offline' || offlinePromoteRes.error === 'hub_offline'),
+      `Pass C: offline promoteRunDirection() must return ok:false/hub_offline, got ${JSON.stringify(offlinePromoteRes)}`
+    );
+
+    const offlineExportContribRes = await page.evaluate(() => {
+      const hasDownloadFn = Boolean(
+        window.__LIVING_SETTLEMENT_HUB__ &&
+          typeof window.__LIVING_SETTLEMENT_HUB__.downloadContributionBundle === 'function'
+      );
+      const res = window.__LIVING_SETTLEMENT__.exportPromotionBundle(
+        'workshop_experiments',
+        'Pass C offline contribution bundle export',
+        'covering_trade',
+        'external-verifier'
+      );
+      return { hasDownloadFn, res };
+    });
+    assert(
+      offlineExportContribRes &&
+        offlineExportContribRes.hasDownloadFn === true &&
+        offlineExportContribRes.res &&
+        offlineExportContribRes.res.ok === true &&
+        offlineExportContribRes.res.bundle &&
+        offlineExportContribRes.res.bundle.schema === 'settlement-sim/contribution/1' &&
+        offlineExportContribRes.res.bundle.simulation_only === true &&
+        offlineExportContribRes.res.bundle.physical_operation_authorized === false &&
+        offlineExportContribRes.res.bundle.manufacturing_release === false &&
+        offlineExportContribRes.res.bundle.human_review_required === true &&
+        offlineExportContribRes.res.bundle.sim_sha !== '0000000000000000000000000000000000000000' &&
+        offlineExportContribRes.res.bundle.repo_sha !== '0000000000000000000000000000000000000000',
+      `Pass C: offline exportPromotionBundle() failed schema/safety/download checks: ${JSON.stringify(offlineExportContribRes)}`
+    );
+
     // 13b. Restore clean Earth boot state for M8 fleet fabrication, bioprinted skin growth, and Wave-2 PBR captures
     const restoreCleanBootRes = await page.evaluate(
       (raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw),
@@ -3393,6 +3453,14 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         browserSlot1SavedAndRestored: true,
         browserBadSlotRejected: badSlotSaveRes.ok === false,
         browserSlot1DeletedCleanly: slot1AfterDelete.occupied === false,
+      },
+      milestone10PromotionBundle: {
+        buildMetaSimSha: buildMetaCheck.bm.simSha,
+        offlinePromoteReason: offlinePromoteRes.reason || offlinePromoteRes.error,
+        offlineExportSchema: offlineExportContribRes.res.bundle.schema,
+        offlineExportSimShaPinned: Boolean(offlineExportContribRes.res.sim_sha_pinned),
+        downloadFnExposed: offlineExportContribRes.hasDownloadFn,
+        offlineExportSafetyFlagsOk: true,
       },
       errors: guards.counts(),
     };

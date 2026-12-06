@@ -4,6 +4,8 @@ extends CanvasLayer
 signal panel_changed(panel_name: String)
 signal state_mutated()
 signal save_experiment_artifact_requested(lab_key: String, payload_json: String)
+signal promote_run_direction_requested(lab_key: String, bundle_json: String)
+signal export_promotion_bundle_requested(lab_key: String, bundle_json: String)
 
 const DEFAULT_SAVE_SLOT_PATH := "user://living_settlement_save_slot1.json"
 
@@ -339,10 +341,16 @@ var _ws_exp_vascular_btn: Button = null
 var _ws_exp_copy_json_btn: Button = null
 var _ws_exp_copy_csv_btn: Button = null
 var _ws_exp_save_repo_btn: Button = null
+var _ws_exp_promote_btn: Button = null
+var _ws_exp_export_contrib_btn: Button = null
+var _ws_promote_direction_opt: OptionButton = null
+var _ws_promote_notes_input: LineEdit = null
 var _ws_exp_log_label: RichTextLabel = null
 var _ws_exp_log_cache_sig: String = ""
 var _last_exported_experiments_json: String = ""
 var _last_exported_experiments_csv: String = ""
+var _last_exported_promotion_bundle_json: String = ""
+var _last_promotion_dispatch_result: Dictionary = {}
 var _ws_status_label: Label = null
 var _ws_slot_current_labels: Dictionary = {}
 var _ws_slot_options: Dictionary = {}
@@ -2348,6 +2356,210 @@ func request_save_experiment_artifact(lab_key: String = "workshop_experiments") 
 	}
 
 
+func _resolve_web_build_sim_sha_fallback() -> String:
+	if OS.has_feature("web"):
+		var win: Variant = JavaScriptBridge.get_interface("window")
+		if win != null:
+			var bm: Variant = win.__LIVING_SETTLEMENT_BUILD__
+			if bm != null:
+				var s := str(bm.simSha if bm.simSha != null else "").strip_edges().to_lower()
+				if RobotFleetSim.is_valid_nonzero_hex_sha(s):
+					return s
+	return ""
+
+
+func build_promotion_bundle(
+	lab_key: String = "workshop_experiments",
+	author_handle: String = "",
+	notes: String = "",
+	direction: String = "",
+	sim_sha: String = "",
+	repo_sha: String = ""
+) -> Dictionary:
+	if sim == null or sim.robots == null:
+		return {"ok": false, "reason": "sim_unavailable"}
+	var clean_lab := lab_key.strip_edges().to_lower()
+	if clean_lab.is_empty():
+		clean_lab = "workshop_experiments"
+
+	var resolved_dir := direction.strip_edges().to_lower()
+	if resolved_dir.is_empty() and _ws_promote_direction_opt != null and _ws_promote_direction_opt.selected >= 0:
+		resolved_dir = str(_ws_promote_direction_opt.get_item_metadata(_ws_promote_direction_opt.selected))
+	if not RobotFleetSim.VALID_PROMOTION_DIRECTIONS.has(resolved_dir):
+		resolved_dir = "benchmark_run"
+
+	var resolved_notes := notes
+	if resolved_notes.strip_edges().is_empty() and _ws_promote_notes_input != null:
+		resolved_notes = _ws_promote_notes_input.text
+
+	var sim_res: Dictionary = {"sim_sha": "", "pinned": false, "source": "unpinned_offline"}
+	if hub_client != null:
+		sim_res = hub_client.resolve_sim_sha(sim_sha)
+	else:
+		var exp_s := sim_sha.strip_edges().to_lower()
+		if RobotFleetSim.is_valid_nonzero_hex_sha(exp_s):
+			sim_res = {"sim_sha": exp_s, "pinned": true, "source": "explicit"}
+		else:
+			var b_s := _resolve_web_build_sim_sha_fallback()
+			if RobotFleetSim.is_valid_nonzero_hex_sha(b_s):
+				sim_res = {"sim_sha": b_s, "pinned": true, "source": "build_manifest"}
+
+	var resolved_repo_sha := ""
+	if hub_client != null:
+		resolved_repo_sha = hub_client.resolve_repo_sha(clean_lab, repo_sha)
+	elif RobotFleetSim.is_valid_nonzero_hex_sha(repo_sha):
+		resolved_repo_sha = repo_sha.strip_edges().to_lower()
+	else:
+		resolved_repo_sha = RobotFleetSim._read_pinned_anthro_repo_sha()
+
+	var is_hub_conn := (hub_client != null and hub_client.is_hub_connected())
+	var author_mode := "single_user" if is_hub_conn else "external_contributor"
+	var clean_handle := author_handle.strip_edges()
+	if clean_handle.is_empty():
+		clean_handle = "local-owner" if is_hub_conn else "external-contributor"
+
+	var day_num := int(sim.clock.day_index) + 1
+	var save_seed := "d%03d-h%.2f-c%.2f-f%d" % [day_num, float(sim.clock.sim_hours), float(sim.economy.cash_usd), sim.robots.robots.size()]
+	var save_id := "save7-day%03d-%s" % [day_num, save_seed.sha256_text().substr(0, 8)]
+
+	var bundle := sim.robots.build_promotion_bundle_payload({
+		"day_count": day_num,
+		"sim_hours": float(sim.clock.sim_hours),
+		"biome_id": str(sim.biome_id),
+		"gravity_g": float(sim.get_biome_config().get("gravity_scale", 1.0)),
+		"save_id": save_id,
+		"sim_sha": str(sim_res.get("sim_sha", "")),
+		"repo_sha": resolved_repo_sha,
+		"author_handle": clean_handle,
+		"author_mode": author_mode,
+		"direction": resolved_dir,
+		"notes": resolved_notes,
+		"append_unpinned_note": true,
+	})
+	var json_text := JSON.stringify(bundle, "  ", true)
+	var cid := str(bundle.get("contribution_id", "contrib-run"))
+	var pinned := bool(sim_res.get("pinned", false))
+	var sim_sha_source := str(sim_res.get("source", "unpinned_offline"))
+	var warn := ""
+	if not pinned and str(bundle.get("sim_sha", "")) != "auto":
+		warn = "Offline unexported build: fill/pin 40-hex sim_sha before opening a PR."
+	return {
+		"ok": true,
+		"lab_key": clean_lab,
+		"contribution_id": cid,
+		"filename": "%s.json" % cid,
+		"bundle": bundle,
+		"json_text": json_text,
+		"sim_sha_pinned": pinned,
+		"sim_sha_source": sim_sha_source,
+		"sim_sha_warning": warn,
+	}
+
+
+func request_export_promotion_bundle(
+	lab_key: String = "workshop_experiments",
+	author_handle: String = "",
+	notes: String = "",
+	direction: String = "",
+	sim_sha: String = "",
+	repo_sha: String = ""
+) -> Dictionary:
+	var built := build_promotion_bundle(lab_key, author_handle, notes, direction, sim_sha, repo_sha)
+	if not bool(built.get("ok", false)):
+		return built
+	var json_text := str(built.get("json_text", ""))
+	var filename := str(built.get("filename", "settlement-contribution.json"))
+	_last_exported_promotion_bundle_json = json_text
+	if OS.get_name() != "headless" or DisplayServer.get_name() != "headless":
+		DisplayServer.clipboard_set(json_text)
+	var downloaded := false
+	if OS.has_feature("web"):
+		var win: Variant = JavaScriptBridge.get_interface("window")
+		if win != null and win.__LIVING_SETTLEMENT_HUB__ != null and win.__LIVING_SETTLEMENT_HUB__.downloadContributionBundle != null:
+			win.__LIVING_SETTLEMENT_HUB__.downloadContributionBundle(filename, json_text)
+			downloaded = true
+	export_promotion_bundle_requested.emit(lab_key, json_text)
+	var warn := str(built.get("sim_sha_warning", ""))
+	var msg := "Exported %s (%d bytes). Submit via PR or GitHub issue." % [filename, json_text.length()]
+	if not warn.is_empty():
+		msg = "%s %s" % [msg, warn]
+	show_toast(msg, false)
+	if _ws_status_label != null:
+		_ws_status_label.text = msg
+		_ws_status_label.add_theme_color_override("font_color", COL_AMBER if not warn.is_empty() else COL_EMERALD)
+	built["downloaded"] = downloaded
+	built["message"] = msg
+	return built
+
+
+func request_promote_run_direction(
+	lab_key: String = "workshop_experiments",
+	notes: String = "",
+	direction: String = "",
+	author_handle: String = "",
+	sim_sha: String = "",
+	repo_sha: String = "",
+	auto_commit: bool = true
+) -> Dictionary:
+	var built := build_promotion_bundle(lab_key, author_handle, notes, direction, sim_sha, repo_sha)
+	if not bool(built.get("ok", false)):
+		return built
+	var bundle_json := str(built.get("json_text", ""))
+	var cid := str(built.get("contribution_id", "contrib-run"))
+	var is_owner := (
+		hub_client != null
+		and hub_client.connection_state == "connected"
+		and hub_client.authenticated
+		and hub_client.role == "owner"
+	)
+	if not is_owner:
+		var offline := (hub_client == null or hub_client.connection_state != "connected")
+		var reason := "hub_offline" if offline else "owner_auth_required"
+		var hint := HubClient.OFFLINE_PROMOTE_HINT if offline else HubClient.OWNER_AUTH_PROMOTE_HINT
+		show_toast(hint, false)
+		if _ws_status_label != null:
+			_ws_status_label.text = hint
+			_ws_status_label.add_theme_color_override("font_color", COL_AMBER)
+		return {
+			"ok": false,
+			"reason": reason,
+			"error": reason,
+			"lab_key": lab_key,
+			"contribution_id": cid,
+			"bundle": built.get("bundle", {}),
+			"payload_bytes": bundle_json.length(),
+		}
+	_last_promotion_dispatch_result = {}
+	promote_run_direction_requested.emit(lab_key, bundle_json)
+	if _last_promotion_dispatch_result.is_empty() and hub_client != null:
+		_last_promotion_dispatch_result = hub_client.promote_contribution(lab_key, bundle_json, auto_commit)
+	var async_or_unhandled := _last_promotion_dispatch_result.is_empty() or bool(_last_promotion_dispatch_result.get("async_pending", false))
+	if async_or_unhandled:
+		var ok_msg := "Queued promotion %s (%d bytes) for Local Hub." % [cid, bundle_json.length()]
+		show_toast(ok_msg, false)
+		if _ws_status_label != null:
+			_ws_status_label.text = ok_msg
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+	elif _ws_status_label != null:
+		if bool(_last_promotion_dispatch_result.get("ok", false)):
+			var rel := str(_last_promotion_dispatch_result.get("relpath", cid + ".json"))
+			_ws_status_label.text = "Promoted %s onto settlement-sim/live." % rel
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		else:
+			var err_s := str(_last_promotion_dispatch_result.get("error", _last_promotion_dispatch_result.get("reason", "promotion_failed")))
+			_ws_status_label.text = "Promotion failed: %s" % err_s
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+	return {
+		"ok": true,
+		"reason": "queued",
+		"lab_key": lab_key,
+		"contribution_id": cid,
+		"bundle": built.get("bundle", {}),
+		"dispatch_result": _last_promotion_dispatch_result,
+		"payload_bytes": bundle_json.length(),
+	}
+
+
 func complete_freelance_contract(contract_id: String) -> Dictionary:
 	if sim == null:
 		return {"ok": false, "reason": "sim_unavailable"}
@@ -3065,6 +3277,14 @@ func _refresh_workshop_panel() -> void:
 			_ws_exp_save_repo_btn.tooltip_text = HubClient.OFFLINE_ARTIFACT_HINT
 		else:
 			_ws_exp_save_repo_btn.tooltip_text = HubClient.OWNER_AUTH_ARTIFACT_HINT
+		if _ws_exp_promote_btn != null:
+			_ws_exp_promote_btn.disabled = not is_hub_owner
+			if is_hub_owner:
+				_ws_exp_promote_btn.tooltip_text = "Promote verified settlement-sim/contribution/1 bundle onto settlement-sim/live"
+			elif conn_state == "offline_static" or conn_state == "connecting" or conn_state == "reconnecting":
+				_ws_exp_promote_btn.tooltip_text = HubClient.OFFLINE_PROMOTE_HINT
+			else:
+				_ws_exp_promote_btn.tooltip_text = HubClient.OWNER_AUTH_PROMOTE_HINT
 
 	if _ws_anthro_mode_label != null:
 		if anthro_bridge != null and anthro_bridge.is_exact_wrap_active():
@@ -5620,6 +5840,59 @@ func _build_workshop_modal() -> void:
 		request_save_experiment_artifact("workshop_experiments")
 	)
 	exp_export_row.add_child(_ws_exp_save_repo_btn)
+
+	_ws_exp_promote_btn = Button.new()
+	_ws_exp_promote_btn.name = "WorkshopExpPromoteBtn"
+	_ws_exp_promote_btn.text = "Promote Run / Direction"
+	_ws_exp_promote_btn.disabled = true
+	_ws_exp_promote_btn.tooltip_text = HubClient.OFFLINE_PROMOTE_HINT
+	_style_chip_button(_ws_exp_promote_btn, COL_EMERALD, false)
+	_ws_exp_promote_btn.pressed.connect(func() -> void:
+		request_promote_run_direction("workshop_experiments")
+	)
+	exp_export_row.add_child(_ws_exp_promote_btn)
+
+	_ws_exp_export_contrib_btn = Button.new()
+	_ws_exp_export_contrib_btn.name = "WorkshopExpExportContribBtn"
+	_ws_exp_export_contrib_btn.text = "Export Contribution Bundle"
+	_ws_exp_export_contrib_btn.disabled = false
+	_ws_exp_export_contrib_btn.tooltip_text = "Export signed-schema contribution bundle JSON offline for PRs or Hub promotion"
+	_style_chip_button(_ws_exp_export_contrib_btn, COL_AMBER, false)
+	_ws_exp_export_contrib_btn.pressed.connect(func() -> void:
+		request_export_promotion_bundle("workshop_experiments")
+	)
+	exp_export_row.add_child(_ws_exp_export_contrib_btn)
+
+	var exp_promote_meta_row := HBoxContainer.new()
+	exp_promote_meta_row.add_theme_constant_override("separation", 6)
+	exp_vb.add_child(exp_promote_meta_row)
+
+	var dir_lbl := Label.new()
+	dir_lbl.text = "Direction:"
+	dir_lbl.add_theme_font_size_override("font_size", 11)
+	dir_lbl.add_theme_color_override("font_color", COL_MUTED)
+	exp_promote_meta_row.add_child(dir_lbl)
+
+	_ws_promote_direction_opt = OptionButton.new()
+	_ws_promote_direction_opt.name = "WorkshopPromoteDirectionOption"
+	_ws_promote_direction_opt.custom_minimum_size = Vector2(150.0, 26.0)
+	_ws_promote_direction_opt.add_item("Benchmark Run", 0)
+	_ws_promote_direction_opt.set_item_metadata(0, "benchmark_run")
+	_ws_promote_direction_opt.add_item("Covering Trade", 1)
+	_ws_promote_direction_opt.set_item_metadata(1, "covering_trade")
+	_ws_promote_direction_opt.add_item("Policy Direction", 2)
+	_ws_promote_direction_opt.set_item_metadata(2, "policy_direction")
+	_ws_promote_direction_opt.add_item("Fleet Dispatch", 3)
+	_ws_promote_direction_opt.set_item_metadata(3, "fleet_dispatch")
+	_ws_promote_direction_opt.select(0)
+	exp_promote_meta_row.add_child(_ws_promote_direction_opt)
+
+	_ws_promote_notes_input = LineEdit.new()
+	_ws_promote_notes_input.name = "WorkshopPromoteNotesInput"
+	_ws_promote_notes_input.placeholder_text = "Optional promotion notes (no host paths)..."
+	_ws_promote_notes_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ws_promote_notes_input.custom_minimum_size = Vector2(180.0, 26.0)
+	exp_promote_meta_row.add_child(_ws_promote_notes_input)
 
 	_ws_exp_log_label = RichTextLabel.new()
 	_ws_exp_log_label.name = "WorkshopExpLogLabel"

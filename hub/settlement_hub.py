@@ -69,6 +69,7 @@ from hub.terminal import (  # noqa: E402
 )
 from hub.worktrees import (  # noqa: E402
     MAX_ARTIFACT_REQUEST_BYTES,
+    MAX_PROMOTION_BYTES,
     MAX_SESSION_BODY_BYTES,
     HubOperationError,
     WorktreeManager,
@@ -190,6 +191,7 @@ class HubConfig:
     bind_lab_ports: bool = False
     ephemeral_lab_ports: bool = False
     posix_pty_enabled: bool | None = None
+    sim_repo_dir: Path | None = None
 
 
 class EventBus:
@@ -341,13 +343,16 @@ async def handle_health(_request: web.Request) -> web.Response:
 async def handle_auth_status(request: web.Request) -> web.Response:
     auth = request.app[APP_AUTH]
     cfg = request.app[APP_CONFIG]
+    wt = request.app[APP_WORKTREES]
     principal = auth.authenticate_request(request)
+    sim_sha = (await wt.resolve_sim_sha()) or ""
     return _json_response(
         {
             "authenticated": principal is not None,
             "role": principal.role if principal is not None else None,
             "spectators_enabled": auth.spectators_enabled,
             "push_enabled": cfg.push,
+            "sim_sha": sim_sha,
         }
     )
 
@@ -549,6 +554,39 @@ async def handle_save_repo_artifact(request: web.Request) -> web.Response:
 
     try:
         result = await wt.save_artifact(repo_id, raw)
+    except HubOperationError as exc:
+        return _error_response(exc.status, exc.reason, exc.detail)
+    return _json_response(result, status=200)
+
+
+async def handle_promote_repo_contribution(request: web.Request) -> web.Response:
+    _require_auth_with_origin(request, owner_only=True)
+    repo_id = request.match_info["repo_id"]
+    wt = request.app[APP_WORKTREES]
+
+    raw_auto = request.query.get("auto_commit")
+    if raw_auto is None:
+        auto_commit = True
+    else:
+        low_auto = raw_auto.strip().lower()
+        if low_auto in ("1", "true", "yes"):
+            auto_commit = True
+        elif low_auto in ("0", "false", "no"):
+            auto_commit = False
+        else:
+            return _error_response(
+                400,
+                "invalid_auto_commit",
+                "auto_commit query param must be a boolean (0/1/true/false)",
+            )
+
+    try:
+        raw = await _read_bounded_body(request, MAX_PROMOTION_BYTES)
+    except PayloadTooLargeError as exc:
+        return _error_response(413, "payload_too_large", str(exc))
+
+    try:
+        result = await wt.promote_contribution(repo_id, raw, auto_commit=auto_commit)
     except HubOperationError as exc:
         return _error_response(exc.status, exc.reason, exc.detail)
     return _json_response(result, status=200)
@@ -786,11 +824,14 @@ async def handle_hub_js(request: web.Request) -> web.Response:
     cfg = request.app[APP_CONFIG]
     registry = request.app[APP_REGISTRY]
     labs = request.app[APP_LABS]
+    wt = request.app[APP_WORKTREES]
     req_host = _safe_request_host(request)
+    sim_sha = (await wt.resolve_sim_sha()) or ""
     descriptor = {
         "apiBase": "/api",
         "enabled": True,
         "pushEnabled": cfg.push,
+        "simSha": sim_sha,
         "repos": [
             {
                 "id": r.id,
@@ -944,6 +985,7 @@ def create_app(config: HubConfig) -> web.Application:
         emit_event=bus.publish,
         push_enabled=config.push,
         watch_interval=config.watch_interval,
+        sim_repo_dir=config.sim_repo_dir,
     )
     vendor_assets = load_vendor_xterm_assets()
     terminals = TerminalManager(posix_pty_enabled=config.posix_pty_enabled)
@@ -1021,6 +1063,7 @@ def create_app(config: HubConfig) -> web.Application:
     app.router.add_post("/api/repos/{repo_id}/actions/{action_id}", handle_run_action)
     app.router.add_post("/api/repos/{repo_id}/commit-session", handle_commit_session)
     app.router.add_post("/api/repos/{repo_id}/artifacts", handle_save_repo_artifact)
+    app.router.add_post("/api/repos/{repo_id}/promote", handle_promote_repo_contribution)
     app.router.add_post("/api/repos/{repo_id}/merge", handle_merge_repo)
     app.router.add_get("/api/anthro/policies", handle_list_anthro_policies)
     app.router.add_get("/api/anthro/policies/{policy_id:.+}", handle_get_anthro_policy)

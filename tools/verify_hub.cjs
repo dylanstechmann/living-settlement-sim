@@ -1058,6 +1058,110 @@ async function main() {
       `M9 artifact path-traversal must reject HTTP 400 cleanly, got ${JSON.stringify(traversalRes)}`
     );
 
+    // Milestone 10 Hub Promotion: owner-only POST /api/repos/<id>/promote -> worktree commit + zero-SHA rejection
+    const hubSimShaCheck = await page.evaluate(() => ({
+      hubSimSha: window.__SETTLEMENT_HUB__ ? window.__SETTLEMENT_HUB__.simSha : '',
+      hasPromoteFn: Boolean(window.__LIVING_SETTLEMENT_HUB__ && typeof window.__LIVING_SETTLEMENT_HUB__.promoteContribution === 'function'),
+    }));
+    assert(
+      hubSimShaCheck.hasPromoteFn &&
+        typeof hubSimShaCheck.hubSimSha === 'string' &&
+        /^[0-9a-f]{40}$/.test(hubSimShaCheck.hubSimSha) &&
+        hubSimShaCheck.hubSimSha !== '0000000000000000000000000000000000000000',
+      `M10 window.__SETTLEMENT_HUB__.simSha / window.__LIVING_SETTLEMENT_HUB__.promoteContribution missing or zero: ${JSON.stringify(hubSimShaCheck)}`
+    );
+
+    const zeroShaPromoteRes = await httpRequest(
+      `http://127.0.0.1:${hubPort}/api/repos/demo-static-lab/promote`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ownerToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          schema: 'settlement-sim/contribution/1',
+          contribution_id: 'e2e-m10-bad-zero-sha',
+          created_at: '2026-12-06T00:00:00Z',
+          save_id: 'save7-e2e-001',
+          sim_sha: '0000000000000000000000000000000000000000',
+          repo_sha: 'auto',
+          author: { handle: 'verifier', mode: 'single_user' },
+          direction: 'benchmark_run',
+          metrics: { run_count: 1, sim_hours: 1.0 },
+          notes: 'Should be rejected for 40-zero sim_sha',
+          simulation_only: true,
+          physical_operation_authorized: false,
+          manufacturing_release: false,
+          human_review_required: true,
+        }),
+      }
+    );
+    assert(
+      zeroShaPromoteRes.status === 400 &&
+        zeroShaPromoteRes.body &&
+        typeof zeroShaPromoteRes.body.error === 'string',
+      `M10 40-zero sim_sha must return HTTP 400, got ${JSON.stringify(zeroShaPromoteRes)}`
+    );
+
+    const userHeadBeforePromote = gitRun(staticRepoDir, ['rev-parse', 'HEAD']);
+    const userStatusBeforePromote = gitRun(staticRepoDir, ['status', '--porcelain']);
+    const promoteRes = await page.evaluate(async () => {
+      const built = window.__LIVING_SETTLEMENT__.buildPromotionBundle(
+        'workshop_experiments',
+        'e2e-owner',
+        'M10 Playwright hub promote E2E verification',
+        'benchmark_run',
+        'auto',
+        'auto'
+      );
+      if (!built || built.ok !== true || !built.bundle) {
+        return { bridgeError: 'buildPromotionBundle_failed', built };
+      }
+      const bundle = Object.assign({}, built.bundle, {
+        contribution_id: 'e2e-m10-promo-001',
+        sim_sha: 'auto',
+        repo_sha: 'auto',
+      });
+      const resp = await fetch('/api/repos/demo-static-lab/promote', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(bundle),
+      });
+      return { status: resp.status, body: await resp.json() };
+    });
+    assert(
+      promoteRes.status === 200 &&
+        promoteRes.body &&
+        promoteRes.body.ok === true &&
+        promoteRes.body.committed === true &&
+        promoteRes.body.relpath === 'experiments/settlement_runs/e2e-m10-promo-001.json' &&
+        promoteRes.body.branch === 'settlement-sim/live' &&
+        /^[0-9a-f]{40}$/.test(String(promoteRes.body.commit_sha || '')) &&
+        /^[0-9a-f]{40}$/.test(String(promoteRes.body.sim_sha || '')) &&
+        promoteRes.body.sim_sha !== '0000000000000000000000000000000000000000',
+      `M10 promote POST failed: ${JSON.stringify(promoteRes)}`
+    );
+    const promoDiskPath = path.join(wtDir, 'experiments', 'settlement_runs', 'e2e-m10-promo-001.json');
+    assert(
+      fs.existsSync(promoDiskPath),
+      `expected promoted bundle in isolated worktree: ${promoDiskPath}`
+    );
+    const wtPromoFiles = gitRun(wtDir, ['show', '--name-only', '--pretty=format:', 'HEAD']);
+    assert(
+      wtPromoFiles.includes('experiments/settlement_runs/e2e-m10-promo-001.json'),
+      `expected promoted bundle in worktree HEAD commit, got:\n${wtPromoFiles}`
+    );
+    const userHeadAfterPromote = gitRun(staticRepoDir, ['rev-parse', 'HEAD']);
+    const userStatusAfterPromote = gitRun(staticRepoDir, ['status', '--porcelain']);
+    assert(
+      userHeadAfterPromote === userHeadBeforePromote &&
+        userStatusAfterPromote === userStatusBeforePromote,
+      `user checkout mutated by M10 promote (head ${userHeadBeforePromote} -> ${userHeadAfterPromote}, status=${userStatusAfterPromote})`
+    );
+
     // Milestone 9 Hub Capability 2: GET /api/anthro/policies -> HTTP 200 + CORP: cross-origin + valid JSON array
     const anthroPoliciesRes = await page.evaluate(async () => {
       const resp = await fetch('/api/anthro/policies', {
@@ -1228,6 +1332,15 @@ async function main() {
         defaultSpectatorSummaryStatus: defaultSpectatorSummaryRes.status,
         optInSpectatorPageStatus: optInSpectatorPageRes.status,
         optInSpectatorSummaryMode: optInSpectatorSummaryRes.body.mode,
+      },
+      milestone10HubChecks: {
+        hubBridgeSimSha: hubSimShaCheck.hubSimSha,
+        promotedContributionId: promoteRes.body.contribution_id,
+        promotedRelpath: promoteRes.body.relpath,
+        promotedCommittedSha: promoteRes.body.commit_sha.slice(0, 8),
+        promotedSimSha: promoteRes.body.sim_sha.slice(0, 8),
+        zeroShaRejectedStatus: zeroShaPromoteRes.status,
+        promoteUserCheckoutUntouched: true,
       },
       screenshots: {
         staticLab: shot1Stats,

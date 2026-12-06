@@ -389,6 +389,37 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
       if (arguments.length >= 4) args.push(autoCommit);
       return this._call("saveExperimentArtifact", args);
     },
+    buildPromotionBundle: function(labKey, authorHandle, notes, direction, simSha, repoSha) {
+      var args = [];
+      if (arguments.length >= 1) args.push(labKey);
+      if (arguments.length >= 2) args.push(authorHandle);
+      if (arguments.length >= 3) args.push(notes);
+      if (arguments.length >= 4) args.push(direction);
+      if (arguments.length >= 5) args.push(simSha);
+      if (arguments.length >= 6) args.push(repoSha);
+      return this._call("buildPromotionBundle", args);
+    },
+    promoteRunDirection: function(labKey, notes, direction, authorHandle, simSha, repoSha, autoCommit) {
+      var args = [];
+      if (arguments.length >= 1) args.push(labKey);
+      if (arguments.length >= 2) args.push(notes);
+      if (arguments.length >= 3) args.push(direction);
+      if (arguments.length >= 4) args.push(authorHandle);
+      if (arguments.length >= 5) args.push(simSha);
+      if (arguments.length >= 6) args.push(repoSha);
+      if (arguments.length >= 7) args.push(autoCommit);
+      return this._call("promoteRunDirection", args);
+    },
+    exportPromotionBundle: function(labKey, notes, direction, authorHandle, simSha, repoSha) {
+      var args = [];
+      if (arguments.length >= 1) args.push(labKey);
+      if (arguments.length >= 2) args.push(notes);
+      if (arguments.length >= 3) args.push(direction);
+      if (arguments.length >= 4) args.push(authorHandle);
+      if (arguments.length >= 5) args.push(simSha);
+      if (arguments.length >= 6) args.push(repoSha);
+      return this._call("exportPromotionBundle", args);
+    },
     getHubAnthroPolicies: function() { return this._call("getHubAnthroPolicies", []); },
     refreshHubAnthroPolicies: function() { return this._call("refreshHubAnthroPolicies", []); },
     loadHubAnthroPolicy: function(policyId) { return this._call("loadHubAnthroPolicy", [policyId]); },
@@ -605,6 +636,8 @@ func _connect_signals() -> void:
 			hud.state_mutated.connect(_on_state_mutated)
 		if not hud.save_experiment_artifact_requested.is_connected(_on_hud_save_experiment_artifact_requested):
 			hud.save_experiment_artifact_requested.connect(_on_hud_save_experiment_artifact_requested)
+		if not hud.promote_run_direction_requested.is_connected(_on_hud_promote_run_direction_requested):
+			hud.promote_run_direction_requested.connect(_on_hud_promote_run_direction_requested)
 
 	if voice_bridge != null:
 		if not voice_bridge.settings_changed.is_connected(_on_voice_settings_changed):
@@ -655,6 +688,8 @@ func _connect_signals() -> void:
 			hub_client.lab_experiment_updated.connect(_on_hub_lab_experiment_updated)
 		if not hub_client.artifact_saved.is_connected(_on_hub_artifact_saved):
 			hub_client.artifact_saved.connect(_on_hub_artifact_saved)
+		if not hub_client.contribution_promoted.is_connected(_on_hub_contribution_promoted):
+			hub_client.contribution_promoted.connect(_on_hub_contribution_promoted)
 		if not hub_client.hub_anthro_policies_updated.is_connected(_on_hub_anthro_policies_updated):
 			hub_client.hub_anthro_policies_updated.connect(_on_hub_anthro_policies_updated)
 		if not hub_client.hub_policy_load_failed.is_connected(_on_hub_policy_load_failed):
@@ -2077,6 +2112,93 @@ func save_experiment_artifact(
 	return res
 
 
+func build_promotion_bundle(
+	lab_key: String = "workshop_experiments",
+	author_handle: String = "",
+	notes: String = "",
+	direction: String = "",
+	sim_sha: String = "",
+	repo_sha: String = ""
+) -> Dictionary:
+	if hud != null:
+		return hud.build_promotion_bundle(lab_key, author_handle, notes, direction, sim_sha, repo_sha)
+	if sim == null or sim.robots == null:
+		return {"ok": false, "reason": "sim_unavailable"}
+	var sim_res := hub_client.resolve_sim_sha(sim_sha) if hub_client != null else {"sim_sha": sim_sha, "pinned": RobotFleetSim.is_valid_nonzero_hex_sha(sim_sha), "source": "explicit"}
+	var r_sha := hub_client.resolve_repo_sha(lab_key, repo_sha) if hub_client != null else RobotFleetSim._read_pinned_anthro_repo_sha()
+	var is_conn := (hub_client != null and hub_client.is_hub_connected())
+	var bundle := sim.robots.build_promotion_bundle_payload({
+		"day_count": int(sim.clock.day_index) + 1,
+		"sim_hours": float(sim.clock.sim_hours),
+		"biome_id": str(sim.biome_id),
+		"gravity_g": float(sim.get_biome_config().get("gravity_scale", 1.0)),
+		"sim_sha": str(sim_res.get("sim_sha", "")),
+		"repo_sha": r_sha,
+		"author_handle": author_handle if not author_handle.strip_edges().is_empty() else ("local-owner" if is_conn else "external-contributor"),
+		"author_mode": "single_user" if is_conn else "external_contributor",
+		"direction": direction if not direction.strip_edges().is_empty() else "benchmark_run",
+		"notes": notes,
+	})
+	var json_text := JSON.stringify(bundle, "  ", true)
+	return {
+		"ok": true,
+		"lab_key": lab_key.strip_edges().to_lower(),
+		"contribution_id": str(bundle.get("contribution_id", "")),
+		"filename": "%s.json" % str(bundle.get("contribution_id", "contrib-run")),
+		"bundle": bundle,
+		"json_text": json_text,
+		"sim_sha_pinned": bool(sim_res.get("pinned", false)),
+		"sim_sha_source": str(sim_res.get("source", "")),
+	}
+
+
+func export_promotion_bundle(
+	lab_key: String = "workshop_experiments",
+	notes: String = "",
+	direction: String = "",
+	author_handle: String = "",
+	sim_sha: String = "",
+	repo_sha: String = ""
+) -> Dictionary:
+	var res := hud.request_export_promotion_bundle(lab_key, author_handle, notes, direction, sim_sha, repo_sha) if hud != null else build_promotion_bundle(lab_key, author_handle, notes, direction, sim_sha, repo_sha)
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func promote_run_direction(
+	lab_key: String = "workshop_experiments",
+	notes: String = "",
+	direction: String = "",
+	author_handle: String = "local-owner",
+	sim_sha: String = "",
+	repo_sha: String = "",
+	auto_commit: bool = true
+) -> Dictionary:
+	var clean_lab := lab_key.strip_edges().to_lower()
+	if clean_lab.is_empty():
+		clean_lab = "workshop_experiments"
+	var built := build_promotion_bundle(clean_lab, author_handle, notes, direction, sim_sha, repo_sha)
+	if not bool(built.get("ok", false)):
+		return built
+	if hub_client == null:
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"error": "hub_offline",
+			"lab_key": clean_lab,
+			"contribution_id": str(built.get("contribution_id", "")),
+			"bundle": built.get("bundle", {}),
+		}
+	var res := hub_client.promote_contribution(clean_lab, str(built.get("json_text", "")), auto_commit)
+	if hud != null:
+		hud._last_promotion_dispatch_result = res.duplicate(true)
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
 func get_hub_anthro_policies() -> Array[Dictionary]:
 	if hub_client == null:
 		return []
@@ -2593,6 +2715,37 @@ func _on_hud_save_experiment_artifact_requested(lab_key: String, payload_json: S
 	var res := save_experiment_artifact(lab_key, fname, payload_json, true)
 	if hud != null:
 		hud._last_artifact_dispatch_result = res.duplicate(true)
+
+
+func _on_hud_promote_run_direction_requested(lab_key: String, bundle_json: String) -> void:
+	var clean_lab := lab_key.strip_edges().to_lower()
+	if clean_lab.is_empty():
+		clean_lab = "workshop_experiments"
+	var res: Dictionary = {}
+	if hub_client == null:
+		res = {"ok": false, "reason": "hub_offline", "error": "hub_offline", "lab_key": clean_lab}
+	else:
+		res = hub_client.promote_contribution(clean_lab, bundle_json, true)
+	if hud != null:
+		hud._last_promotion_dispatch_result = res.duplicate(true)
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_contribution_promoted(lab_key: String, result: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		if bool(result.get("ok", false)):
+			var rel := str(result.get("relpath", result.get("contribution_id", "contribution")))
+			var sha := str(result.get("commit_sha", "")).left(8)
+			var sha_note := (" [%s]" % sha) if not sha.is_empty() else ""
+			hud.show_toast("Promoted %s onto settlement-sim/live%s." % [rel, sha_note], false)
+		else:
+			var err_txt := str(result.get("error", result.get("reason", "promotion_failed")))
+			hud.show_toast("Promotion failed (%s): %s" % [lab_key, err_txt], true)
+		hud.refresh_lab_experiment_strips()
+		hud.refresh_hud()
+	_push_js_bridge_state()
 
 
 func _on_hub_artifact_saved(lab_key: String, result: Dictionary) -> void:
@@ -3534,6 +3687,37 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				result = {"ok": false, "reason": "invalid_slot", "error": "invalid_slot"}
 			else:
 				result = delete_local_slot(str(args[0]).strip_edges())
+
+		"buildPromotionBundle":
+			result = build_promotion_bundle(
+				_arg_str(args, 0, "workshop_experiments"),
+				_arg_str(args, 1, ""),
+				_arg_str(args, 2, ""),
+				_arg_str(args, 3, ""),
+				_arg_str(args, 4, ""),
+				_arg_str(args, 5, "")
+			)
+
+		"promoteRunDirection":
+			result = promote_run_direction(
+				_arg_str(args, 0, "workshop_experiments"),
+				_arg_str(args, 1, ""),
+				_arg_str(args, 2, ""),
+				_arg_str(args, 3, "local-owner"),
+				_arg_str(args, 4, ""),
+				_arg_str(args, 5, ""),
+				_arg_bool(args, 6, true)
+			)
+
+		"exportPromotionBundle":
+			result = export_promotion_bundle(
+				_arg_str(args, 0, "workshop_experiments"),
+				_arg_str(args, 1, ""),
+				_arg_str(args, 2, ""),
+				_arg_str(args, 3, ""),
+				_arg_str(args, 4, ""),
+				_arg_str(args, 5, "")
+			)
 
 		"setWorkbenchOverlayOpen":
 			var wb_open := _arg_bool(args, 0, false)

@@ -6,14 +6,16 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
 import signal
 import stat
 import time
+import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -52,7 +54,93 @@ STREAM_CHUNK_BYTES = 8192
 MAX_SESSION_BODY_BYTES = 256 * 1024  # 256 KiB
 MAX_ARTIFACT_BYTES = 1024 * 1024  # 1 MiB UTF-8 content cap
 MAX_ARTIFACT_REQUEST_BYTES = 2 * 1024 * 1024  # 2 MiB JSON envelope cap
+MAX_PROMOTION_BYTES = 1024 * 1024  # 1 MiB promotion bundle cap
 ARTIFACT_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(json|md)$", re.ASCII)
+CONTRIBUTION_SCHEMA = "settlement-sim/contribution/1"
+CONTRIBUTION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,95}$", re.ASCII)
+GIT_SHA40_RE = re.compile(r"^[0-9a-f]{40}$", re.ASCII)
+ZERO_GIT_SHA = "0" * 40
+UTC_ISO8601_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", re.ASCII)
+MAX_PROMOTION_NOTES_LEN = 4096
+MAX_SAVE_ID_LEN = 128
+VALID_AUTHOR_MODES = frozenset({"single_user", "external_contributor"})
+VALID_PROMOTION_DIRECTIONS = frozenset(
+    {"benchmark_run", "covering_trade", "policy_direction", "fleet_dispatch"}
+)
+REQUIRED_CONTRIBUTION_KEYS = frozenset(
+    {
+        "schema",
+        "contribution_id",
+        "created_at",
+        "save_id",
+        "sim_sha",
+        "repo_sha",
+        "author",
+        "direction",
+        "metrics",
+        "notes",
+        "simulation_only",
+        "physical_operation_authorized",
+        "manufacturing_release",
+        "human_review_required",
+    }
+)
+VALID_EXPERIMENT_IDS = frozenset(
+    {"locomotion_benchmark", "dexterous_manipulation", "thermal_wear_stress", "vascular_skin_flex"}
+)
+VALID_COVERINGS = frozenset(
+    {"none", "legacy_printed_shell", "printed_polymer", "printed_metal", "bioprinted_skin"}
+)
+VALID_ARCHETYPES = frozenset({"standard_anthro", "compact_lab", "heavy_utility"})
+FORBIDDEN_PROTOTYPE_KEYS = frozenset({"__proto__", "constructor", "prototype"})
+FORBIDDEN_TRUE_FLAGS = frozenset(
+    {
+        "biologicalMaterialPresent",
+        "biological_material_present",
+        "robotActuationAuthorized",
+        "robot_actuation_authorized",
+        "human_intervention_authorized",
+        "humanInterventionAuthorized",
+        "clinicalOrSurgicalRelease",
+        "clinical_or_surgical_release",
+        "biological_claim_allowed",
+        "confirmatory_claim_allowed",
+        "manufacturing_release",
+        "physical_operation_authorized",
+        "physical_operation_allowed",
+        "resolves_human_gate",
+        "guide_design_provided",
+        "guide_design_or_protocol_provided",
+        "personal_genome_accepted",
+        "clinical_or_agronomic_efficacy_established",
+        "human_benefit_or_rejuvenation_assessed",
+    }
+)
+RAW_SAVE_SCHEMA_PREFIX = "living-settlement-sim/save/"
+RAW_SAVE_BLOCK_KEYS = frozenset(
+    {
+        "economy",
+        "weather",
+        "save_slots",
+        "world_state",
+        "buildings",
+        "agents",
+        "inventory",
+        "autosave",
+        "fleet",
+        "colonists",
+        "crops",
+        "hydroponics",
+        "hazards",
+        "bioprinted_skin_batches",
+        "fabricated_coverings_history",
+        "covering_inventory",
+        "fabricated_coverings_total",
+    }
+)
+RAW_SAVE_TOP_KEYS = RAW_SAVE_BLOCK_KEYS | frozenset({"robots"})
+HOST_PATH_PREFIXES = ("/workspace/", "/home/", "/Users/")
+WINDOWS_HOST_DRIVE_RE = re.compile(r"(?:^|[^A-Za-z0-9_])[A-Za-z]:\\")
 MAX_COMMIT_MESSAGE_LEN = 200
 WINDOWS_RESERVED_STEMS = frozenset(
     {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
@@ -153,6 +241,308 @@ def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: byt
 
 def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"non-standard JSON constant not allowed: {token}")
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"duplicate JSON key not allowed: {k!r}")
+        obj[k] = v
+    return obj
+
+
+def _has_host_path_leak(text: str) -> bool:
+    if any(prefix in text for prefix in HOST_PATH_PREFIXES):
+        return True
+    if WINDOWS_HOST_DRIVE_RE.search(text) is not None:
+        return True
+    return False
+
+
+def _contains_raw_save_schema(root_obj: Any) -> bool:
+    stack: list[Any] = [root_obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            schema_val = cur.get("schema")
+            if isinstance(schema_val, str) and schema_val.startswith(RAW_SAVE_SCHEMA_PREFIX):
+                return True
+            for v in cur.values():
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            for item in cur:
+                if isinstance(item, (dict, list)):
+                    stack.append(item)
+    return False
+
+
+def _has_disallowed_control_char(text: str, *, allow_newline: bool) -> bool:
+    for ch in text:
+        if allow_newline and ch == "\n":
+            continue
+        code = ord(ch)
+        if code < 32 or code == 127 or (0x80 <= code <= 0x9F) or unicodedata.category(ch).startswith("C"):
+            return True
+    return False
+
+
+def _scan_promotion_tree(root_obj: Any) -> None:
+    """Iteratively reject prototype pollution, NUL/control chars, host paths, non-finite numbers, forbidden true flags, and raw save blocks/schemas."""
+    stack: list[Any] = [root_obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            schema_val = cur.get("schema")
+            if isinstance(schema_val, str) and schema_val.startswith(RAW_SAVE_SCHEMA_PREFIX):
+                raise HubOperationError(
+                    400,
+                    "raw_save_rejected",
+                    "raw living-settlement-sim/save payload is not permitted in a promotion bundle",
+                )
+            for k, v in cur.items():
+                if not isinstance(k, str):
+                    raise HubOperationError(400, "invalid_bundle", "JSON object keys must be strings")
+                if "\x00" in k:
+                    raise HubOperationError(400, "nul_byte_rejected", "NUL bytes are forbidden")
+                if _has_disallowed_control_char(k, allow_newline=False):
+                    raise HubOperationError(400, "control_char_rejected", "control characters in keys are forbidden")
+                if _has_host_path_leak(k):
+                    raise HubOperationError(400, "host_path_leak", "absolute host paths are forbidden in keys")
+                if k.lower() in FORBIDDEN_PROTOTYPE_KEYS:
+                    raise HubOperationError(400, "forbidden_key", f"forbidden key {k!r} in promotion bundle")
+                if k in RAW_SAVE_BLOCK_KEYS or (k == "robots" and isinstance(v, dict)):
+                    raise HubOperationError(
+                        400,
+                        "raw_save_rejected",
+                        f"raw save-state block {k!r} is not permitted in a promotion bundle",
+                    )
+                if k in FORBIDDEN_TRUE_FLAGS and v is True:
+                    raise HubOperationError(400, "forbidden_flag", f"flag {k!r} must never be true")
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+                elif isinstance(v, str):
+                    if "\x00" in v:
+                        raise HubOperationError(400, "nul_byte_rejected", "NUL bytes are forbidden")
+                    if _has_disallowed_control_char(v, allow_newline=True):
+                        raise HubOperationError(
+                            400, "control_char_rejected", "disallowed control characters are forbidden"
+                        )
+                    if _has_host_path_leak(v):
+                        raise HubOperationError(400, "host_path_leak", "absolute host paths are forbidden")
+                elif isinstance(v, float) and not math.isfinite(v):
+                    raise HubOperationError(400, "non_finite_number", "non-finite numbers are forbidden")
+        elif isinstance(cur, list):
+            for item in cur:
+                if isinstance(item, (dict, list)):
+                    stack.append(item)
+                elif isinstance(item, str):
+                    if "\x00" in item:
+                        raise HubOperationError(400, "nul_byte_rejected", "NUL bytes are forbidden")
+                    if _has_disallowed_control_char(item, allow_newline=True):
+                        raise HubOperationError(
+                            400, "control_char_rejected", "disallowed control characters are forbidden"
+                        )
+                    if _has_host_path_leak(item):
+                        raise HubOperationError(400, "host_path_leak", "absolute host paths are forbidden")
+                elif isinstance(item, float) and not math.isfinite(item):
+                    raise HubOperationError(400, "non_finite_number", "non-finite numbers are forbidden")
+
+
+def _validate_run_metrics_entry(entry: Any, index: int) -> None:
+    if not isinstance(entry, dict):
+        raise HubOperationError(400, "invalid_metrics", f"metrics.runs[{index}] must be an object")
+    for id_key in ("experiment_id", "benchmark_id"):
+        if id_key in entry and entry[id_key] is not None:
+            val = entry[id_key]
+            if not isinstance(val, str) or val not in VALID_EXPERIMENT_IDS:
+                raise HubOperationError(
+                    400,
+                    "invalid_metrics",
+                    f"metrics.runs[{index}].{id_key} is not a recognized benchmark/experiment ID",
+                )
+    if "covering" in entry and entry["covering"] is not None:
+        cov = entry["covering"]
+        if not isinstance(cov, str) or cov not in VALID_COVERINGS:
+            raise HubOperationError(400, "invalid_metrics", f"metrics.runs[{index}].covering is invalid")
+    if "archetype" in entry and entry["archetype"] is not None:
+        arch = entry["archetype"]
+        if not isinstance(arch, str) or arch not in VALID_ARCHETYPES:
+            raise HubOperationError(400, "invalid_metrics", f"metrics.runs[{index}].archetype is invalid")
+
+
+def validate_promotion_bundle(doc: Any) -> dict[str, Any]:
+    """Validate a settlement-sim/contribution/1 promotion bundle fail-closed."""
+    if not isinstance(doc, dict):
+        raise HubOperationError(400, "invalid_bundle", "promotion bundle must be a JSON object")
+
+    schema = doc.get("schema")
+    if isinstance(schema, str) and schema.startswith(RAW_SAVE_SCHEMA_PREFIX):
+        raise HubOperationError(
+            400,
+            "raw_save_rejected",
+            "raw living-settlement-sim/save payload is not a promotion bundle",
+        )
+    for raw_key in RAW_SAVE_TOP_KEYS:
+        if raw_key in doc:
+            raise HubOperationError(
+                400,
+                "raw_save_rejected",
+                f"raw save state block {raw_key!r} is not permitted in a promotion bundle",
+            )
+
+    _scan_promotion_tree(doc)
+
+    if schema != CONTRIBUTION_SCHEMA:
+        raise HubOperationError(
+            400,
+            "invalid_schema",
+            f"schema must be {CONTRIBUTION_SCHEMA!r}",
+        )
+
+    missing_keys = sorted(REQUIRED_CONTRIBUTION_KEYS - set(doc.keys()))
+    if missing_keys:
+        raise HubOperationError(
+            400,
+            "missing_keys",
+            f"missing required top-level keys: {', '.join(missing_keys)}",
+        )
+    extra_keys = sorted(set(doc.keys()) - REQUIRED_CONTRIBUTION_KEYS)
+    if extra_keys:
+        raise HubOperationError(
+            400,
+            "unexpected_keys",
+            f"unexpected top-level keys: {', '.join(extra_keys)}",
+        )
+
+    cid = doc.get("contribution_id")
+    if not isinstance(cid, str) or not cid or ".." in cid or CONTRIBUTION_ID_RE.fullmatch(cid) is None:
+        raise HubOperationError(
+            400,
+            "invalid_contribution_id",
+            "contribution_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{2,95}$ without '..'",
+        )
+    if cid.lower() in FORBIDDEN_PROTOTYPE_KEYS or cid.split(".", 1)[0].upper() in WINDOWS_RESERVED_STEMS:
+        raise HubOperationError(400, "invalid_contribution_id", "contribution_id uses a forbidden name")
+
+    created_at = doc.get("created_at")
+    if not isinstance(created_at, str) or UTC_ISO8601_RE.fullmatch(created_at) is None:
+        raise HubOperationError(400, "invalid_created_at", "created_at must be UTC ISO-8601 YYYY-MM-DDTHH:MM:SSZ")
+    try:
+        datetime.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as exc:
+        raise HubOperationError(400, "invalid_created_at", "created_at is not a valid calendar timestamp") from exc
+
+    save_id = doc.get("save_id")
+    if (
+        not isinstance(save_id, str)
+        or not save_id.strip()
+        or len(save_id) > MAX_SAVE_ID_LEN
+        or not all(32 <= ord(ch) <= 126 for ch in save_id)
+    ):
+        raise HubOperationError(
+            400,
+            "invalid_save_id",
+            f"save_id must be a non-empty printable ASCII string (<= {MAX_SAVE_ID_LEN} chars)",
+        )
+
+    sim_sha = doc.get("sim_sha")
+    if not isinstance(sim_sha, str) or GIT_SHA40_RE.fullmatch(sim_sha) is None or sim_sha == ZERO_GIT_SHA:
+        raise HubOperationError(
+            400,
+            "invalid_sim_sha",
+            "sim_sha must be a non-zero 40-char lowercase hex git commit SHA",
+        )
+
+    repo_sha = doc.get("repo_sha")
+    if not isinstance(repo_sha, str) or GIT_SHA40_RE.fullmatch(repo_sha) is None or repo_sha == ZERO_GIT_SHA:
+        raise HubOperationError(
+            400,
+            "invalid_repo_sha",
+            "repo_sha must be a non-zero 40-char lowercase hex git commit SHA",
+        )
+
+    author = doc.get("author")
+    if not isinstance(author, dict) or set(author.keys()) != {"handle", "mode"}:
+        raise HubOperationError(400, "invalid_author", "author must be an object with exactly 'handle' and 'mode'")
+    handle = author.get("handle")
+    if (
+        not isinstance(handle, str)
+        or not handle.strip()
+        or len(handle) > 128
+        or not all(32 <= ord(ch) <= 126 for ch in handle)
+    ):
+        raise HubOperationError(
+            400,
+            "invalid_author",
+            "author.handle must be a non-empty printable ASCII string (<= 128 chars)",
+        )
+    mode = author.get("mode")
+    if not isinstance(mode, str) or mode not in VALID_AUTHOR_MODES:
+        raise HubOperationError(
+            400,
+            "invalid_author",
+            "author.mode must be 'single_user' or 'external_contributor'",
+        )
+
+    direction = doc.get("direction")
+    if isinstance(direction, str):
+        if direction not in VALID_PROMOTION_DIRECTIONS:
+            raise HubOperationError(
+                400,
+                "invalid_direction",
+                f"direction string must be one of {sorted(VALID_PROMOTION_DIRECTIONS)!r}",
+            )
+    elif isinstance(direction, dict):
+        if len(direction) == 0:
+            raise HubOperationError(400, "invalid_direction", "direction object must not be empty")
+    else:
+        raise HubOperationError(400, "invalid_direction", "direction must be a recognized string or non-empty object")
+
+    metrics = doc.get("metrics")
+    if not isinstance(metrics, dict) or len(metrics) == 0:
+        raise HubOperationError(400, "invalid_metrics", "metrics must be a non-empty JSON object")
+    for id_key in ("experiment_id", "benchmark_id"):
+        if id_key in metrics and metrics[id_key] is not None:
+            val = metrics[id_key]
+            if not isinstance(val, str) or val not in VALID_EXPERIMENT_IDS:
+                raise HubOperationError(400, "invalid_metrics", f"metrics.{id_key} is invalid")
+    if "covering" in metrics and metrics["covering"] is not None:
+        if not isinstance(metrics["covering"], str) or metrics["covering"] not in VALID_COVERINGS:
+            raise HubOperationError(400, "invalid_metrics", "metrics.covering is invalid")
+    if "archetype" in metrics and metrics["archetype"] is not None:
+        if not isinstance(metrics["archetype"], str) or metrics["archetype"] not in VALID_ARCHETYPES:
+            raise HubOperationError(400, "invalid_metrics", "metrics.archetype is invalid")
+    if "runs" in metrics and metrics["runs"] is not None:
+        runs = metrics["runs"]
+        if not isinstance(runs, list):
+            raise HubOperationError(400, "invalid_metrics", "metrics.runs must be an array")
+        for idx, run_item in enumerate(runs):
+            _validate_run_metrics_entry(run_item, idx)
+
+    notes = doc.get("notes")
+    if (
+        not isinstance(notes, str)
+        or len(notes) > MAX_PROMOTION_NOTES_LEN
+        or _has_disallowed_control_char(notes, allow_newline=True)
+    ):
+        raise HubOperationError(
+            400,
+            "invalid_notes",
+            f"notes must be a string (<= {MAX_PROMOTION_NOTES_LEN} chars) without control characters",
+        )
+
+    if doc.get("simulation_only") is not True:
+        raise HubOperationError(400, "safety_boundary_violation", "simulation_only must be boolean true")
+    if doc.get("physical_operation_authorized") is not False:
+        raise HubOperationError(400, "safety_boundary_violation", "physical_operation_authorized must be boolean false")
+    if doc.get("manufacturing_release") is not False:
+        raise HubOperationError(400, "safety_boundary_violation", "manufacturing_release must be boolean false")
+    if doc.get("human_review_required") is not True:
+        raise HubOperationError(400, "safety_boundary_violation", "human_review_required must be boolean true")
+
+    return doc
 
 
 class HubOperationError(Exception):
@@ -406,6 +796,7 @@ class WorktreeManager:
         emit_event: EventEmitter,
         push_enabled: bool = False,
         watch_interval: float = 5.0,
+        sim_repo_dir: Path | None = None,
     ) -> None:
         self.workspace_dir = workspace_dir.resolve()
         self.data_dir = data_dir.resolve()
@@ -416,11 +807,26 @@ class WorktreeManager:
         self.emit_event = emit_event
         self.push_enabled = bool(push_enabled)
         self.watch_interval = float(watch_interval)
+        self.sim_repo_dir = (
+            sim_repo_dir if sim_repo_dir is not None else Path(__file__).resolve().parents[1]
+        ).resolve(strict=False)
 
         self._locks: dict[str, asyncio.Lock] = {r.id: asyncio.Lock() for r in registry.repos}
         self._states: dict[str, RepoRuntimeState] = {r.id: RepoRuntimeState(repo_id=r.id) for r in registry.repos}
         self._watcher_task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
+
+    async def resolve_sim_sha(self) -> str | None:
+        """Resolve the committed HEAD SHA of `self.sim_repo_dir` without reading dirty working tree files."""
+        if not self.sim_repo_dir.is_dir():
+            return None
+        res = await _run_git(self.sim_repo_dir, ["rev-parse", "--verify", "HEAD^{commit}"])
+        if res.returncode != 0:
+            return None
+        sha = res.stdout_text.strip().lower()
+        if GIT_SHA40_RE.fullmatch(sha) is None or sha == ZERO_GIT_SHA:
+            return None
+        return sha
 
     def _get_entry(self, repo_id: str) -> RepoEntry:
         entry = self.registry.get(repo_id)
@@ -1492,9 +1898,19 @@ class WorktreeManager:
 
         if filename.lower().endswith(".json"):
             try:
-                json.loads(content, parse_constant=_reject_json_constant)
+                parsed_content = json.loads(
+                    content,
+                    parse_constant=_reject_json_constant,
+                    object_pairs_hook=_reject_duplicate_json_keys,
+                )
             except (ValueError, RecursionError) as exc:
                 raise HubOperationError(400, "invalid_artifact_json", "artifact .json content is invalid") from exc
+            if _contains_raw_save_schema(parsed_content):
+                raise HubOperationError(
+                    400,
+                    "raw_save_rejected",
+                    "uncurated living-settlement-sim/save payloads cannot be written to experiments/settlement_runs",
+                )
 
         auto_commit = body.get("auto_commit", True)
         if not isinstance(auto_commit, bool):
@@ -1595,6 +2011,166 @@ class WorktreeManager:
             "bytes": len(content_bytes),
             "committed": committed,
             "commit_sha": commit_sha,
+            "repo": status_dict,
+        }
+
+    async def promote_contribution(self, repo_id: str, raw_body: bytes, *, auto_commit: bool = True) -> dict[str, Any]:
+        """Validate a settlement-sim/contribution/1 bundle, resolve auto SHAs, and write/commit onto settlement-sim/live."""
+        if not isinstance(auto_commit, bool):
+            raise HubOperationError(400, "invalid_auto_commit", "auto_commit must be a boolean")
+        entry = self._get_entry(repo_id)
+        if len(raw_body) > MAX_PROMOTION_BYTES:
+            raise HubOperationError(413, "payload_too_large", "promotion bundle exceeds 1 MiB limit")
+        if len(raw_body) == 0:
+            raise HubOperationError(400, "invalid_json", "promotion bundle must not be empty")
+        try:
+            text = raw_body.decode("utf-8")
+            if "\x00" in text:
+                raise ValueError("NUL byte not allowed")
+            bundle = json.loads(
+                text,
+                parse_constant=_reject_json_constant,
+                object_pairs_hook=_reject_duplicate_json_keys,
+            )
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            raise HubOperationError(400, "invalid_json", "invalid promotion bundle JSON") from exc
+
+        if not isinstance(bundle, dict):
+            raise HubOperationError(400, "invalid_bundle", "promotion bundle must be a JSON object")
+
+        raw_schema = bundle.get("schema")
+        if isinstance(raw_schema, str) and raw_schema.startswith(RAW_SAVE_SCHEMA_PREFIX):
+            raise HubOperationError(
+                400,
+                "raw_save_rejected",
+                "raw living-settlement-sim/save payload is not a promotion bundle",
+            )
+
+        if bundle.get("sim_sha") in ("auto", ""):
+            resolved_sim_sha = await self.resolve_sim_sha()
+            if resolved_sim_sha is None:
+                raise HubOperationError(
+                    409,
+                    "sim_repo_unavailable",
+                    "living-settlement-sim repository HEAD is unavailable for sim_sha resolution",
+                )
+            bundle["sim_sha"] = resolved_sim_sha
+
+        pending_events: list[tuple[str, dict[str, Any]]] = []
+        async with self._locks[entry.id]:
+            state = self._states[entry.id]
+            wt_path = await self._ensure_worktree_unlocked(entry, state)
+            if wt_path is None:
+                raise HubOperationError(
+                    409,
+                    "repo_unavailable",
+                    state.last_error or f"repository {repo_id!r} worktree is unavailable",
+                )
+
+            if bundle.get("repo_sha") in ("auto", ""):
+                wt_head_res = await _run_git(wt_path, ["rev-parse", "--verify", "HEAD^{commit}"])
+                resolved_repo_sha = wt_head_res.stdout_text.strip().lower() if wt_head_res.returncode == 0 else ""
+                if GIT_SHA40_RE.fullmatch(resolved_repo_sha) is None or resolved_repo_sha == ZERO_GIT_SHA:
+                    raise HubOperationError(
+                        409,
+                        "repo_unavailable",
+                        f"repository {repo_id!r} worktree HEAD is unavailable",
+                    )
+                bundle["repo_sha"] = resolved_repo_sha
+
+            validate_promotion_bundle(bundle)
+
+            contribution_id = bundle["contribution_id"]
+            filename = f"{contribution_id}.json"
+            _validate_artifact_filename(filename)
+
+            canonical_text = json.dumps(bundle, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
+            canonical_bytes = canonical_text.encode("ascii")
+            if len(canonical_bytes) > MAX_PROMOTION_BYTES:
+                raise HubOperationError(413, "payload_too_large", "canonical promotion bundle exceeds 1 MiB limit")
+            sha256 = hashlib.sha256(canonical_bytes).hexdigest()
+
+            branch_res = await _run_git(wt_path, ["rev-parse", "--abbrev-ref", "HEAD"])
+            if branch_res.returncode != 0 or branch_res.stdout_text.strip() != SIM_BRANCH:
+                raise HubOperationError(
+                    409,
+                    "repo_unavailable",
+                    f"repository {repo_id!r} worktree is not on isolated {SIM_BRANCH} branch",
+                )
+
+            relpath, _target = _write_artifact_file_strict(wt_path, filename, canonical_bytes)
+
+            committed = False
+            commit_sha = ""
+            if auto_commit:
+                add_res = await _run_git(wt_path, ["add", "-f", "--", relpath])
+                if add_res.returncode != 0:
+                    raise HubOperationError(500, "git_stage_failed", add_res.stderr_text.strip()[:240])
+
+                status_res = await _run_git(wt_path, ["status", "--porcelain", "--", relpath])
+                if status_res.returncode != 0:
+                    raise HubOperationError(500, "git_status_failed", status_res.stderr_text.strip()[:240])
+
+                if status_res.stdout_text.strip():
+                    author_args = await self._git_author_args(wt_path)
+                    commit_msg = f"settlement-sim: promote {contribution_id}"
+                    commit_res = await _run_git(
+                        wt_path,
+                        [
+                            *author_args,
+                            "-c",
+                            "commit.gpgsign=false",
+                            "commit",
+                            "--no-verify",
+                            "--only",
+                            "-m",
+                            commit_msg,
+                            "--",
+                            relpath,
+                        ],
+                    )
+                    if commit_res.returncode != 0:
+                        raise HubOperationError(500, "git_commit_failed", commit_res.stderr_text.strip()[:240])
+                    committed = True
+
+                head_res = await _run_git(wt_path, ["rev-parse", "HEAD"])
+                commit_sha = head_res.stdout_text.strip() if head_res.returncode == 0 else ""
+
+            await self._inspect_unlocked(entry, state, wt_path)
+            pending_events.extend(self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
+            status_dict = state.to_status_dict(entry)
+
+            promo_event = {
+                "repo_id": entry.id,
+                "contribution_id": contribution_id,
+                "relpath": relpath,
+                "sha256": sha256,
+                "bytes": len(canonical_bytes),
+                "committed": committed,
+                "commit_sha": commit_sha,
+                "branch": SIM_BRANCH,
+                "save_id": bundle["save_id"],
+                "sim_sha": bundle["sim_sha"],
+                "repo_sha": bundle["repo_sha"],
+                "direction": bundle["direction"],
+                "author": bundle["author"],
+            }
+            pending_events.append(("repo.contribution_promoted", promo_event))
+            pending_events.append(("repo.updated", {"repo_id": entry.id, "repo": status_dict}))
+
+        await self._flush_events(pending_events)
+        return {
+            "ok": True,
+            "repo_id": entry.id,
+            "contribution_id": contribution_id,
+            "relpath": relpath,
+            "sha256": sha256,
+            "bytes": len(canonical_bytes),
+            "committed": committed,
+            "commit_sha": commit_sha,
+            "branch": SIM_BRANCH,
+            "sim_sha": bundle["sim_sha"],
+            "repo_sha": bundle["repo_sha"],
             "repo": status_dict,
         }
 

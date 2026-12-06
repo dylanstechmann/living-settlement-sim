@@ -13,8 +13,8 @@
       "sha256": "c74af0e5d265c415af12c19b3f24c47c77e21bf90b8459e5725030c12e3fbd93"
     },
     "project/data/anthro/profile.json": {
-      "bytes": 2783,
-      "sha256": "a274d843e0219cba349a1acf02a01680371256fe7d04d730c25be4dbe659e1f2"
+      "bytes": 3040,
+      "sha256": "d3306f3e231b6e6352ffadcc9e389d1aaf89e2208526c9dcd24fb7fb4f69fddb"
     },
     "project/data/anthro/rig-manifest.json": {
       "bytes": 586742,
@@ -26,6 +26,7 @@
     }
   },
   "schema": "living-settlement-sim/anthro-model-pin/1",
-  "source_commit_sha": "c4c48675e9134a64876e92b7982bbddeeab71d4f",
+  "source_commit_sha": "de5433bdb0715d3fafef566300099d8fa5ad2c53",
+  "source_ref": "main",
   "source_repo": "humanoid-robotics"
 }
