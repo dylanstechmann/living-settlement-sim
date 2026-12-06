@@ -557,12 +557,22 @@ func _step_animals(dt: float, player_pos: Vector3, robot_visuals: Dictionary) ->
 		var move_speed := 1.45
 		var is_drill := last_cmd in ["sit", "heel", "fetch", "agility", "robot_drill"]
 
+		var shelter_apron := Vector3(-20.2, 0.0, -9.85)
+		var inside_shelter := (cur_xz.x >= -21.85 and cur_xz.x <= -18.50 and cur_xz.z <= -10.65)
 		if sheltered:
-			target_xz = entry["shelter_slot"]
+			# Route cleanly through the open South (+Z) front doorway so animals never clip the cedar side walls.
+			if not inside_shelter and (cur_xz.x > -19.25 or cur_xz.x < -21.15 or cur_xz.z > -9.65):
+				target_xz = shelter_apron
+			else:
+				target_xz = entry["shelter_slot"]
 			move_speed = 3.2 if is_severe_weather else 2.2
 		elif last_cmd == "sit":
 			target_xz = cur_xz
 			move_speed = 0.0
+		elif inside_shelter:
+			# Walk straight South out of the open front bay before turning east into the training pen.
+			target_xz = shelter_apron
+			move_speed = 2.6 if (last_cmd == "heel" or is_drill) else 1.85
 		elif last_cmd == "heel" and has_trainer:
 			target_xz = Vector3(
 				clampf(trainer_pos.x, PEN_MIN_X + 0.4, PEN_MAX_X - 0.4),

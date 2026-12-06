@@ -2,7 +2,7 @@ extends RefCounted
 
 const MANIFEST_PATH := "res://data/assets-manifest.json"
 const REPORT_PATH := "res://data/tier1-build-report.json"
-const MAX_TOTAL_PACK_BYTES := 8388608  # 8.0 MiB
+const MAX_TOTAL_PACK_BYTES := 10485760  # 10.0 MiB
 
 const REQUIRED_TIER1_IDS := [
 	"bioprinting_bench",
@@ -299,7 +299,7 @@ func run(t: TestHarness) -> void:
 
 	t.assert_true(
 		total_glb_bytes > 0 and total_glb_bytes <= MAX_TOTAL_PACK_BYTES,
-		"total Tier-1 GLB pack size (%d bytes) must be in (0, %d] (<= 8.0 MiB)" % [total_glb_bytes, MAX_TOTAL_PACK_BYTES]
+		"total Tier-1 GLB pack size (%d bytes) must be in (0, %d] (<= 10.0 MiB)" % [total_glb_bytes, MAX_TOTAL_PACK_BYTES]
 	)
 
 	# Build report & path hygiene checks

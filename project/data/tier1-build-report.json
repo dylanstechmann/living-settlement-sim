@@ -63,11 +63,11 @@
     },
     "animal_pen_shelter": {
       "aabb_m": [
-        4.2,
-        2.2463,
-        2.9779
+        3.4362,
+        2.204,
+        2.5183
       ],
-      "bytes": 63512,
+      "bytes": 413648,
       "glb_res_path": "res://assets/tier1/animal_pen_shelter.glb",
       "lod_distances_m": [
         0.0,
@@ -75,15 +75,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 516,
-        "lod1": 168,
-        "lod2": 108
+        "lod0": 2446,
+        "lod1": 1030,
+        "lod2": 428
       },
-      "sha256": "1de71d10375209aa6c7b70ff082f3381914c27b37cbfe17fc2ee02cf14fb076a",
+      "sha256": "9306933a84f05e3d4ffe2cda0c7e6d2319f2a1866f1f7c6396eebc2477b35d5c",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/animal_pen_shelter.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         4.2,
         2.2,
@@ -152,11 +153,11 @@
     },
     "battery_cabinet_20kwh": {
       "aabb_m": [
-        1.015,
-        2.0,
-        0.833
+        0.8833,
+        1.9987,
+        1.1246
       ],
-      "bytes": 76588,
+      "bytes": 408668,
       "glb_res_path": "res://assets/tier1/battery_cabinet_20kwh.glb",
       "lod_distances_m": [
         0.0,
@@ -164,15 +165,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 568,
-        "lod1": 240,
-        "lod2": 72
+        "lod0": 2743,
+        "lod1": 1174,
+        "lod2": 469
       },
-      "sha256": "1233182bcc4b1e02d952f33a1ce38bd07424e2b3c44419a08a10ca25e2320e77",
+      "sha256": "8d2a7d7bf3aca811e2313e63ce047d4da3c8f9db50949d0bb863c7eb10cddc1f",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/battery_cabinet_20kwh.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         1.0,
         2.0,
@@ -628,11 +630,11 @@
     },
     "robot_charger_pad": {
       "aabb_m": [
-        1.4,
+        1.3956,
         0.18,
         1.4
       ],
-      "bytes": 32768,
+      "bytes": 270420,
       "glb_res_path": "res://assets/tier1/robot_charger_pad.glb",
       "lod_distances_m": [
         0.0,
@@ -640,15 +642,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 128,
-        "lod1": 96,
-        "lod2": 72
+        "lod0": 2548,
+        "lod1": 1096,
+        "lod2": 450
       },
-      "sha256": "67ae674d9476434a0b6c7c15318228192264deacc45d79438601d02899a18afa",
+      "sha256": "c556f9ad59642b50496280528aefb125734c14700582a6cbfc3fe07162e75792",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/robot_charger_pad.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         1.4,
         0.18,
@@ -687,11 +690,11 @@
     },
     "solar_panel_row_5kw": {
       "aabb_m": [
-        4.8,
-        1.2855,
-        2.1986
+        2.7607,
+        1.3,
+        1.3331
       ],
-      "bytes": 77708,
+      "bytes": 366432,
       "glb_res_path": "res://assets/tier1/solar_panel_row_5kw.glb",
       "lod_distances_m": [
         0.0,
@@ -699,15 +702,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 516,
-        "lod1": 312,
-        "lod2": 156
+        "lod0": 2940,
+        "lod1": 1254,
+        "lod2": 508
       },
-      "sha256": "bcb057054d3de74a16f71552bf6b67313a626cdde7ce64f32ef740fc02076973",
+      "sha256": "b40ab9d7e23e06f39f2df0f697fcb48a1e0937968d2dae674b99f9ab78588ca5",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/solar_panel_row_5kw.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         4.8,
         1.3,
@@ -716,11 +720,11 @@
     },
     "storage_shelf": {
       "aabb_m": [
-        1.8,
+        1.8206,
         2.1,
-        0.7
+        0.5556
       ],
-      "bytes": 75652,
+      "bytes": 442684,
       "glb_res_path": "res://assets/tier1/storage_shelf.glb",
       "lod_distances_m": [
         0.0,
@@ -728,15 +732,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 612,
-        "lod1": 168,
-        "lod2": 132
+        "lod0": 2941,
+        "lod1": 1275,
+        "lod2": 565
       },
-      "sha256": "e95bbe9aa7be83697e7a6e4a01c96abb70dd96631a4d70de2fb35ad208b98c12",
+      "sha256": "5ef73d05b54ffa1b48d275c6090e90df79c4cce0a3b2238038da2131f6fd607d",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/storage_shelf.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         1.8,
         2.1,
@@ -775,11 +780,11 @@
     },
     "surface_shed_module": {
       "aabb_m": [
-        4.52,
-        3.2,
-        3.84
+        3.184,
+        3.201,
+        3.7006
       ],
-      "bytes": 64260,
+      "bytes": 396804,
       "glb_res_path": "res://assets/tier1/surface_shed_module.glb",
       "lod_distances_m": [
         0.0,
@@ -787,15 +792,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 492,
-        "lod1": 144,
-        "lod2": 120
+        "lod0": 2940,
+        "lod1": 1254,
+        "lod2": 508
       },
-      "sha256": "a1b1c8aa3fcd431d985d4e5ba17b5689dc79815209208d52622a74bac51ed93a",
+      "sha256": "f72d96503a128d664ca07cc11e869765e34e5e513ddda5f4cdf66e7f308b1618",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/surface_shed_module.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         4.5,
         3.2,
@@ -804,11 +810,11 @@
     },
     "water_cistern_200l": {
       "aabb_m": [
-        1.097,
+        1.283,
         1.4,
-        1.149
+        1.3021
       ],
-      "bytes": 70144,
+      "bytes": 362116,
       "glb_res_path": "res://assets/tier1/water_cistern_200l.glb",
       "lod_distances_m": [
         0.0,
@@ -816,15 +822,16 @@
         28.0
       ],
       "lod_tris": {
-        "lod0": 616,
-        "lod1": 280,
-        "lod2": 104
+        "lod0": 2742,
+        "lod1": 1176,
+        "lod2": 470
       },
-      "sha256": "10a48de65530b41863968456513235f28ad4a628c0af5b6a7243c952ba930e38",
+      "sha256": "d349378a1391ae726db53383d0255682aef91a497298c9448098624e81bf5a6c",
       "source_inputs": [
-        "assets_pipeline/build_assets.py"
+        "raw_ai_glb/water_cistern_200l.glb"
       ],
-      "source_provenance": "blender_bpy_pbr",
+      "source_kind": "ai_ingested",
+      "source_provenance": "ai_ingested",
       "target_size_m": [
         1.1,
         1.4,
@@ -863,12 +870,12 @@
     }
   },
   "blender_version": "4.0.2",
-  "budget_bytes": 8388608,
+  "budget_bytes": 10485760,
   "lod_distances_m": [
     0.0,
     14.0,
     28.0
   ],
   "schema": "living-settlement-sim/tier1-build-report/1",
-  "total_bytes": 7837152
+  "total_bytes": 10037292
 }

@@ -320,9 +320,10 @@ def test_local_3d_gen_dry_run_and_cli(tmp_dir: Path) -> None:
     assert "animal_rover_01" not in p4.stdout, "Filtered-out asset should not appear in --only plan"
 
     p5 = run_cmd([py, "-B", str(RUNNER_SCRIPT), "--list-assets"])
-    assert "Track B Concept Assets (19 discovered):" in p5.stdout, f"Expected 19 discovered concepts, got:\n{p5.stdout}"
+    assert "Track B Concept Assets (26 discovered):" in p5.stdout, f"Expected 26 discovered concepts, got:\n{p5.stdout}"
     assert "3.30m" in p5.stdout, "Expected offworld_fission_pod height synced to 3.30m"
     assert "hydro_rack_4tier" in p5.stdout and "bioprinting_bench" in p5.stdout, "Expected Wave-2 concepts listed"
+    assert "animal_pen_shelter" in p5.stdout and "surface_shed_module" in p5.stdout, "Expected Wave-3 concepts listed"
 
     p6 = run_cmd([py, "-B", str(RUNNER_SCRIPT), "--print-setup", "--backend", "hunyuan3d"])
     assert "uv pip install" in p6.stdout and "pip install" in p6.stdout and "--repo-dir" in p6.stdout
@@ -1131,14 +1132,29 @@ bpy.ops.export_scene.gltf(
                 out.append((verts[idxs[k]], verts[idxs[k + 1]], verts[idxs[k + 2]]))
         return out
 
-    probes = [
+    shaft_probes = [
         ("shaft_center", (0.0, -0.5, 0.0), (0.0, 1.0, 0.0), 0.0, 2.7),
         ("ladder_col", (0.66, -0.5, 0.0), (0.0, 1.0, 0.0), 0.0, 2.7),
         ("door_center", (0.0, 1.2, -5.0), (0.0, 0.0, 1.0), 0.0, 5.2),
         ("door_west", (-0.45, 1.2, -5.0), (0.0, 0.0, 1.0), 0.0, 5.2),
         ("door_east", (0.45, 1.2, -5.0), (0.0, 0.0, 1.0), 0.0, 5.2),
     ]
-    for wt_id, wt_h in (("surface_hatch_house", 3.20), ("offworld_airlock_collar", 3.60)):
+    pen_probes = [
+        ("pen_entry_center_low", (0.0, 0.08, 4.0), (0.0, 0.0, -1.0), 0.0, 4.45),
+        ("pen_entry_left_low", (-0.55, 0.08, 4.0), (0.0, 0.0, -1.0), 0.0, 4.45),
+        ("pen_entry_right_low", (0.55, 0.08, 4.0), (0.0, 0.0, -1.0), 0.0, 4.45),
+        ("pen_entry_center_mid", (0.0, 0.85, 4.0), (0.0, 0.0, -1.0), 0.0, 4.45),
+        ("pen_entry_left_mid", (-0.55, 0.85, 4.0), (0.0, 0.0, -1.0), 0.0, 4.45),
+        ("pen_entry_right_mid", (0.55, 0.85, 4.0), (0.0, 0.0, -1.0), 0.0, 4.45),
+        ("pen_floor_center", (0.0, -0.4, 0.0), (0.0, 1.0, 0.0), 0.0, 1.75),
+        ("pen_floor_rover", (-0.55, -0.4, 0.25), (0.0, 1.0, 0.0), 0.0, 1.75),
+        ("pen_floor_clover", (0.55, -0.4, -0.25), (0.0, 1.0, 0.0), 0.0, 1.75),
+    ]
+    for wt_id, wt_h, wt_probes in (
+        ("surface_hatch_house", 3.20, shaft_probes),
+        ("offworld_airlock_collar", 3.60, shaft_probes),
+        ("animal_pen_shelter", 2.20, pen_probes),
+    ):
         wt_path = REPO_ROOT / "project" / "assets" / "tier1" / f"{wt_id}.glb"
         assert wt_path.is_file(), f"Missing committed walkthrough GLB: {wt_path.name}"
         assert_ingested_glb_contract(wt_path, expected_height_m=wt_h, require_image=True)
@@ -1157,7 +1173,7 @@ bpy.ops.export_scene.gltf(
         for ln in ("LOD0_High", "LOD1_Medium", "LOD2_Low"):
             ni, mi = wlods[ln]
             tris = _mesh_tris_world(wg, wb, mi, wwmats[ni])
-            for plbl, po, pd, t0, t1 in probes:
+            for plbl, po, pd, t0, t1 in wt_probes:
                 hits = [t for v0, v1, v2 in tris if (t := _ray_tri(po, pd, v0, v1, v2, t0, t1)) is not None]
                 assert not hits, f"{wt_id}.glb {ln} probe '{plbl}' hit {len(hits)} triangle(s) (first t={min(hits):.3f})"
 
@@ -1165,7 +1181,7 @@ bpy.ops.export_scene.gltf(
     print(
         f"      PASS: hydro_rack_4tier preserved PBR_foliage_green + PBR_led_grow_emissive (>0 tris) across all 3 LODs "
         f"(LODs={lt['lod0']}/{lt['lod1']}/{lt['lod2']}, {stats['bytes'] / 1024.0:.1f} KiB) "
-        "and walkthrough raycasts passed on surface_hatch_house & offworld_airlock_collar."
+        "and walkthrough raycasts passed on surface_hatch_house, offworld_airlock_collar & animal_pen_shelter."
     )
 
 

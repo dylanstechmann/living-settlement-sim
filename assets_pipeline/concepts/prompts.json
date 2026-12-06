@@ -191,6 +191,76 @@
       "recommended_backend": "hunyuan3d",
       "prompt": "3D studio product render of a subsurface ECLSS HEPA and CO2 air scrubber tower unit in isometric three-quarter view: bolted matte industrial slate-grey steel vertical cabinet with angled upper instrument brow featuring a glowing cyan status bar and twin analog pressure gauges, twin dark recessed louvered intake grilles at the lower front, and two external brushed stainless cylindrical desiccant adsorbent canisters plumbed with gleaming copper manifold pipes and brass valves mounted along the right side. Clean PBR metallic materials, isolated on pure white background.",
       "rigging_notes": "Static multi-LOD HVAC scrubber prop; ground bolted base flange flush at y=0, center XZ, and align angled pressure gauge fascia and intake louvers facing Godot +Z (Blender -Y) so WorldBuilder -PI/2 rotation in East utility_core faces west."
+    },
+    {
+      "asset_id": "water_cistern_200l",
+      "concept_image": "assets_pipeline/concepts/water_cistern_200l.jpg",
+      "target_height_m": 1.4,
+      "target_lod0_tris": 2800,
+      "yaw_deg": 262.0,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "3D studio product render of an industrial vertical ribbed slate-blue HDPE potable water cistern tank on a heavy slotted dark-grey molded base ring in isometric three-quarter view: brushed stainless steel domed lid with bolted circular inspection flange, brass vent valve, lifting eye-bolt, vertical front sight-level glass gauge in a bolted stainless bezel, and side-mounted stainless supply manifold pipes with a brass ball valve and red shutoff lever. Clean PBR metallic and polymer materials, isolated on pure white studio background, no floor shadow.",
+      "rigging_notes": "Static multi-LOD surface utility prop; ground slotted base ring flush at y=0, center XZ, and orient front vertical sight-level gauge facing Godot +Z (Blender -Y) with brass shutoff manifold on +X."
+    },
+    {
+      "asset_id": "solar_panel_row_5kw",
+      "concept_image": "assets_pipeline/concepts/solar_panel_row_5kw.jpg",
+      "target_height_m": 1.3,
+      "target_lod0_tris": 3000,
+      "yaw_deg": 228.5,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "3D studio product render of a ground-mounted 5 kW commercial four-panel solar PV array row in isometric three-quarter view: four dark monocrystalline blue-black silicon solar panels with fine silver gridlines in brushed anodized aluminum frames tilted at 22 degrees atop galvanized tubular steel A-frame stanchions with diagonal struts anchored onto six beveled concrete pier footings, and a compact aluminum micro-inverter combiner junction box with MC4 leads mounted under the lower cross-rail. Clean PBR glass and metallic materials, isolated on pure white background.",
+      "rigging_notes": "Static multi-LOD surface solar array prop; ground all six concrete footings flush at y=0, orient the 4-panel span along X with tilted PV faces pointing South toward Godot +Z (Blender -Y) to match WorldBuilder surface solar rows."
+    },
+    {
+      "asset_id": "battery_cabinet_20kwh",
+      "concept_image": "assets_pipeline/concepts/battery_cabinet_20kwh.jpg",
+      "target_height_m": 2.0,
+      "target_lod0_tris": 2800,
+      "yaw_deg": 310.0,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "3D studio product render of a 20 kWh modular LiFePO4 stationary battery storage cabinet in isometric three-quarter view: matte powder-coated slate-blue industrial steel rack enclosure standing on four heavy bolted leveling feet, three stacked pull-out battery drawer modules with twin brushed stainless vertical grab handles, recessed dark latches, and perforated lower cooling grilles, a crisp glowing cyan LED state-of-charge bar across the top bezel, and heavy red-positive and black-negative insulated copper busbar terminals at the rear top edge. Clean PBR materials, isolated on pure white background.",
+      "rigging_notes": "Static multi-LOD utility storage prop; ground leveling feet flush at y=0, center XZ, and align front drawer handles and cyan SoC bar facing Godot +Z (Blender -Y) so Utility Core (-PI/2) faces west and Surface Battery Shelter (0.0) faces south."
+    },
+    {
+      "asset_id": "robot_charger_pad",
+      "concept_image": "assets_pipeline/concepts/robot_charger_pad.jpg",
+      "target_height_m": 0.18,
+      "target_lod0_tris": 2600,
+      "yaw_deg": 310.0,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "3D studio product render of a heavy-duty low-profile humanoid robot induction charging dock pad in isometric three-quarter view: chamfered octagonal dark anodized aluminum and gunmetal drive-on base deck with front beveled entry notch, textured dark anti-slip rubber top mat with a central glowing cyan inductive charging ring and six stainless contact pads, twin raised safety-yellow alignment guide kerbs flanking left and right edges, and a compact low-profile rear optical docking beacon post with glowing cyan alignment LED. Clean PBR materials, isolated on pure white background.",
+      "rigging_notes": "Static multi-LOD low-profile docking pad; normalize full horizontal 1.4m x 1.4m footprint with low-profile Z-remap to 0.18m total height flush at y=0, front entry notch facing Godot +Z (Blender -Y) and rear docking beacon at -Z so WorldBuilder -PI/2 placement faces west into robot_workshop."
+    },
+    {
+      "asset_id": "storage_shelf",
+      "concept_image": "assets_pipeline/concepts/storage_shelf.jpg",
+      "target_height_m": 2.1,
+      "target_lod0_tris": 3200,
+      "yaw_deg": 230.0,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "3D studio product render of a 4-tier heavy-duty industrial laboratory parts storage shelving rack in isometric three-quarter view: slotted dark gunmetal steel angle-iron upright posts with side X-bracing and four steel shelf decks stocked with stainless steel chemical canisters and aluminum instrument cases on top, slate-grey and muted-teal lidded storage totes on the second shelf, black/grey/orange 3D printer filament spools on tabletop holders beside small bins on the third shelf, and storage totes with metal solvent tins on the bottom shelf. Clean PBR materials, isolated on pure white background.",
+      "rigging_notes": "Static multi-LOD workshop storage prop; ground four steel post feet flush at y=0, center XZ, align long axis along X with open front facing Godot +Z (Blender -Y) so WorldBuilder PI rotation in south robot_workshop faces north."
+    },
+    {
+      "asset_id": "animal_pen_shelter",
+      "concept_image": "assets_pipeline/concepts/animal_pen_shelter.jpg",
+      "target_height_m": 2.2,
+      "target_lod0_tris": 3200,
+      "yaw_deg": 319.5,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "3D studio product render of a rustic rural Florida open-front animal pen run-in shelter in isometric three-quarter view: horizontal warm cedar plank walls framed by sturdy timber corner posts resting on a low stone masonry perimeter curb, wide unobstructed open front entrance bay with clean open ground floor leading into a cozy interior outfitted with a wall-mounted wooden slatted hay rack and stainless steel water trough on the rear wall, topped by a sloped corrugated galvanized metal mono-pitch shed roof higher at the front eave. Clean PBR wood and metal materials, isolated on pure white background.",
+      "rigging_notes": "Static multi-LOD walkthrough animal shelter; ground base curb flush at y=0, orient wide-open front entrance bay facing Godot +Z (Blender -Y, South), and run front_bay_south Boolean cutout trimming any entrance threshold sill flush to ground floor with zero raycast obstructions across all 3 LODs so Rover-01 and Clover-02 walk inside cleanly."
+    },
+    {
+      "asset_id": "surface_shed_module",
+      "concept_image": "assets_pipeline/concepts/surface_shed_module.jpg",
+      "target_height_m": 3.2,
+      "target_lod0_tris": 3000,
+      "yaw_deg": 228.0,
+      "recommended_backend": "hunyuan3d",
+      "prompt": "3D studio product render of a weathered rural Florida surface utility storage shed in isometric three-quarter view: olive-drab vertically corrugated galvanized metal walls bolted onto a chamfered poured concrete foundation pad, pitched standing-seam galvanized metal gable roof with ridge cap, heavy X-braced corrugated double barn doors with steel strap hinges, rain drip hood, and brass padlock on the front gable wall, and a louvered exhaust vent above steel electrical junction boxes and conduit pipes on the left side wall. Clean PBR weathered metal and concrete materials, isolated on pure white background.",
+      "rigging_notes": "Static multi-LOD surface utility shed; ground concrete foundation pad flush at y=0, center XZ, and orient double doors facing Godot +Z (Blender -Y) so WorldBuilder PI rotation faces double doors North (-Z) clear of UtilityShedRoofLadder on the south wall (+Z)."
     }
   ]
 }

@@ -34,7 +34,7 @@ Every Tier-1 `.glb` exported under `project/assets/tier1/` satisfies:
 2. **Per-Module Baked Vertex AO (`COLOR_0`):** Deterministic 16-ray Fibonacci-hemisphere `BVHTree` raycast + floor-contact ambient occlusion baked per vertex (`0.55..1.0` linear grayscale) into glTF `COLOR_0` across 100% of primitives for WebGL 2 safety.
 3. **Calibrated PBR Materials:** Standard glTF 2.0 `pbrMetallicRoughness` materials compatible with Godot `4.7.2-stable` `forward_plus` and WebGL 2 `gl_compatibility`.
 4. **3-Tier Explicit LODs:** Three named `Mesh` children (`LOD0_High`, `LOD1_Medium`, `LOD2_Low`) with strictly decreasing triangle counts (`lod0 > lod1 > lod2 > 0`) and strict per-LOD AABB retention (`0.80x..1.15x` of `LOD0_High` per axis, grounded within `+-0.08 m`).
-5. **Lean Web Pack Budget:** Total committed size across all `29` `.glb` files is strictly validated `<= 8.00 MiB` (`<= 450 KiB` per individual `.glb`).
+5. **Lean Web Pack Budget:** Total committed size across all `29` `.glb` files is strictly validated `<= 10.00 MiB` (`<= 450 KiB` per individual `.glb`).
 
 #### Read-Only Sibling CAD Provenance
 
@@ -50,12 +50,13 @@ When companion repositories are present alongside `living-settlement-sim`:
 | `drone_printer_r2` | `follow-me-drone-agent/_site/parts/tag_enclosure.glb` + `thrust_stand.glb` | CoreXY enclosure with R2 parts on build plate & inspection shelf |
 | `drone_part_tag_enclosure` | `follow-me-drone-agent/_site/parts/tag_enclosure.glb` | Exact metric R2 PLA enclosure (`13.33 g` anchor) |
 
-The `29` Tier-1 assets currently combine `10` parametric Blender `bmesh` / read-only CAD modules (`source_provenance: "blender_bpy_pbr"` / `"cad_sibling"`: `battery_cabinet_20kwh`, `solar_panel_row_5kw`, `water_cistern_200l`, `robot_charger_pad`, `surface_shed_module`, `storage_shelf`, `partition_wall_4m`, `grow_led_bar`, `animal_pen_shelter`, and `drone_part_tag_enclosure`) and `19` AI-ingested hero PBR `.glb` models (`source_provenance: "ai_ingested"`):
+The `29` Tier-1 assets currently combine `3` parametric Blender `bmesh` / read-only CAD modules (`source_provenance: "blender_bpy_pbr"` / `"sibling_cad_import"`: `partition_wall_4m`, `grow_led_bar`, and `drone_part_tag_enclosure`) and `26` AI-ingested hero PBR `.glb` models (`source_provenance: "ai_ingested"`):
 
 - **Wave 1 (Milestone 6 -- 7 hero characters, robots, animals, fission pod & foliage):** `researcher_avatar`, `robot_atlas_01`, `robot_pocketpal_02`, `animal_rover_01`, `animal_clover_02`, `offworld_fission_pod`, and `florida_pine_tree`.
 - **Wave 2 (Milestone 8 -- 12 hero lab machines, hydroponics, life-support & surface structures):** `bioprinting_bench`, `regen_incubator_bench`, `artificial_womb_bench`, `diaper_machine_m01_gantry`, `drone_printer_r2`, `lab_workbench`, `hydro_rack_4tier`, `kitchen_galley`, `weightlifting_rack`, `surface_hatch_house`, `offworld_airlock_collar`, and `air_scrubber_unit`.
+- **Wave 3 (Milestone 9 -- 7 settlement utility, solar, workshop, shelter & shed props):** `water_cistern_200l`, `solar_panel_row_5kw`, `battery_cabinet_20kwh`, `robot_charger_pad`, `storage_shelf`, `animal_pen_shelter`, and `surface_shed_module`.
 
-All `19` AI-ingested assets were generated from the committed `1024x1024` concept references under `assets_pipeline/concepts/` with `fal.ai` `tripo3d/h3.1/image-to-3d` and normalized via `tools/ingest_ai_glb.sh` (total 29-asset pack `<= 8.00 MiB`). Parametrically authored Blender fallback builders remain in `build_assets.py` for all 29 assets.
+All `26` AI-ingested assets were generated from the committed `1024x1024` concept references under `assets_pipeline/concepts/` with `fal.ai` `tripo3d/h3.1/image-to-3d` and normalized via `tools/ingest_ai_glb.sh` (total 29-asset pack `<= 10.00 MiB`). Parametrically authored Blender fallback builders remain in `build_assets.py` for all 29 assets.
 
 #### Track A Commands
 
@@ -76,7 +77,7 @@ python3 -B tools/sync_portfolio_data.py --check --offline
 
 ## Track B: Zero-Paid-Compute Local Host-GPU AI-3D Drop-In Pipeline
 
-Track B lets you upgrade any of the `19` hero characters, robots, animals, foliage, lab machines, hydroponics, and surface structures listed in `assets_pipeline/concepts/prompts.json` (`7` Wave-1 + `12` Wave-2) using committed `1024x1024` concept references under `assets_pipeline/concepts/` (`prompts.json` + `.jpg`), running open-weight Image-to-3D models locally on your own GPU with **zero paid API calls and zero API keys** -- or dropping in `.glb` files exported from external generators (such as Tripo H3.1 via `fal.ai` or free-tier Meshy/Tripo web tools; the `19` committed Milestone 6 + Milestone 8 hero assets were generated with `fal.ai` `tripo3d/h3.1/image-to-3d` and normalized through `tools/ingest_ai_glb.sh`).
+Track B lets you upgrade any of the `26` hero characters, robots, animals, foliage, lab machines, hydroponics, utility props, and surface structures listed in `assets_pipeline/concepts/prompts.json` (`7` Wave-1 + `12` Wave-2 + `7` Wave-3) using committed `1024x1024` concept references under `assets_pipeline/concepts/` (`prompts.json` + `.jpg`), running open-weight Image-to-3D models locally on your own GPU with **zero paid API calls and zero API keys** -- or dropping in `.glb` files exported from external generators (such as Tripo H3.1 via `fal.ai` or free-tier Meshy/Tripo web tools; the `26` committed Milestone 6 + Milestone 8 + Milestone 9 hero assets were generated with `fal.ai` `tripo3d/h3.1/image-to-3d` and normalized through `tools/ingest_ai_glb.sh`).
 
 Large intermediate raw meshes in `assets_pipeline/raw_ai_glb/` are gitignored; only the lean normalized `<= 450 KiB` `.glb` files under `project/assets/tier1/` are committed.
 
@@ -85,7 +86,7 @@ Large intermediate raw meshes in `assets_pipeline/raw_ai_glb/` are gitignored; o
 Pre-configured for an **RTX 3080 Laptop 16 GB VRAM / 64 GB RAM / 8-core i9** host (`--backend hunyuan3d --vram 16gb`). Generates assets sequentially and flushes `torch.cuda.empty_cache()` between assets to protect laptop VRAM.
 
 ```bash
-# Inspect all 19 concept assets and status
+# Inspect all 26 concept assets and status
 python3 -B assets_pipeline/run_local_3d_gen.py --list-assets
 
 # Print copy-paste uv / pip CUDA + upstream clone setup commands for your chosen backend
@@ -128,11 +129,11 @@ assets_pipeline/raw_ai_glb/<asset_id>.glb
 Automatically converts raw dense AI `.glb` meshes into strict Godot `4.7.2` + WebGL 2 compliant Tier-1 assets:
 
 1. Strips cameras, lights, armatures, empties, and non-mesh objects; bakes depsgraph-evaluated geometry and transforms.
-2. Welds split vertices (preserving UV maps), clears custom split normals, normalizes orientation (`+Y` up, `-Z` forward; optional `--yaw-deg 180` or per-asset `yaw_deg` in `prompts.json`), scales uniformly to target height from `project/data/assets-manifest.json` (with `2.15x` footprint safety clamp for A-pose arms, configurable via `--max-footprint-ratio`), grounds bottom-center (`min_y = 0.0`, `center_x = center_z = 0.0`), and runs deterministic Boolean architectural walkthrough carving on `surface_hatch_house` and `offworld_airlock_collar` (open central shaft floor, dark industrial interior bulkhead walls, and unobstructed North `-Z` entryway doorway verified by binary raycast on all 3 LODs).
+2. Welds split vertices (preserving UV maps), clears custom split normals, normalizes orientation (`+Y` up, `-Z` forward; optional `--yaw-deg 180` or per-asset `yaw_deg` in `prompts.json`), scales uniformly to target height from `project/data/assets-manifest.json` (with `2.15x` footprint safety clamp for A-pose arms, configurable via `--max-footprint-ratio`), grounds bottom-center (`min_y = 0.0`, `center_x = center_z = 0.0`), and runs deterministic Boolean architectural walkthrough carving on `surface_hatch_house`, `offworld_airlock_collar` (open central shaft floor, dark industrial interior bulkhead walls, and unobstructed North `-Z` entryway doorway), and `animal_pen_shelter` (open South `+Z` front entrance trimmed flush to ground floor) verified by binary raycast on all 3 LODs.
 3. Automatically extracts live-consequence material slots via Base Color UV sampling before decimation: cyan emissive slots (`PBR_robot_visor_emissive` on `robot_atlas_01` / `robot_pocketpal_02`, `PBR_fission_beacon_emissive` on `offworld_fission_pod`) and dual hydroponics slots (`PBR_foliage_green` + `PBR_led_grow_emissive` on `hydro_rack_4tier`, toggleable with `--auto-emissive-slots` / `--no-auto-emissive-slots`).
 4. Decimates into 3 strict monotonic LODs (`LOD0_High <= 4,000`, `LOD1_Medium <= 1,600`, `LOD2_Low <= 650` tris) with smooth shading, material-boundary delimiting (`delimit={'MATERIAL'}`), 6-axis AABB anchor & interior-corner vertex-group protection (enforcing `0.80x..1.15x` per-LOD AABB retention and grounded `|min_y| <= 0.08 m`), semantic 3-way frame/foliage/LED splitting on `hydro_rack_4tier`, and per-LOD live-slot safeguards.
 5. Bakes 16-ray Fibonacci `BVHTree` + floor-contact vertex AO into `COLOR_0` across 100% of vertices on all 3 LODs.
-6. Caps embedded textures to `<= 512 px` and exports JPEG-compressed GLB with adaptive LOD/JPEG-quality retry to stay within `--max-bytes` (default `450 KiB`, validating total 29-asset pack `<= 8.00 MiB`).
+6. Caps embedded textures to `<= 512 px` and exports JPEG-compressed GLB with adaptive LOD/JPEG-quality retry to stay within `--max-bytes` (default `450 KiB`, validating total 29-asset pack `<= 10.00 MiB`).
 7. Self-verifies the binary `.glb` and updates only the ingested asset(s) in `project/data/tier1-build-report.json` and `project/data/assets-manifest.json` (`source_provenance: "ai_ingested"`, `source_kind: "ai_ingested"`).
 
 ```bash
@@ -172,7 +173,7 @@ python3 -B assets_pipeline/test_ingest_ai_glb.py
 
 ## Credits & Upstream Open-Source Projects
 
-- **Tripo3D H3.1 via `fal.ai`** (`tripo3d/h3.1/image-to-3d`) -- generated the `19` Milestone 6 + Milestone 8 hero PBR `.glb` meshes from the committed `assets_pipeline/concepts/*.jpg` studio references before headless Blender normalization.
+- **Tripo3D H3.1 via `fal.ai`** (`tripo3d/h3.1/image-to-3d`) -- generated the `26` Milestone 6 + Milestone 8 + Milestone 9 hero PBR `.glb` meshes from the committed `assets_pipeline/concepts/*.jpg` studio references before headless Blender normalization.
 - **Blender** (`4.0.2`, `bpy` / `bmesh` / `io_scene_gltf2`) -- headless mesh authoring, decimation, AO baking, and glTF 2.0 export.
 - **Tencent Hunyuan3D-2.1 / Hunyuan3D-2** (`hy3dshape` + `hy3dpaint` / `hy3dgen`) -- open-weight single-image-to-3D shape and PBR texture generation.
 - **Microsoft TRELLIS** (`TRELLIS-image-large`) -- structured 3D latent image-to-3D generation.

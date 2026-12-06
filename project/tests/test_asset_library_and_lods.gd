@@ -24,6 +24,7 @@ func _test_asset_library_manifest_caching_and_fallback(t: TestHarness) -> void:
 		"hydro_rack_4tier",
 		"solar_panel_row_5kw",
 		"drone_printer_r2",
+		"partition_wall_4m",
 	]
 	for aid in sample_ids:
 		t.assert_true(lib.has_tier1_asset(aid), "has_tier1_asset true for " + aid)
@@ -113,11 +114,23 @@ func _test_asset_library_manifest_caching_and_fallback(t: TestHarness) -> void:
 		var lod0_s := _find_lod_mesh(vis_solar, "LOD0_High")
 		if lod0_s != null and lod0_s.mesh != null:
 			var aabb_s := _transformed_aabb(vis_solar, lod0_s)
-			t.assert_near(aabb_s.position.y, 0.0, 0.02, "non-uniform custom-fit visual stays bottom flush at y=0")
-			t.assert_near(aabb_s.size.x, custom_solar.x, 0.03, "non-uniform custom-fit visual scales width to target_size_m.x")
-			t.assert_near(aabb_s.size.y, custom_solar.y, 0.03, "non-uniform custom-fit visual scales height to target_size_m.y")
-			t.assert_near(aabb_s.size.z, custom_solar.z, 0.03, "non-uniform custom-fit visual scales depth to target_size_m.z")
+			t.assert_near(aabb_s.position.y, 0.0, 0.02, "cached solar_panel_row_5kw stays bottom flush at y=0")
+			t.assert_near(aabb_s.size.y, custom_solar.y, 0.03, "cached solar_panel_row_5kw scales height to target_size_m.y")
+			t.assert_true(bool(vis_solar.get_meta("tier1_uniform_fit", false)), "Wave-3 solar_panel_row_5kw uses uniform AI-ingested fit")
 		vis_solar.free()
+
+	var custom_wall := Vector3(4.5, 3.1, 0.25)
+	var vis_wall := lib.instantiate_visual("partition_wall_4m", custom_wall, "high")
+	t.assert_eq(lib.get_loaded_scene_count(), expected_cache, "cached partition_wall_4m reuses PackedScene")
+	if vis_wall != null:
+		var lod0_w := _find_lod_mesh(vis_wall, "LOD0_High")
+		if lod0_w != null and lod0_w.mesh != null:
+			var aabb_w := _transformed_aabb(vis_wall, lod0_w)
+			t.assert_near(aabb_w.position.y, 0.0, 0.02, "non-uniform custom-fit visual stays bottom flush at y=0")
+			t.assert_near(aabb_w.size.x, custom_wall.x, 0.03, "non-uniform custom-fit visual scales width to target_size_m.x")
+			t.assert_near(aabb_w.size.y, custom_wall.y, 0.03, "non-uniform custom-fit visual scales height to target_size_m.y")
+			t.assert_near(aabb_w.size.z, custom_wall.z, 0.03, "non-uniform custom-fit visual scales depth to target_size_m.z")
+		vis_wall.free()
 
 	# visual_asset_tier == "tier0" returns null cleanly
 	t.assert_eq(lib.set_visual_asset_tier("tier0"), "tier0", "set_visual_asset_tier switches to tier0")
