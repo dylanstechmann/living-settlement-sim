@@ -2726,26 +2726,33 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: offline promoteRunDirection() must return ok:false/hub_offline, got ${JSON.stringify(offlinePromoteRes)}`
     );
 
-    const offlineExportContribRes = await page.evaluate(() =>
-      window.__LIVING_SETTLEMENT__.exportPromotionBundle(
+    const offlineExportContribRes = await page.evaluate(() => {
+      const hasDownloadFn = Boolean(
+        window.__LIVING_SETTLEMENT_HUB__ &&
+          typeof window.__LIVING_SETTLEMENT_HUB__.downloadContributionBundle === 'function'
+      );
+      const res = window.__LIVING_SETTLEMENT__.exportPromotionBundle(
         'workshop_experiments',
         'Pass C offline contribution bundle export',
         'covering_trade',
         'external-verifier'
-      )
-    );
+      );
+      return { hasDownloadFn, res };
+    });
     assert(
       offlineExportContribRes &&
-        offlineExportContribRes.ok === true &&
-        offlineExportContribRes.bundle &&
-        offlineExportContribRes.bundle.schema === 'settlement-sim/contribution/1' &&
-        offlineExportContribRes.bundle.simulation_only === true &&
-        offlineExportContribRes.bundle.physical_operation_authorized === false &&
-        offlineExportContribRes.bundle.manufacturing_release === false &&
-        offlineExportContribRes.bundle.human_review_required === true &&
-        offlineExportContribRes.bundle.sim_sha !== '0000000000000000000000000000000000000000' &&
-        offlineExportContribRes.bundle.repo_sha !== '0000000000000000000000000000000000000000',
-      `Pass C: offline exportPromotionBundle() failed schema/safety checks: ${JSON.stringify(offlineExportContribRes)}`
+        offlineExportContribRes.hasDownloadFn === true &&
+        offlineExportContribRes.res &&
+        offlineExportContribRes.res.ok === true &&
+        offlineExportContribRes.res.bundle &&
+        offlineExportContribRes.res.bundle.schema === 'settlement-sim/contribution/1' &&
+        offlineExportContribRes.res.bundle.simulation_only === true &&
+        offlineExportContribRes.res.bundle.physical_operation_authorized === false &&
+        offlineExportContribRes.res.bundle.manufacturing_release === false &&
+        offlineExportContribRes.res.bundle.human_review_required === true &&
+        offlineExportContribRes.res.bundle.sim_sha !== '0000000000000000000000000000000000000000' &&
+        offlineExportContribRes.res.bundle.repo_sha !== '0000000000000000000000000000000000000000',
+      `Pass C: offline exportPromotionBundle() failed schema/safety/download checks: ${JSON.stringify(offlineExportContribRes)}`
     );
 
     // 13b. Restore clean Earth boot state for M8 fleet fabrication, bioprinted skin growth, and Wave-2 PBR captures
@@ -3450,8 +3457,9 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       milestone10PromotionBundle: {
         buildMetaSimSha: buildMetaCheck.bm.simSha,
         offlinePromoteReason: offlinePromoteRes.reason || offlinePromoteRes.error,
-        offlineExportSchema: offlineExportContribRes.bundle.schema,
-        offlineExportSimShaPinned: Boolean(offlineExportContribRes.sim_sha_pinned),
+        offlineExportSchema: offlineExportContribRes.res.bundle.schema,
+        offlineExportSimShaPinned: Boolean(offlineExportContribRes.res.sim_sha_pinned),
+        downloadFnExposed: offlineExportContribRes.hasDownloadFn,
         offlineExportSafetyFlagsOk: true,
       },
       errors: guards.counts(),

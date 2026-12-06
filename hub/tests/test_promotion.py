@@ -178,9 +178,13 @@ def test_validate_promotion_bundle_accepts_valid_and_rejects_unsafe() -> None:
         _make_valid_bundle(contribution_id="CON"),
         _make_valid_bundle(contribution_id="__proto__"),
         _make_valid_bundle(created_at="2026-12-06 17:00:00"),
+        _make_valid_bundle(created_at="2026-12-06T17:00:00.123Z"),
+        _make_valid_bundle(created_at="2026-12-06T17:00:00+00:00"),
         _make_valid_bundle(created_at="2026-99-99T00:00:00Z"),
         _make_valid_bundle(save_id=""),
         _make_valid_bundle(save_id="   "),
+        _make_valid_bundle(save_id="s" * 129),
+        _make_valid_bundle(save_id="save\u00e9"),
         _make_valid_bundle(sim_sha=ZERO_GIT_SHA),
         _make_valid_bundle(sim_sha="auto"),
         _make_valid_bundle(sim_sha="unknown-offline"),
@@ -191,7 +195,9 @@ def test_validate_promotion_bundle_accepts_valid_and_rejects_unsafe() -> None:
         _make_valid_bundle(repo_sha=""),
         _make_valid_bundle(author={"handle": "", "mode": "single_user"}),
         _make_valid_bundle(author={"handle": "ok", "mode": "anonymous"}),
+        _make_valid_bundle(author={"handle": "ok", "mode": "single_user", "extra": "x"}),
         _make_valid_bundle(direction=""),
+        _make_valid_bundle(direction="arbitrary_unlisted_direction"),
         _make_valid_bundle(direction={}),
         _make_valid_bundle(metrics={}),
         _make_valid_bundle(metrics={"runs": [{"experiment_id": "invalid_exp"}]}),
@@ -199,6 +205,8 @@ def test_validate_promotion_bundle_accepts_valid_and_rejects_unsafe() -> None:
         _make_valid_bundle(metrics={"runs": [{"archetype": "titan_mech"}]}),
         _make_valid_bundle(notes="x" * 4097),
         _make_valid_bundle(notes="bad\x07bell"),
+        _make_valid_bundle(notes="hello\u0085world"),
+        _make_valid_bundle(notes="hello\u200bworld"),
         _make_valid_bundle(simulation_only=False),
         _make_valid_bundle(simulation_only=1),
         _make_valid_bundle(physical_operation_authorized=True),
@@ -208,15 +216,29 @@ def test_validate_promotion_bundle_accepts_valid_and_rejects_unsafe() -> None:
         _make_valid_bundle(notes="leak /home/vscode/secret"),
         _make_valid_bundle(notes="leak /Users/alice/dev"),
         _make_valid_bundle(notes=r"leak C:\Users\alice\dev"),
+        _make_valid_bundle(metrics={"/workspace/secret": 1, "stride_mps": 1.0}),
         _make_valid_bundle(metrics={"nested": {"robotActuationAuthorized": True}}),
         _make_valid_bundle(metrics={"nested": {"clinicalOrSurgicalRelease": True}}),
         _make_valid_bundle(metrics={"nested": {"biologicalMaterialPresent": True}}),
+        _make_valid_bundle(metrics={"nested": {"resolves_human_gate": True}}),
+        _make_valid_bundle(metrics={"nested": {"physical_operation_allowed": True}}),
+        _make_valid_bundle(metrics={"nested": {"biological_claim_allowed": True}}),
+        _make_valid_bundle(metrics={"nested": {"guide_design_provided": True}}),
+        _make_valid_bundle(metrics={"nested": {"personal_genome_accepted": True}}),
         _make_valid_bundle(metrics={"nested": {"__proto__": {"polluted": True}}}),
+        _make_valid_bundle(metrics={"nested": {"__PROTO__": {"polluted": True}}}),
         _make_valid_bundle(metrics={"nested": {"constructor": {}}}),
         _make_valid_bundle(metrics={"nested": {"prototype": {}}}),
         _make_valid_bundle(metrics={"nested": {"schema": "living-settlement-sim/save/7"}}),
+        _make_valid_bundle(metrics={"nested": {"world_state": {"day": 7}}}),
+        _make_valid_bundle(metrics={"nested": {"buildings": []}}),
+        _make_valid_bundle(metrics={"nested": {"save_slots": {}}}),
+        _make_valid_bundle(metrics={"nested": {"fleet": {}}}),
+        _make_valid_bundle(metrics={"nested": {"colonists": []}}),
         _make_valid_bundle(metrics={"x": float("nan")}),
         _make_valid_bundle(metrics={"x": float("inf")}),
+        {**_make_valid_bundle(), "unexpected_key": 123},
+        {**_make_valid_bundle(), "world_state": {"day": 7}},
         {**_make_valid_bundle(), "economy": {"cash_usd": 100}},
     ]
     for bad in bad_cases:
@@ -523,3 +545,51 @@ async def test_promote_resolves_latest_sim_head_after_new_commit(tmp_path: Path,
     )
     assert r_promo.status == 200
     assert (await r_promo.json())["sim_sha"] == sha2
+
+
+@pytest.mark.asyncio
+async def test_promote_auto_commit_false_writes_without_committing_and_rejects_bad_flag(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    cfg, hr_repo, _sim_repo, _dd = _setup_promotion_hub(tmp_path, create_sim_git=True)
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    wt_mgr = app[APP_WORKTREES]
+    client = await aiohttp_client(app)
+
+    headers = {"Authorization": f"Bearer {_owner_token(auth)}", "Origin": _same_origin_for(client)}
+    wt_path = wt_mgr.get_worktree_path("humanoid-robotics")
+    wt_head_before = git_run(wt_path, "rev-parse", "HEAD").stdout.strip()
+    hr_head_before = git_run(hr_repo, "rev-parse", "HEAD").stdout.strip()
+
+    # Invalid auto_commit query param -> 400
+    r_bad = await client.post(
+        "/api/repos/humanoid-robotics/promote?auto_commit=maybe",
+        headers=headers,
+        json=_make_valid_bundle(contribution_id="contrib-bad-autocommit"),
+    )
+    assert r_bad.status == 400
+    assert (await r_bad.json())["error"] == "invalid_auto_commit"
+
+    # auto_commit=0 -> writes file on settlement-sim/live worktree without creating a git commit
+    bundle = _make_valid_bundle(
+        contribution_id="contrib-no-autocommit",
+        sim_sha="auto",
+        repo_sha="auto",
+    )
+    r_nocommit = await client.post(
+        "/api/repos/humanoid-robotics/promote?auto_commit=0",
+        headers=headers,
+        json=bundle,
+    )
+    assert r_nocommit.status == 200
+    body = await r_nocommit.json()
+    assert body["ok"] is True
+    assert body["committed"] is False
+    assert body["commit_sha"] == ""
+    assert body["branch"] == SIM_BRANCH
+    assert body["relpath"] == "experiments/settlement_runs/contrib-no-autocommit.json"
+    assert (wt_path / body["relpath"]).is_file()
+    assert git_run(wt_path, "rev-parse", "HEAD").stdout.strip() == wt_head_before
+    assert git_run(hr_repo, "rev-parse", "HEAD").stdout.strip() == hr_head_before
+    assert not (hr_repo / "experiments").exists()

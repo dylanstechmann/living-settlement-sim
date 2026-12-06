@@ -2475,8 +2475,8 @@ func request_export_promotion_bundle(
 	var downloaded := false
 	if OS.has_feature("web"):
 		var win: Variant = JavaScriptBridge.get_interface("window")
-		if win != null and win.__SETTLEMENT_HUB__ != null and win.__SETTLEMENT_HUB__.downloadContributionBundle != null:
-			win.__SETTLEMENT_HUB__.downloadContributionBundle(filename, json_text)
+		if win != null and win.__LIVING_SETTLEMENT_HUB__ != null and win.__LIVING_SETTLEMENT_HUB__.downloadContributionBundle != null:
+			win.__LIVING_SETTLEMENT_HUB__.downloadContributionBundle(filename, json_text)
 			downloaded = true
 	export_promotion_bundle_requested.emit(lab_key, json_text)
 	var warn := str(built.get("sim_sha_warning", ""))

@@ -564,13 +564,29 @@ async def handle_promote_repo_contribution(request: web.Request) -> web.Response
     repo_id = request.match_info["repo_id"]
     wt = request.app[APP_WORKTREES]
 
+    raw_auto = request.query.get("auto_commit")
+    if raw_auto is None:
+        auto_commit = True
+    else:
+        low_auto = raw_auto.strip().lower()
+        if low_auto in ("1", "true", "yes"):
+            auto_commit = True
+        elif low_auto in ("0", "false", "no"):
+            auto_commit = False
+        else:
+            return _error_response(
+                400,
+                "invalid_auto_commit",
+                "auto_commit query param must be a boolean (0/1/true/false)",
+            )
+
     try:
         raw = await _read_bounded_body(request, MAX_PROMOTION_BYTES)
     except PayloadTooLargeError as exc:
         return _error_response(413, "payload_too_large", str(exc))
 
     try:
-        result = await wt.promote_contribution(repo_id, raw)
+        result = await wt.promote_contribution(repo_id, raw, auto_commit=auto_commit)
     except HubOperationError as exc:
         return _error_response(exc.status, exc.reason, exc.detail)
     return _json_response(result, status=200)

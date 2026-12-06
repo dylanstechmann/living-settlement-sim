@@ -1061,14 +1061,14 @@ async function main() {
     // Milestone 10 Hub Promotion: owner-only POST /api/repos/<id>/promote -> worktree commit + zero-SHA rejection
     const hubSimShaCheck = await page.evaluate(() => ({
       hubSimSha: window.__SETTLEMENT_HUB__ ? window.__SETTLEMENT_HUB__.simSha : '',
-      hasPromoteFn: Boolean(window.__SETTLEMENT_HUB__ && typeof window.__SETTLEMENT_HUB__.promoteContribution === 'function'),
+      hasPromoteFn: Boolean(window.__LIVING_SETTLEMENT_HUB__ && typeof window.__LIVING_SETTLEMENT_HUB__.promoteContribution === 'function'),
     }));
     assert(
       hubSimShaCheck.hasPromoteFn &&
         typeof hubSimShaCheck.hubSimSha === 'string' &&
         /^[0-9a-f]{40}$/.test(hubSimShaCheck.hubSimSha) &&
         hubSimShaCheck.hubSimSha !== '0000000000000000000000000000000000000000',
-      `M10 window.__SETTLEMENT_HUB__.simSha / promoteContribution missing or zero: ${JSON.stringify(hubSimShaCheck)}`
+      `M10 window.__SETTLEMENT_HUB__.simSha / window.__LIVING_SETTLEMENT_HUB__.promoteContribution missing or zero: ${JSON.stringify(hubSimShaCheck)}`
     );
 
     const zeroShaPromoteRes = await httpRequest(

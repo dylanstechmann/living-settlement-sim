@@ -26,7 +26,7 @@
     }
   },
   "schema": "living-settlement-sim/anthro-model-pin/1",
-  "source_commit_sha": "2dfb7f50b234cee32688f893145b588b3e6ff162",
+  "source_commit_sha": "8a75ff547589aa84de99249f5403b1e242ccae53",
   "source_ref": "feat/anthro-m8-m9-benchmarks-ci",
   "source_repo": "humanoid-robotics"
 }
