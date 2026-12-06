@@ -7,8 +7,8 @@ deterministic `project/data/catalog.json` and `project/data/assets-manifest.json
 with explicit provenance tags and zero host path leaks.
 
 Usage:
-  python3 -B tools/sync_portfolio_data.py emit [--bundle-dir PATH]
-  python3 -B tools/sync_portfolio_data.py --check [--bundle-dir PATH]
+  python3 -B tools/sync_portfolio_data.py emit [--bundle-dir PATH] [--ref REF]
+  python3 -B tools/sync_portfolio_data.py --check [--bundle-dir PATH] [--ref REF]
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -321,6 +323,10 @@ PINNED_STORM_SEQUENCE_DAYS: list[dict[str, Any]] = [
 ]
 
 
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -329,20 +335,107 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def validate_git_ref(ref: str) -> str:
+    cleaned = ref.strip()
+    if not cleaned or cleaned != ref:
+        raise ValueError(f"Invalid git ref: {ref!r}")
+    if cleaned.startswith("-") or "\x00" in cleaned or any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"Invalid git ref: {ref!r}")
+    return cleaned
+
+
+def detect_git_repo_for_bundle(bundle_dir: Path) -> tuple[bool, Path | None, str | None]:
+    proc = subprocess.run(
+        ["git", "-C", str(bundle_dir), "rev-parse", "--is-inside-work-tree"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or proc.stdout.strip() != "true":
+        return False, None, None
+    top_proc = subprocess.run(
+        ["git", "-C", str(bundle_dir), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if top_proc.returncode != 0:
+        raise RuntimeError(f"Failed to resolve git top-level for {bundle_dir.name}: {top_proc.stderr.strip()}")
+    repo_root = Path(top_proc.stdout.strip()).resolve()
+    resolved_bundle = bundle_dir.resolve()
+    rel_bundle = resolved_bundle.relative_to(repo_root)
+    rel_artifacts = "artifacts" if rel_bundle == Path(".") else f"{rel_bundle.as_posix()}/artifacts"
+    return True, repo_root, rel_artifacts
+
+
+def resolve_git_commit_sha(repo_root: Path, ref: str = "HEAD") -> str:
+    validated_ref = validate_git_ref(ref)
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", f"{validated_ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Failed to resolve git ref {validated_ref!r} in {repo_root.name}: {proc.stderr.strip()}"
+        )
+    sha = proc.stdout.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or sha == ("0" * 40):
+        raise RuntimeError(f"Unexpected git commit SHA from {repo_root.name}: {sha!r}")
+    return sha
+
+
+def read_git_blob(repo_root: Path, commit_sha: str, repo_rel: str) -> bytes:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "show", f"{commit_sha}:{repo_rel}"],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise FileNotFoundError(f"Missing git object {commit_sha[:12]}:{repo_rel} in {repo_root.name}: {err}")
+    return proc.stdout
+
+
 def load_verified_anchors_from_bundle(
     bundle_dir: Path,
+    ref: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]], list[dict[str, Any]], list[dict[str, Any]]]:
-    artifacts_dir = bundle_dir / "artifacts"
-    if not artifacts_dir.is_dir():
-        raise FileNotFoundError(f"Artifacts directory not found under bundle: {bundle_dir.name}")
+    is_git, repo_root, rel_artifacts = detect_git_repo_for_bundle(bundle_dir)
+    commit_sha: str | None = None
+    artifacts_dir: Path | None = None
+
+    if is_git:
+        assert repo_root is not None and rel_artifacts is not None
+        commit_sha = resolve_git_commit_sha(repo_root, ref if ref is not None else "HEAD")
+    else:
+        if ref is not None:
+            raise ValueError(f"--ref cannot be used with non-git static bundle directory: {bundle_dir.name}")
+        artifacts_dir = bundle_dir / "artifacts"
+        if not artifacts_dir.is_dir():
+            raise FileNotFoundError(f"Artifacts directory not found under bundle: {bundle_dir.name}")
 
     loaded: dict[str, dict[str, Any]] = {}
     sources: list[dict[str, str]] = []
     for key, filename in ARTIFACT_FILES.items():
-        fpath = artifacts_dir / filename
-        if not fpath.is_file():
-            raise FileNotFoundError(f"Missing required portfolio artifact: {filename}")
-        data = json.loads(fpath.read_text(encoding="utf-8"))
+        if is_git:
+            assert repo_root is not None and rel_artifacts is not None and commit_sha is not None
+            raw_bytes = read_git_blob(repo_root, commit_sha, f"{rel_artifacts}/{filename}")
+        else:
+            assert artifacts_dir is not None
+            fpath = artifacts_dir / filename
+            if not fpath.is_file():
+                raise FileNotFoundError(f"Missing required portfolio artifact: {filename}")
+            raw_bytes = fpath.read_bytes()
+
+        digest = sha256_bytes(raw_bytes)
+        pin_sha = PINNED_SOURCE_DIGESTS[key]["sha256"]
+        if digest != pin_sha:
+            raise ValueError(
+                f"Source SHA-256 drift detected for {key}: bundle={digest} vs pinned={pin_sha}"
+            )
+        data = json.loads(raw_bytes.decode("utf-8"))
         loaded[key] = data
         sources.append(
             {
@@ -351,7 +444,7 @@ def load_verified_anchors_from_bundle(
                 "repo": str(data.get("repo") or PINNED_SOURCE_DIGESTS[key]["repo"]),
                 "scenario_id": str(data.get("scenario_id") or PINNED_SOURCE_DIGESTS[key]["scenario_id"]),
                 "schema": str(data.get("schema") or data.get("schema_version") or PINNED_SOURCE_DIGESTS[key]["schema"]),
-                "sha256": sha256_file(fpath),
+                "sha256": digest,
             }
         )
 
@@ -2073,11 +2166,24 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Optional path to read-only portfolio-settlement-007-2026-12-02 bundle directory.",
     )
     parser.add_argument(
+        "--ref",
+        type=str,
+        default=None,
+        help="Optional git ref (branch, tag, or commit SHA) when --bundle-dir is inside a git repository (default: HEAD).",
+    )
+    parser.add_argument(
         "--offline",
         action="store_true",
         help="Force pinned-offline verification mode (ignoring sibling portfolio bundle directory).",
     )
     args = parser.parse_args(argv)
+    if args.offline and args.ref is not None:
+        parser.error("--offline cannot be used together with --ref")
+    if args.ref is not None:
+        try:
+            validate_git_ref(args.ref)
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.check:
         args.effective_mode = "check"
     elif args.mode is not None:
@@ -2093,23 +2199,29 @@ def main(argv: list[str]) -> int:
     bundle_dir = args.bundle_dir if explicit_bundle else DEFAULT_BUNDLE_DIR
 
     if (not args.offline) and bundle_dir.is_dir():
-        anchors, sources, regen_adapters, storm_days = load_verified_anchors_from_bundle(bundle_dir)
-        for k, pinned_val in PINNED_ANCHORS.items():
-            if abs(float(anchors[k]) - float(pinned_val)) > 1e-6:
-                raise ValueError(f"Anchor drift detected for {k}: bundle={anchors[k]} vs pinned={pinned_val}")
-        for src in sources:
-            pin_sha = PINNED_SOURCE_DIGESTS[src["id"]]["sha256"]
-            if src["sha256"] != pin_sha:
-                raise ValueError(
-                    f"Source SHA-256 drift detected for {src['id']}: bundle={src['sha256']} vs pinned={pin_sha}"
-                )
-        if regen_adapters != PINNED_REGEN_ADAPTERS:
-            raise ValueError("Regen adapters drift detected between live bundle and pinned offline fallback")
-        if storm_days != PINNED_STORM_SEQUENCE_DAYS:
-            raise ValueError("Storm sequence days drift detected between live bundle and pinned offline fallback")
+        try:
+            anchors, sources, regen_adapters, storm_days = load_verified_anchors_from_bundle(
+                bundle_dir, ref=args.ref
+            )
+            for k, pinned_val in PINNED_ANCHORS.items():
+                if abs(float(anchors[k]) - float(pinned_val)) > 1e-6:
+                    raise ValueError(f"Anchor drift detected for {k}: bundle={anchors[k]} vs pinned={pinned_val}")
+            for src in sources:
+                pin_sha = PINNED_SOURCE_DIGESTS[src["id"]]["sha256"]
+                if src["sha256"] != pin_sha:
+                    raise ValueError(
+                        f"Source SHA-256 drift detected for {src['id']}: bundle={src['sha256']} vs pinned={pin_sha}"
+                    )
+            if regen_adapters != PINNED_REGEN_ADAPTERS:
+                raise ValueError("Regen adapters drift detected between live bundle and pinned offline fallback")
+            if storm_days != PINNED_STORM_SEQUENCE_DAYS:
+                raise ValueError("Storm sequence days drift detected between live bundle and pinned offline fallback")
+        except (FileNotFoundError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
         source_mode = "portfolio-bundle"
     else:
-        if explicit_bundle or args.effective_mode == "emit":
+        if explicit_bundle or args.effective_mode == "emit" or args.ref is not None:
             print(f"ERROR: portfolio bundle directory not found: {bundle_dir.name}", file=sys.stderr)
             return 1
         # Offline CI check when sibling bundle is absent: validate committed files
