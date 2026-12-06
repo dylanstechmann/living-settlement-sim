@@ -24,6 +24,10 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     robotStates: {},
     robotCoverings: {},
     robotCoveringOpacities: {},
+    robotTasks: {},
+    robotAutoAssign: {},
+    robotPigments: {},
+    experimentRunCount: 0,
     coveringInventory: {},
     fleetSummary: {},
     anthroViewMode: "all",
@@ -179,6 +183,10 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         robotStates: this.robotStates,
         robotCoverings: this.robotCoverings,
         robotCoveringOpacities: this.robotCoveringOpacities,
+        robotTasks: this.robotTasks,
+        robotAutoAssign: this.robotAutoAssign,
+        robotPigments: this.robotPigments,
+        experimentRunCount: this.experimentRunCount,
         coveringInventory: this.coveringInventory,
         fleetSummary: this.fleetSummary,
         anthroViewMode: this.anthroViewMode,
@@ -272,6 +280,35 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     decommissionHumanoid: function(robotId) { return this._call("decommissionHumanoid", [robotId]); },
     getFleetSummary: function() { return this._call("getFleetSummary", []); },
     startAnthroSkinPrint: function() { return this._call("startAnthroSkinPrint", []); },
+    setRobotTask: function(robotId, taskId, disableAuto) {
+      return arguments.length >= 3
+        ? this._call("setRobotTask", [robotId, taskId, disableAuto])
+        : this._call("setRobotTask", [robotId, taskId]);
+    },
+    setRobotAutoAssign: function(robotId, enabled) {
+      return this._call("setRobotAutoAssign", [robotId, enabled]);
+    },
+    setRobotPigments: function(robotId, irisPigment, hairPigment) {
+      return this._call("setRobotPigments", [robotId, irisPigment, hairPigment]);
+    },
+    runHumanoidExperiment: function(robotId, experimentId) {
+      return this._call("runHumanoidExperiment", [robotId, experimentId]);
+    },
+    getExperimentRuns: function(robotId) {
+      return arguments.length >= 1
+        ? this._call("getExperimentRuns", [robotId])
+        : this._call("getExperimentRuns", []);
+    },
+    exportExperimentRunsJson: function(robotId) {
+      return arguments.length >= 1
+        ? this._call("exportExperimentRunsJson", [robotId])
+        : this._call("exportExperimentRunsJson", []);
+    },
+    exportExperimentRunsCsv: function(robotId) {
+      return arguments.length >= 1
+        ? this._call("exportExperimentRunsCsv", [robotId])
+        : this._call("exportExperimentRunsCsv", []);
+    },
     setAnthroViewMode: function(mode) { return this._call("setAnthroViewMode", [mode]); },
     openMotorLab: function(robotId) {
       return arguments.length >= 1
@@ -382,6 +419,7 @@ var anthro_view_mode: String = "all"
 var is_ready: bool = false
 
 var _inspect_camera: Camera3D = null
+var _inspect_camera_robot_id: String = ""
 var _hud_refresh_accum: float = 0.0
 var _hud_dirty: bool = false
 var _soft_contact_play_accum: float = 0.0
@@ -615,9 +653,11 @@ func _physics_process(delta: float) -> void:
 
 	var safe_dt := clampf(delta, 0.0, 0.25)
 	var p_pos := player.global_position if (player != null and player.is_inside_tree()) else Vector3(0.0, -8.0, 2.0)
+	var inspect_cam_active := _inspect_camera != null and is_instance_valid(_inspect_camera) and _inspect_camera.current
 	for rid in robot_visuals.keys():
 		var rv := robot_visuals[rid] as RobotVisual3D
 		if rv != null and is_instance_valid(rv):
+			rv.station_walk_paused = inspect_cam_active and (_inspect_camera_robot_id == str(rid))
 			rv.step_visual(safe_dt, p_pos, world_builder)
 
 	if activity_entities != null and is_instance_valid(activity_entities):
@@ -952,6 +992,8 @@ func decommission_humanoid(robot_id: String) -> Dictionary:
 	var was_ml_open := anthro_bridge != null and anthro_bridge.motor_lab_open
 	var res := sim.decommission_humanoid(robot_id)
 	if bool(res.get("ok", false)):
+		if _inspect_camera_robot_id == robot_id:
+			_inspect_camera_robot_id = ""
 		_ensure_robot_visuals()
 		if was_ml_open and anthro_bridge != null and not anthro_bridge.motor_lab_open:
 			if _inspect_camera != null and is_instance_valid(_inspect_camera) and _inspect_camera.current:
@@ -1001,6 +1043,12 @@ func get_fleet_summary() -> Dictionary:
 			"zone": str(r.get("zone", "")),
 			"covering": sim.robots.get_robot_covering(rid),
 			"covering_opacity": sim.robots.get_robot_covering_opacity(rid),
+			"assigned_task": str(r.get("assigned_task", "idle")),
+			"auto_assign": bool(r.get("auto_assign", true)),
+			"task_progress": float(r.get("task_progress", 0.0)),
+			"iris_pigment": str(r.get("iris_pigment", RobotFleetSim.DEFAULT_IRIS_PIGMENT)),
+			"hair_pigment": str(r.get("hair_pigment", RobotFleetSim.DEFAULT_HAIR_PIGMENT)),
+			"thermal_throttle": bool(r.get("thermal_throttle", false)),
 			"skin_metrics": (sm as Dictionary).duplicate(true) if sm is Dictionary else {},
 		}
 	out["robots"] = per_robot
@@ -1018,6 +1066,82 @@ func start_anthro_skin_print() -> Dictionary:
 			hud.refresh_hud()
 		_push_js_bridge_state()
 	return res
+
+
+func set_robot_task(robot_id: String, task_id: String, disable_auto: bool = false) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var res := sim.set_robot_task(robot_id, task_id, disable_auto)
+	if bool(res.get("ok", false)):
+		var rv := get_robot_visual(robot_id)
+		var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
+		if rv != null:
+			rv.apply_robot_state(sim.robots.get_robot(robot_id), shared_lib)
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func set_robot_auto_assign(robot_id: String, enabled: bool) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var res := sim.set_robot_auto_assign(robot_id, enabled)
+	if bool(res.get("ok", false)):
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func set_robot_pigments(robot_id: String, iris_pigment: String, hair_pigment: String) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var res := sim.set_robot_pigments(robot_id, iris_pigment, hair_pigment)
+	if bool(res.get("ok", false)):
+		var rv := get_robot_visual(robot_id)
+		var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
+		if rv != null:
+			rv.apply_robot_state(sim.robots.get_robot(robot_id), shared_lib)
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func run_humanoid_experiment(robot_id: String, experiment_id: String) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var res := sim.run_humanoid_experiment(robot_id, experiment_id)
+	if bool(res.get("ok", false)):
+		var rv := get_robot_visual(robot_id)
+		var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
+		if rv != null:
+			rv.apply_robot_state(sim.robots.get_robot(robot_id), shared_lib)
+		if consequence_vfx != null:
+			consequence_vfx.update_from_sim(0.016)
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func get_experiment_runs(robot_id: String = "") -> Array:
+	if sim == null:
+		return []
+	return sim.robots.get_experiment_runs(robot_id)
+
+
+func export_experiment_runs_json(robot_id: String = "") -> String:
+	if sim == null:
+		return ""
+	return sim.robots.export_experiment_runs_json(robot_id)
+
+
+func export_experiment_runs_csv(robot_id: String = "") -> String:
+	if sim == null:
+		return ""
+	return sim.robots.export_experiment_runs_csv(robot_id)
 
 
 func set_anthro_view_mode(mode: String) -> Dictionary:
@@ -1183,6 +1307,7 @@ func load_anthro_physics() -> Dictionary:
 func focus_anthro_camera(robot_id: String = "atlas-01", preset: String = "full") -> Dictionary:
 	var clean_preset := preset.strip_edges().to_lower()
 	if clean_preset == "reset" or clean_preset == "off" or clean_preset == "player":
+		_inspect_camera_robot_id = ""
 		if _inspect_camera != null and is_instance_valid(_inspect_camera):
 			_inspect_camera.current = false
 		if player != null:
@@ -1195,6 +1320,7 @@ func focus_anthro_camera(robot_id: String = "atlas-01", preset: String = "full")
 	var rv := get_robot_visual(robot_id if not robot_id.strip_edges().is_empty() else "atlas-01")
 	if rv == null:
 		return {"ok": false, "reason": "unknown_robot"}
+	_inspect_camera_robot_id = rv.robot_id
 
 	if _inspect_camera == null or not is_instance_valid(_inspect_camera):
 		_inspect_camera = Camera3D.new()
@@ -1624,6 +1750,8 @@ func load_save_json(raw_json: String) -> Dictionary:
 			var sync_bake := not nav_manager.should_use_async_bake(false)
 			nav_manager.bake_all_chunks(sync_bake)
 		_ensure_robot_visuals()
+		if not _inspect_camera_robot_id.is_empty() and not robot_visuals.has(_inspect_camera_robot_id):
+			_inspect_camera_robot_id = ""
 		for rid in robot_visuals.keys():
 			var rv := robot_visuals[rid] as RobotVisual3D
 			if rv != null and is_instance_valid(rv):
@@ -2271,6 +2399,9 @@ func get_bridge_state() -> Dictionary:
 	var robot_states_out: Dictionary = {}
 	var robot_coverings_out: Dictionary = {}
 	var robot_opacities_out: Dictionary = {}
+	var robot_tasks_out: Dictionary = {}
+	var robot_auto_assign_out: Dictionary = {}
+	var robot_pigments_out: Dictionary = {}
 	if sim != null:
 		for rid in sim.robots.get_robot_ids():
 			var r := sim.robots.get_robot(rid)
@@ -2279,13 +2410,29 @@ func get_bridge_state() -> Dictionary:
 				parts = (r["installed_parts"] as Dictionary).duplicate(true)
 			var cov := sim.robots.get_robot_covering(rid)
 			var cov_op := sim.robots.get_robot_covering_opacity(rid)
+			var atask := str(r.get("assigned_task", "idle"))
+			var auto_a := bool(r.get("auto_assign", true))
+			var iris_p := str(r.get("iris_pigment", RobotFleetSim.DEFAULT_IRIS_PIGMENT))
+			var hair_p := str(r.get("hair_pigment", RobotFleetSim.DEFAULT_HAIR_PIGMENT))
 			var sm: Variant = r.get("skin_metrics", {})
 			robot_coverings_out[rid] = cov
 			robot_opacities_out[rid] = cov_op
+			robot_tasks_out[rid] = atask
+			robot_auto_assign_out[rid] = auto_a
+			robot_pigments_out[rid] = {
+				"iris_pigment": iris_p,
+				"hair_pigment": hair_p,
+			}
 			robot_states_out[rid] = {
 				"name": str(r.get("name", rid)),
 				"zone": str(r.get("zone", "")),
 				"current_task": str(r.get("current_task", "idle")),
+				"assigned_task": atask,
+				"auto_assign": auto_a,
+				"task_progress": float(r.get("task_progress", 0.0)),
+				"iris_pigment": iris_p,
+				"hair_pigment": hair_p,
+				"thermal_throttle": bool(r.get("thermal_throttle", false)),
 				"state": str(r.get("state", "idle")),
 				"battery_wh": float(r.get("battery_wh", 0.0)),
 				"path_blocked": bool(r.get("path_blocked", false)),
@@ -2355,6 +2502,10 @@ func get_bridge_state() -> Dictionary:
 		"robotStates": robot_states_out,
 		"robotCoverings": robot_coverings_out,
 		"robotCoveringOpacities": robot_opacities_out,
+		"robotTasks": robot_tasks_out,
+		"robotAutoAssign": robot_auto_assign_out,
+		"robotPigments": robot_pigments_out,
+		"experimentRunCount": sim.robots.experiment_runs.size() if sim != null else 0,
 		"coveringInventory": sim.robots.covering_inventory.duplicate(true) if sim != null else {},
 		"fleetSummary": get_fleet_summary(),
 		"anthroViewMode": anthro_view_mode,
@@ -2747,6 +2898,64 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 
 		"startAnthroSkinPrint":
 			result = start_anthro_skin_print()
+
+		"setRobotTask":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_robot_id"}
+			elif args.size() < 2 or args[1] == null or typeof(args[1]) != TYPE_STRING or str(args[1]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_task"}
+			elif args.size() >= 3 and (args[2] == null or typeof(args[2]) != TYPE_BOOL):
+				result = {"ok": false, "reason": "invalid_disable_auto"}
+			else:
+				var task_disable_auto := bool(args[2]) if args.size() >= 3 else false
+				result = set_robot_task(str(args[0]).strip_edges(), str(args[1]).strip_edges(), task_disable_auto)
+
+		"setRobotAutoAssign":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_robot_id"}
+			elif args.size() < 2 or args[1] == null or typeof(args[1]) != TYPE_BOOL:
+				result = {"ok": false, "reason": "invalid_auto_assign"}
+			else:
+				result = set_robot_auto_assign(str(args[0]).strip_edges(), bool(args[1]))
+
+		"setRobotPigments":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_robot_id"}
+			elif args.size() < 2 or args[1] == null or typeof(args[1]) != TYPE_STRING or str(args[1]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_iris_pigment"}
+			elif args.size() < 3 or args[2] == null or typeof(args[2]) != TYPE_STRING or str(args[2]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_hair_pigment"}
+			else:
+				result = set_robot_pigments(str(args[0]).strip_edges(), str(args[1]).strip_edges(), str(args[2]).strip_edges())
+
+		"runHumanoidExperiment":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_robot_id"}
+			elif args.size() < 2 or args[1] == null or typeof(args[1]) != TYPE_STRING or str(args[1]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_experiment"}
+			else:
+				result = run_humanoid_experiment(str(args[0]).strip_edges(), str(args[1]).strip_edges())
+
+		"getExperimentRuns":
+			if args.size() >= 1 and args[0] != null and typeof(args[0]) != TYPE_STRING:
+				result = []
+			else:
+				var exp_filter_rid := str(args[0]).strip_edges() if (args.size() >= 1 and args[0] != null) else ""
+				result = get_experiment_runs(exp_filter_rid)
+
+		"exportExperimentRunsJson":
+			if args.size() >= 1 and args[0] != null and typeof(args[0]) != TYPE_STRING:
+				result = ""
+			else:
+				var exp_json_rid := str(args[0]).strip_edges() if (args.size() >= 1 and args[0] != null) else ""
+				result = export_experiment_runs_json(exp_json_rid)
+
+		"exportExperimentRunsCsv":
+			if args.size() >= 1 and args[0] != null and typeof(args[0]) != TYPE_STRING:
+				result = ""
+			else:
+				var exp_csv_rid := str(args[0]).strip_edges() if (args.size() >= 1 and args[0] != null) else ""
+				result = export_experiment_runs_csv(exp_csv_rid)
 
 		"setAnthroViewMode":
 			var view_val := _arg_str(args, 0, "all")

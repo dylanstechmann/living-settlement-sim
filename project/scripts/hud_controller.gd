@@ -3,6 +3,7 @@ extends CanvasLayer
 
 signal panel_changed(panel_name: String)
 signal state_mutated()
+signal save_experiment_artifact_requested(lab_key: String, payload_json: String)
 
 const DEFAULT_SAVE_SLOT_PATH := "user://living_settlement_save_slot1.json"
 
@@ -325,6 +326,21 @@ var _ws_mill_metal_btn: Button = null
 var _ws_grow_skin_btn: Button = null
 var _ws_anthro_view_opt: OptionButton = null
 var _ws_anthro_mode_label: Label = null
+var _ws_task_opt: OptionButton = null
+var _ws_auto_assign_check: CheckBox = null
+var _ws_covering_spec_label: Label = null
+var _ws_iris_pigment_opt: OptionButton = null
+var _ws_hair_pigment_opt: OptionButton = null
+var _ws_exp_locomotion_btn: Button = null
+var _ws_exp_dexterous_btn: Button = null
+var _ws_exp_thermal_btn: Button = null
+var _ws_exp_vascular_btn: Button = null
+var _ws_exp_copy_json_btn: Button = null
+var _ws_exp_copy_csv_btn: Button = null
+var _ws_exp_save_repo_btn: Button = null
+var _ws_exp_log_label: RichTextLabel = null
+var _last_exported_experiments_json: String = ""
+var _last_exported_experiments_csv: String = ""
 var _ws_status_label: Label = null
 var _ws_slot_current_labels: Dictionary = {}
 var _ws_slot_options: Dictionary = {}
@@ -360,6 +376,54 @@ const WS_ROLE_FOCUS_LABELS := {
 }
 const WS_ANTHRO_VIEW_IDS: Array[String] = ["all", "bones", "muscles", "tendons"]
 const WS_ANTHRO_VIEW_LABELS: Array[String] = ["All", "Bones", "Muscles", "Tendons"]
+const WS_TASK_IDS: Array[String] = [
+	"idle",
+	"tend_crops",
+	"maintain_power_water",
+	"assist_bioprinting",
+	"run_drone_fabrication",
+	"patrol_surface_yard",
+	"recharge_dock",
+	"experiment_motor_lab",
+]
+const WS_TASK_LABELS: Array[String] = [
+	"Idle / Standby",
+	"Tend Hydroponic Crops",
+	"Maintain Power & Water",
+	"Assist Bioprinting",
+	"Run Drone Fabrication",
+	"Patrol Surface Yard",
+	"Recharge at Dock",
+	"Motor Lab Experiments",
+]
+const WS_IRIS_PIGMENT_IDS: Array[String] = [
+	"cyan_sensor",
+	"amber_hazel",
+	"emerald_green",
+	"sapphire_blue",
+	"warm_brown",
+]
+const WS_IRIS_PIGMENT_LABELS: Array[String] = [
+	"Cyan Optical Sensor",
+	"Amber Hazel",
+	"Emerald Green",
+	"Sapphire Blue",
+	"Warm Brown",
+]
+const WS_HAIR_PIGMENT_IDS: Array[String] = [
+	"obsidian_black",
+	"chestnut_brown",
+	"auburn_copper",
+	"golden_blonde",
+	"silver_platinum",
+]
+const WS_HAIR_PIGMENT_LABELS: Array[String] = [
+	"Obsidian Black",
+	"Chestnut Brown",
+	"Auburn Copper",
+	"Golden Blonde",
+	"Silver Platinum",
+]
 
 # Motor Lab controls (Anthro-01 Physics Test Stand)
 var _ml_robot_selector_box: HFlowContainer = null
@@ -2011,6 +2075,170 @@ func set_workshop_anthro_view_mode(mode: String) -> Dictionary:
 	return res
 
 
+func set_workshop_robot_task(robot_id: String, task_id: String, disable_auto: bool = true) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("set_robot_task"):
+		res = main_ref.call("set_robot_task", robot_id, task_id, disable_auto)
+	elif sim != null:
+		res = sim.set_robot_task(robot_id, task_id, disable_auto)
+	if bool(res.get("ok", false)):
+		var nice := RobotVisual3D.get_task_badge_label(str(res.get("assigned_task", task_id)))
+		var msg := "Assigned %s -> %s (Auto: %s)." % [
+			robot_id,
+			nice,
+			"ON" if bool(res.get("auto_assign", false)) else "OFF",
+		]
+		last_error_message = ""
+		show_toast(msg, false)
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		state_mutated.emit()
+	else:
+		var err := "Task assignment failed (%s)." % str(res.get("reason", "invalid_task"))
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_hud()
+	return res
+
+
+func set_workshop_robot_auto_assign(robot_id: String, enabled: bool) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("set_robot_auto_assign"):
+		res = main_ref.call("set_robot_auto_assign", robot_id, enabled)
+	elif sim != null:
+		res = sim.set_robot_auto_assign(robot_id, enabled)
+	if bool(res.get("ok", false)):
+		var msg := "Auto-Assign for %s set %s." % [robot_id, "ON" if enabled else "OFF"]
+		last_error_message = ""
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_CYAN)
+		state_mutated.emit()
+	else:
+		var err := "Auto-Assign update failed (%s)." % str(res.get("reason", "error"))
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_hud()
+	return res
+
+
+func set_workshop_robot_pigments(robot_id: String, iris_pigment: String, hair_pigment: String) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("set_robot_pigments"):
+		res = main_ref.call("set_robot_pigments", robot_id, iris_pigment, hair_pigment)
+	elif sim != null:
+		res = sim.set_robot_pigments(robot_id, iris_pigment, hair_pigment)
+	if bool(res.get("ok", false)):
+		var msg := "Updated %s pigments: Iris %s | Hair %s." % [
+			robot_id,
+			str(res.get("iris_pigment", iris_pigment)),
+			str(res.get("hair_pigment", hair_pigment)),
+		]
+		last_error_message = ""
+		show_toast(msg, false)
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		state_mutated.emit()
+	else:
+		var err := "Pigment update rejected (%s)." % str(res.get("reason", "invalid_pigment"))
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_AMBER)
+	refresh_hud()
+	return res
+
+
+func run_workshop_humanoid_experiment(robot_id: String, experiment_id: String) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("run_humanoid_experiment"):
+		res = main_ref.call("run_humanoid_experiment", robot_id, experiment_id)
+	elif sim != null:
+		res = sim.run_humanoid_experiment(robot_id, experiment_id)
+	if bool(res.get("ok", false)):
+		var run_d: Dictionary = res.get("run", {})
+		var throttled := bool(run_d.get("thermal_throttle", false))
+		var msg := "%s: %s" % [str(run_d.get("run_id", "exp")), str(run_d.get("summary", experiment_id))]
+		last_error_message = ""
+		show_toast(msg, throttled)
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_AMBER if throttled else COL_EMERALD)
+		state_mutated.emit()
+	else:
+		var err := "Experiment failed (%s)." % str(res.get("reason", "error"))
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_hud()
+	return res
+
+
+func export_workshop_experiments_json(robot_id: String = "") -> String:
+	var out := ""
+	if main_ref != null and main_ref.has_method("export_experiment_runs_json"):
+		out = str(main_ref.call("export_experiment_runs_json", robot_id))
+	elif sim != null:
+		out = sim.robots.export_experiment_runs_json(robot_id)
+	_last_exported_experiments_json = out
+	if not out.is_empty() and DisplayServer.get_name() != "headless":
+		DisplayServer.clipboard_set(out)
+	var msg := "Exported experiment runs JSON (%d bytes)." % out.length()
+	show_toast(msg, false)
+	if _ws_status_label != null:
+		_ws_status_label.text = msg
+		_ws_status_label.add_theme_color_override("font_color", COL_CYAN)
+	return out
+
+
+func export_workshop_experiments_csv(robot_id: String = "") -> String:
+	var out := ""
+	if main_ref != null and main_ref.has_method("export_experiment_runs_csv"):
+		out = str(main_ref.call("export_experiment_runs_csv", robot_id))
+	elif sim != null:
+		out = sim.robots.export_experiment_runs_csv(robot_id)
+	_last_exported_experiments_csv = out
+	if not out.is_empty() and DisplayServer.get_name() != "headless":
+		DisplayServer.clipboard_set(out)
+	var msg := "Exported experiment runs CSV (%d bytes)." % out.length()
+	show_toast(msg, false)
+	if _ws_status_label != null:
+		_ws_status_label.text = msg
+		_ws_status_label.add_theme_color_override("font_color", COL_CYAN)
+	return out
+
+
+func request_save_experiment_artifact(lab_key: String = "workshop_experiments") -> Dictionary:
+	var payload_json := sim.robots.export_experiment_runs_json("") if sim != null else ""
+	save_experiment_artifact_requested.emit(lab_key, payload_json)
+	var is_owner := (
+		hub_client != null
+		and hub_client.connection_state == "connected"
+		and hub_client.authenticated
+		and hub_client.role == "owner"
+	)
+	if not is_owner:
+		var hint := "Connect Local Hub as owner to save runs to live repo (JSON/CSV export works offline)."
+		show_toast(hint, false)
+		if _ws_status_label != null:
+			_ws_status_label.text = hint
+			_ws_status_label.add_theme_color_override("font_color", COL_AMBER)
+		return {"ok": false, "reason": "hub_offline", "lab_key": lab_key, "payload_bytes": payload_json.length()}
+	var ok_msg := "Queued experiment artifact save (%d bytes) for Local Hub." % payload_json.length()
+	show_toast(ok_msg, false)
+	if _ws_status_label != null:
+		_ws_status_label.text = ok_msg
+		_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+	return {"ok": true, "reason": "queued", "lab_key": lab_key, "payload_bytes": payload_json.length()}
+
+
 func complete_freelance_contract(contract_id: String) -> Dictionary:
 	if sim == null:
 		return {"ok": false, "reason": "sim_unavailable"}
@@ -2662,7 +2890,53 @@ func _refresh_workshop_panel() -> void:
 		var view_idx := WS_ANTHRO_VIEW_IDS.find(cur_view)
 		if view_idx >= 0 and view_idx < _ws_anthro_view_opt.item_count and _ws_anthro_view_opt.selected != view_idx:
 			_ws_anthro_view_opt.select(view_idx)
+
+	if _ws_task_opt != null:
+		var cur_atask := str(r.get("assigned_task", "idle")).strip_edges().to_lower()
+		var t_idx := WS_TASK_IDS.find(cur_atask)
+		if t_idx < 0:
+			t_idx = 0
+		if _ws_task_opt.selected != t_idx:
+			_ws_task_opt.select(t_idx)
+	if _ws_auto_assign_check != null:
+		_ws_auto_assign_check.button_pressed = bool(r.get("auto_assign", true))
+
+	if _ws_iris_pigment_opt != null:
+		var cur_iris := str(r.get("iris_pigment", RobotFleetSim.DEFAULT_IRIS_PIGMENT)).strip_edges().to_lower()
+		var iris_idx := WS_IRIS_PIGMENT_IDS.find(cur_iris)
+		if iris_idx < 0:
+			iris_idx = 0
+		if _ws_iris_pigment_opt.selected != iris_idx:
+			_ws_iris_pigment_opt.select(iris_idx)
+	if _ws_hair_pigment_opt != null:
+		var cur_hair := str(r.get("hair_pigment", RobotFleetSim.DEFAULT_HAIR_PIGMENT)).strip_edges().to_lower()
+		var hair_idx := WS_HAIR_PIGMENT_IDS.find(cur_hair)
+		if hair_idx < 0:
+			hair_idx = 0
+		if _ws_hair_pigment_opt.selected != hair_idx:
+			_ws_hair_pigment_opt.select(hair_idx)
 	_syncing_ui = prev_sync
+
+	if _ws_covering_spec_label != null:
+		_ws_covering_spec_label.text = _format_workshop_covering_spec(_selected_workshop_robot)
+		_ws_covering_spec_label.add_theme_color_override("font_color", COL_EMERALD if cur_cov == "bioprinted_skin" else COL_CYAN)
+
+	if _ws_exp_log_label != null:
+		_ws_exp_log_label.text = _format_workshop_experiment_log()
+
+	if _ws_exp_save_repo_btn != null:
+		var is_hub_owner := (
+			hub_client != null
+			and hub_client.connection_state == "connected"
+			and hub_client.authenticated
+			and hub_client.role == "owner"
+		)
+		_ws_exp_save_repo_btn.disabled = not is_hub_owner
+		_ws_exp_save_repo_btn.tooltip_text = (
+			"Save experiment runs artifact to Local Hub live repo worktree."
+			if is_hub_owner
+			else "Offline on GitHub Pages (owner-only with Local Hub). Use Copy JSON / CSV offline."
+		)
 
 	if _ws_anthro_mode_label != null:
 		if anthro_bridge != null and anthro_bridge.is_exact_wrap_active():
@@ -2680,6 +2954,49 @@ func _refresh_workshop_panel() -> void:
 		var lbl := _ws_slot_current_labels.get(slot, null) as Label
 		if lbl != null:
 			lbl.text = "%s: %s" % [slot.replace("_", " ").capitalize(), cur_name]
+
+
+func _format_workshop_covering_spec(robot_id: String) -> String:
+	if sim == null:
+		return "Uncovered: +10% Telemetry | +12% Cooling"
+	var spec := sim.robots.get_covering_specialization(robot_id)
+	var cov := str(spec.get("covering", "none"))
+	match cov:
+		"printed_metal":
+			return "Printed Metal: -45% Wear | +25% Maint | +15% Fab"
+		"printed_polymer":
+			return "Printed Polymer: -25% Wear | +15% Crops | +12% Fab"
+		"bioprinted_skin":
+			var heal := float(spec.get("passive_heal_pct_per_h", 0.0))
+			if heal > 0.0:
+				return "Bioprinted Skin: +18%% Bio Care | Passive Healing (%.1f%%/h)" % heal
+			return "Bioprinted Skin: +18% Bio Care | Passive Healing (perfusion <60%)"
+		"legacy_printed_shell":
+			return "Legacy Printed Shell: Baseline Specs (1.0x)"
+		_:
+			return "Uncovered: +10% Telemetry | +12% Cooling"
+
+
+func _format_workshop_experiment_log() -> String:
+	if sim == null:
+		return "No experiment runs yet."
+	var runs := sim.robots.get_experiment_runs("")
+	if runs.is_empty():
+		return "No experiment runs yet. Run any benchmark above to record quantitative metrics."
+	var lines: PackedStringArray = []
+	var start_idx := runs.size() - 1
+	var stop_idx := maxi(0, runs.size() - 12)
+	for i in range(start_idx, stop_idx - 1, -1):
+		var d: Dictionary = runs[i]
+		var run_id := str(d.get("run_id", ""))
+		var rname := str(d.get("robot_name", str(d.get("robot_id", ""))))
+		var exp_id := str(d.get("experiment_id", ""))
+		var grav := float(d.get("gravity_g", 1.0))
+		var summ := str(d.get("summary", ""))
+		var thr := bool(d.get("thermal_throttle", false))
+		var thr_tag := " [THROTTLED]" if (thr and not summ.contains("THROTTLED")) else ""
+		lines.append("%s | %s | %s (%.2fg) | %s%s" % [run_id, rname, exp_id, grav, summ, thr_tag])
+	return "\n".join(lines)
 
 
 func _refresh_satellite_panel() -> void:
@@ -4964,6 +5281,214 @@ func _build_workshop_modal() -> void:
 		open_bio_labs_tab("bioprinting")
 	)
 	cov_fab_row.add_child(_ws_grow_skin_btn)
+
+	# Bioprinted Living Iris & Anagen Hair Pigment pickers (visible when Bioprinted Skin is equipped)
+	var pigment_row := HBoxContainer.new()
+	pigment_row.name = "WorkshopPigmentRow"
+	pigment_row.add_theme_constant_override("separation", 8)
+	anthro_vb.add_child(pigment_row)
+
+	var iris_lbl := Label.new()
+	iris_lbl.text = "Iris Pigment:"
+	iris_lbl.add_theme_font_size_override("font_size", 12)
+	pigment_row.add_child(iris_lbl)
+
+	_ws_iris_pigment_opt = OptionButton.new()
+	_ws_iris_pigment_opt.name = "WorkshopIrisPigmentOption"
+	_ws_iris_pigment_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ws_iris_pigment_opt.tooltip_text = "Living bioprinted iris pigment (restores cyan optical sensors when uncovered)."
+	for ii in range(WS_IRIS_PIGMENT_IDS.size()):
+		_ws_iris_pigment_opt.add_item(WS_IRIS_PIGMENT_LABELS[ii])
+	_ws_iris_pigment_opt.select(0)
+	_ws_iris_pigment_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= WS_IRIS_PIGMENT_IDS.size():
+			return
+		var hair_idx := clampi(_ws_hair_pigment_opt.selected if _ws_hair_pigment_opt != null else 0, 0, WS_HAIR_PIGMENT_IDS.size() - 1)
+		set_workshop_robot_pigments(_selected_workshop_robot, WS_IRIS_PIGMENT_IDS[idx], WS_HAIR_PIGMENT_IDS[hair_idx])
+	)
+	pigment_row.add_child(_ws_iris_pigment_opt)
+
+	var hair_lbl := Label.new()
+	hair_lbl.text = "Hair Pigment:"
+	hair_lbl.add_theme_font_size_override("font_size", 12)
+	pigment_row.add_child(hair_lbl)
+
+	_ws_hair_pigment_opt = OptionButton.new()
+	_ws_hair_pigment_opt.name = "WorkshopHairPigmentOption"
+	_ws_hair_pigment_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ws_hair_pigment_opt.tooltip_text = "Anagen scalp hair crown pigment when Bioprinted Skin is equipped."
+	for hi in range(WS_HAIR_PIGMENT_IDS.size()):
+		_ws_hair_pigment_opt.add_item(WS_HAIR_PIGMENT_LABELS[hi])
+	_ws_hair_pigment_opt.select(0)
+	_ws_hair_pigment_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= WS_HAIR_PIGMENT_IDS.size():
+			return
+		var iris_idx := clampi(_ws_iris_pigment_opt.selected if _ws_iris_pigment_opt != null else 0, 0, WS_IRIS_PIGMENT_IDS.size() - 1)
+		set_workshop_robot_pigments(_selected_workshop_robot, WS_IRIS_PIGMENT_IDS[iris_idx], WS_HAIR_PIGMENT_IDS[idx])
+	)
+	pigment_row.add_child(_ws_hair_pigment_opt)
+
+	# 1b. Autonomous Fleet Schedule & Covering Specialization card (M9)
+	var sched_card := PanelContainer.new()
+	sched_card.name = "WorkshopScheduleCard"
+	sched_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	slots_box.add_child(sched_card)
+
+	var sched_vb := VBoxContainer.new()
+	sched_vb.add_theme_constant_override("separation", 6)
+	sched_card.add_child(sched_vb)
+
+	var sched_hdr := Label.new()
+	sched_hdr.text = "FLEET SCHEDULE & COVERING SPECIALIZATION"
+	sched_hdr.add_theme_font_size_override("font_size", 11)
+	sched_hdr.add_theme_color_override("font_color", COL_CYAN)
+	sched_vb.add_child(sched_hdr)
+
+	var sched_row := HBoxContainer.new()
+	sched_row.add_theme_constant_override("separation", 8)
+	sched_vb.add_child(sched_row)
+
+	var task_lbl := Label.new()
+	task_lbl.text = "Assigned Task:"
+	task_lbl.add_theme_font_size_override("font_size", 12)
+	sched_row.add_child(task_lbl)
+
+	_ws_task_opt = OptionButton.new()
+	_ws_task_opt.name = "WorkshopTaskOption"
+	_ws_task_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ws_task_opt.fit_to_longest_item = false
+	_ws_task_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_ws_task_opt.clip_text = true
+	for ti in range(WS_TASK_IDS.size()):
+		_ws_task_opt.add_item(WS_TASK_LABELS[ti])
+	_ws_task_opt.select(0)
+	_ws_task_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= WS_TASK_IDS.size():
+			return
+		set_workshop_robot_task(_selected_workshop_robot, WS_TASK_IDS[idx], true)
+	)
+	sched_row.add_child(_ws_task_opt)
+
+	_ws_auto_assign_check = CheckBox.new()
+	_ws_auto_assign_check.name = "WorkshopAutoAssignCheck"
+	_ws_auto_assign_check.text = "Auto-Assign"
+	_ws_auto_assign_check.button_pressed = true
+	_ws_auto_assign_check.toggled.connect(func(on: bool) -> void:
+		if _syncing_ui:
+			return
+		set_workshop_robot_auto_assign(_selected_workshop_robot, on)
+	)
+	sched_row.add_child(_ws_auto_assign_check)
+
+	_ws_covering_spec_label = Label.new()
+	_ws_covering_spec_label.name = "WorkshopCoveringSpecLabel"
+	_ws_covering_spec_label.text = "Uncovered: +10% Telemetry | +12% Cooling"
+	_ws_covering_spec_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ws_covering_spec_label.add_theme_font_size_override("font_size", 11)
+	_ws_covering_spec_label.add_theme_color_override("font_color", COL_CYAN)
+	sched_vb.add_child(_ws_covering_spec_label)
+
+	# 1c. Humanoid Experiments Runner & Live Run Log card (M9)
+	var exp_card := PanelContainer.new()
+	exp_card.name = "WorkshopExperimentsCard"
+	exp_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	slots_box.add_child(exp_card)
+
+	var exp_vb := VBoxContainer.new()
+	exp_vb.add_theme_constant_override("separation", 6)
+	exp_card.add_child(exp_vb)
+
+	var exp_hdr := Label.new()
+	exp_hdr.text = "HUMANOID EXPERIMENTS (QUANTITATIVE BENCHMARKS - NO SAFETY LOCKOUTS)"
+	exp_hdr.add_theme_font_size_override("font_size", 11)
+	exp_hdr.add_theme_color_override("font_color", COL_AMBER)
+	exp_vb.add_child(exp_hdr)
+
+	var exp_btn_row := HFlowContainer.new()
+	exp_btn_row.add_theme_constant_override("h_separation", 6)
+	exp_btn_row.add_theme_constant_override("v_separation", 4)
+	exp_vb.add_child(exp_btn_row)
+
+	_ws_exp_locomotion_btn = Button.new()
+	_ws_exp_locomotion_btn.name = "WorkshopExpLocomotionBtn"
+	_ws_exp_locomotion_btn.text = "Locomotion Benchmark"
+	_style_chip_button(_ws_exp_locomotion_btn, COL_CYAN, false)
+	_ws_exp_locomotion_btn.pressed.connect(func() -> void:
+		run_workshop_humanoid_experiment(_selected_workshop_robot, "locomotion_benchmark")
+	)
+	exp_btn_row.add_child(_ws_exp_locomotion_btn)
+
+	_ws_exp_dexterous_btn = Button.new()
+	_ws_exp_dexterous_btn.name = "WorkshopExpDexterousBtn"
+	_ws_exp_dexterous_btn.text = "Dexterous Manipulation"
+	_style_chip_button(_ws_exp_dexterous_btn, COL_EMERALD, false)
+	_ws_exp_dexterous_btn.pressed.connect(func() -> void:
+		run_workshop_humanoid_experiment(_selected_workshop_robot, "dexterous_manipulation")
+	)
+	exp_btn_row.add_child(_ws_exp_dexterous_btn)
+
+	_ws_exp_thermal_btn = Button.new()
+	_ws_exp_thermal_btn.name = "WorkshopExpThermalBtn"
+	_ws_exp_thermal_btn.text = "Thermal & Wear Stress"
+	_style_chip_button(_ws_exp_thermal_btn, COL_AMBER, false)
+	_ws_exp_thermal_btn.pressed.connect(func() -> void:
+		run_workshop_humanoid_experiment(_selected_workshop_robot, "thermal_wear_stress")
+	)
+	exp_btn_row.add_child(_ws_exp_thermal_btn)
+
+	_ws_exp_vascular_btn = Button.new()
+	_ws_exp_vascular_btn.name = "WorkshopExpVascularBtn"
+	_ws_exp_vascular_btn.text = "Vascular Skin Flex"
+	_style_chip_button(_ws_exp_vascular_btn, COL_EMERALD, false)
+	_ws_exp_vascular_btn.pressed.connect(func() -> void:
+		run_workshop_humanoid_experiment(_selected_workshop_robot, "vascular_skin_flex")
+	)
+	exp_btn_row.add_child(_ws_exp_vascular_btn)
+
+	var exp_export_row := HFlowContainer.new()
+	exp_export_row.add_theme_constant_override("h_separation", 6)
+	exp_export_row.add_theme_constant_override("v_separation", 4)
+	exp_vb.add_child(exp_export_row)
+
+	_ws_exp_copy_json_btn = Button.new()
+	_ws_exp_copy_json_btn.name = "WorkshopExpCopyJsonBtn"
+	_ws_exp_copy_json_btn.text = "Copy JSON"
+	_style_chip_button(_ws_exp_copy_json_btn, COL_BORDER, false)
+	_ws_exp_copy_json_btn.pressed.connect(func() -> void:
+		export_workshop_experiments_json("")
+	)
+	exp_export_row.add_child(_ws_exp_copy_json_btn)
+
+	_ws_exp_copy_csv_btn = Button.new()
+	_ws_exp_copy_csv_btn.name = "WorkshopExpCopyCsvBtn"
+	_ws_exp_copy_csv_btn.text = "Copy CSV"
+	_style_chip_button(_ws_exp_copy_csv_btn, COL_BORDER, false)
+	_ws_exp_copy_csv_btn.pressed.connect(func() -> void:
+		export_workshop_experiments_csv("")
+	)
+	exp_export_row.add_child(_ws_exp_copy_csv_btn)
+
+	_ws_exp_save_repo_btn = Button.new()
+	_ws_exp_save_repo_btn.name = "WorkshopExpSaveRepoBtn"
+	_ws_exp_save_repo_btn.text = "Save Run to Live Repo"
+	_ws_exp_save_repo_btn.disabled = true
+	_ws_exp_save_repo_btn.tooltip_text = "Offline on GitHub Pages (owner-only with Local Hub). Use Copy JSON / CSV offline."
+	_style_chip_button(_ws_exp_save_repo_btn, COL_CYAN, false)
+	_ws_exp_save_repo_btn.pressed.connect(func() -> void:
+		request_save_experiment_artifact("workshop_experiments")
+	)
+	exp_export_row.add_child(_ws_exp_save_repo_btn)
+
+	_ws_exp_log_label = RichTextLabel.new()
+	_ws_exp_log_label.name = "WorkshopExpLogLabel"
+	_ws_exp_log_label.bbcode_enabled = false
+	_ws_exp_log_label.fit_content = false
+	_ws_exp_log_label.scroll_active = true
+	_ws_exp_log_label.custom_minimum_size = Vector2(0.0, 92.0)
+	_ws_exp_log_label.add_theme_font_size_override("normal_font_size", 11)
+	_ws_exp_log_label.add_theme_color_override("default_color", COL_TEXT)
+	_ws_exp_log_label.text = "No experiment runs yet. Run any benchmark above to record quantitative metrics."
+	exp_vb.add_child(_ws_exp_log_label)
 
 	# 2. Multi-Humanoid Fleet Fabrication card (Anthro-03..06)
 	var fab_card := PanelContainer.new()

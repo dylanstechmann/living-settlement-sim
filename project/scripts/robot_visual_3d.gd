@@ -7,6 +7,7 @@ const COLLISION_LAYER_ROBOT := 4
 
 const FOLLOW_STANDOFF_M := 2.0
 const ARRIVAL_RADIUS_M := 0.55
+const STATION_ARRIVAL_RADIUS_M := 0.60
 const THERMAL_GLOW_THRESHOLD_C := 65.0
 const FAST_FORWARD_JUMP_H := 0.05
 const ASSETS_MANIFEST_PATH := "res://data/assets-manifest.json"
@@ -46,6 +47,133 @@ const FLEET_ACCENT_COLORS := {
 	"anthro-05": Color(0.98, 0.44, 0.52, 1.0),
 	"anthro-06": Color(0.38, 0.65, 0.98, 1.0),
 }
+const ROBOT_SLOT_ORDER: Array[String] = [
+	"atlas-01",
+	"pocketpal-02",
+	"anthro-03",
+	"anthro-04",
+	"anthro-05",
+	"anthro-06",
+]
+const TASK_BADGE_LABELS := {
+	"idle": "Idle",
+	"tend_crops": "Tending Crops",
+	"maintain_power_water": "Power & Water",
+	"assist_bioprinting": "Bioprinting",
+	"run_drone_fabrication": "Drone Fab",
+	"patrol_surface_yard": "Surface Patrol",
+	"recharge_dock": "Recharging",
+	"experiment_motor_lab": "Motor Lab",
+}
+## Deterministic walkable 3D station waypoints for all 8 VALID_ASSIGNED_TASKS x 6 staggered robot slots.
+## Every position sits strictly inside walkable room floor bounds in WorldBuilder, clear of walls,
+## racks, benches, consoles, stairs, holo-table, charger pillars, and shaft cutouts.
+const TASK_STATION_WAYPOINTS := {
+	"idle": {
+		"zone": "central_atrium",
+		"bounds_zone": "central_atrium",
+		"anim_profile": "none",
+		"slots": [
+			{"pos": Vector3(-3.2, -8.0, -1.2), "look_at": Vector3(0.0, -8.0, -3.8)},
+			{"pos": Vector3(3.2, -8.0, -1.2), "look_at": Vector3(0.0, -8.0, -3.8)},
+			{"pos": Vector3(-4.8, -8.0, 0.8), "look_at": Vector3(0.0, -8.0, 0.0)},
+			{"pos": Vector3(4.8, -8.0, 0.8), "look_at": Vector3(0.0, -8.0, 0.0)},
+			{"pos": Vector3(-3.2, -8.0, -3.6), "look_at": Vector3(0.0, -8.0, -3.8)},
+			{"pos": Vector3(3.2, -8.0, -3.6), "look_at": Vector3(0.0, -8.0, -3.8)},
+		],
+	},
+	"tend_crops": {
+		"zone": "grow_room",
+		"bounds_zone": "grow_room",
+		"anim_profile": "tend_crops",
+		"slots": [
+			{"pos": Vector3(-17.5, -8.0, -2.2), "look_at": Vector3(-17.5, -8.0, -4.1)},
+			{"pos": Vector3(-14.5, -8.0, -2.2), "look_at": Vector3(-14.5, -8.0, -4.1)},
+			{"pos": Vector3(-17.5, -8.0, 2.2), "look_at": Vector3(-17.5, -8.0, 4.1)},
+			{"pos": Vector3(-14.5, -8.0, 2.2), "look_at": Vector3(-14.5, -8.0, 4.1)},
+			{"pos": Vector3(-20.2, -8.0, -2.2), "look_at": Vector3(-20.5, -8.0, -4.1)},
+			{"pos": Vector3(-11.8, -8.0, 2.2), "look_at": Vector3(-11.5, -8.0, 4.1)},
+		],
+	},
+	"maintain_power_water": {
+		"zone": "utility_core",
+		"bounds_zone": "utility_core",
+		"anim_profile": "work_bench",
+		"slots": [
+			{"pos": Vector3(16.8, -8.0, 9.8), "look_at": Vector3(18.8, -8.0, 9.8)},
+			{"pos": Vector3(16.8, -8.0, 14.6), "look_at": Vector3(18.8, -8.0, 14.6)},
+			{"pos": Vector3(15.0, -8.0, 12.8), "look_at": Vector3(15.0, -8.0, 14.5)},
+			{"pos": Vector3(16.8, -8.0, 11.4), "look_at": Vector3(18.8, -8.0, 10.6)},
+			{"pos": Vector3(13.2, -8.0, 10.2), "look_at": Vector3(18.8, -8.0, 9.8)},
+			{"pos": Vector3(13.2, -8.0, 12.8), "look_at": Vector3(15.0, -8.0, 14.5)},
+		],
+	},
+	"assist_bioprinting": {
+		"zone": "bioprinting_lab",
+		"bounds_zone": "bio_wing",
+		"anim_profile": "work_bench",
+		"slots": [
+			{"pos": Vector3(-6.4, -8.0, -17.8), "look_at": Vector3(-6.4, -8.0, -19.4)},
+			{"pos": Vector3(-4.8, -8.0, -17.6), "look_at": Vector3(-6.4, -8.0, -19.4)},
+			{"pos": Vector3(-7.2, -8.0, -16.2), "look_at": Vector3(-6.4, -8.0, -19.4)},
+			{"pos": Vector3(-4.6, -8.0, -15.4), "look_at": Vector3(-6.4, -8.0, -19.4)},
+			{"pos": Vector3(-6.4, -8.0, -12.6), "look_at": Vector3(-6.4, -8.0, -10.8)},
+			{"pos": Vector3(-4.4, -8.0, -13.2), "look_at": Vector3(-6.4, -8.0, -10.8)},
+		],
+	},
+	"run_drone_fabrication": {
+		"zone": "drone_lab",
+		"bounds_zone": "drone_lab",
+		"anim_profile": "work_bench",
+		"slots": [
+			{"pos": Vector3(14.1, -8.0, -14.0), "look_at": Vector3(12.2, -8.0, -14.0)},
+			{"pos": Vector3(14.1, -8.0, -12.4), "look_at": Vector3(12.2, -8.0, -12.5)},
+			{"pos": Vector3(14.1, -8.0, -15.6), "look_at": Vector3(12.2, -8.0, -15.5)},
+			{"pos": Vector3(18.1, -8.0, -14.0), "look_at": Vector3(19.8, -8.0, -14.0)},
+			{"pos": Vector3(16.0, -8.0, -12.6), "look_at": Vector3(16.0, -8.0, -14.5)},
+			{"pos": Vector3(18.1, -8.0, -11.6), "look_at": Vector3(19.8, -8.0, -14.0)},
+		],
+	},
+	"patrol_surface_yard": {
+		"zone": "central_atrium",
+		"bounds_zone": "central_atrium",
+		"anim_profile": "inspect",
+		"slots": [
+			{"pos": Vector3(-2.6, -8.0, 4.8), "look_at": Vector3(0.0, -8.0, 8.0)},
+			{"pos": Vector3(2.6, -8.0, 4.8), "look_at": Vector3(0.0, -8.0, 8.0)},
+			{"pos": Vector3(-4.2, -8.0, 3.2), "look_at": Vector3(0.0, -8.0, 8.0)},
+			{"pos": Vector3(3.6, -8.0, 2.8), "look_at": Vector3(0.0, -8.0, 8.0)},
+			{"pos": Vector3(-2.6, -8.0, 6.2), "look_at": Vector3(0.0, -8.0, 8.0)},
+			{"pos": Vector3(2.6, -8.0, 6.2), "look_at": Vector3(0.0, -8.0, 8.0)},
+		],
+	},
+	"recharge_dock": {
+		"zone": "robot_workshop",
+		"bounds_zone": "robot_workshop",
+		"anim_profile": "recharge_dock",
+		"slots": [
+			{"pos": Vector3(18.6, -8.0, -3.2), "look_at": Vector3(21.4, -8.0, -3.2)},
+			{"pos": Vector3(18.6, -8.0, 0.0), "look_at": Vector3(21.4, -8.0, 0.0)},
+			{"pos": Vector3(18.6, -8.0, 3.2), "look_at": Vector3(21.4, -8.0, 3.2)},
+			{"pos": Vector3(17.1, -8.0, -3.2), "look_at": Vector3(21.4, -8.0, -3.2)},
+			{"pos": Vector3(17.1, -8.0, 0.0), "look_at": Vector3(21.4, -8.0, 0.0)},
+			{"pos": Vector3(17.1, -8.0, 3.2), "look_at": Vector3(21.4, -8.0, 3.2)},
+		],
+	},
+	"experiment_motor_lab": {
+		"zone": "robot_workshop",
+		"bounds_zone": "robot_workshop",
+		"anim_profile": "inspect",
+		"slots": [
+			{"pos": Vector3(14.5, -8.0, 3.4), "look_at": Vector3(14.5, -8.0, 5.4)},
+			{"pos": Vector3(12.6, -8.0, -2.5), "look_at": Vector3(10.2, -8.0, -2.5)},
+			{"pos": Vector3(15.5, -8.0, -3.5), "look_at": Vector3(16.0, -8.0, 0.0)},
+			{"pos": Vector3(13.2, -8.0, 0.8), "look_at": Vector3(14.5, -8.0, 5.4)},
+			{"pos": Vector3(16.2, -8.0, 1.8), "look_at": Vector3(14.5, -8.0, 5.4)},
+			{"pos": Vector3(14.0, -8.0, -1.5), "look_at": Vector3(10.2, -8.0, -2.5)},
+		],
+	},
+}
 
 var robot_id: String = ""
 var display_name: String = ""
@@ -69,6 +197,12 @@ var covering_skin_metrics: Dictionary = {}
 var archetype: String = "standard_anthro"
 var anthro_view_mode: String = "all"
 var motor_lab_pose_override: bool = false
+var station_walk_paused: bool = false
+var iris_pigment: String = RobotFleetSim.DEFAULT_IRIS_PIGMENT
+var hair_pigment: String = RobotFleetSim.DEFAULT_HAIR_PIGMENT
+var assigned_task: String = "idle"
+var task_progress: float = 0.0
+var thermal_throttle: bool = false
 
 var _rig_root: Node3D = null
 var _anthro_pivot: Node3D = null
@@ -108,10 +242,50 @@ var _shaft_phase: String = ""
 var _shaft_target_level: String = ""
 var _last_sim_state: String = "idle"
 var _last_sim_task: String = "idle"
+var _active_work_anim: String = "idle"
+var _at_autonomous_station: bool = false
 var _last_anthro_process_frame: int = -1
 var _anthro_deferred_dt: float = 0.0
 var _last_player_dist_m: float = 0.0
 var _last_synced_skin_sig: String = ""
+
+
+static func get_robot_slot_index(p_robot_id: String) -> int:
+	var clean := p_robot_id.strip_edges().to_lower()
+	var idx := ROBOT_SLOT_ORDER.find(clean)
+	if idx >= 0:
+		return idx
+	return absi(clean.hash()) % ROBOT_SLOT_ORDER.size()
+
+
+static func get_station_waypoint(task_id: String, robot_slot: int = 0) -> Dictionary:
+	var clean := task_id.strip_edges().to_lower()
+	if not TASK_STATION_WAYPOINTS.has(clean):
+		clean = "idle"
+	var entry: Dictionary = TASK_STATION_WAYPOINTS[clean]
+	var slots: Array = entry.get("slots", [])
+	var slot_idx := posmod(robot_slot, maxi(1, slots.size()))
+	var slot_d: Dictionary = slots[slot_idx] if not slots.is_empty() else {"pos": Vector3(0.0, -8.0, 0.0), "look_at": Vector3(0.0, -8.0, -3.8)}
+	return {
+		"task_id": clean,
+		"slot": slot_idx,
+		"zone": str(entry.get("zone", "central_atrium")),
+		"bounds_zone": str(entry.get("bounds_zone", "central_atrium")),
+		"anim_profile": str(entry.get("anim_profile", "none")),
+		"position": slot_d.get("pos", Vector3(0.0, -8.0, 0.0)) as Vector3,
+		"look_at": slot_d.get("look_at", Vector3(0.0, -8.0, -3.8)) as Vector3,
+	}
+
+
+static func get_task_badge_label(task_id: String) -> String:
+	var clean := task_id.strip_edges().to_lower()
+	if TASK_BADGE_LABELS.has(clean):
+		return str(TASK_BADGE_LABELS[clean])
+	return clean.replace("_", " ").capitalize()
+
+
+func get_active_work_animation() -> String:
+	return _active_work_anim
 
 
 func _init() -> void:
@@ -135,6 +309,15 @@ func setup(p_robot_id: String, p_sim: SettlementSim) -> void:
 		_last_synced_skin_sig = _skin_metrics_sig(covering_skin_metrics)
 		_last_sim_state = str(r.get("state", "idle"))
 		_last_sim_task = str(r.get("current_task", "idle"))
+		var r_iris := str(r.get("iris_pigment", RobotFleetSim.DEFAULT_IRIS_PIGMENT)).strip_edges().to_lower()
+		iris_pigment = r_iris if RobotFleetSim.VALID_IRIS_PIGMENTS.has(r_iris) else RobotFleetSim.DEFAULT_IRIS_PIGMENT
+		var r_hair := str(r.get("hair_pigment", RobotFleetSim.DEFAULT_HAIR_PIGMENT)).strip_edges().to_lower()
+		hair_pigment = r_hair if RobotFleetSim.VALID_HAIR_PIGMENTS.has(r_hair) else RobotFleetSim.DEFAULT_HAIR_PIGMENT
+		var r_atask := str(r.get("assigned_task", "idle")).strip_edges().to_lower()
+		assigned_task = r_atask if RobotFleetSim.VALID_ASSIGNED_TASKS.has(r_atask) else "idle"
+		var r_prog := float(r.get("task_progress", 0.0))
+		task_progress = clampf(r_prog, 0.0, 1.0) if is_finite(r_prog) else 0.0
+		thermal_throttle = bool(r.get("thermal_throttle", false))
 	else:
 		archetype = "compact_lab" if _is_pocketpal() else "standard_anthro"
 	_rig_scale = _get_rig_scale_for_archetype()
@@ -779,7 +962,80 @@ func apply_robot_state(robot_dict: Dictionary, lib: AssetLibrary = null) -> void
 		if has_anthro_rig() and covering != "legacy_printed_shell":
 			_anthro_rig.set_covering_layer(covering, covering_opacity, covering_skin_metrics)
 
+	# Sync M9 bioprinted iris & Anagen hair pigments
+	var raw_iris := str(robot_dict.get("iris_pigment", iris_pigment)).strip_edges().to_lower()
+	var target_iris := raw_iris if RobotFleetSim.VALID_IRIS_PIGMENTS.has(raw_iris) else iris_pigment
+	var raw_hair := str(robot_dict.get("hair_pigment", hair_pigment)).strip_edges().to_lower()
+	var target_hair := raw_hair if RobotFleetSim.VALID_HAIR_PIGMENTS.has(raw_hair) else hair_pigment
+	iris_pigment = target_iris
+	hair_pigment = target_hair
+	if has_anthro_rig():
+		_anthro_rig.set_bioprinted_pigments(iris_pigment, hair_pigment)
+
+	# Sync M9 autonomous task, progress, thermal throttle & work animation state
+	if robot_dict.has("assigned_task"):
+		var raw_at := str(robot_dict.get("assigned_task", "idle")).strip_edges().to_lower()
+		if RobotFleetSim.VALID_ASSIGNED_TASKS.has(raw_at):
+			assigned_task = raw_at
+	if robot_dict.has("task_progress"):
+		var raw_tp: Variant = robot_dict.get("task_progress", task_progress)
+		if typeof(raw_tp) == TYPE_INT or typeof(raw_tp) == TYPE_FLOAT:
+			var f_tp := float(raw_tp)
+			if is_finite(f_tp):
+				task_progress = clampf(f_tp, 0.0, 1.0)
+	if robot_dict.has("thermal_throttle"):
+		thermal_throttle = bool(robot_dict.get("thermal_throttle", false))
+	if robot_dict.has("state"):
+		_last_sim_state = str(robot_dict.get("state", _last_sim_state))
+	if robot_dict.has("current_task"):
+		_last_sim_task = str(robot_dict.get("current_task", _last_sim_task))
+
+	_sync_work_anim_from_state()
+	if has_anthro_rig() and not motor_lab_pose_override:
+		var rig_prof := _active_work_anim if AnthroRig.VALID_STATION_PROFILES.has(_active_work_anim) else "none"
+		_anthro_rig.set_station_work_profile(rig_prof)
+
+	if (
+		robot_dict.has("assigned_task")
+		or robot_dict.has("current_task")
+		or robot_dict.has("task_progress")
+		or robot_dict.has("thermal_throttle")
+		or robot_dict.has("battery_wh")
+		or robot_dict.has("motor_temp_c")
+	):
+		_update_status_badge(robot_dict, bool(robot_dict.get("path_blocked", last_nav_blocked)))
+
 	_apply_fleet_accent_visual()
+
+
+func _sync_work_anim_from_state() -> void:
+	if _last_sim_state == "moving" or _last_sim_state == "following":
+		_active_work_anim = "walk"
+		return
+	if _last_sim_task != "idle":
+		match _last_sim_task:
+			"grow_room_tending", "cleaning":
+				_active_work_anim = "tend_crops"
+			"bioprinting_assist", "drone_fabrication", "maintenance", "kitchen_prep":
+				_active_work_anim = "work_bench"
+			"regen_lab_assist", "animal_training":
+				_active_work_anim = "inspect"
+			"recharge", "dock_workshop":
+				_active_work_anim = "recharge_dock"
+			"follow_player":
+				_active_work_anim = "idle"
+			_:
+				_active_work_anim = "work_bench" if _last_sim_state == "working" else "idle"
+		return
+	if assigned_task != "idle":
+		var wp_info := get_station_waypoint(assigned_task, get_robot_slot_index(robot_id))
+		var prof := str(wp_info.get("anim_profile", "none"))
+		_active_work_anim = prof if prof != "none" else "idle"
+		return
+	if _last_sim_state == "charging" or _last_sim_state == "docked":
+		_active_work_anim = "recharge_dock"
+	else:
+		_active_work_anim = "idle"
 
 
 func set_anthro_view_mode(mode: String) -> String:
@@ -829,6 +1085,7 @@ func set_visual_asset_tier(tier: String, lib: AssetLibrary = null, quality_tier:
 				_anthro_rig.apply_installed_parts(current_visual_parts)
 			if covering != "none" or _anthro_rig.has_covering_layer():
 				_anthro_rig.set_covering_layer(covering, covering_opacity, covering_skin_metrics)
+			_anthro_rig.set_bioprinted_pigments(iris_pigment, hair_pigment)
 			_set_tier0_body_visible(false)
 			_sync_tier1_modular_accents()
 			if sim != null and not robot_id.is_empty():
@@ -1289,6 +1546,17 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 	var dest_zone := cur_zone
 	var stop_radius := ARRIVAL_RADIUS_M
 	var wants_move := false
+	var is_autonomous_nav := false
+	var station_look_at := cur_pos
+	var station_anim_profile := "idle"
+
+	if motor_lab_pose_override or station_walk_paused:
+		velocity = Vector3.ZERO
+		last_nav_blocked = false
+		last_step_mode = "motor_lab_inspect"
+		_animate_walk_limbs(0.0, safe_dt)
+		_update_visual_indicators(r, false, safe_dt)
+		return _build_step_summary(r)
 
 	if task == "follow_player":
 		dest_pos = _safe_walkable_pos(player_pos, _resolve_zone_for_pos(player_pos, world_builder))
@@ -1300,6 +1568,15 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 		dest_zone = target_zone
 		stop_radius = ARRIVAL_RADIUS_M
 		wants_move = true
+	elif task == "idle" and assigned_task != "idle":
+		var wp_info := get_station_waypoint(assigned_task, get_robot_slot_index(robot_id))
+		dest_zone = str(wp_info.get("zone", "central_atrium"))
+		dest_pos = _safe_walkable_pos(wp_info.get("position", cur_pos) as Vector3, dest_zone)
+		station_look_at = wp_info.get("look_at", dest_pos) as Vector3
+		station_anim_profile = str(wp_info.get("anim_profile", "work_bench"))
+		stop_radius = STATION_ARRIVAL_RADIUS_M
+		wants_move = true
+		is_autonomous_nav = true
 
 	var step_speed := speed_mps * clampf(speed_scale, 1.0, 10.0)
 
@@ -1310,6 +1587,8 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 	if not wants_move:
 		_shaft_phase = ""
 		_shaft_target_level = ""
+		_at_autonomous_station = false
+		_active_work_anim = "recharge_dock" if (state == "charging" or state == "docked") else "idle"
 		if _visual_marked_blocked or sim_path_blocked:
 			_visual_marked_blocked = false
 			sim.robots.set_robot_path_blocked(robot_id, false, "", sim.hazards, now_h)
@@ -1402,17 +1681,27 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 	if _shaft_phase.is_empty() and horiz_dist <= stop_radius + 0.03:
 		velocity = Vector3.ZERO
 		if task == "follow_player":
+			_at_autonomous_station = false
+			_active_work_anim = "idle"
 			_face_horizontal(dest_pos - cur_pos, safe_dt)
 			last_step_mode = "follow_standoff"
+		elif is_autonomous_nav:
+			_at_autonomous_station = true
+			_active_work_anim = station_anim_profile if station_anim_profile != "none" else "idle"
+			_face_horizontal(station_look_at - cur_pos, safe_dt)
+			sim.robots.sync_robot_pose(robot_id, cur_pos, dest_zone)
+			last_step_mode = "station_recharge" if assigned_task == "recharge_dock" else "station_work"
 		else:
+			_at_autonomous_station = false
 			sim.robots.sync_robot_pose(robot_id, cur_pos, dest_zone)
 			last_step_mode = "arrived"
 		_animate_walk_limbs(0.0, safe_dt)
 		_update_visual_indicators(r, false, safe_dt)
 		return _build_step_summary(r)
 
-	# Steer smoothly along NavigationAgent3D path on the current level
-	var steer_target: Vector3 = nav_query["next_pos"] if bool(nav_query["has_nav"]) else nav_goal_pos
+	# Steer smoothly along NavigationAgent3D path (or corridor doorway graph fallback when headless/unbaked)
+	_at_autonomous_station = false
+	var steer_target: Vector3 = nav_query["next_pos"] if bool(nav_query["has_nav"]) else _next_corridor_waypoint(cur_pos, cur_zone, nav_goal_pos, nav_goal_zone)
 	var to_next := steer_target - cur_pos
 	var move_dir := Vector3(to_next.x, 0.0, to_next.z)
 	var max_step := step_speed * safe_dt
@@ -1442,8 +1731,13 @@ func step_visual(dt: float, player_pos: Vector3, world_builder: WorldBuilder = n
 	sim.robots.sync_robot_pose(robot_id, updated_pos, updated_zone)
 	if _shaft_phase == "approach":
 		last_step_mode = "shaft_approach"
+		_active_work_anim = "walk"
+	elif is_autonomous_nav:
+		last_step_mode = "station_walk"
+		_active_work_anim = "walk"
 	else:
 		last_step_mode = "follow_player" if task == "follow_player" else "nav_walk"
+		_active_work_anim = "walk"
 
 	_animate_walk_limbs(moving_speed_anim, safe_dt)
 	_update_visual_indicators(r, false, safe_dt)
@@ -1601,6 +1895,89 @@ func _query_navigation_agent(cur_pos: Vector3, dest_pos: Vector3) -> Dictionary:
 	return {"has_nav": true, "blocked": false, "next_pos": next_pt}
 
 
+func _next_corridor_waypoint(cur_pos: Vector3, cur_zone: String, dest_pos: Vector3, dest_zone: String) -> Vector3:
+	if cur_zone.is_empty() or dest_zone.is_empty() or cur_zone == dest_zone:
+		return dest_pos
+	# BFS over same-level CampusLayoutModel.DOORWAYS so corridor walks stay inside doorways even without NavMesh
+	var queue: Array[String] = [cur_zone]
+	var visited: Dictionary = {cur_zone: true}
+	var parent_edge: Dictionary = {}
+	var found := false
+	while not queue.is_empty():
+		var z: String = queue.pop_front()
+		if z == dest_zone:
+			found = true
+			break
+		for dw in CampusLayoutModel.DOORWAYS:
+			if str(dw.get("level", "")) == "shaft":
+				continue
+			var za := str(dw.get("a", ""))
+			var zb := str(dw.get("b", ""))
+			var nxt := ""
+			if za == z:
+				nxt = zb
+			elif zb == z:
+				nxt = za
+			else:
+				continue
+			if not visited.has(nxt):
+				visited[nxt] = true
+				parent_edge[nxt] = {
+					"prev": z,
+					"pos": dw.get("position", dest_pos) as Vector3,
+					"axis": str(dw.get("axis", "")),
+					"width_m": float(dw.get("width_m", 3.0)),
+				}
+				queue.append(nxt)
+	if not found:
+		return dest_pos
+
+	# Walk back to the first hop leaving cur_zone
+	var step_zone := dest_zone
+	var first_hop_zone := dest_zone
+	var first_door_pos := dest_pos
+	var first_door_axis := ""
+	var first_door_width := 3.0
+	while step_zone != cur_zone and parent_edge.has(step_zone):
+		var edge: Dictionary = parent_edge[step_zone]
+		var prev_z := str(edge.get("prev", ""))
+		if prev_z == cur_zone:
+			first_hop_zone = step_zone
+			first_door_pos = edge.get("pos", dest_pos) as Vector3
+			first_door_axis = str(edge.get("axis", ""))
+			first_door_width = float(edge.get("width_m", 3.0))
+			break
+		step_zone = prev_z
+
+	var next_target := dest_pos if first_hop_zone == dest_zone else (RobotFleetSim.ZONE_WAYPOINTS.get(first_hop_zone, dest_pos) as Vector3)
+	var dist_to_door := Vector2(first_door_pos.x - cur_pos.x, first_door_pos.z - cur_pos.z).length()
+	if dist_to_door <= 0.45:
+		return next_target
+
+	# If the robot has already crossed the doorway plane toward first_hop_zone (even while nearest-centroid
+	# zone lookup still classifies it in cur_zone), keep advancing instead of oscillating back to the doorway.
+	var cur_center: Vector3 = RobotFleetSim.ZONE_WAYPOINTS.get(cur_zone, cur_pos) as Vector3
+	var next_center: Vector3 = RobotFleetSim.ZONE_WAYPOINTS.get(first_hop_zone, dest_pos) as Vector3
+	if first_door_axis == "x":
+		var dir_x := signf(next_center.x - cur_center.x)
+		if absf(dir_x) < 0.5:
+			dir_x = signf(next_center.x - first_door_pos.x)
+		var prog_x := (cur_pos.x - first_door_pos.x) * dir_x
+		var lat_z := absf(cur_pos.z - first_door_pos.z)
+		if prog_x >= 0.05 or (prog_x >= -0.35 and lat_z <= maxf(0.85, first_door_width * 0.45)):
+			return next_target
+	elif first_door_axis == "z":
+		var dir_z := signf(next_center.z - cur_center.z)
+		if absf(dir_z) < 0.5:
+			dir_z = signf(next_center.z - first_door_pos.z)
+		var prog_z := (cur_pos.z - first_door_pos.z) * dir_z
+		var lat_x := absf(cur_pos.x - first_door_pos.x)
+		if prog_z >= 0.05 or (prog_z >= -0.35 and lat_x <= maxf(0.85, first_door_width * 0.45)):
+			return next_target
+
+	return first_door_pos
+
+
 func _maybe_sync_parts(installed_parts: Dictionary) -> void:
 	var changed := false
 	for slot in RobotFleetSim.PART_SLOTS:
@@ -1680,28 +2057,55 @@ func _update_visual_indicators(r: Dictionary, is_blocked: bool, _dt: float) -> v
 		if has_anthro_rig():
 			var skull_mat := _anthro_rig.get_skull_sensor_material()
 			if skull_mat != null:
-				skull_mat.emission_enabled = true
 				if thermal_glow_active:
+					skull_mat.emission_enabled = true
 					skull_mat.albedo_color = heat_col
 					skull_mat.emission = heat_col
 					skull_mat.emission_energy_multiplier = maxf(1.35, heat_energy)
+				elif _anthro_rig.is_bioprinted_iris_active():
+					_anthro_rig.apply_iris_pigment_visual()
 				else:
 					var eye_col := led_col.lerp(Color(0.22, 0.92, 1.0), 0.35)
 					skull_mat.albedo_color = eye_col
+					skull_mat.roughness = 0.18
+					skull_mat.metallic = 0.08
+					skull_mat.emission_enabled = true
 					skull_mat.emission = eye_col
 					skull_mat.emission_energy_multiplier = maxf(1.2, led_energy)
 
 	# Overhead status badge
-	if status_label != null:
-		var nice_task := task.replace("_", " ").capitalize()
-		var suffix := ""
-		if is_blocked or state == "path_blocked":
-			suffix = " [BLOCKED]"
-		elif state == "battery_depleted":
-			suffix = " [DEPLETED]"
-		elif thermal_glow_active:
-			suffix = " [HOT %.0fC]" % motor_temp_c
-		status_label.text = "%s\n%s | %d%%%s" % [display_name, nice_task, int(round(bat_pct)), suffix]
+	_update_status_badge(r, is_blocked)
+
+
+func _update_status_badge(r: Dictionary, is_blocked: bool) -> void:
+	if status_label == null:
+		return
+	var fallback_r: Dictionary = sim.robots.get_robot(robot_id) if (sim != null and not robot_id.is_empty()) else {}
+	var bat_wh := float(r.get("battery_wh", fallback_r.get("battery_wh", 1800.0)))
+	var max_bat := maxf(100.0, float(r.get("max_battery_wh", fallback_r.get("max_battery_wh", 1800.0))))
+	var bat_pct := clampf((bat_wh / max_bat) * 100.0, 0.0, 100.0)
+	var motor_temp_c := float(r.get("motor_temp_c", fallback_r.get("motor_temp_c", 28.0)))
+	var task := str(r.get("current_task", _last_sim_task))
+	var a_task := str(r.get("assigned_task", assigned_task))
+	var state := str(r.get("state", _last_sim_state))
+	var throttled := bool(r.get("thermal_throttle", thermal_throttle)) or (motor_temp_c >= RobotFleetSim.OVERHEAT_AMBER_C)
+	var is_hot := (motor_temp_c > THERMAL_GLOW_THRESHOLD_C)
+
+	var disp_task := task.replace("_", " ").capitalize() if task != "idle" else get_task_badge_label(a_task)
+	var suffix := ""
+	if is_blocked or state == "path_blocked":
+		suffix = " [BLOCKED]"
+	elif state == "battery_depleted":
+		suffix = " [DEPLETED]"
+	elif throttled:
+		suffix = " [THROTTLED]"
+	elif is_hot:
+		suffix = " [HOT %.0fC]" % motor_temp_c
+	var pct_int := int(round(bat_pct))
+	if task == "idle" and a_task != "idle" and a_task != "recharge_dock" and task_progress > 0.005:
+		status_label.text = "%s\n%s | %d%%%s" % [display_name, disp_task, int(round(task_progress * 100.0)), suffix]
+	else:
+		status_label.text = "%s\n%s | %d%%%s" % [display_name, disp_task, pct_int, suffix]
 
 
 func _animate_walk_limbs(speed: float, dt: float) -> void:
@@ -1720,12 +2124,29 @@ func _animate_walk_limbs(speed: float, dt: float) -> void:
 				step_dt = _anthro_deferred_dt
 				_anthro_deferred_dt = 0.0
 		if run_anthro_step:
+			var anim_state := _last_sim_state
+			var anim_working := (_last_sim_state == "working")
+			var anim_task := _last_sim_task
+			if _last_sim_task == "idle" and assigned_task != "idle":
+				if speed > 0.08:
+					anim_state = "moving"
+					anim_working = false
+					anim_task = assigned_task
+				elif _at_autonomous_station:
+					if _active_work_anim == "recharge_dock":
+						anim_state = "charging"
+						anim_working = false
+						anim_task = "recharge_dock"
+					else:
+						anim_state = "working"
+						anim_working = true
+						anim_task = _active_work_anim
 			_anthro_rig.step_kinematic(
 				step_dt,
-				_last_sim_state,
+				anim_state,
 				speed,
-				_last_sim_state == "working",
-				_last_sim_task
+				anim_working,
+				anim_task
 			)
 			_update_anthro_sternum_led()
 
