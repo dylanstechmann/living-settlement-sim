@@ -2627,10 +2627,11 @@ func step_kinematic(
 	var clean_task := task_str.strip_edges().to_lower()
 	var speed := maxf(0.0, ground_speed_m_s) if is_finite(ground_speed_m_s) else 0.0
 
-	var is_moving := speed > 0.08 or (clean_state in ["moving", "following"] and speed > 0.02)
+	var halted_state := (clean_state == "battery_depleted" or clean_state == "path_blocked")
+	var is_moving := (not halted_state) and (speed > 0.08 or (clean_state in ["moving", "following"] and speed > 0.02))
 	var station_profile := _resolve_station_profile(clean_state, clean_task, is_moving, working_flag)
 	_active_station_profile = station_profile
-	var is_working := (not is_moving) and (
+	var is_working := (not is_moving) and (not halted_state) and (
 		working_flag
 		or clean_state == "working"
 		or station_profile in ["work_bench", "tend_crops", "inspect"]
@@ -2794,7 +2795,7 @@ func _sample_blended_qpos() -> PackedFloat64Array:
 
 
 func _resolve_station_profile(clean_state: String, clean_task: String, is_moving: bool, working_flag: bool) -> String:
-	if is_moving:
+	if is_moving or clean_state == "battery_depleted" or clean_state == "path_blocked":
 		return "none"
 	if clean_state == "work_bench" or clean_state == "tend_crops" or clean_state == "inspect" or clean_state == "recharge_dock":
 		return clean_state

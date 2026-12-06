@@ -331,6 +331,7 @@ var _ws_auto_assign_check: CheckBox = null
 var _ws_covering_spec_label: Label = null
 var _ws_iris_pigment_opt: OptionButton = null
 var _ws_hair_pigment_opt: OptionButton = null
+var _ws_pigment_hint_label: Label = null
 var _ws_exp_locomotion_btn: Button = null
 var _ws_exp_dexterous_btn: Button = null
 var _ws_exp_thermal_btn: Button = null
@@ -339,6 +340,7 @@ var _ws_exp_copy_json_btn: Button = null
 var _ws_exp_copy_csv_btn: Button = null
 var _ws_exp_save_repo_btn: Button = null
 var _ws_exp_log_label: RichTextLabel = null
+var _ws_exp_log_cache_sig: String = ""
 var _last_exported_experiments_json: String = ""
 var _last_exported_experiments_csv: String = ""
 var _ws_status_label: Label = null
@@ -2188,7 +2190,7 @@ func export_workshop_experiments_json(robot_id: String = "") -> String:
 	elif sim != null:
 		out = sim.robots.export_experiment_runs_json(robot_id)
 	_last_exported_experiments_json = out
-	if not out.is_empty() and DisplayServer.get_name() != "headless":
+	if not out.is_empty() and DisplayServer.get_name() != "headless" and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
 		DisplayServer.clipboard_set(out)
 	var msg := "Exported experiment runs JSON (%d bytes)." % out.length()
 	show_toast(msg, false)
@@ -2205,7 +2207,7 @@ func export_workshop_experiments_csv(robot_id: String = "") -> String:
 	elif sim != null:
 		out = sim.robots.export_experiment_runs_csv(robot_id)
 	_last_exported_experiments_csv = out
-	if not out.is_empty() and DisplayServer.get_name() != "headless":
+	if not out.is_empty() and DisplayServer.get_name() != "headless" and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
 		DisplayServer.clipboard_set(out)
 	var msg := "Exported experiment runs CSV (%d bytes)." % out.length()
 	show_toast(msg, false)
@@ -2217,7 +2219,6 @@ func export_workshop_experiments_csv(robot_id: String = "") -> String:
 
 func request_save_experiment_artifact(lab_key: String = "workshop_experiments") -> Dictionary:
 	var payload_json := sim.robots.export_experiment_runs_json("") if sim != null else ""
-	save_experiment_artifact_requested.emit(lab_key, payload_json)
 	var is_owner := (
 		hub_client != null
 		and hub_client.connection_state == "connected"
@@ -2231,6 +2232,7 @@ func request_save_experiment_artifact(lab_key: String = "workshop_experiments") 
 			_ws_status_label.text = hint
 			_ws_status_label.add_theme_color_override("font_color", COL_AMBER)
 		return {"ok": false, "reason": "hub_offline", "lab_key": lab_key, "payload_bytes": payload_json.length()}
+	save_experiment_artifact_requested.emit(lab_key, payload_json)
 	var ok_msg := "Queued experiment artifact save (%d bytes) for Local Hub." % payload_json.length()
 	show_toast(ok_msg, false)
 	if _ws_status_label != null:
@@ -2917,12 +2919,29 @@ func _refresh_workshop_panel() -> void:
 			_ws_hair_pigment_opt.select(hair_idx)
 	_syncing_ui = prev_sync
 
+	if _ws_pigment_hint_label != null:
+		var next_hint := (
+			"Living iris & Anagen hair pigments active on Bioprinted Skin."
+			if cur_cov == "bioprinted_skin"
+			else "(applies when Bioprinted Skin is equipped; uncovered sensors stay glowing cyan)"
+		)
+		if _ws_pigment_hint_label.text != next_hint:
+			_ws_pigment_hint_label.text = next_hint
+		_ws_pigment_hint_label.add_theme_color_override("font_color", COL_EMERALD if cur_cov == "bioprinted_skin" else COL_MUTED)
+
 	if _ws_covering_spec_label != null:
 		_ws_covering_spec_label.text = _format_workshop_covering_spec(_selected_workshop_robot)
 		_ws_covering_spec_label.add_theme_color_override("font_color", COL_EMERALD if cur_cov == "bioprinted_skin" else COL_CYAN)
 
 	if _ws_exp_log_label != null:
-		_ws_exp_log_label.text = _format_workshop_experiment_log()
+		var runs_now: Array = sim.robots.get_experiment_runs("") if sim != null else []
+		var last_rid := str((runs_now[runs_now.size() - 1] as Dictionary).get("run_id", "")) if not runs_now.is_empty() else ""
+		var log_sig := "%d:%s" % [runs_now.size(), last_rid]
+		if log_sig != _ws_exp_log_cache_sig:
+			_ws_exp_log_cache_sig = log_sig
+			var next_log := _format_workshop_experiment_log()
+			if _ws_exp_log_label.text != next_log:
+				_ws_exp_log_label.text = next_log
 
 	if _ws_exp_save_repo_btn != null:
 		var is_hub_owner := (
@@ -5282,7 +5301,7 @@ func _build_workshop_modal() -> void:
 	)
 	cov_fab_row.add_child(_ws_grow_skin_btn)
 
-	# Bioprinted Living Iris & Anagen Hair Pigment pickers (visible when Bioprinted Skin is equipped)
+	# Bioprinted Living Iris & Anagen Hair Pigment pickers (stored per robot; visually active on Bioprinted Skin)
 	var pigment_row := HBoxContainer.new()
 	pigment_row.name = "WorkshopPigmentRow"
 	pigment_row.add_theme_constant_override("separation", 8)
@@ -5327,6 +5346,14 @@ func _build_workshop_modal() -> void:
 		set_workshop_robot_pigments(_selected_workshop_robot, WS_IRIS_PIGMENT_IDS[iris_idx], WS_HAIR_PIGMENT_IDS[idx])
 	)
 	pigment_row.add_child(_ws_hair_pigment_opt)
+
+	_ws_pigment_hint_label = Label.new()
+	_ws_pigment_hint_label.name = "WorkshopPigmentHintLabel"
+	_ws_pigment_hint_label.text = "(applies when Bioprinted Skin is equipped; uncovered sensors stay glowing cyan)"
+	_ws_pigment_hint_label.add_theme_font_size_override("font_size", 11)
+	_ws_pigment_hint_label.add_theme_color_override("font_color", COL_MUTED)
+	_ws_pigment_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	anthro_vb.add_child(_ws_pigment_hint_label)
 
 	# 1b. Autonomous Fleet Schedule & Covering Specialization card (M9)
 	var sched_card := PanelContainer.new()

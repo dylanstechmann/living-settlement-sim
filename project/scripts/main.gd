@@ -992,10 +992,11 @@ func decommission_humanoid(robot_id: String) -> Dictionary:
 	var was_ml_open := anthro_bridge != null and anthro_bridge.motor_lab_open
 	var res := sim.decommission_humanoid(robot_id)
 	if bool(res.get("ok", false)):
-		if _inspect_camera_robot_id == robot_id:
+		var was_inspecting_removed := (_inspect_camera_robot_id == robot_id)
+		if was_inspecting_removed:
 			_inspect_camera_robot_id = ""
 		_ensure_robot_visuals()
-		if was_ml_open and anthro_bridge != null and not anthro_bridge.motor_lab_open:
+		if was_inspecting_removed or (was_ml_open and anthro_bridge != null and not anthro_bridge.motor_lab_open):
 			if _inspect_camera != null and is_instance_valid(_inspect_camera) and _inspect_camera.current:
 				focus_anthro_camera("", "reset")
 		if dialogue_bridge != null and is_instance_valid(dialogue_bridge) and dialogue_bridge.active_robot_id == robot_id:
@@ -1752,6 +1753,8 @@ func load_save_json(raw_json: String) -> Dictionary:
 		_ensure_robot_visuals()
 		if not _inspect_camera_robot_id.is_empty() and not robot_visuals.has(_inspect_camera_robot_id):
 			_inspect_camera_robot_id = ""
+			if _inspect_camera != null and is_instance_valid(_inspect_camera) and _inspect_camera.current:
+				focus_anthro_camera("", "reset")
 		for rid in robot_visuals.keys():
 			var rv := robot_visuals[rid] as RobotVisual3D
 			if rv != null and is_instance_valid(rv):
