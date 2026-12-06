@@ -2695,6 +2695,59 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: offline refreshHubAnthroPolicies() must return ok:false/hub_offline, got ${JSON.stringify(offlinePoliciesRes)}`
     );
 
+    const buildMetaCheck = await page.evaluate(async () => {
+      const bm = window.__LIVING_SETTLEMENT_BUILD__ || null;
+      const manifestResp = await fetch('./build-manifest.json');
+      const manifest = manifestResp.ok ? await manifestResp.json() : null;
+      return { bm, manifest };
+    });
+    assert(
+      buildMetaCheck &&
+        buildMetaCheck.bm &&
+        typeof buildMetaCheck.bm.simSha === 'string' &&
+        buildMetaCheck.manifest &&
+        typeof buildMetaCheck.manifest.simSha === 'string' &&
+        buildMetaCheck.bm.simSha === buildMetaCheck.manifest.simSha &&
+        buildMetaCheck.bm.simSha !== '0000000000000000000000000000000000000000',
+      `Pass C: window.__LIVING_SETTLEMENT_BUILD__.simSha / build-manifest.json invalid: ${JSON.stringify(buildMetaCheck)}`
+    );
+
+    const offlinePromoteRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.promoteRunDirection(
+        'workshop_experiments',
+        'Offline fail-closed check',
+        'benchmark_run'
+      )
+    );
+    assert(
+      offlinePromoteRes &&
+        offlinePromoteRes.ok === false &&
+        (offlinePromoteRes.reason === 'hub_offline' || offlinePromoteRes.error === 'hub_offline'),
+      `Pass C: offline promoteRunDirection() must return ok:false/hub_offline, got ${JSON.stringify(offlinePromoteRes)}`
+    );
+
+    const offlineExportContribRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.exportPromotionBundle(
+        'workshop_experiments',
+        'Pass C offline contribution bundle export',
+        'covering_trade',
+        'external-verifier'
+      )
+    );
+    assert(
+      offlineExportContribRes &&
+        offlineExportContribRes.ok === true &&
+        offlineExportContribRes.bundle &&
+        offlineExportContribRes.bundle.schema === 'settlement-sim/contribution/1' &&
+        offlineExportContribRes.bundle.simulation_only === true &&
+        offlineExportContribRes.bundle.physical_operation_authorized === false &&
+        offlineExportContribRes.bundle.manufacturing_release === false &&
+        offlineExportContribRes.bundle.human_review_required === true &&
+        offlineExportContribRes.bundle.sim_sha !== '0000000000000000000000000000000000000000' &&
+        offlineExportContribRes.bundle.repo_sha !== '0000000000000000000000000000000000000000',
+      `Pass C: offline exportPromotionBundle() failed schema/safety checks: ${JSON.stringify(offlineExportContribRes)}`
+    );
+
     // 13b. Restore clean Earth boot state for M8 fleet fabrication, bioprinted skin growth, and Wave-2 PBR captures
     const restoreCleanBootRes = await page.evaluate(
       (raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw),
@@ -3393,6 +3446,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         browserSlot1SavedAndRestored: true,
         browserBadSlotRejected: badSlotSaveRes.ok === false,
         browserSlot1DeletedCleanly: slot1AfterDelete.occupied === false,
+      },
+      milestone10PromotionBundle: {
+        buildMetaSimSha: buildMetaCheck.bm.simSha,
+        offlinePromoteReason: offlinePromoteRes.reason || offlinePromoteRes.error,
+        offlineExportSchema: offlineExportContribRes.bundle.schema,
+        offlineExportSimShaPinned: Boolean(offlineExportContribRes.sim_sha_pinned),
+        offlineExportSafetyFlagsOk: true,
       },
       errors: guards.counts(),
     };

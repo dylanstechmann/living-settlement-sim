@@ -1990,11 +1990,35 @@
         return s ? s.slice(0, 8) : '-';
       }
 
+      const normalizeHexSha40 = (raw) => {
+        const s = String(raw || '').trim().toLowerCase();
+        if (!/^[0-9a-f]{40}$/.test(s) || s === '0000000000000000000000000000000000000000') {
+          return '';
+        }
+        return s;
+      };
+      const buildMetaObj =
+        window.__LIVING_SETTLEMENT_BUILD__ && typeof window.__LIVING_SETTLEMENT_BUILD__ === 'object'
+          ? window.__LIVING_SETTLEMENT_BUILD__
+          : null;
+      const initialSimSha =
+        normalizeHexSha40(hubDesc && (hubDesc.simSha || hubDesc.sim_sha)) ||
+        normalizeHexSha40(buildMetaObj && (buildMetaObj.simSha || buildMetaObj.sim_sha)) ||
+        '';
+      const LAB_PROMOTE_REPO_MAP = {
+        grow: 'hydroponics-sim',
+        bio: 'bio-labs-sim',
+        drone: 'drone-factory-sim',
+        humanoid: 'humanoid-robotics',
+        workshop_experiments: 'humanoid-robotics',
+      };
+
       const hubBridge = {
         enabled: Boolean(hubDesc),
         state: hubDesc ? 'connecting' : 'offline_static',
         authenticated: false,
         role: '',
+        simSha: initialSimSha,
         pushEnabled: Boolean(hubDesc && hubDesc.pushEnabled),
         spectatorsEnabled: Boolean(hubDesc && hubDesc.spectatorsEnabled),
         reconnectAttempt: 0,
@@ -2010,6 +2034,7 @@
         lastActionResult: null,
         lastMergeResult: null,
         lastArtifactResult: null,
+        lastPromotionResult: null,
         anthroPolicies: [],
         recentEvents: [],
         _onState: null,
@@ -2020,6 +2045,7 @@
         _onSaveSync: null,
         _onActionResult: null,
         _onArtifactResult: null,
+        _onPromotionResult: null,
         _onAnthroPolicies: null,
         _onAnthroPolicyPayload: null,
 
@@ -2051,6 +2077,7 @@
               state: this.state,
               authenticated: this.authenticated,
               role: this.role,
+              simSha: this.simSha,
               pushEnabled: this.pushEnabled,
               spectatorsEnabled: this.spectatorsEnabled,
               reconnectAttempt: this.reconnectAttempt,
@@ -2111,6 +2138,7 @@
             connection_state: this.state,
             authenticated: this.authenticated,
             role: this.role,
+            sim_sha: this.simSha,
             repo_count: this.hubRepoCount,
             live_anchor_count: this.hubLiveAnchors,
             last_event_type: this.lastEventType,
@@ -2204,6 +2232,17 @@
           }
           this.spectatorsEnabled = Boolean(res.data.spectators_enabled);
           this.pushEnabled = Boolean(res.data.push_enabled);
+          const serverSimSha = normalizeHexSha40(res.data.sim_sha || res.data.simSha);
+          if (serverSimSha) {
+            this.simSha = serverSimSha;
+          } else {
+            const fallbackBuildSha = normalizeHexSha40(
+              window.__LIVING_SETTLEMENT_BUILD__ && (window.__LIVING_SETTLEMENT_BUILD__.simSha || window.__LIVING_SETTLEMENT_BUILD__.sim_sha)
+            );
+            if (fallbackBuildSha) {
+              this.simSha = fallbackBuildSha;
+            }
+          }
           if (res.data.authenticated) {
             this.authenticated = true;
             this.role = String(res.data.role || 'owner');
@@ -2229,6 +2268,7 @@
           this.lastActionResult = null;
           this.lastMergeResult = null;
           this.lastArtifactResult = null;
+          this.lastPromotionResult = null;
           this.anthroPolicies = [];
           this._emitFeeds();
           this._emitAnthroPolicies();
@@ -2486,6 +2526,113 @@
           });
         },
 
+        downloadContributionBundle(filename, jsonText) {
+          try {
+            const safeName = String(filename || 'settlement-contribution.json').replace(/[^A-Za-z0-9._-]/g, '_');
+            const blob = new Blob([String(jsonText || '')], { type: 'application/json;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = safeName;
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => {
+              URL.revokeObjectURL(url);
+              if (a.parentNode) a.parentNode.removeChild(a);
+            }, 250);
+            return true;
+          } catch (_) {
+            return false;
+          }
+        },
+
+        async promoteContribution(labKey, bundleJson, autoCommit) {
+          const cleanLab = String(labKey || 'workshop_experiments').trim().toLowerCase();
+          const rawTarget = String(labKey || '').trim();
+          const cleanRepo =
+            LAB_PROMOTE_REPO_MAP[cleanLab] ||
+            (this.reposById && Object.prototype.hasOwnProperty.call(this.reposById, rawTarget) ? rawTarget : '');
+          const emitProm = (payload) => {
+            this.lastPromotionResult = payload;
+            safeHubCallback(this._onPromotionResult, JSON.stringify(payload));
+            return payload;
+          };
+          if (!cleanRepo) {
+            return emitProm({ ok: false, lab_key: cleanLab, repo_id: '', error: 'unknown_lab_key' });
+          }
+          if (!this.enabled) {
+            return emitProm({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, error: 'hub_offline' });
+          }
+          if (!this.authenticated || this.role !== 'owner') {
+            return emitProm({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, error: 'owner_auth_required' });
+          }
+          const rawStr = typeof bundleJson === 'string' ? bundleJson : JSON.stringify(bundleJson == null ? {} : bundleJson);
+          const byteLen = new TextEncoder().encode(rawStr).length;
+          if (byteLen === 0) {
+            return emitProm({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, error: 'empty_content' });
+          }
+          if (byteLen > 1048576) {
+            return emitProm({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, error: 'payload_too_large' });
+          }
+          let parsed = null;
+          try {
+            parsed = JSON.parse(rawStr);
+          } catch (_) {
+            return emitProm({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, error: 'invalid_json' });
+          }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return emitProm({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, error: 'invalid_bundle_object' });
+          }
+          if (parsed.schema !== 'settlement-sim/contribution/1') {
+            return emitProm({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, error: 'invalid_schema' });
+          }
+          if (
+            parsed.simulation_only !== true ||
+            parsed.physical_operation_authorized !== false ||
+            parsed.manufacturing_release !== false ||
+            parsed.human_review_required !== true
+          ) {
+            return emitProm({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, error: 'safety_flags_invalid' });
+          }
+          const zeroSha = '0000000000000000000000000000000000000000';
+          if (String(parsed.sim_sha || '').toLowerCase() === zeroSha || String(parsed.repo_sha || '').toLowerCase() === zeroSha) {
+            return emitProm({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, error: 'zero_sha_rejected' });
+          }
+          const query = autoCommit === false ? '?auto_commit=0' : '';
+          const res = await this._apiFetch('/repos/' + encodeURIComponent(cleanRepo) + '/promote' + query, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify(parsed),
+          });
+          if (res.ok && res.data) {
+            if (res.data.repo) {
+              this._mergeSingleRepo(res.data.repo);
+            }
+            return emitProm({
+              ok: true,
+              lab_key: cleanLab,
+              repo_id: cleanRepo,
+              contribution_id: String(res.data.contribution_id || parsed.contribution_id || ''),
+              relpath: String(res.data.relpath || ''),
+              committed: Boolean(res.data.committed),
+              commit_sha: String(res.data.commit_sha || ''),
+              branch: String(res.data.branch || ''),
+              status: Number(res.status || 200),
+              error: '',
+              data: res.data,
+            });
+          }
+          return emitProm({
+            ok: false,
+            lab_key: cleanLab,
+            repo_id: cleanRepo,
+            status: Number(res.status || 0),
+            error: String(res.error || 'promotion_failed'),
+            data: res.data || null,
+          });
+        },
+
         _connectWs() {
           if (!this.enabled || !this.authenticated || hubPageUnloading) {
             return;
@@ -2535,6 +2682,8 @@
                 this.lastActionResult = msg;
               } else if (evType === 'repo.artifact_saved') {
                 this.lastArtifactResult = msg;
+              } else if (evType === 'repo.contribution_promoted') {
+                this.lastPromotionResult = msg;
               } else if (evType === 'repo.merged') {
                 this.lastMergeResult = msg;
               } else if (evType === 'anthro.model_updated') {

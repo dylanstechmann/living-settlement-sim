@@ -160,9 +160,17 @@ export_web() {
     exit 1
   fi
 
-  python3 -B - "${web_dir}" <<'PY'
-import json, os, sys
+  local sim_sha=""
+  if command -v git >/dev/null 2>&1; then
+    sim_sha="$(git -C "${REPO_ROOT}" rev-parse --verify HEAD 2>/dev/null || true)"
+  fi
+
+  python3 -B - "${web_dir}" "${sim_sha}" <<'PY'
+import json, os, re, sys
 web_dir = sys.argv[1]
+raw_sha = (sys.argv[2] if len(sys.argv) > 2 else "").strip().lower()
+sim_sha = raw_sha if re.fullmatch(r"[0-9a-f]{40}", raw_sha) and raw_sha != ("0" * 40) else ""
+
 manifest = {}
 for mode in ("st", "mt"):
     sizes = {}
@@ -171,9 +179,29 @@ for mode in ("st", "mt"):
         full = os.path.join(web_dir, mode, suffix)
         sizes[rel] = os.path.getsize(full)
     manifest[mode] = {"fileSizes": sizes}
+manifest["simSha"] = sim_sha
 with open(os.path.join(web_dir, "build-manifest.json"), "w", encoding="utf-8") as f:
     json.dump(manifest, f, indent=2, sort_keys=True)
     f.write("\n")
+
+index_path = os.path.join(web_dir, "index.html")
+with open(index_path, "r", encoding="utf-8") as f:
+    html = f.read()
+build_meta_script = f'<script id="living-settlement-build-meta">window.__LIVING_SETTLEMENT_BUILD__ = {json.dumps({"simSha": sim_sha})};</script>'
+if "living-settlement-build-meta" in html:
+    html = re.sub(
+        r'<script id="living-settlement-build-meta">.*?</script>',
+        build_meta_script,
+        html,
+        count=1,
+        flags=re.DOTALL,
+    )
+elif "</head>" in html:
+    html = html.replace("</head>", f"  {build_meta_script}\n</head>", 1)
+else:
+    html = build_meta_script + "\n" + html
+with open(index_path, "w", encoding="utf-8") as f:
+    f.write(html)
 PY
 
   echo "[export_all] OK: Dual WebAssembly bundle ready at ${web_dir}"

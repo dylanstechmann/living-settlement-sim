@@ -114,6 +114,20 @@ const VALID_EXPERIMENTS: Array[String] = [
 	"thermal_wear_stress",
 	"vascular_skin_flex",
 ]
+const PROMOTION_BUNDLE_SCHEMA := "settlement-sim/contribution/1"
+const VALID_PROMOTION_DIRECTIONS: Array[String] = [
+	"benchmark_run",
+	"covering_trade",
+	"policy_direction",
+	"fleet_dispatch",
+]
+const VALID_PROMOTION_AUTHOR_MODES: Array[String] = [
+	"single_user",
+	"external_contributor",
+]
+const ZERO_GIT_SHA := "0000000000000000000000000000000000000000"
+const ANTHRO_PIN_RES_PATH := "res://data/anthro/anthro-model-pin.json"
+const MAX_PROMOTION_NOTES_CHARS := 4096
 const DEFAULT_IRIS_PIGMENT := "cyan_sensor"
 const DEFAULT_HAIR_PIGMENT := "obsidian_black"
 const MAX_EXPERIMENT_RUNS: int = 64
@@ -1916,6 +1930,327 @@ func export_experiment_runs_json(robot_id: String = "") -> String:
 		"runs": runs,
 	}
 	return JSON.stringify(payload, "  ", true)
+
+
+static func is_valid_nonzero_hex_sha(raw: String) -> bool:
+	var s := raw.strip_edges().to_lower()
+	if s.length() != 40 or s == ZERO_GIT_SHA:
+		return false
+	for i in range(40):
+		var cp := s.unicode_at(i)
+		var is_digit := (cp >= 48 and cp <= 57)
+		var is_hex_lower := (cp >= 97 and cp <= 102)
+		if not is_digit and not is_hex_lower:
+			return false
+	return true
+
+
+static func _read_pinned_anthro_repo_sha() -> String:
+	if not FileAccess.file_exists(ANTHRO_PIN_RES_PATH):
+		return ""
+	var f := FileAccess.open(ANTHRO_PIN_RES_PATH, FileAccess.READ)
+	if f == null:
+		return ""
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	if not (parsed is Dictionary):
+		return ""
+	var sha := str((parsed as Dictionary).get("source_commit_sha", "")).strip_edges().to_lower()
+	return sha if is_valid_nonzero_hex_sha(sha) else ""
+
+
+static func sanitize_contribution_slug(raw: String, fallback: String = "contrib-run") -> String:
+	var out := ""
+	var trimmed := raw.strip_edges()
+	for i in range(trimmed.length()):
+		var cp := trimmed.unicode_at(i)
+		var is_alpha_num := ((cp >= 48 and cp <= 57) or (cp >= 65 and cp <= 90) or (cp >= 97 and cp <= 122))
+		var is_punct := (cp == 45 or cp == 46 or cp == 95)
+		if is_alpha_num or is_punct:
+			out += char(cp)
+		elif cp == 32 or cp == 47:
+			if not out.is_empty() and not out.ends_with("-"):
+				out += "-"
+		if out.length() >= 95:
+			break
+	while not out.is_empty():
+		var first_cp := out.unicode_at(0)
+		var first_ok := ((first_cp >= 48 and first_cp <= 57) or (first_cp >= 65 and first_cp <= 90) or (first_cp >= 97 and first_cp <= 122))
+		if first_ok:
+			break
+		out = out.substr(1)
+	if out.length() < 3:
+		return fallback
+	return out
+
+
+static func has_disallowed_host_path(text: String) -> bool:
+	var lower := text.to_lower()
+	if lower.contains("/workspace/") or lower.contains("/home/") or lower.contains("/users/"):
+		return true
+	if lower.contains("c:\\") or lower.contains("d:\\"):
+		return true
+	return false
+
+
+static func sanitize_promotion_notes(raw: String) -> String:
+	var clean := ""
+	for i in range(raw.length()):
+		var cp := raw.unicode_at(i)
+		if cp == 0:
+			continue
+		if cp == 10 or cp == 9 or (cp >= 32 and cp <= 126):
+			clean += char(cp)
+		elif cp == 13:
+			continue
+		if clean.length() >= MAX_PROMOTION_NOTES_CHARS:
+			break
+	return clean.strip_edges()
+
+
+static func _json_values_are_finite(val: Variant) -> bool:
+	if val is float:
+		return is_finite(float(val))
+	if val is Array:
+		for item in (val as Array):
+			if not _json_values_are_finite(item):
+				return false
+	elif val is Dictionary:
+		for k in (val as Dictionary).keys():
+			if not _json_values_are_finite((val as Dictionary)[k]):
+				return false
+	return true
+
+
+static func validate_promotion_bundle_dict(bundle: Variant) -> Dictionary:
+	if not (bundle is Dictionary):
+		return {"ok": false, "reason": "bundle_not_dict"}
+	var d := bundle as Dictionary
+	if str(d.get("schema", "")) != PROMOTION_BUNDLE_SCHEMA:
+		return {"ok": false, "reason": "invalid_schema"}
+	if not (d.get("simulation_only", null) is bool) or not bool(d.get("simulation_only", false)):
+		return {"ok": false, "reason": "simulation_only_must_be_true"}
+	if not (d.get("physical_operation_authorized", null) is bool) or bool(d.get("physical_operation_authorized", true)):
+		return {"ok": false, "reason": "physical_operation_must_be_false"}
+	if not (d.get("manufacturing_release", null) is bool) or bool(d.get("manufacturing_release", true)):
+		return {"ok": false, "reason": "manufacturing_release_must_be_false"}
+	if not (d.get("human_review_required", null) is bool) or not bool(d.get("human_review_required", false)):
+		return {"ok": false, "reason": "human_review_required_must_be_true"}
+
+	var cid := str(d.get("contribution_id", ""))
+	if cid.length() < 3 or cid.length() > 96 or sanitize_contribution_slug(cid, "") != cid:
+		return {"ok": false, "reason": "invalid_contribution_id"}
+
+	var created_at := str(d.get("created_at", ""))
+	if created_at.length() < 19 or not created_at.contains("T"):
+		return {"ok": false, "reason": "invalid_created_at"}
+
+	var save_id := str(d.get("save_id", ""))
+	if save_id.is_empty() or save_id.length() > 128:
+		return {"ok": false, "reason": "invalid_save_id"}
+
+	var sim_sha := str(d.get("sim_sha", "")).strip_edges().to_lower()
+	if sim_sha == ZERO_GIT_SHA:
+		return {"ok": false, "reason": "zero_sim_sha_rejected"}
+	if not sim_sha.is_empty() and sim_sha != "auto" and not is_valid_nonzero_hex_sha(sim_sha):
+		return {"ok": false, "reason": "invalid_sim_sha"}
+
+	var repo_sha := str(d.get("repo_sha", "")).strip_edges().to_lower()
+	if repo_sha == ZERO_GIT_SHA or (not repo_sha.is_empty() and not is_valid_nonzero_hex_sha(repo_sha)):
+		return {"ok": false, "reason": "invalid_repo_sha"}
+
+	var author_v: Variant = d.get("author", null)
+	if not (author_v is Dictionary):
+		return {"ok": false, "reason": "invalid_author"}
+	var author := author_v as Dictionary
+	var handle := str(author.get("handle", "")).strip_edges()
+	var mode := str(author.get("mode", "")).strip_edges()
+	if handle.is_empty() or handle.length() > 64 or not VALID_PROMOTION_AUTHOR_MODES.has(mode):
+		return {"ok": false, "reason": "invalid_author_fields"}
+
+	var direction := str(d.get("direction", "")).strip_edges()
+	if direction.is_empty() or not VALID_PROMOTION_DIRECTIONS.has(direction):
+		return {"ok": false, "reason": "invalid_direction"}
+
+	var metrics_v: Variant = d.get("metrics", null)
+	if not (metrics_v is Dictionary) or (metrics_v as Dictionary).is_empty():
+		return {"ok": false, "reason": "metrics_must_be_non_empty_object"}
+	var metrics := metrics_v as Dictionary
+	if not _json_values_are_finite(metrics):
+		return {"ok": false, "reason": "non_finite_metrics"}
+	if metrics.has("benchmark_id") and not VALID_EXPERIMENTS.has(str(metrics["benchmark_id"])):
+		return {"ok": false, "reason": "invalid_benchmark_id"}
+	if metrics.has("runs"):
+		if not (metrics["runs"] is Array):
+			return {"ok": false, "reason": "runs_must_be_array"}
+		for item in (metrics["runs"] as Array):
+			if not (item is Dictionary):
+				return {"ok": false, "reason": "run_entry_must_be_dict"}
+			var r := item as Dictionary
+			if not VALID_EXPERIMENTS.has(str(r.get("experiment_id", ""))):
+				return {"ok": false, "reason": "invalid_run_experiment_id"}
+			if not VALID_COVERINGS.has(str(r.get("covering", ""))):
+				return {"ok": false, "reason": "invalid_run_covering"}
+			if not VALID_ARCHETYPES.has(str(r.get("archetype", ""))):
+				return {"ok": false, "reason": "invalid_run_archetype"}
+
+	var notes := str(d.get("notes", ""))
+	if notes.length() > MAX_PROMOTION_NOTES_CHARS or has_disallowed_host_path(notes):
+		return {"ok": false, "reason": "invalid_notes"}
+
+	return {"ok": true}
+
+
+func build_promotion_bundle_payload(options: Dictionary = {}) -> Dictionary:
+	var robot_filter := str(options.get("robot_id", "")).strip_edges()
+	var runs := get_experiment_runs(robot_filter)
+	var day_count := int(options.get("day_count", 1))
+	var sim_hours_val := float(options.get("sim_hours", 0.0))
+	if not is_finite(sim_hours_val) or sim_hours_val < 0.0:
+		sim_hours_val = 0.0
+	var gravity_g_val := float(options.get("gravity_g", 0.165))
+	if not is_finite(gravity_g_val) or gravity_g_val <= 0.0:
+		gravity_g_val = 0.165
+	var biome_id := _sanitize_ascii_token(str(options.get("biome_id", "lunar_baseline")), "lunar_baseline", 48)
+	if biome_id.is_empty():
+		biome_id = "lunar_baseline"
+
+	var raw_direction := str(options.get("direction", "benchmark_run")).strip_edges().to_lower()
+	var direction := raw_direction if VALID_PROMOTION_DIRECTIONS.has(raw_direction) else "benchmark_run"
+
+	var raw_mode := str(options.get("author_mode", "external_contributor")).strip_edges().to_lower()
+	var author_mode := raw_mode if VALID_PROMOTION_AUTHOR_MODES.has(raw_mode) else "external_contributor"
+
+	var raw_handle := sanitize_promotion_notes(str(options.get("author_handle", "")))
+	if raw_handle.is_empty() or has_disallowed_host_path(raw_handle):
+		raw_handle = "local-owner" if author_mode == "single_user" else "external-contributor"
+	raw_handle = raw_handle.substr(0, 64)
+
+	var raw_sim_sha := str(options.get("sim_sha", "")).strip_edges().to_lower()
+	var sim_sha := ""
+	if is_valid_nonzero_hex_sha(raw_sim_sha):
+		sim_sha = raw_sim_sha
+	elif raw_sim_sha == "auto":
+		sim_sha = "auto"
+
+	var raw_repo_sha := str(options.get("repo_sha", "")).strip_edges().to_lower()
+	var repo_sha := ""
+	if is_valid_nonzero_hex_sha(raw_repo_sha):
+		repo_sha = raw_repo_sha
+	else:
+		repo_sha = _read_pinned_anthro_repo_sha()
+
+	var exp_ids: Array[String] = []
+	var coverings_tested: Array[String] = []
+	var archetypes_tested: Array[String] = []
+	var latest_benchmark_id := ""
+	var max_peak_temp := 0.0
+	var efficiency_sum := 0.0
+	var efficiency_n := 0
+	for item in runs:
+		if not (item is Dictionary):
+			continue
+		var r := item as Dictionary
+		var eid := str(r.get("experiment_id", ""))
+		if VALID_EXPERIMENTS.has(eid):
+			latest_benchmark_id = eid
+			if not exp_ids.has(eid):
+				exp_ids.append(eid)
+		var cov := str(r.get("covering", ""))
+		if VALID_COVERINGS.has(cov) and not coverings_tested.has(cov):
+			coverings_tested.append(cov)
+		var arch := str(r.get("archetype", ""))
+		if VALID_ARCHETYPES.has(arch) and not archetypes_tested.has(arch):
+			archetypes_tested.append(arch)
+		var m_v: Variant = r.get("metrics", {})
+		if m_v is Dictionary:
+			var md := m_v as Dictionary
+			var pt := float(md.get("peak_temp_c", 0.0))
+			if is_finite(pt) and pt > max_peak_temp:
+				max_peak_temp = pt
+			if md.has("thermal_headroom_c"):
+				var thr := float(md.get("thermal_headroom_c", 0.0))
+				if is_finite(thr):
+					efficiency_sum += thr
+					efficiency_n += 1
+
+	var fleet_coverings: Dictionary = {}
+	for rid in get_robot_ids():
+		var rb: Dictionary = robots[rid]
+		fleet_coverings[rid] = str(rb.get("covering", DEFAULT_COVERING))
+
+	var metrics := {
+		"run_count": runs.size(),
+		"fleet_count": robots.size(),
+		"day_count": day_count,
+		"sim_hours": snappedf(sim_hours_val, 0.001),
+		"biome_id": biome_id,
+		"gravity_g": snappedf(gravity_g_val, 0.001),
+		"experiment_ids": exp_ids,
+		"coverings_tested": coverings_tested,
+		"archetypes_tested": archetypes_tested,
+		"fleet_coverings": fleet_coverings,
+		"max_peak_temp_c": snappedf(max_peak_temp, 0.01),
+		"avg_thermal_headroom_c": snappedf(efficiency_sum / float(efficiency_n), 0.01) if efficiency_n > 0 else 0.0,
+		"runs": runs,
+	}
+	if not latest_benchmark_id.is_empty():
+		metrics["benchmark_id"] = latest_benchmark_id
+
+	var created_at := str(options.get("created_at", "")).strip_edges()
+	if created_at.length() < 19 or not created_at.contains("T"):
+		created_at = Time.get_datetime_string_from_system(true) + "Z"
+
+	var digest_seed := JSON.stringify({
+		"direction": direction,
+		"biome_id": biome_id,
+		"day": day_count,
+		"runs": runs.size(),
+		"fleet": fleet_coverings,
+		"created_at": created_at,
+	})
+	var short_hash := digest_seed.sha256_text().substr(0, 8)
+	var save_id := str(options.get("save_id", "")).strip_edges()
+	if save_id.is_empty() or save_id.length() > 128:
+		save_id = "save7-day%03d-%s" % [maxi(1, day_count), short_hash]
+
+	var default_cid := "contrib-%s-d%03d-r%02d-%s" % [direction.replace("_", "-"), maxi(1, day_count), runs.size(), short_hash]
+	var raw_cid := str(options.get("contribution_id", ""))
+	var contrib_id := sanitize_contribution_slug(raw_cid, default_cid) if not raw_cid.strip_edges().is_empty() else sanitize_contribution_slug(default_cid, "contrib-run-001")
+
+	var notes := sanitize_promotion_notes(str(options.get("notes", "")))
+	if has_disallowed_host_path(notes):
+		notes = ""
+	var sim_sha_pinned := is_valid_nonzero_hex_sha(sim_sha)
+	if not sim_sha_pinned and sim_sha != "auto" and bool(options.get("append_unpinned_note", true)):
+		var pin_note := "SIM_SHA_UNPINNED: Run from exported build/Hub or pin 40-hex sim_sha before submitting a PR."
+		if notes.is_empty():
+			notes = pin_note
+		elif notes.length() + pin_note.length() + 3 <= MAX_PROMOTION_NOTES_CHARS:
+			notes = notes + " | " + pin_note
+
+	return {
+		"schema": PROMOTION_BUNDLE_SCHEMA,
+		"contribution_id": contrib_id,
+		"created_at": created_at,
+		"save_id": save_id,
+		"sim_sha": sim_sha,
+		"repo_sha": repo_sha,
+		"author": {
+			"handle": raw_handle,
+			"mode": author_mode,
+		},
+		"direction": direction,
+		"metrics": metrics,
+		"notes": notes,
+		"simulation_only": true,
+		"physical_operation_authorized": false,
+		"manufacturing_release": false,
+		"human_review_required": true,
+	}
+
+
+func export_promotion_bundle_json(options: Dictionary = {}) -> String:
+	return JSON.stringify(build_promotion_bundle_payload(options), "  ", true)
 
 
 func _csv_escape_cell(raw_val: String, neutralize_formula: bool = true) -> String:

@@ -13,6 +13,7 @@ signal save_sync_completed(slot: String, ok: bool, info: Dictionary)
 signal workbench_overlay_changed(is_open: bool, repo_id: String)
 signal lab_experiment_updated(lab_key: String, state: Dictionary)
 signal artifact_saved(lab_key: String, result: Dictionary)
+signal contribution_promoted(lab_key: String, result: Dictionary)
 signal hub_anthro_policies_updated(policies: Array)
 signal hub_policy_load_failed(policy_id: String, result: Dictionary)
 
@@ -24,6 +25,8 @@ const OFFLINE_EXPERIMENT_HINT := "Local Settlement Hub offline -- run hub/start-
 const OWNER_AUTH_EXPERIMENT_HINT := "Owner sign-in required for repo experiments"
 const OFFLINE_ARTIFACT_HINT := "Local Settlement Hub offline -- run hub/start-hub.ps1 or uv run hub/settlement_hub.py"
 const OWNER_AUTH_ARTIFACT_HINT := "Owner sign-in required to save live repo artifacts"
+const OFFLINE_PROMOTE_HINT := "Local Settlement Hub offline -- use Export Contribution Bundle offline or run local Hub"
+const OWNER_AUTH_PROMOTE_HINT := "Owner sign-in required to promote contributions to live repo"
 const MAX_ARTIFACT_BYTES := 1048576
 const MAX_HUB_POLICY_BYTES := 16 * 1024 * 1024
 const LAB_PROXIMITY_RADIUS_M := 9.0
@@ -266,6 +269,8 @@ var last_merge_result: Dictionary = {}
 var last_save_sync_info: Dictionary = {}
 var lab_experiments: Dictionary = {}
 var last_artifact_saves: Dictionary = {}
+var last_promotion_results: Dictionary = {}
+var sim_sha: String = ""
 var hub_anthro_policies: Array[Dictionary] = []
 
 # Private token stored in memory only; never logged or serialized.
@@ -279,6 +284,7 @@ var _ws_peer: WebSocketPeer = null
 var _ws_connected_prev: bool = false
 var _hub_policy_load_epoch: int = 0
 var _last_artifact_emit_sig: String = ""
+var _last_promotion_emit_sig: String = ""
 
 
 func _ready() -> void:
@@ -297,6 +303,7 @@ func _exit_tree() -> void:
 			hub_js._onSaveSync = null
 			hub_js._onActionResult = null
 			hub_js._onArtifactResult = null
+			hub_js._onPromotionResult = null
 			hub_js._onAnthroPolicies = null
 			hub_js._onAnthroPolicyPayload = null
 	_js_callbacks.clear()
@@ -765,6 +772,9 @@ func detect_and_connect(cfg_path: String = DEFAULT_CFG_PATH) -> String:
 			var st := st_res["data"] as Dictionary
 			spectators_enabled = bool(st.get("spectators_enabled", false))
 			push_enabled = bool(st.get("push_enabled", false))
+			var st_sim_sha := str(st.get("sim_sha", st.get("simSha", ""))).strip_edges().to_lower()
+			if RobotFleetSim.is_valid_nonzero_hex_sha(st_sim_sha):
+				sim_sha = st_sim_sha
 			if bool(st.get("authenticated", false)):
 				var auth_role := str(st.get("role", "owner"))
 				_set_connection_state("connected", auth_role)
@@ -1577,6 +1587,243 @@ func save_experiment_artifact(
 	}
 
 
+func get_build_sim_sha() -> String:
+	if OS.has_feature("web"):
+		var win: Variant = JavaScriptBridge.get_interface("window")
+		if win != null:
+			var build_meta: Variant = win.__LIVING_SETTLEMENT_BUILD__
+			if build_meta != null:
+				var b_sha := str(build_meta.simSha if build_meta.simSha != null else "").strip_edges().to_lower()
+				if RobotFleetSim.is_valid_nonzero_hex_sha(b_sha):
+					return b_sha
+	return ""
+
+
+func resolve_sim_sha(explicit_sha: String = "") -> Dictionary:
+	var exp_clean := explicit_sha.strip_edges().to_lower()
+	if RobotFleetSim.is_valid_nonzero_hex_sha(exp_clean):
+		return {"sim_sha": exp_clean, "pinned": true, "source": "explicit"}
+	var hub_clean := sim_sha.strip_edges().to_lower()
+	if RobotFleetSim.is_valid_nonzero_hex_sha(hub_clean):
+		return {"sim_sha": hub_clean, "pinned": true, "source": "hub_client"}
+	var build_clean := get_build_sim_sha()
+	if RobotFleetSim.is_valid_nonzero_hex_sha(build_clean):
+		return {"sim_sha": build_clean, "pinned": true, "source": "build_manifest"}
+	if is_hub_connected():
+		return {"sim_sha": "auto", "pinned": false, "source": "hub_auto"}
+	return {"sim_sha": "", "pinned": false, "source": "unpinned_offline"}
+
+
+func resolve_repo_sha(lab_key: String = "workshop_experiments", explicit_sha: String = "") -> String:
+	var exp_clean := explicit_sha.strip_edges().to_lower()
+	if RobotFleetSim.is_valid_nonzero_hex_sha(exp_clean):
+		return exp_clean
+	var repo_id := map_lab_key_to_repo_id(lab_key)
+	if not repo_id.is_empty() and repos_by_id.has(repo_id) and repos_by_id[repo_id] is Dictionary:
+		var r := repos_by_id[repo_id] as Dictionary
+		var uh := str(r.get("user_head", "") if r.get("user_head", null) != null else "").strip_edges().to_lower()
+		if RobotFleetSim.is_valid_nonzero_hex_sha(uh):
+			return uh
+		var sh := str(r.get("sim_head", "") if r.get("sim_head", null) != null else "").strip_edges().to_lower()
+		if RobotFleetSim.is_valid_nonzero_hex_sha(sh):
+			return sh
+	return RobotFleetSim._read_pinned_anthro_repo_sha()
+
+
+func get_last_promotion_result(lab_key: String) -> Dictionary:
+	var clean := lab_key.strip_edges().to_lower()
+	if last_promotion_results.has(clean) and last_promotion_results[clean] is Dictionary:
+		return (last_promotion_results[clean] as Dictionary).duplicate(true)
+	return {}
+
+
+func record_contribution_promoted_result(lab_key: String, result: Dictionary, from_ws: bool = false) -> Dictionary:
+	var clean_lab := lab_key.strip_edges().to_lower()
+	var copy := result.duplicate(true)
+	copy["lab_key"] = clean_lab
+	var repo_s := str(copy.get("repo_id", map_lab_key_to_repo_id(clean_lab)))
+	var cid_s := str(copy.get("contribution_id", ""))
+	var sha_s := str(copy.get("sha256", copy.get("commit_sha", "")))
+	var sig := "%s|%s|%s" % [repo_s, cid_s, sha_s]
+	var is_dup_ws := from_ws and not sha_s.is_empty() and sig == _last_promotion_emit_sig
+	copy["duplicate_ws"] = is_dup_ws
+	if not clean_lab.is_empty():
+		last_promotion_results[clean_lab] = copy.duplicate(true)
+	if not is_dup_ws:
+		if not sha_s.is_empty():
+			_last_promotion_emit_sig = sig
+		contribution_promoted.emit(clean_lab, copy.duplicate(true))
+	return copy
+
+
+func promote_contribution(
+	lab_key: String,
+	bundle_json_or_dict: Variant,
+	auto_commit: bool = true
+) -> Dictionary:
+	_ensure_initialized()
+	var clean_lab := lab_key.strip_edges().to_lower()
+	if clean_lab.is_empty():
+		clean_lab = "workshop_experiments"
+	var repo_id := map_lab_key_to_repo_id(clean_lab)
+	if repo_id.is_empty():
+		var direct := lab_key.strip_edges()
+		if repos_by_id.has(direct):
+			repo_id = direct
+		else:
+			return {
+				"ok": false,
+				"reason": "unknown_lab",
+				"error": "unknown_lab",
+				"lab_key": clean_lab,
+			}
+
+	if connection_state == "offline_static" or connection_state == "connecting" or connection_state == "reconnecting":
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"error": "hub_offline",
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"message": OFFLINE_PROMOTE_HINT,
+		}
+
+	if not is_owner_authenticated():
+		return {
+			"ok": false,
+			"reason": "owner_auth_required",
+			"error": "owner_auth_required",
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"message": OWNER_AUTH_PROMOTE_HINT,
+		}
+
+	var bundle_dict: Dictionary = {}
+	var bundle_json: String = ""
+	if bundle_json_or_dict is Dictionary:
+		bundle_dict = (bundle_json_or_dict as Dictionary).duplicate(true)
+		bundle_json = JSON.stringify(bundle_dict, "  ", true)
+	elif bundle_json_or_dict is String:
+		bundle_json = str(bundle_json_or_dict)
+		var parser := JSON.new()
+		if parser.parse(bundle_json) != OK or not (parser.data is Dictionary):
+			return {
+				"ok": false,
+				"reason": "invalid_bundle_json",
+				"error": "invalid_bundle_json",
+				"lab_key": clean_lab,
+				"repo_id": repo_id,
+			}
+		bundle_dict = parser.data as Dictionary
+	else:
+		return {
+			"ok": false,
+			"reason": "invalid_bundle_type",
+			"error": "invalid_bundle_type",
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+		}
+
+	var utf8_bytes := bundle_json.to_utf8_buffer()
+	if utf8_bytes.is_empty():
+		return {"ok": false, "reason": "empty_content", "error": "empty_content", "lab_key": clean_lab, "repo_id": repo_id}
+	if utf8_bytes.size() > MAX_ARTIFACT_BYTES:
+		return {"ok": false, "reason": "payload_too_large", "error": "payload_too_large", "lab_key": clean_lab, "repo_id": repo_id}
+
+	var val := RobotFleetSim.validate_promotion_bundle_dict(bundle_dict)
+	if not bool(val.get("ok", false)):
+		return {
+			"ok": false,
+			"reason": str(val.get("reason", "invalid_bundle")),
+			"error": str(val.get("reason", "invalid_bundle")),
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+		}
+
+	var cid := str(bundle_dict.get("contribution_id", ""))
+	var query := "" if auto_commit else "?auto_commit=0"
+	var path := "/api/repos/%s/promote%s" % [repo_id.uri_encode(), query]
+
+	if _transport != null:
+		var res := _transport_request("POST", path, bundle_dict)
+		if bool(res.get("ok", false)) and res.get("data", null) is Dictionary:
+			var payload := (res["data"] as Dictionary).duplicate(true)
+			if payload.get("repo", null) is Dictionary:
+				_apply_single_repo(payload["repo"] as Dictionary)
+			payload["ok"] = true
+			payload["lab_key"] = clean_lab
+			payload["repo_id"] = str(payload.get("repo_id", repo_id))
+			payload["contribution_id"] = str(payload.get("contribution_id", cid))
+			return record_contribution_promoted_result(clean_lab, payload)
+		var fail := {
+			"ok": false,
+			"status": int(res.get("status", 0)),
+			"reason": str(res.get("error", "promotion_failed")),
+			"error": str(res.get("error", "promotion_failed")),
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"contribution_id": cid,
+		}
+		return record_contribution_promoted_result(clean_lab, fail)
+
+	if OS.has_feature("web"):
+		var hub_js: Variant = _get_web_hub_bridge()
+		if hub_js != null and _is_web_hub_present():
+			hub_js.promoteContribution(clean_lab, bundle_json, auto_commit)
+			return {
+				"ok": true,
+				"async_pending": true,
+				"lab_key": clean_lab,
+				"repo_id": repo_id,
+				"contribution_id": cid,
+			}
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"error": "hub_offline",
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+		}
+
+	if connection_state == "connected" and not hub_base_url.is_empty():
+		_native_fetch_json("POST", path, bundle_dict, func(ok: bool, status: int, data: Variant, err_msg: String) -> void:
+			if ok and data is Dictionary:
+				var payload := (data as Dictionary).duplicate(true)
+				if payload.get("repo", null) is Dictionary:
+					_apply_single_repo(payload["repo"] as Dictionary)
+				payload["ok"] = true
+				payload["lab_key"] = clean_lab
+				payload["repo_id"] = str(payload.get("repo_id", repo_id))
+				payload["contribution_id"] = str(payload.get("contribution_id", cid))
+				record_contribution_promoted_result(clean_lab, payload)
+			else:
+				record_contribution_promoted_result(clean_lab, {
+					"ok": false,
+					"status": status,
+					"reason": err_msg,
+					"error": err_msg,
+					"lab_key": clean_lab,
+					"repo_id": repo_id,
+					"contribution_id": cid,
+				})
+		)
+		return {
+			"ok": true,
+			"async_pending": true,
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"contribution_id": cid,
+		}
+
+	return {
+		"ok": false,
+		"reason": "not_connected",
+		"error": "not_connected",
+		"lab_key": clean_lab,
+		"repo_id": repo_id,
+	}
+
+
 func get_hub_anthro_policies() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	for entry in hub_anthro_policies:
@@ -2004,6 +2251,7 @@ func get_hub_snapshot() -> Dictionary:
 		"connection_state": connection_state,
 		"authenticated": authenticated,
 		"role": role,
+		"sim_sha": sim_sha,
 		"repo_count": repos_by_id.size() if _using_live_repos else 0,
 		"catalog_repo_count": repos_by_id.size(),
 		"live_anchor_count": live_overlay.get_live_anchor_count() if live_overlay != null else 0,
@@ -2017,6 +2265,7 @@ func get_hub_snapshot() -> Dictionary:
 		"repos": repo_summaries,
 		"lab_experiments": _build_lab_experiments_snapshot(),
 		"last_artifact_saves": last_artifact_saves.duplicate(true),
+		"last_promotion_results": last_promotion_results.duplicate(true),
 		"hub_anthro_policies": get_hub_anthro_policies(),
 	}
 
@@ -2114,6 +2363,21 @@ func _handle_ws_event(event_dict: Dictionary) -> void:
 				record_artifact_save_result(matched_lab, art_payload, true)
 			else:
 				artifact_saved.emit(art_repo_id, art_payload)
+
+		"repo.contribution_promoted":
+			var prom_repo_id := str(event_dict.get("repo_id", "")).strip_edges()
+			var matched_prom_lab := str(REPO_CANONICAL_LAB_KEY.get(prom_repo_id, ""))
+			if matched_prom_lab.is_empty():
+				for lk in LAB_ARTIFACT_REPOS.keys():
+					if str(LAB_ARTIFACT_REPOS[lk]) == prom_repo_id:
+						matched_prom_lab = str(lk)
+						break
+			var prom_payload := event_dict.duplicate(true)
+			prom_payload["ok"] = true
+			if not matched_prom_lab.is_empty():
+				record_contribution_promoted_result(matched_prom_lab, prom_payload, true)
+			else:
+				contribution_promoted.emit(prom_repo_id, prom_payload)
 
 		"repo.merged":
 			var repo_id := str(event_dict.get("repo_id", ""))
@@ -2259,6 +2523,7 @@ func _wire_web_hub_callbacks() -> void:
 	var cb_save := JavaScriptBridge.create_callback(_on_js_save_sync)
 	var cb_act := JavaScriptBridge.create_callback(_on_js_hub_action_result)
 	var cb_art := JavaScriptBridge.create_callback(_on_js_hub_artifact_result)
+	var cb_prom := JavaScriptBridge.create_callback(_on_js_hub_promotion_result)
 	var cb_pols := JavaScriptBridge.create_callback(_on_js_hub_anthro_policies)
 	var cb_pol_payload := JavaScriptBridge.create_callback(_on_js_hub_anthro_policy_payload)
 
@@ -2270,6 +2535,7 @@ func _wire_web_hub_callbacks() -> void:
 	_js_callbacks.append(cb_save)
 	_js_callbacks.append(cb_act)
 	_js_callbacks.append(cb_art)
+	_js_callbacks.append(cb_prom)
 	_js_callbacks.append(cb_pols)
 	_js_callbacks.append(cb_pol_payload)
 
@@ -2281,6 +2547,7 @@ func _wire_web_hub_callbacks() -> void:
 	hub_js._onSaveSync = cb_save
 	hub_js._onActionResult = cb_act
 	hub_js._onArtifactResult = cb_art
+	hub_js._onPromotionResult = cb_prom
 	hub_js._onAnthroPolicies = cb_pols
 	hub_js._onAnthroPolicyPayload = cb_pol_payload
 	_js_wired = true
@@ -2298,6 +2565,9 @@ func _on_js_hub_state(js_args: Array) -> void:
 	reconnect_attempt = int(d.get("reconnectAttempt", reconnect_attempt))
 	next_reconnect_delay_sec = float(d.get("nextReconnectDelaySec", next_reconnect_delay_sec))
 	last_error = str(d.get("lastError", ""))
+	var js_sim_sha := str(d.get("simSha", d.get("sim_sha", ""))).strip_edges().to_lower()
+	if RobotFleetSim.is_valid_nonzero_hex_sha(js_sim_sha):
+		sim_sha = js_sim_sha
 	var st := str(d.get("state", "offline_static"))
 	var rl := str(d.get("role", ""))
 	_set_connection_state(st, rl)
@@ -2419,6 +2689,37 @@ func _on_js_hub_artifact_result(js_args: Array) -> void:
 		})
 
 
+func _on_js_hub_promotion_result(js_args: Array) -> void:
+	if js_args.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(str(js_args[0]))
+	if not (parsed is Dictionary):
+		return
+	var d := parsed as Dictionary
+	var lab_key := str(d.get("lab_key", "")).strip_edges().to_lower()
+	var repo_id := str(d.get("repo_id", "")).strip_edges()
+	var ok := bool(d.get("ok", false))
+	if ok and d.get("data", null) is Dictionary:
+		var payload := (d["data"] as Dictionary).duplicate(true)
+		if payload.get("repo", null) is Dictionary:
+			_apply_single_repo(payload["repo"] as Dictionary)
+		payload["ok"] = true
+		payload["lab_key"] = lab_key
+		payload["repo_id"] = str(payload.get("repo_id", repo_id))
+		payload["contribution_id"] = str(payload.get("contribution_id", d.get("contribution_id", "")))
+		record_contribution_promoted_result(lab_key, payload)
+	else:
+		record_contribution_promoted_result(lab_key, {
+			"ok": false,
+			"lab_key": lab_key,
+			"repo_id": repo_id,
+			"contribution_id": str(d.get("contribution_id", "")),
+			"status": int(d.get("status", 0)),
+			"reason": str(d.get("error", "promotion_failed")),
+			"error": str(d.get("error", "promotion_failed")),
+		})
+
+
 func _on_js_hub_anthro_policies(js_args: Array) -> void:
 	if js_args.is_empty():
 		return
@@ -2485,6 +2786,9 @@ func _start_native_auth_probe() -> void:
 		var st := data as Dictionary
 		spectators_enabled = bool(st.get("spectators_enabled", false))
 		push_enabled = bool(st.get("push_enabled", false))
+		var st_sim_sha := str(st.get("sim_sha", st.get("simSha", ""))).strip_edges().to_lower()
+		if RobotFleetSim.is_valid_nonzero_hex_sha(st_sim_sha):
+			sim_sha = st_sim_sha
 		if bool(st.get("authenticated", false)):
 			last_error = ""
 			reconnect_attempt = 0
