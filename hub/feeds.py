@@ -4,10 +4,377 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
+import stat
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from hub.registry import RepoEntry
+
+ANTHRO_POLICY_SCHEMA = "humanoid-robotics/anthro-policy/1"
+ANTHRO_POLICY_OBS_DIM = 1515
+ANTHRO_POLICY_ACTION_DIM = 416
+ANTHRO_POLICY_MIN_TRAINED_STEPS = 100000
+MAX_ANTHRO_POLICY_BYTES = 16 * 1024 * 1024  # 16 MiB
+MAX_DISCOVERED_ANTHRO_POLICIES = 32
+MAX_ANTHRO_SCAN_CANDIDATES = 256
+MAX_RL_RUNS_DEPTH = 3
+
+ANTHRO_POLICY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", re.ASCII)
+SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$", re.ASCII)
+FORBIDDEN_POLICY_IDS = frozenset({"__proto__", "constructor", "prototype"})
+VALID_POLICY_ACTIVATIONS = frozenset({"tanh", "relu", "linear"})
+GENERIC_POLICY_STEMS = frozenset({"policy", "exported_policy", "latest", "best", "checkpoint", "model"})
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-standard JSON constant not allowed: {token}")
+
+
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_printable_ascii(text: str) -> bool:
+    return all(32 <= ord(ch) <= 126 for ch in text)
+
+
+def is_valid_anthro_policy_id(policy_id: str) -> bool:
+    """Validate an Anthro policy ID against ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ with zero traversal or prototype keys."""
+    if not isinstance(policy_id, str) or not policy_id:
+        return False
+    if ".." in policy_id or "/" in policy_id or "\\" in policy_id:
+        return False
+    if policy_id.lower() in FORBIDDEN_POLICY_IDS:
+        return False
+    return ANTHRO_POLICY_ID_RE.fullmatch(policy_id) is not None
+
+
+def _sanitize_policy_id_token(raw: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw)
+    cleaned = re.sub(r"\.{2,}", ".", cleaned)
+    cleaned = cleaned.strip("._-")
+    if not cleaned:
+        return ""
+    if not cleaned[0].isalnum():
+        cleaned = "p_" + cleaned
+    cleaned = cleaned[:64]
+    if not is_valid_anthro_policy_id(cleaned):
+        return ""
+    return cleaned
+
+
+def _read_regular_file_bounded(path: Path, root_real: Path, max_bytes: int) -> tuple[bytes, os.stat_result] | None:
+    """Safely read a regular file strictly inside `root_real` without following symlinks escaping root."""
+    try:
+        resolved = path.resolve(strict=True)
+    except (RuntimeError, OSError):
+        return None
+    if not resolved.is_relative_to(root_real):
+        return None
+    rel_parts = resolved.relative_to(root_real).parts
+    if any(seg.lower() == ".git" for seg in rel_parts):
+        return None
+
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        if os.name != "nt":
+            fd = os.open(str(resolved), os.O_RDONLY | nofollow)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    return None
+                if st.st_size <= 0 or st.st_size > max_bytes:
+                    return None
+                with os.fdopen(fd, "rb") as fh:
+                    fd = -1
+                    raw = fh.read(max_bytes + 1)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+        else:
+            st = resolved.stat()
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            if st.st_size <= 0 or st.st_size > max_bytes:
+                return None
+            with resolved.open("rb") as fh:
+                raw = fh.read(max_bytes + 1)
+    except OSError:
+        return None
+
+    if not raw or len(raw) > max_bytes:
+        return None
+    return raw, st
+
+
+def validate_anthro_policy_bytes(raw: bytes) -> dict[str, Any] | None:
+    """Validate raw policy JSON bytes fail-closed; return normalized metadata dict or None."""
+    if not raw or len(raw) > MAX_ANTHRO_POLICY_BYTES:
+        return None
+    try:
+        doc = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    if any(k in doc for k in FORBIDDEN_POLICY_IDS):
+        return None
+
+    if doc.get("schema") != ANTHRO_POLICY_SCHEMA:
+        return None
+
+    robot_id = doc.get("robot_id")
+    if robot_id is not None and robot_id != "":
+        if not isinstance(robot_id, str) or robot_id.strip() != "anthro-01":
+            return None
+
+    if not _is_strict_int(doc.get("obs_dim")) or int(doc["obs_dim"]) != ANTHRO_POLICY_OBS_DIM:
+        return None
+    if not _is_strict_int(doc.get("action_dim")) or int(doc["action_dim"]) != ANTHRO_POLICY_ACTION_DIM:
+        return None
+
+    layers = doc.get("layers")
+    if not isinstance(layers, list) or not (1 <= len(layers) <= 32):
+        return None
+    expected_in = ANTHRO_POLICY_OBS_DIM
+    for layer in layers:
+        if not isinstance(layer, dict):
+            return None
+        if any(k in layer for k in FORBIDDEN_POLICY_IDS):
+            return None
+        in_dim = layer.get("in_dim")
+        out_dim = layer.get("out_dim")
+        if not _is_strict_int(in_dim) or not _is_strict_int(out_dim):
+            return None
+        if in_dim != expected_in or in_dim <= 0 or out_dim <= 0 or out_dim > 16384:
+            return None
+        act = layer.get("activation")
+        if not isinstance(act, str) or act.strip().lower() not in VALID_POLICY_ACTIVATIONS:
+            return None
+        w_b64 = layer.get("weight_f32_b64")
+        b_b64 = layer.get("bias_f32_b64")
+        if not isinstance(w_b64, str) or not w_b64.strip():
+            return None
+        if not isinstance(b_b64, str) or not b_b64.strip():
+            return None
+        expected_in = out_dim
+    if expected_in != ANTHRO_POLICY_ACTION_DIM:
+        return None
+
+    raw_quality = doc.get("quality")
+    if not isinstance(raw_quality, str):
+        return None
+    quality = raw_quality.strip()
+    if not quality or len(quality) > 64 or not _is_printable_ascii(quality):
+        return None
+
+    raw_steps = doc.get("training_steps")
+    if not _is_strict_int(raw_steps) or int(raw_steps) < 0:
+        return None
+    training_steps = int(raw_steps)
+
+    task = "stand_balance"
+    raw_task = doc.get("task")
+    if raw_task is not None:
+        if not isinstance(raw_task, str):
+            return None
+        clean_task = raw_task.strip()
+        if clean_task:
+            if len(clean_task) > 64 or not _is_printable_ascii(clean_task):
+                return None
+            task = clean_task
+
+    physics_sha = ""
+    raw_sha = doc.get("physics_xml_sha256")
+    if raw_sha is not None and raw_sha != "":
+        if not isinstance(raw_sha, str) or SHA256_HEX_RE.fullmatch(raw_sha.strip()) is None:
+            return None
+        physics_sha = raw_sha.strip().lower()
+
+    q_low = quality.lower()
+    is_untrained = ("untrained" in q_low) or ("smoke" in q_low) or (training_steps < ANTHRO_POLICY_MIN_TRAINED_STEPS)
+
+    return {
+        "quality": quality,
+        "training_steps": training_steps,
+        "task": task,
+        "is_untrained": is_untrained,
+        "physics_xml_sha256": physics_sha,
+    }
+
+
+def _collect_json_candidates(root_real: Path) -> list[tuple[Path, str]]:
+    """Collect candidate policy JSON files from robots/anthro-01/policies/ and rl/runs/ (depth <= 3)."""
+    candidates: list[tuple[Path, str]] = []
+
+    # 1. robots/anthro-01/policies/*.json
+    policies_dir = root_real / "robots" / "anthro-01" / "policies"
+    try:
+        if policies_dir.exists() and not policies_dir.is_symlink():
+            pdir_real = policies_dir.resolve(strict=True)
+            if pdir_real.is_relative_to(root_real) and pdir_real.is_dir():
+                for child in sorted(pdir_real.iterdir(), key=lambda p: p.name):
+                    if child.suffix.lower() != ".json":
+                        continue
+                    try:
+                        creal = child.resolve(strict=True)
+                    except (RuntimeError, OSError):
+                        continue
+                    if not creal.is_relative_to(root_real) or not creal.is_file():
+                        continue
+                    rel = creal.relative_to(root_real).as_posix()
+                    candidates.append((creal, rel))
+    except (RuntimeError, OSError):
+        pass
+
+    # 2. rl/runs/**/*.json up to depth 3 inside rl/runs
+    runs_dir = root_real / "rl" / "runs"
+    try:
+        if runs_dir.exists() and not runs_dir.is_symlink():
+            runs_real = runs_dir.resolve(strict=True)
+            if runs_real.is_relative_to(root_real) and runs_real.is_dir():
+                visited_dirs: set[tuple[int, int]] = set()
+
+                def _walk(cur_dir: Path, depth: int) -> None:
+                    if len(candidates) >= MAX_ANTHRO_SCAN_CANDIDATES:
+                        return
+                    try:
+                        st = cur_dir.stat()
+                    except OSError:
+                        return
+                    key = (st.st_dev, st.st_ino)
+                    if key in visited_dirs:
+                        return
+                    visited_dirs.add(key)
+
+                    try:
+                        children = sorted(cur_dir.iterdir(), key=lambda p: p.name)
+                    except OSError:
+                        return
+
+                    for child in children:
+                        if len(candidates) >= MAX_ANTHRO_SCAN_CANDIDATES:
+                            return
+                        if child.name.lower() == ".git" or child.name.startswith("."):
+                            continue
+                        try:
+                            creal = child.resolve(strict=True)
+                        except (RuntimeError, OSError):
+                            continue
+                        if not creal.is_relative_to(root_real):
+                            continue
+                        if creal.is_dir():
+                            if depth < MAX_RL_RUNS_DEPTH:
+                                _walk(creal, depth + 1)
+                        elif creal.is_file() and child.suffix.lower() == ".json":
+                            rel = creal.relative_to(root_real).as_posix()
+                            candidates.append((creal, rel))
+
+                _walk(runs_real, 0)
+    except (RuntimeError, OSError):
+        pass
+
+    return candidates
+
+
+def discover_anthro_policies(roots: list[Path]) -> list[tuple[dict[str, Any], Path, Path]]:
+    """Scan ordered humanoid-robotics roots read-only and return (summary_dict, resolved_file, root_real)."""
+    discovered: list[tuple[dict[str, Any], Path, Path]] = []
+    seen_relpaths: set[str] = set()
+    seen_policy_ids: set[str] = set()
+    scanned = 0
+
+    for raw_root in roots:
+        if raw_root is None or not raw_root.is_dir():
+            continue
+        try:
+            root_real = raw_root.resolve(strict=True)
+        except (RuntimeError, OSError):
+            continue
+
+        for file_real, relpath in _collect_json_candidates(root_real):
+            if len(discovered) >= MAX_DISCOVERED_ANTHRO_POLICIES:
+                break
+            if scanned >= MAX_ANTHRO_SCAN_CANDIDATES:
+                break
+            if relpath in seen_relpaths:
+                continue
+            scanned += 1
+
+            read_res = _read_regular_file_bounded(file_real, root_real, MAX_ANTHRO_POLICY_BYTES)
+            if read_res is None:
+                continue
+            raw_bytes, st = read_res
+            meta = validate_anthro_policy_bytes(raw_bytes)
+            if meta is None:
+                continue
+
+            stem = file_real.stem
+            parent_name = file_real.parent.name
+            if relpath.startswith("rl/runs/") and stem.lower() in GENERIC_POLICY_STEMS and parent_name != "runs":
+                candidate_id = _sanitize_policy_id_token(f"{parent_name}_{stem}")
+            else:
+                candidate_id = _sanitize_policy_id_token(stem)
+                if candidate_id in seen_policy_ids and parent_name not in ("policies", "runs"):
+                    candidate_id = _sanitize_policy_id_token(f"{parent_name}_{stem}")
+
+            if not candidate_id or candidate_id in seen_policy_ids:
+                continue
+
+            seen_relpaths.add(relpath)
+            seen_policy_ids.add(candidate_id)
+
+            mtime_utc = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            summary = {
+                "policy_id": candidate_id,
+                "filename": file_real.name,
+                "quality": meta["quality"],
+                "training_steps": meta["training_steps"],
+                "task": meta["task"],
+                "is_untrained": meta["is_untrained"],
+                "physics_xml_sha256": meta["physics_xml_sha256"],
+                "source_relpath": relpath,
+                "bytes": len(raw_bytes),
+                "mtime_utc": mtime_utc,
+            }
+            discovered.append((summary, file_real, root_real))
+
+        if len(discovered) >= MAX_DISCOVERED_ANTHRO_POLICIES:
+            break
+
+    return discovered
+
+
+def count_repo_artifacts(worktree_path: Path | None) -> int:
+    """Count regular .json/.md artifact files strictly inside <worktree>/experiments/settlement_runs/."""
+    if worktree_path is None or not worktree_path.is_dir():
+        return 0
+    try:
+        wt_real = worktree_path.resolve(strict=True)
+        art_dir = wt_real / "experiments" / "settlement_runs"
+        if not art_dir.exists() or art_dir.is_symlink():
+            return 0
+        art_real = art_dir.resolve(strict=True)
+        if not art_real.is_relative_to(wt_real) or not art_real.is_dir():
+            return 0
+        count = 0
+        for child in art_real.iterdir():
+            if child.is_symlink():
+                continue
+            if child.suffix.lower() not in (".json", ".md"):
+                continue
+            try:
+                creal = child.resolve(strict=True)
+            except (RuntimeError, OSError):
+                continue
+            if creal.is_relative_to(art_real) and creal.is_file():
+                count += 1
+        return count
+    except (RuntimeError, OSError):
+        return 0
 
 
 def _sha256_bytes(raw: bytes) -> str:

@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Living Settlement Hub -- Read-Only Spectator Gallery</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b111a;
+      --surface: #111b2a;
+      --surface-alt: #162336;
+      --border: #23344d;
+      --text: #e6f0fb;
+      --muted: #8ea6c2;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+    }
+
+    .banner {
+      background: linear-gradient(90deg, #0f2035 0%, #132840 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 0.75rem 1.25rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .banner-tag {
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      letter-spacing: 0.03em;
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.65rem;
+    }
+
+    button {
+      appearance: none;
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.42rem 0.85rem;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      cursor: pointer;
+    }
+
+    button:hover {
+      border-color: var(--accent);
+    }
+
+    button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    main {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 1.4rem 1.25rem 2.5rem;
+      display: grid;
+      gap: 1.25rem;
+    }
+
+    header h1 {
+      margin: 0 0 0.25rem;
+      font-size: 1.45rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .status-line {
+      margin-top: 0.5rem;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .status-line[data-state="error"] {
+      color: var(--bad);
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.15rem;
+    }
+
+    .panel h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1rem;
+      font-family: var(--mono);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 0.75rem;
+    }
+
+    .kpi-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem 0.9rem;
+    }
+
+    .kpi-label {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    .kpi-value {
+      margin-top: 0.25rem;
+      font-family: var(--mono);
+      font-size: 1.18rem;
+      font-weight: 600;
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+
+    .table-container {
+      container-type: inline-size;
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+
+    .table-container:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+
+    thead th {
+      position: sticky;
+      top: 0;
+      background: var(--surface-alt);
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      text-align: left;
+      padding: 0.65rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    tbody td {
+      padding: 0.65rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .mono {
+      font-family: var(--mono);
+      font-size: 0.82rem;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 0.14rem 0.5rem;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+
+    .badge-ok {
+      color: var(--ok);
+      border-color: rgba(34, 197, 94, 0.45);
+    }
+
+    .badge-warn {
+      color: var(--warn);
+      border-color: rgba(245, 158, 11, 0.45);
+    }
+
+    .badge-bad {
+      color: var(--bad);
+      border-color: rgba(239, 68, 68, 0.45);
+    }
+
+    .empty-note {
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 0.84rem;
+      margin: 0.25rem 0 0;
+    }
+
+    footer {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 1.25rem 2rem;
+      color: var(--muted);
+      font-size: 0.8rem;
+      font-family: var(--mono);
+    }
+
+    @container (width < 640px) {
+      thead {
+        display: none;
+      }
+
+      tbody tr {
+        display: block;
+        border-bottom: 1px solid var(--border);
+        padding: 0.5rem 0;
+      }
+
+      tbody td {
+        display: flex;
+        justify-content: space-between;
+        gap: 0.75rem;
+        border-bottom: none;
+        padding: 0.35rem 0.75rem;
+      }
+
+      tbody td::before {
+        content: attr(data-label);
+        font-family: var(--mono);
+        font-size: 0.74rem;
+        color: var(--muted);
+        text-transform: uppercase;
+        flex: 0 0 auto;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="banner" role="banner">
+    <div class="banner-tag">Read-Only Spectator View -- Hosted locally by settlement owner</div>
+    <div class="controls">
+      <button id="refreshBtn" type="button">Refresh Now</button>
+      <label class="toggle-label">
+        <input id="autoRefreshToggle" type="checkbox" checked>
+        Auto-refresh (10s)
+      </label>
+    </div>
+  </div>
+
+  <main>
+    <header>
+      <h1>Living Settlement Sim -- Research Gallery</h1>
+      <p class="subtitle">
+        Personal hobby and learning workbench readout (AI-assisted engineering). Read-only summary of synced workspace repositories, saved settlement telemetry, and discovered Anthro-01 RL policies.
+      </p>
+      <div id="statusLine" class="status-line" aria-live="polite">Loading summary...</div>
+    </header>
+
+    <section class="panel" aria-labelledby="saveHeading">
+      <h2 id="saveHeading">Latest Settlement Snapshot</h2>
+      <div id="saveKpis" class="kpi-grid"></div>
+      <p id="saveEmpty" class="empty-note" hidden>No hub settlement save recorded yet.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="reposHeading">
+      <h2 id="reposHeading">Synced Research Repositories</h2>
+      <div class="table-container" tabindex="0" role="region" aria-labelledby="reposHeading">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Repository</th>
+              <th scope="col">Zone</th>
+              <th scope="col">Sync State</th>
+              <th scope="col">HEAD SHA</th>
+              <th scope="col">Latest Action</th>
+              <th scope="col">Artifacts</th>
+            </tr>
+          </thead>
+          <tbody id="reposBody"></tbody>
+        </table>
+      </div>
+      <p id="reposEmpty" class="empty-note" hidden>No repositories registered.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="policiesHeading">
+      <h2 id="policiesHeading">Auto-Discovered Anthro-01 RL Policies</h2>
+      <div class="table-container" tabindex="0" role="region" aria-labelledby="policiesHeading">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Policy ID</th>
+              <th scope="col">Quality</th>
+              <th scope="col">Steps</th>
+              <th scope="col">Task</th>
+              <th scope="col">Size</th>
+              <th scope="col">Updated (UTC)</th>
+            </tr>
+          </thead>
+          <tbody id="policiesBody"></tbody>
+        </table>
+      </div>
+      <p id="policiesEmpty" class="empty-note" hidden>No Anthro-01 RL policy exports discovered yet.</p>
+    </section>
+  </main>
+
+  <footer>
+    Spectator mode is strictly read-only. Write controls, terminal sessions, host filesystem paths, and credentials are never exposed on this view.
+  </footer>
+
+  <script src="/static/spectator.js" defer></script>
+</body>
+</html>

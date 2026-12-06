@@ -438,8 +438,10 @@ var _ml_exc_slider: HSlider = null
 var _ml_exc_spin: SpinBox = null
 var _ml_policy_opt: OptionButton = null
 var _ml_policy_ids: Array[String] = []
+var _ml_hub_unloaded_policy_ids: Dictionary = {}
 var _last_ml_policy_sig: String = ""
 var _ml_load_policy_btn: Button = null
+var _ml_refresh_hub_policies_btn: Button = null
 var _ml_policy_badge_panel: PanelContainer = null
 var _ml_policy_badge_label: Label = null
 var _ml_policy_warning_panel: PanelContainer = null
@@ -456,6 +458,13 @@ var _ml_status_label: Label = null
 # In-game live repo experiment strips across Bioprinting, Regen, Grow Room, and Motor Lab
 var _lab_exp_buttons: Dictionary = {}
 var _lab_exp_status_labels: Dictionary = {}
+var _lab_artifact_buttons: Dictionary = {}
+
+# Client-side 3-slot local save controls in SettingsSavePanel
+var _local_slot_meta_labels: Dictionary = {}
+var _local_slot_load_buttons: Dictionary = {}
+var _local_slot_delete_buttons: Dictionary = {}
+var _local_slot_status_label: Label = null
 
 # Lab Workbench / Hub drawer controls (Offline static hint + Native desktop workbench)
 var _selected_workbench_repo_id: String = "humanoid-robotics"
@@ -1107,6 +1116,7 @@ func open_panel(panel_name: String) -> bool:
 		sync_voice_controls_from_bridge()
 		sync_provider_controls_from_bridge(true)
 		_sync_sidecar_controls_from_sim()
+		refresh_local_save_slots()
 		if _save_json_text != null and _save_json_text.text.strip_edges().is_empty() and sim != null:
 			_save_json_text.text = sim.serialize_save_json()
 
@@ -2217,8 +2227,77 @@ func export_workshop_experiments_csv(robot_id: String = "") -> String:
 	return out
 
 
+func build_lab_artifact_payload(lab_key: String = "workshop_experiments") -> Dictionary:
+	var clean_key := lab_key.strip_edges().to_lower()
+	var day_num := (sim.clock.day_index + 1) if sim != null else 1
+	var sim_h := snappedf(sim.clock.sim_hours, 0.01) if sim != null else 0.0
+	var biome := sim.biome_id if sim != null else BiomeConfig.DEFAULT_BIOME_ID
+	if clean_key == "bioprinting":
+		var bp_data: Dictionary = sim.bio_labs.bioprinting.duplicate(true) if (sim != null and sim.bio_labs != null) else {}
+		var doc := {
+			"schema": "living-settlement-sim/bioprinting-telemetry/1",
+			"lab_key": "bioprinting",
+			"day": day_num,
+			"sim_hours": sim_h,
+			"biome_id": biome,
+			"simulation_only": true,
+			"bioprinting": bp_data,
+		}
+		return {
+			"lab_key": "bioprinting",
+			"repo_id": "bioprinting-workbench",
+			"filename": "bioprint-day%03d_batch.json" % day_num,
+			"content": JSON.stringify(doc, "  "),
+		}
+	if clean_key == "grow":
+		var hydro_data: Dictionary = {}
+		if sim != null and sim.hydro != null:
+			hydro_data = {
+				"ppfd_umol": snappedf(sim.hydro.ppfd_umol, 0.1),
+				"photoperiod_h": snappedf(sim.hydro.photoperiod_h, 0.1),
+				"target_temp_c": snappedf(sim.hydro.target_temp_c, 0.1),
+				"actual_temp_c": snappedf(sim.hydro.actual_temp_c, 0.1),
+				"target_rh_pct": snappedf(sim.hydro.target_rh_pct, 0.1),
+				"actual_rh_pct": snappedf(sim.hydro.actual_rh_pct, 0.1),
+				"vpd_kpa": snappedf(sim.hydro.vpd_kpa, 0.001),
+				"irrigation_l_per_h": snappedf(sim.hydro.irrigation_l_per_h, 0.1),
+				"salt_ec_ms": snappedf(sim.hydro.salt_ec_ms, 0.01),
+				"co2_ppm": snappedf(sim.hydro.co2_ppm, 1.0),
+				"crop_health_pct": snappedf(sim.hydro.crop_health_pct, 0.1),
+				"biomass_kg": snappedf(sim.hydro.biomass_kg, 0.01),
+				"harvested_food_kg": snappedf(sim.hydro.harvested_food_kg, 0.01),
+				"rack_count": sim.hydro.rack_count,
+				"visual_tint_state": sim.hydro.visual_tint_state,
+			}
+		var doc := {
+			"schema": "living-settlement-sim/grow-telemetry/1",
+			"lab_key": "grow",
+			"day": day_num,
+			"sim_hours": sim_h,
+			"biome_id": biome,
+			"simulation_only": true,
+			"hydroponics": hydro_data,
+		}
+		return {
+			"lab_key": "grow",
+			"repo_id": "rural-florida-agriculture",
+			"filename": "grow-day%03d_hydroponics.json" % day_num,
+			"content": JSON.stringify(doc, "  "),
+		}
+	var payload_json := sim.robots.export_experiment_runs_json("") if sim != null else "{\"runs\":[]}"
+	var run_count := sim.robots.experiment_runs.size() if (sim != null and sim.robots != null) else 0
+	return {
+		"lab_key": clean_key,
+		"repo_id": "humanoid-robotics",
+		"filename": "exp-day%03d_runs%03d.json" % [day_num, run_count],
+		"content": payload_json,
+	}
+
+
 func request_save_experiment_artifact(lab_key: String = "workshop_experiments") -> Dictionary:
-	var payload_json := sim.robots.export_experiment_runs_json("") if sim != null else ""
+	var built := build_lab_artifact_payload(lab_key)
+	var payload_json := str(built.get("content", ""))
+	var filename := str(built.get("filename", "settlement_run.json"))
 	var is_owner := (
 		hub_client != null
 		and hub_client.connection_state == "connected"
@@ -2228,17 +2307,29 @@ func request_save_experiment_artifact(lab_key: String = "workshop_experiments") 
 	if not is_owner:
 		var hint := "Connect Local Hub as owner to save runs to live repo (JSON/CSV export works offline)."
 		show_toast(hint, false)
-		if _ws_status_label != null:
+		if _ws_status_label != null and (lab_key == "workshop_experiments" or lab_key == "workshop"):
 			_ws_status_label.text = hint
 			_ws_status_label.add_theme_color_override("font_color", COL_AMBER)
-		return {"ok": false, "reason": "hub_offline", "lab_key": lab_key, "payload_bytes": payload_json.length()}
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"lab_key": lab_key,
+			"filename": filename,
+			"payload_bytes": payload_json.length(),
+		}
 	save_experiment_artifact_requested.emit(lab_key, payload_json)
-	var ok_msg := "Queued experiment artifact save (%d bytes) for Local Hub." % payload_json.length()
+	var ok_msg := "Queued %s (%d bytes) for Local Hub." % [filename, payload_json.length()]
 	show_toast(ok_msg, false)
-	if _ws_status_label != null:
+	if _ws_status_label != null and (lab_key == "workshop_experiments" or lab_key == "workshop"):
 		_ws_status_label.text = ok_msg
 		_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
-	return {"ok": true, "reason": "queued", "lab_key": lab_key, "payload_bytes": payload_json.length()}
+	return {
+		"ok": true,
+		"reason": "queued",
+		"lab_key": lab_key,
+		"filename": filename,
+		"payload_bytes": payload_json.length(),
+	}
 
 
 func complete_freelance_contract(contract_id: String) -> Dictionary:
@@ -4795,7 +4886,13 @@ func _build_grow_console_modal() -> void:
 	_grow_warnings_label.scroll_active = false
 	warn_card.add_child(_grow_warnings_label)
 
-	_build_lab_experiment_card(content, "grow", "GrowLabRunExperimentBtn", "GrowLabExperimentStatusLabel")
+	_build_lab_experiment_card(
+		content,
+		"grow",
+		"GrowLabRunExperimentBtn",
+		"GrowLabExperimentStatusLabel",
+		"GrowLabSaveArtifactBtn"
+	)
 
 
 func _add_slider_spin_row(grid: GridContainer, label_text: String, min_v: float, max_v: float, step_v: float, init_v: float) -> Dictionary:
@@ -5916,6 +6013,84 @@ func _build_settings_save_modal() -> void:
 	_sc_sidecar_status_label.add_theme_color_override("font_color", COL_MUTED)
 	sc_vbox.add_child(_sc_sidecar_status_label)
 
+	# Client-Side 3-Slot Local Save Manager (browser localStorage / native user://save_slots/)
+	var slots_card := PanelContainer.new()
+	slots_card.name = "LocalSaveSlotsCard"
+	slots_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 8, 6))
+	body.add_child(slots_card)
+
+	var slots_vb := VBoxContainer.new()
+	slots_vb.add_theme_constant_override("separation", 5)
+	slots_card.add_child(slots_vb)
+
+	var slots_hdr := Label.new()
+	slots_hdr.text = "LOCAL SAVE SLOTS (BROWSER LOCALSTORAGE / DESKTOP USER DATA)"
+	slots_hdr.add_theme_font_size_override("font_size", 11)
+	slots_hdr.add_theme_color_override("font_color", COL_CYAN)
+	slots_vb.add_child(slots_hdr)
+
+	var slot_defs: Array = [
+		["slot_1", "Slot 1"],
+		["slot_2", "Slot 2"],
+		["slot_3", "Slot 3"],
+	]
+	for sdef in slot_defs:
+		var sid := str(sdef[0])
+		var stitle := str(sdef[1])
+		var row := HBoxContainer.new()
+		row.name = "LocalSlotRow_%s" % sid
+		row.add_theme_constant_override("separation", 6)
+		slots_vb.add_child(row)
+
+		var meta_lbl := Label.new()
+		meta_lbl.name = "LocalSlotMetaLabel_%s" % sid
+		meta_lbl.text = "%s: Empty" % stitle
+		meta_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		meta_lbl.add_theme_font_size_override("font_size", 11)
+		meta_lbl.add_theme_color_override("font_color", COL_MUTED)
+		row.add_child(meta_lbl)
+		_local_slot_meta_labels[sid] = meta_lbl
+
+		var save_b := Button.new()
+		save_b.name = "LocalSlotSaveBtn_%s" % sid
+		save_b.text = "Save"
+		_style_chip_button(save_b, COL_EMERALD, false)
+		save_b.pressed.connect(_on_local_slot_save_pressed.bind(sid))
+		row.add_child(save_b)
+
+		var load_b := Button.new()
+		load_b.name = "LocalSlotLoadBtn_%s" % sid
+		load_b.text = "Load"
+		load_b.disabled = true
+		_style_chip_button(load_b, COL_CYAN, false)
+		load_b.pressed.connect(_on_local_slot_load_pressed.bind(sid))
+		row.add_child(load_b)
+		_local_slot_load_buttons[sid] = load_b
+
+		var del_b := Button.new()
+		del_b.name = "LocalSlotDeleteBtn_%s" % sid
+		del_b.text = "Del"
+		del_b.disabled = true
+		_style_chip_button(del_b, COL_AMBER, false)
+		del_b.pressed.connect(_on_local_slot_delete_pressed.bind(sid))
+		row.add_child(del_b)
+		_local_slot_delete_buttons[sid] = del_b
+
+		var dl_b := Button.new()
+		dl_b.name = "LocalSlotDownloadBtn_%s" % sid
+		dl_b.text = ".json"
+		_style_chip_button(dl_b, COL_BORDER, false)
+		dl_b.pressed.connect(_on_local_slot_download_pressed.bind(sid))
+		row.add_child(dl_b)
+
+	_local_slot_status_label = Label.new()
+	_local_slot_status_label.name = "LocalSaveSlotsStatusLabel"
+	_local_slot_status_label.text = "Saves stay on your device (up to 4 MiB per slot) and validate save/7 atomically on load."
+	_local_slot_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_local_slot_status_label.add_theme_font_size_override("font_size", 11)
+	_local_slot_status_label.add_theme_color_override("font_color", COL_MUTED)
+	slots_vb.add_child(_local_slot_status_label)
+
 	# Save / Load action row
 	var srow := HBoxContainer.new()
 	srow.add_theme_constant_override("separation", 8)
@@ -6119,7 +6294,13 @@ func _build_bio_labs_modal() -> void:
 	_bp_warnings_label.scroll_active = false
 	bp_wc.add_child(_bp_warnings_label)
 
-	_build_lab_experiment_card(bp_box, "bioprinting", "BioLabRunExperimentBtn", "BioLabExperimentStatusLabel")
+	_build_lab_experiment_card(
+		bp_box,
+		"bioprinting",
+		"BioLabRunExperimentBtn",
+		"BioLabExperimentStatusLabel",
+		"BioLabSaveArtifactBtn"
+	)
 
 	# --- Tab 1: Regen / Virtual Cell ---
 	var rg_scroll := ScrollContainer.new()
@@ -8865,6 +9046,16 @@ func _build_motor_lab_modal() -> void:
 		if _syncing_ui or idx < 0 or idx >= _ml_policy_ids.size():
 			return
 		var pol_id := _ml_policy_ids[idx]
+		if _ml_hub_unloaded_policy_ids.has(pol_id) and hub_client != null:
+			var load_res := hub_client.load_hub_anthro_policy(pol_id, true)
+			if not bool(load_res.get("ok", false)):
+				show_toast("Hub policy load failed: %s" % str(load_res.get("error", "error")), true)
+			elif bool(load_res.get("async_pending", false)):
+				show_toast("Loading Hub RL policy '%s'..." % pol_id, false)
+			else:
+				show_toast("Loaded Hub RL policy '%s'." % pol_id, false)
+			_refresh_motor_lab_panel()
+			return
 		if main_ref != null and main_ref.has_method("set_anthro_policy"):
 			main_ref.call("set_anthro_policy", pol_id)
 		elif anthro_bridge != null:
@@ -8884,6 +9075,15 @@ func _build_motor_lab_modal() -> void:
 	_style_chip_button(_ml_load_policy_btn, COL_CYAN, false)
 	_ml_load_policy_btn.pressed.connect(_on_ml_load_policy_pressed)
 	pol_upload_row.add_child(_ml_load_policy_btn)
+
+	_ml_refresh_hub_policies_btn = Button.new()
+	_ml_refresh_hub_policies_btn.name = "MotorLabRefreshHubPoliciesBtn"
+	_ml_refresh_hub_policies_btn.text = "Refresh Hub Policies"
+	_ml_refresh_hub_policies_btn.disabled = true
+	_ml_refresh_hub_policies_btn.tooltip_text = HubClient.OFFLINE_ARTIFACT_HINT
+	_style_chip_button(_ml_refresh_hub_policies_btn, COL_EMERALD, false)
+	_ml_refresh_hub_policies_btn.pressed.connect(_on_ml_refresh_hub_policies_pressed)
+	pol_upload_row.add_child(_ml_refresh_hub_policies_btn)
 
 	_ml_policy_upload_status_label = Label.new()
 	_ml_policy_upload_status_label.name = "MotorLabPolicyUploadStatusLabel"
@@ -9123,7 +9323,8 @@ func _build_lab_experiment_card(
 	parent_box: VBoxContainer,
 	lab_key: String,
 	btn_name: String,
-	status_name: String
+	status_name: String,
+	save_artifact_btn_name: String = ""
 ) -> void:
 	var card := PanelContainer.new()
 	card.name = "%sCard" % btn_name
@@ -9155,6 +9356,19 @@ func _build_lab_experiment_card(
 		_on_run_lab_experiment_pressed(lab_key)
 	)
 	row.add_child(btn)
+
+	if not save_artifact_btn_name.is_empty():
+		var art_btn := Button.new()
+		art_btn.name = save_artifact_btn_name
+		art_btn.text = "Save Run to Live Repo"
+		art_btn.tooltip_text = HubClient.OFFLINE_ARTIFACT_HINT
+		art_btn.disabled = true
+		_style_chip_button(art_btn, COL_CYAN, false)
+		art_btn.pressed.connect(func() -> void:
+			request_save_experiment_artifact(lab_key)
+		)
+		row.add_child(art_btn)
+		_lab_artifact_buttons[lab_key] = art_btn
 
 	var status_lbl := Label.new()
 	status_lbl.name = status_name
@@ -9239,6 +9453,17 @@ func _refresh_lab_experiment_strip(lab_key: String) -> void:
 			btn.tooltip_text = HubClient.OWNER_AUTH_EXPERIMENT_HINT
 		else:
 			btn.tooltip_text = "Run %s / %s in isolated settlement-sim/live worktree" % [repo_id, action_id]
+
+	var art_btn := _lab_artifact_buttons.get(clean_key, null) as Button
+	if art_btn != null:
+		art_btn.disabled = not owner_ok
+		if conn_state == "offline_static" or conn_state == "connecting" or conn_state == "reconnecting":
+			art_btn.tooltip_text = HubClient.OFFLINE_ARTIFACT_HINT
+		elif not owner_ok:
+			art_btn.tooltip_text = HubClient.OWNER_AUTH_ARTIFACT_HINT
+		else:
+			var art_repo := HubClient.map_lab_key_to_repo_id(clean_key)
+			art_btn.tooltip_text = "Save telemetry JSON to %s/experiments/settlement_runs/ on settlement-sim/live" % art_repo
 
 	if lbl != null:
 		if status_str != "idle":
@@ -9373,6 +9598,135 @@ func load_policy_json_from_file(file_path: String) -> Dictionary:
 	return res
 
 
+func _on_ml_refresh_hub_policies_pressed() -> void:
+	if hub_client == null or not hub_client.is_hub_connected():
+		show_toast(HubClient.OFFLINE_ARTIFACT_HINT, false)
+		return
+	var res := hub_client.fetch_hub_anthro_policies()
+	if bool(res.get("ok", false)):
+		if bool(res.get("async_pending", false)):
+			show_toast("Refreshing Anthro-01 RL policies from Local Hub...", false)
+		else:
+			var count := (res.get("policies", []) as Array).size()
+			show_toast("Discovered %d Anthro-01 RL policies from Local Hub." % count, false)
+	else:
+		show_toast("Hub policy refresh failed: %s" % str(res.get("error", "error")), true)
+	_populate_motor_lab_policies()
+	_refresh_motor_lab_panel()
+
+
+func refresh_local_save_slots() -> void:
+	if _local_slot_meta_labels.is_empty():
+		return
+	var slots: Array = []
+	if main_ref != null and main_ref.has_method("list_local_slots"):
+		var raw: Variant = main_ref.call("list_local_slots")
+		if raw is Array:
+			slots = raw as Array
+	var by_id: Dictionary = {}
+	for item in slots:
+		if item is Dictionary:
+			by_id[str((item as Dictionary).get("slot_id", ""))] = item as Dictionary
+
+	var title_map := {"slot_1": "Slot 1", "slot_2": "Slot 2", "slot_3": "Slot 3"}
+	for sid in ["slot_1", "slot_2", "slot_3"]:
+		var lbl := _local_slot_meta_labels.get(sid, null) as Label
+		var load_b := _local_slot_load_buttons.get(sid, null) as Button
+		var del_b := _local_slot_delete_buttons.get(sid, null) as Button
+		var rec: Dictionary = by_id.get(sid, {}) as Dictionary
+		var occupied := bool(rec.get("occupied", false))
+		if lbl != null:
+			if occupied:
+				var meta: Dictionary = rec.get("meta", {}) as Dictionary if rec.get("meta", null) is Dictionary else {}
+				var day_n := int(meta.get("day", 1))
+				var cash_n := int(meta.get("cash_usd", 0))
+				var fleet_n := int(meta.get("fleet_count", 0))
+				var biome_s := str(meta.get("biome_id", "rural_florida"))
+				lbl.text = "%s: Day %d | $%d | %d robots | %s" % [title_map[sid], day_n, cash_n, fleet_n, biome_s]
+				lbl.add_theme_color_override("font_color", COL_TEXT)
+			else:
+				lbl.text = "%s: Empty" % title_map[sid]
+				lbl.add_theme_color_override("font_color", COL_MUTED)
+		if load_b != null:
+			load_b.disabled = not occupied
+		if del_b != null:
+			del_b.disabled = not occupied
+
+
+func _on_local_slot_save_pressed(slot_id: String) -> void:
+	var res: Dictionary = {"ok": false, "error": "unavailable"}
+	if main_ref != null and main_ref.has_method("save_local_slot"):
+		var raw: Variant = main_ref.call("save_local_slot", slot_id)
+		if raw is Dictionary:
+			res = raw as Dictionary
+	if bool(res.get("ok", false)):
+		var msg := "Saved %s locally (%d bytes)." % [slot_id, int(res.get("bytes", 0))]
+		show_toast(msg, false)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = msg
+			_local_slot_status_label.add_theme_color_override("font_color", COL_EMERALD)
+	else:
+		var err := "Local save failed (%s): %s" % [slot_id, str(res.get("error", res.get("reason", "error")))]
+		show_toast(err, true)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = err
+			_local_slot_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_local_save_slots()
+
+
+func _on_local_slot_load_pressed(slot_id: String) -> void:
+	var res: Dictionary = {"ok": false, "error": "unavailable"}
+	if main_ref != null and main_ref.has_method("load_local_slot"):
+		var raw: Variant = main_ref.call("load_local_slot", slot_id)
+		if raw is Dictionary:
+			res = raw as Dictionary
+	if bool(res.get("ok", false)):
+		var msg := "Loaded %s atomically (Day %d, $%.0f)." % [
+			slot_id,
+			(sim.clock.day_index + 1) if sim != null else 1,
+			sim.economy.cash_usd if sim != null else 0.0,
+		]
+		show_toast(msg, false)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = msg
+			_local_slot_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		sync_controls_from_sim()
+	else:
+		var err := "Local load failed (%s): %s" % [slot_id, str(res.get("error", res.get("reason", "error")))]
+		show_toast(err, true)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = err
+			_local_slot_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_local_save_slots()
+
+
+func _on_local_slot_delete_pressed(slot_id: String) -> void:
+	var res: Dictionary = {"ok": false, "error": "unavailable"}
+	if main_ref != null and main_ref.has_method("delete_local_slot"):
+		var raw: Variant = main_ref.call("delete_local_slot", slot_id)
+		if raw is Dictionary:
+			res = raw as Dictionary
+	if bool(res.get("ok", false)):
+		var msg := "Cleared local save %s." % slot_id
+		show_toast(msg, false)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = msg
+			_local_slot_status_label.add_theme_color_override("font_color", COL_AMBER)
+	else:
+		show_toast("Delete failed (%s): %s" % [slot_id, str(res.get("error", "error"))], true)
+	refresh_local_save_slots()
+
+
+func _on_local_slot_download_pressed(slot_id: String) -> void:
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null and win.__LIVING_SETTLEMENT_SAVES__ != null:
+			win.__LIVING_SETTLEMENT_SAVES__.downloadSlotJson(slot_id)
+			show_toast("Downloaded %s JSON." % slot_id, false)
+			return
+	export_save_json()
+
+
 func _populate_motor_lab_policies() -> void:
 	if _ml_policy_opt == null:
 		return
@@ -9391,14 +9745,32 @@ func _populate_motor_lab_policies() -> void:
 	var ids: Array[String] = ["manual"]
 	var labels: Array[String] = ["Manual Muscle Excitation"]
 	var sig_parts: PackedStringArray = ["manual"]
+	var loaded_set: Dictionary = {"manual": true}
 	for entry in entries:
 		var pid := str(entry.get("id", "")).strip_edges()
-		if pid.is_empty() or pid == "manual":
+		if pid.is_empty() or pid == "manual" or loaded_set.has(pid):
 			continue
 		var lbl := str(entry.get("label", AnthroBridge.format_policy_label(entry)))
 		ids.append(pid)
 		labels.append(lbl)
+		loaded_set[pid] = true
 		sig_parts.append("%s=%s" % [pid, lbl])
+
+	var next_unloaded: Dictionary = {}
+	if anthro_bridge != null:
+		var hub_disc := anthro_bridge.get_hub_discovered_policies()
+		for h_entry in hub_disc:
+			var hpid := str(h_entry.get("id", h_entry.get("policy_id", ""))).strip_edges()
+			if hpid.is_empty() or loaded_set.has(hpid):
+				continue
+			var hlbl := str(h_entry.get("label", AnthroBridge.format_policy_label(h_entry)))
+			ids.append(hpid)
+			labels.append(hlbl)
+			loaded_set[hpid] = true
+			next_unloaded[hpid] = true
+			sig_parts.append("hub:%s=%s" % [hpid, hlbl])
+
+	_ml_hub_unloaded_policy_ids = next_unloaded
 
 	var sig := "|".join(sig_parts)
 	if sig == _last_ml_policy_sig and _ml_policy_opt.item_count == ids.size():
@@ -9614,6 +9986,14 @@ func _refresh_motor_lab_panel() -> void:
 
 	if _ml_status_label != null:
 		_ml_status_label.text = str(st.get("status_message", ""))
+	if _ml_refresh_hub_policies_btn != null:
+		var hub_ready := hub_client != null and hub_client.is_hub_connected()
+		_ml_refresh_hub_policies_btn.disabled = not hub_ready
+		_ml_refresh_hub_policies_btn.tooltip_text = (
+			"Refresh auto-discovered RTX 3080 RL policies from Local Settlement Hub"
+			if hub_ready
+			else HubClient.OFFLINE_ARTIFACT_HINT
+		)
 	_refresh_lab_experiment_strip("motor_lab")
 
 

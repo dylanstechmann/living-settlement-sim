@@ -382,6 +382,20 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     getHubSnapshot: function() { return this._call("getHubSnapshot", []); },
     dispatchLabExperiment: function(labKey) { return this._call("dispatchLabExperiment", [labKey]); },
     getLabExperimentState: function(labKey) { return this._call("getLabExperimentState", [labKey]); },
+    saveExperimentArtifact: function(labKey, filename, contentText, autoCommit) {
+      var args = [labKey];
+      if (arguments.length >= 2) args.push(filename);
+      if (arguments.length >= 3) args.push(contentText);
+      if (arguments.length >= 4) args.push(autoCommit);
+      return this._call("saveExperimentArtifact", args);
+    },
+    getHubAnthroPolicies: function() { return this._call("getHubAnthroPolicies", []); },
+    refreshHubAnthroPolicies: function() { return this._call("refreshHubAnthroPolicies", []); },
+    loadHubAnthroPolicy: function(policyId) { return this._call("loadHubAnthroPolicy", [policyId]); },
+    saveBrowserSlot: function(slotId) { return this._call("saveBrowserSlot", [slotId]); },
+    loadBrowserSlot: function(slotId) { return this._call("loadBrowserSlot", [slotId]); },
+    listBrowserSlots: function() { return this._call("listBrowserSlots", []); },
+    deleteBrowserSlot: function(slotId) { return this._call("deleteBrowserSlot", [slotId]); },
     setWorkbenchOverlayOpen: function(isOpen, repoId) {
       return arguments.length >= 2
         ? this._call("setWorkbenchOverlayOpen", [isOpen, repoId])
@@ -396,6 +410,10 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
   };
 })();
 """
+
+const VALID_LOCAL_SAVE_SLOTS: Array[String] = ["slot_1", "slot_2", "slot_3", "autosave"]
+const LOCAL_SAVE_SLOTS_DIR := "user://save_slots"
+const MAX_LOCAL_SAVE_SLOT_BYTES := 4 * 1024 * 1024
 
 var sim: SettlementSim = null
 var quality_manager: QualityManager = null
@@ -585,6 +603,8 @@ func _connect_signals() -> void:
 			hud.panel_changed.connect(_on_hud_panel_changed)
 		if not hud.state_mutated.is_connected(_on_state_mutated):
 			hud.state_mutated.connect(_on_state_mutated)
+		if not hud.save_experiment_artifact_requested.is_connected(_on_hud_save_experiment_artifact_requested):
+			hud.save_experiment_artifact_requested.connect(_on_hud_save_experiment_artifact_requested)
 
 	if voice_bridge != null:
 		if not voice_bridge.settings_changed.is_connected(_on_voice_settings_changed):
@@ -633,6 +653,10 @@ func _connect_signals() -> void:
 			hub_client.save_sync_completed.connect(_on_hub_save_sync_completed)
 		if not hub_client.lab_experiment_updated.is_connected(_on_hub_lab_experiment_updated):
 			hub_client.lab_experiment_updated.connect(_on_hub_lab_experiment_updated)
+		if not hub_client.artifact_saved.is_connected(_on_hub_artifact_saved):
+			hub_client.artifact_saved.connect(_on_hub_artifact_saved)
+		if not hub_client.hub_anthro_policies_updated.is_connected(_on_hub_anthro_policies_updated):
+			hub_client.hub_anthro_policies_updated.connect(_on_hub_anthro_policies_updated)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -2018,6 +2042,282 @@ func sync_save_slot_to_hub(slot: String = "slot1", raw_json: String = "") -> Dic
 	return hub_client.save_slot_to_hub(slot, payload_str)
 
 
+func save_experiment_artifact(
+	lab_key: String,
+	filename: String = "",
+	content_text: String = "",
+	auto_commit: bool = true
+) -> Dictionary:
+	var clean_lab := lab_key.strip_edges().to_lower()
+	if hub_client == null:
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"error": "hub_offline",
+			"lab_key": clean_lab,
+		}
+	var use_filename := filename.strip_edges()
+	var use_content := content_text
+	if use_filename.is_empty() or use_content.is_empty():
+		var built: Dictionary = hud.build_lab_artifact_payload(clean_lab) if hud != null else {}
+		if use_filename.is_empty():
+			use_filename = str(built.get("filename", "settlement_run.json"))
+		if use_content.is_empty():
+			use_content = str(built.get("content", sim.robots.export_experiment_runs_json("") if sim != null else "{}"))
+	var res := hub_client.save_experiment_artifact(clean_lab, use_filename, use_content, auto_commit)
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func get_hub_anthro_policies() -> Array[Dictionary]:
+	if hub_client == null:
+		return []
+	return hub_client.get_hub_anthro_policies()
+
+
+func refresh_hub_anthro_policies() -> Dictionary:
+	if hub_client == null:
+		return {"ok": false, "reason": "hub_offline", "error": "hub_offline", "policies": []}
+	var res := hub_client.fetch_hub_anthro_policies()
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func load_hub_anthro_policy(policy_id: String, auto_select: bool = true) -> Dictionary:
+	if hub_client == null:
+		return {"ok": false, "reason": "hub_offline", "error": "hub_offline", "policy_id": policy_id}
+	var res := hub_client.load_hub_anthro_policy(policy_id, auto_select)
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+static func is_valid_local_slot_id(slot_id: String) -> bool:
+	return VALID_LOCAL_SAVE_SLOTS.has(slot_id.strip_edges())
+
+
+func _local_slot_file_path(slot_id: String) -> String:
+	return "%s/%s.json" % [LOCAL_SAVE_SLOTS_DIR, slot_id]
+
+
+static func _extract_local_save_meta(parsed: Dictionary) -> Dictionary:
+	var sim_h := 0.0
+	if parsed.get("clock", null) is Dictionary and (parsed["clock"] as Dictionary).has("sim_hours"):
+		sim_h = float((parsed["clock"] as Dictionary).get("sim_hours", 0.0))
+	else:
+		sim_h = float(parsed.get("sim_hours", 0.0))
+	var day_n := int(floor(maxf(0.0, sim_h) / 24.0)) + 1
+	var cash_v := 0
+	if parsed.get("economy", null) is Dictionary and (parsed["economy"] as Dictionary).has("cash_usd"):
+		cash_v = int(round(float((parsed["economy"] as Dictionary).get("cash_usd", 0.0))))
+	else:
+		cash_v = int(round(float(parsed.get("cash_usd", 0.0))))
+	var biome_s := str(parsed.get("biome_id", BiomeConfig.DEFAULT_BIOME_ID))
+	var fleet_n := 0
+	var exp_n := 0
+	var rob_var: Variant = parsed.get("robots", null)
+	if rob_var is Dictionary:
+		var rob_d := rob_var as Dictionary
+		if rob_d.get("robots", null) is Dictionary:
+			fleet_n = (rob_d["robots"] as Dictionary).size()
+		if rob_d.get("experiment_runs", null) is Array:
+			exp_n = (rob_d["experiment_runs"] as Array).size()
+	return {
+		"schema": str(parsed.get("schema", "")),
+		"day": day_n,
+		"biome_id": biome_s,
+		"cash_usd": cash_v,
+		"fleet_count": fleet_n,
+		"experiment_count": exp_n,
+	}
+
+
+func save_local_slot(slot_id: String) -> Dictionary:
+	var clean_slot := slot_id.strip_edges()
+	if not is_valid_local_slot_id(clean_slot):
+		return {"ok": false, "slot_id": clean_slot, "reason": "invalid_slot", "error": "invalid_slot"}
+	if sim == null:
+		return {"ok": false, "slot_id": clean_slot, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var raw_json := sim.serialize_save_json()
+	var byte_len := raw_json.to_utf8_buffer().size()
+	if byte_len <= 0 or byte_len > MAX_LOCAL_SAVE_SLOT_BYTES:
+		return {
+			"ok": false,
+			"slot_id": clean_slot,
+			"reason": "payload_too_large",
+			"error": "Save payload exceeds 4 MiB local slot cap",
+		}
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win == null or win.__LIVING_SETTLEMENT_SAVES__ == null:
+			return {"ok": false, "slot_id": clean_slot, "reason": "storage_unavailable", "error": "storage_unavailable"}
+		var ret_str := str(win.__LIVING_SETTLEMENT_SAVES__.saveSlotJson(clean_slot, raw_json))
+		var parsed_ret: Variant = JSON.parse_string(ret_str)
+		if parsed_ret is Dictionary:
+			if hud != null:
+				hud.refresh_local_save_slots()
+			return parsed_ret as Dictionary
+		return {"ok": false, "slot_id": clean_slot, "reason": "storage_error", "error": "storage_error"}
+
+	var abs_dir := ProjectSettings.globalize_path(LOCAL_SAVE_SLOTS_DIR)
+	var mk_err := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if mk_err != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		return {"ok": false, "slot_id": clean_slot, "reason": "storage_unavailable", "error": "Unable to create save_slots dir"}
+	var slot_path := _local_slot_file_path(clean_slot)
+	var fh := FileAccess.open(slot_path, FileAccess.WRITE)
+	if fh == null:
+		return {"ok": false, "slot_id": clean_slot, "reason": "storage_write_failed", "error": "Unable to write local slot"}
+	fh.store_string(raw_json)
+	fh.close()
+	var parsed_save: Variant = JSON.parse_string(raw_json)
+	var meta: Dictionary = _extract_local_save_meta(parsed_save as Dictionary) if parsed_save is Dictionary else {}
+	if hud != null:
+		hud.refresh_local_save_slots()
+	return {
+		"ok": true,
+		"slot_id": clean_slot,
+		"saved_at": Time.get_datetime_string_from_system(true) + "Z",
+		"bytes": byte_len,
+		"meta": meta,
+		"reason": "",
+		"error": "",
+	}
+
+
+func load_local_slot(slot_id: String) -> Dictionary:
+	var clean_slot := slot_id.strip_edges()
+	if not is_valid_local_slot_id(clean_slot):
+		return {"ok": false, "slot_id": clean_slot, "reason": "invalid_slot", "error": "invalid_slot"}
+	var raw_json := ""
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win == null or win.__LIVING_SETTLEMENT_SAVES__ == null:
+			return {"ok": false, "slot_id": clean_slot, "reason": "storage_unavailable", "error": "storage_unavailable"}
+		var ret_str := str(win.__LIVING_SETTLEMENT_SAVES__.loadSlotJson(clean_slot))
+		var parsed_ret: Variant = JSON.parse_string(ret_str)
+		if not (parsed_ret is Dictionary):
+			return {"ok": false, "slot_id": clean_slot, "reason": "storage_error", "error": "storage_error"}
+		var rd := parsed_ret as Dictionary
+		if not bool(rd.get("ok", false)):
+			return rd
+		raw_json = str(rd.get("json_text", ""))
+	else:
+		var slot_path := _local_slot_file_path(clean_slot)
+		if not FileAccess.file_exists(slot_path):
+			return {"ok": false, "slot_id": clean_slot, "reason": "slot_empty", "error": "slot_empty"}
+		raw_json = FileAccess.get_file_as_string(slot_path)
+
+	if raw_json.is_empty():
+		return {"ok": false, "slot_id": clean_slot, "reason": "slot_empty", "error": "slot_empty"}
+	if raw_json.to_utf8_buffer().size() > MAX_LOCAL_SAVE_SLOT_BYTES:
+		return {"ok": false, "slot_id": clean_slot, "reason": "payload_too_large", "error": "payload_too_large"}
+
+	var res := load_save_json(raw_json)
+	if not bool(res.get("ok", false)):
+		return {
+			"ok": false,
+			"slot_id": clean_slot,
+			"reason": "invalid_save",
+			"error": str(res.get("error", "invalid_save")),
+		}
+	if hud != null:
+		hud.refresh_local_save_slots()
+	return {
+		"ok": true,
+		"slot_id": clean_slot,
+		"day": (sim.clock.day_index + 1) if sim != null else 1,
+		"cash_usd": sim.economy.cash_usd if sim != null else 0.0,
+		"fleet_count": sim.robots.robots.size() if (sim != null and sim.robots != null) else 0,
+		"reason": "",
+		"error": "",
+	}
+
+
+func list_local_slots() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null and win.__LIVING_SETTLEMENT_SAVES__ != null:
+			var ret_str := str(win.__LIVING_SETTLEMENT_SAVES__.listSlotsJson())
+			var parsed_ret: Variant = JSON.parse_string(ret_str)
+			if parsed_ret is Dictionary and (parsed_ret as Dictionary).get("slots", null) is Array:
+				for item in ((parsed_ret as Dictionary)["slots"] as Array):
+					if item is Dictionary:
+						out.append((item as Dictionary).duplicate(true))
+				return out
+		return out
+
+	for sid in VALID_LOCAL_SAVE_SLOTS:
+		var slot_path := _local_slot_file_path(sid)
+		if not FileAccess.file_exists(slot_path):
+			out.append({
+				"slot_id": sid,
+				"occupied": false,
+				"saved_at": "",
+				"bytes": 0,
+				"meta": null,
+				"error": "",
+			})
+			continue
+		var raw_text := FileAccess.get_file_as_string(slot_path)
+		var parser := JSON.new()
+		if parser.parse(raw_text) != OK or not (parser.data is Dictionary):
+			out.append({
+				"slot_id": sid,
+				"occupied": false,
+				"saved_at": "",
+				"bytes": raw_text.to_utf8_buffer().size(),
+				"meta": null,
+				"error": "corrupt_slot",
+			})
+			continue
+		var mtime := FileAccess.get_modified_time(slot_path)
+		var saved_at := Time.get_datetime_string_from_unix_time(mtime) + "Z" if mtime > 0 else ""
+		out.append({
+			"slot_id": sid,
+			"occupied": true,
+			"saved_at": saved_at,
+			"bytes": raw_text.to_utf8_buffer().size(),
+			"meta": _extract_local_save_meta(parser.data as Dictionary),
+			"error": "",
+		})
+	return out
+
+
+func delete_local_slot(slot_id: String) -> Dictionary:
+	var clean_slot := slot_id.strip_edges()
+	if not is_valid_local_slot_id(clean_slot):
+		return {"ok": false, "slot_id": clean_slot, "reason": "invalid_slot", "error": "invalid_slot"}
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win == null or win.__LIVING_SETTLEMENT_SAVES__ == null:
+			return {"ok": false, "slot_id": clean_slot, "reason": "storage_unavailable", "error": "storage_unavailable"}
+		var ret_str := str(win.__LIVING_SETTLEMENT_SAVES__.deleteSlotJson(clean_slot))
+		var parsed_ret: Variant = JSON.parse_string(ret_str)
+		if hud != null:
+			hud.refresh_local_save_slots()
+		if parsed_ret is Dictionary:
+			return parsed_ret as Dictionary
+		return {"ok": false, "slot_id": clean_slot, "reason": "storage_error", "error": "storage_error"}
+
+	var slot_path := _local_slot_file_path(clean_slot)
+	if FileAccess.file_exists(slot_path):
+		var abs_path := ProjectSettings.globalize_path(slot_path)
+		var rm_err := DirAccess.remove_absolute(abs_path)
+		if rm_err != OK:
+			return {"ok": false, "slot_id": clean_slot, "reason": "delete_failed", "error": "Unable to delete slot"}
+	if hud != null:
+		hud.refresh_local_save_slots()
+	return {"ok": true, "slot_id": clean_slot, "reason": "", "error": ""}
+
+
 func _on_player_chat_open_requested() -> void:
 	if hud == null:
 		return
@@ -2214,6 +2514,36 @@ func _on_hub_lab_experiment_updated(_lab_key: String, _exp_state: Dictionary) ->
 	_hud_dirty = true
 	if hud != null:
 		hud.refresh_lab_experiment_strips()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hud_save_experiment_artifact_requested(lab_key: String, payload_json: String) -> void:
+	var built: Dictionary = hud.build_lab_artifact_payload(lab_key) if hud != null else {}
+	var fname := str(built.get("filename", "settlement_run.json"))
+	save_experiment_artifact(lab_key, fname, payload_json, true)
+
+
+func _on_hub_artifact_saved(lab_key: String, result: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		if bool(result.get("ok", false)):
+			var rel := str(result.get("relpath", result.get("filename", "artifact")))
+			var sha := str(result.get("commit_sha", "")).left(8)
+			var sha_note := (" [%s]" % sha) if not sha.is_empty() else ""
+			hud.show_toast("Saved live artifact to %s%s." % [rel, sha_note], false)
+		else:
+			var err_txt := str(result.get("error", result.get("reason", "artifact_save_failed")))
+			hud.show_toast("Live artifact save failed (%s): %s" % [lab_key, err_txt], true)
+		hud.refresh_lab_experiment_strips()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_anthro_policies_updated(_policies: Array) -> void:
+	_hud_dirty = true
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
 		hud.refresh_hud()
 	_push_js_bridge_state()
 
@@ -3074,6 +3404,55 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 		"getLabExperimentState":
 			var st_lab_key := _arg_str(args, 0, "")
 			result = get_lab_experiment_state(st_lab_key)
+
+		"saveExperimentArtifact":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_lab_key", "error": "invalid_lab_key"}
+			elif args.size() >= 2 and args[1] != null and typeof(args[1]) != TYPE_STRING:
+				result = {"ok": false, "reason": "invalid_filename", "error": "invalid_filename"}
+			elif args.size() >= 3 and args[2] != null and typeof(args[2]) != TYPE_STRING:
+				result = {"ok": false, "reason": "invalid_content", "error": "invalid_content"}
+			elif args.size() >= 4 and args[3] != null and typeof(args[3]) != TYPE_BOOL:
+				result = {"ok": false, "reason": "invalid_auto_commit", "error": "invalid_auto_commit"}
+			else:
+				var art_lab := str(args[0]).strip_edges()
+				var art_fname := str(args[1]).strip_edges() if (args.size() >= 2 and args[1] != null) else ""
+				var art_content := str(args[2]) if (args.size() >= 3 and args[2] != null) else ""
+				var art_commit := bool(args[3]) if (args.size() >= 4 and args[3] != null) else true
+				result = save_experiment_artifact(art_lab, art_fname, art_content, art_commit)
+
+		"getHubAnthroPolicies":
+			result = get_hub_anthro_policies()
+
+		"refreshHubAnthroPolicies":
+			result = refresh_hub_anthro_policies()
+
+		"loadHubAnthroPolicy":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_policy_id", "error": "invalid_policy_id"}
+			else:
+				result = load_hub_anthro_policy(str(args[0]).strip_edges(), true)
+
+		"saveBrowserSlot":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or not is_valid_local_slot_id(str(args[0])):
+				result = {"ok": false, "reason": "invalid_slot", "error": "invalid_slot"}
+			else:
+				result = save_local_slot(str(args[0]).strip_edges())
+
+		"loadBrowserSlot":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or not is_valid_local_slot_id(str(args[0])):
+				result = {"ok": false, "reason": "invalid_slot", "error": "invalid_slot"}
+			else:
+				result = load_local_slot(str(args[0]).strip_edges())
+
+		"listBrowserSlots":
+			result = list_local_slots()
+
+		"deleteBrowserSlot":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or not is_valid_local_slot_id(str(args[0])):
+				result = {"ok": false, "reason": "invalid_slot", "error": "invalid_slot"}
+			else:
+				result = delete_local_slot(str(args[0]).strip_edges())
 
 		"setWorkbenchOverlayOpen":
 			var wb_open := _arg_bool(args, 0, false)

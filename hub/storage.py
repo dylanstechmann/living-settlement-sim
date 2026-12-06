@@ -239,6 +239,69 @@ class HubStorage:
             for r in rows
         ]
 
+    def get_latest_save_meta(self) -> dict[str, Any] | None:
+        """Return strictly non-sensitive metadata from the newest save version, or None."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT slot, version, size_bytes, payload_json, created_at
+                FROM save_versions
+                ORDER BY id DESC
+                LIMIT 1;
+                """
+            ).fetchone()
+        if row is None:
+            return None
+
+        try:
+            doc = json.loads(row["payload_json"])
+        except ValueError:
+            doc = {}
+        if not isinstance(doc, dict):
+            doc = {}
+
+        day_num = 1
+        clock = doc.get("clock")
+        if isinstance(clock, dict) and isinstance(clock.get("sim_hours"), (int, float)) and not isinstance(clock.get("sim_hours"), bool):
+            sim_h = float(clock["sim_hours"])
+            if sim_h >= 0.0:
+                day_num = int(sim_h // 24.0) + 1
+        elif isinstance(doc.get("sim_hours"), (int, float)) and not isinstance(doc.get("sim_hours"), bool):
+            sim_h = float(doc["sim_hours"])
+            if sim_h >= 0.0:
+                day_num = int(sim_h // 24.0) + 1
+        elif isinstance(doc.get("day"), int) and not isinstance(doc.get("day"), bool) and int(doc["day"]) >= 1:
+            day_num = int(doc["day"])
+
+        raw_biome = doc.get("biome_id")
+        biome_id = str(raw_biome).strip()[:64] if isinstance(raw_biome, str) and raw_biome.strip() else "earth_underground_fl"
+
+        fleet_count = 0
+        experiment_count = 0
+        robots_section = doc.get("robots")
+        if isinstance(robots_section, dict):
+            fleet_map = robots_section.get("robots")
+            if isinstance(fleet_map, dict):
+                fleet_count = len(fleet_map)
+            exp_runs = robots_section.get("experiment_runs")
+            if isinstance(exp_runs, list):
+                experiment_count = len(exp_runs)
+
+        raw_schema = doc.get("schema")
+        schema_str = str(raw_schema).strip()[:64] if isinstance(raw_schema, str) and raw_schema.strip() else "unknown"
+
+        return {
+            "slot": str(row["slot"]),
+            "version": int(row["version"]),
+            "updated_at": str(row["created_at"]),
+            "bytes": int(row["size_bytes"]),
+            "schema": schema_str,
+            "day": day_num,
+            "biome_id": biome_id,
+            "fleet_count": fleet_count,
+            "experiment_count": experiment_count,
+        }
+
     def record_run(self, record: dict[str, Any]) -> None:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE;")

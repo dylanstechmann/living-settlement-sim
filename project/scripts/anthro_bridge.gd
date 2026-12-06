@@ -89,6 +89,7 @@ var live_physics_xml_url: String = ""
 var live_physics_sha256: String = ""
 var live_hot_reload_count: int = 0
 var available_policies: Array[Dictionary] = []
+var hub_discovered_policies: Array[Dictionary] = []
 var last_policy_upload_result: Dictionary = {}
 
 var _data_loaded: bool = false
@@ -296,6 +297,52 @@ func get_available_policies() -> Array[Dictionary]:
 	return out
 
 
+func set_hub_discovered_policies(policies: Array) -> void:
+	ensure_data_loaded()
+	hub_discovered_policies.clear()
+	var seen: Dictionary = {}
+	for item in policies:
+		if not (item is Dictionary):
+			continue
+		var d := item as Dictionary
+		var pid := str(d.get("policy_id", d.get("id", ""))).strip_edges()
+		if not is_valid_policy_id(pid) or RESERVED_POLICY_IDS.has(pid.to_lower()) or seen.has(pid):
+			continue
+		seen[pid] = true
+		var qual := str(d.get("quality", "hub_policy")).strip_edges()
+		if qual.is_empty():
+			qual = "hub_policy"
+		var steps := maxi(0, int(d.get("training_steps", 0)))
+		var is_untr := bool(d.get("is_untrained", _compute_policy_is_untrained(qual, steps)))
+		var entry := {
+			"id": pid,
+			"policy_id": pid,
+			"filename": str(d.get("filename", "%s.json" % pid)),
+			"quality": qual,
+			"training_steps": steps,
+			"task": str(d.get("task", "stand_balance")),
+			"is_untrained": is_untr,
+			"physics_xml_sha256": str(d.get("physics_xml_sha256", "")).strip_edges().to_lower(),
+			"source_relpath": str(d.get("source_relpath", "")),
+			"bytes": maxi(0, int(d.get("bytes", 0))),
+			"mtime_utc": str(d.get("mtime_utc", "")),
+			"source": "hub_repo",
+			"simulation_only": true,
+		}
+		entry["label"] = format_policy_label(entry)
+		hub_discovered_policies.append(entry)
+	policies_changed.emit(get_available_policies())
+	state_changed.emit(get_state())
+
+
+func get_hub_discovered_policies() -> Array[Dictionary]:
+	ensure_data_loaded()
+	var out: Array[Dictionary] = []
+	for entry in hub_discovered_policies:
+		out.append(entry.duplicate(true))
+	return out
+
+
 func get_active_policy_info() -> Dictionary:
 	ensure_data_loaded()
 	if anthro_policy == "manual":
@@ -493,15 +540,16 @@ static func format_steps_commas(steps: int) -> String:
 
 
 static func format_policy_label(entry: Dictionary) -> String:
-	var pid := str(entry.get("id", ""))
+	var pid := str(entry.get("id", entry.get("policy_id", "")))
 	if pid == "smoke_untrained":
 		return SMOKE_POLICY_LABEL
 	var qual := str(entry.get("quality", "custom_uploaded"))
 	var steps := int(entry.get("training_steps", 0))
 	var untrained := bool(entry.get("is_untrained", _compute_policy_is_untrained(qual, steps)))
+	var prefix := "[Hub] " if str(entry.get("source", "")) == "hub_repo" else ""
 	if untrained:
-		return "%s (%s | %s steps - UNTRAINED)" % [pid, qual, format_steps_commas(steps)]
-	return "%s (%s | %s steps | sim-only)" % [pid, qual, format_steps_commas(steps)]
+		return "%s%s (%s | %s steps - UNTRAINED)" % [prefix, pid, qual, format_steps_commas(steps)]
+	return "%s%s (%s | %s steps | sim-only)" % [prefix, pid, qual, format_steps_commas(steps)]
 
 
 func _active_expected_physics_sha256() -> String:
@@ -856,7 +904,8 @@ func validate_policy_json(json_text: String, expected_sha_override: String = "")
 func register_uploaded_policy_json(
 	policy_id: String,
 	json_text: String,
-	auto_select: bool = true
+	auto_select: bool = true,
+	source_override: String = "client_upload"
 ) -> Dictionary:
 	ensure_data_loaded()
 	var clean_id := policy_id.strip_edges()
@@ -906,13 +955,14 @@ func register_uploaded_policy_json(
 		policy_upload_completed.emit(cap_res.duplicate(true))
 		return cap_res
 
+	var clean_source := "hub_repo" if source_override == "hub_repo" else "client_upload"
 	var entry := {
 		"id": clean_id,
 		"label": "",
 		"quality": str(val["quality"]),
 		"training_steps": int(val["training_steps"]),
 		"task": str(val["task"]),
-		"source": "client_upload",
+		"source": clean_source,
 		"is_untrained": bool(val["is_untrained"]),
 		"simulation_only": true,
 		"physics_xml_sha256": str(val["physics_xml_sha256"]),
@@ -951,7 +1001,7 @@ func register_uploaded_policy_json(
 		"quality": str(entry["quality"]),
 		"training_steps": int(entry["training_steps"]),
 		"task": str(entry["task"]),
-		"source": "client_upload",
+		"source": clean_source,
 		"is_untrained": bool(entry["is_untrained"]),
 		"simulation_only": true,
 		"physics_xml_sha256": str(entry["physics_xml_sha256"]),
@@ -1389,6 +1439,7 @@ func apply_live_anthro_update(payload: Dictionary) -> Dictionary:
 func clear_live_anthro_metadata() -> void:
 	live_anthro_digest = ""
 	live_policies.clear()
+	hub_discovered_policies.clear()
 	live_physics_xml_url = ""
 	live_physics_sha256 = ""
 	state_changed.emit(get_state())
@@ -1967,6 +2018,7 @@ func get_state() -> Dictionary:
 		"live_policy_count": live_policies.size(),
 		"live_hot_reload_count": live_hot_reload_count,
 		"available_policies": get_available_policies(),
+		"hub_discovered_policies": get_hub_discovered_policies(),
 		"active_policy_info": get_active_policy_info(),
 		"last_policy_upload_result": last_policy_upload_result.duplicate(true),
 		"sidecar_url": sidecar_url,

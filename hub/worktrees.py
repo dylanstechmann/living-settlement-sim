@@ -3,18 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import signal
+import stat
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from hub.feeds import compute_repo_feed
+from hub.feeds import (
+    MAX_ANTHRO_POLICY_BYTES,
+    _read_regular_file_bounded,
+    compute_repo_feed,
+    count_repo_artifacts,
+    discover_anthro_policies,
+    is_valid_anthro_policy_id,
+    validate_anthro_policy_bytes,
+)
 from hub.registry import (
     ActionParamError,
     Registry,
@@ -37,8 +48,95 @@ OUTPUT_CAP_BYTES = 256 * 1024  # 256 KiB per stream
 GIT_OUTPUT_CAP_BYTES = 4 * 1024 * 1024  # 4 MiB per stream
 STREAM_CHUNK_BYTES = 8192
 MAX_SESSION_BODY_BYTES = 256 * 1024  # 256 KiB
+MAX_ARTIFACT_BYTES = 1024 * 1024  # 1 MiB UTF-8 content cap
+MAX_ARTIFACT_REQUEST_BYTES = 2 * 1024 * 1024  # 2 MiB JSON envelope cap
+ARTIFACT_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(json|md)$", re.ASCII)
+MAX_COMMIT_MESSAGE_LEN = 200
 
 EventEmitter = Callable[[str, dict[str, Any]], Awaitable[None]]
+
+
+def _validate_artifact_filename(raw_filename: Any) -> str:
+    if not isinstance(raw_filename, str) or not raw_filename:
+        raise HubOperationError(400, "invalid_filename", "filename must be a non-empty string")
+    if "/" in raw_filename or "\\" in raw_filename or ".." in raw_filename or "\x00" in raw_filename:
+        raise HubOperationError(400, "invalid_filename", "filename contains forbidden path characters")
+    if ARTIFACT_FILENAME_RE.fullmatch(raw_filename) is None:
+        raise HubOperationError(
+            400,
+            "invalid_filename",
+            "filename must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\\.(json|md)$",
+        )
+    return raw_filename
+
+
+def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: bytes) -> tuple[str, Path]:
+    """Write artifact strictly inside <wt_path>/experiments/settlement_runs/<filename>, rejecting symlinks."""
+    try:
+        wt_real = wt_path.resolve(strict=True)
+    except (RuntimeError, OSError) as exc:
+        raise HubOperationError(409, "repo_unavailable", f"worktree path unavailable: {exc}") from exc
+
+    exp_dir = wt_real / "experiments"
+    if exp_dir.is_symlink():
+        raise HubOperationError(400, "symlink_rejected", "experiments directory must not be a symlink")
+    if exp_dir.exists() and not exp_dir.is_dir():
+        raise HubOperationError(409, "invalid_artifact_dir", "experiments exists and is not a directory")
+    exp_dir.mkdir(exist_ok=True)
+
+    runs_dir = exp_dir / "settlement_runs"
+    if runs_dir.is_symlink():
+        raise HubOperationError(400, "symlink_rejected", "experiments/settlement_runs must not be a symlink")
+    if runs_dir.exists() and not runs_dir.is_dir():
+        raise HubOperationError(409, "invalid_artifact_dir", "experiments/settlement_runs is not a directory")
+    runs_dir.mkdir(exist_ok=True)
+
+    try:
+        runs_real = runs_dir.resolve(strict=True)
+    except (RuntimeError, OSError) as exc:
+        raise HubOperationError(409, "invalid_artifact_dir", f"artifact directory unavailable: {exc}") from exc
+
+    expected_runs = wt_real / "experiments" / "settlement_runs"
+    if not runs_real.is_relative_to(wt_real) or runs_real != expected_runs:
+        raise HubOperationError(400, "symlink_rejected", "artifact directory resolved outside worktree")
+
+    target = runs_real / filename
+    if target.is_symlink():
+        raise HubOperationError(400, "symlink_rejected", "artifact target path must not be a symlink")
+    if target.exists() and target.is_dir():
+        raise HubOperationError(400, "invalid_filename", "artifact target path is an existing directory")
+
+    try:
+        target_resolved = target.resolve(strict=False)
+    except (RuntimeError, OSError) as exc:
+        raise HubOperationError(400, "invalid_filename", f"invalid artifact target path: {exc}") from exc
+    if target_resolved.parent != runs_real or not target_resolved.is_relative_to(runs_real):
+        raise HubOperationError(400, "symlink_rejected", "artifact target resolved outside experiments/settlement_runs")
+
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        if os.name != "nt":
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow
+            fd = os.open(str(target), flags, 0o644)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise HubOperationError(400, "symlink_rejected", "artifact target is not a regular file")
+                with os.fdopen(fd, "wb") as fh:
+                    fd = -1
+                    fh.write(content_bytes)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+        else:
+            target.write_bytes(content_bytes)
+    except HubOperationError:
+        raise
+    except OSError as exc:
+        raise HubOperationError(400, "symlink_rejected", f"unable to write artifact file safely: {exc}") from exc
+
+    relpath = f"experiments/settlement_runs/{filename}"
+    return relpath, target
 
 
 def _reject_json_constant(token: str) -> Any:
@@ -1354,3 +1452,210 @@ class WorktreeManager:
         if push_error is not None:
             result["push_error"] = push_error
         return result
+
+    async def save_artifact(self, repo_id: str, raw_body: bytes) -> dict[str, Any]:
+        """Write a validated .json/.md artifact into <worktree>/experiments/settlement_runs/ and optionally commit."""
+        entry = self._get_entry(repo_id)
+        if len(raw_body) > MAX_ARTIFACT_REQUEST_BYTES:
+            raise HubOperationError(413, "payload_too_large", "artifact request exceeds maximum size")
+        try:
+            body = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_json_constant)
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise HubOperationError(400, "invalid_json", f"invalid artifact request JSON: {exc}") from exc
+        if not isinstance(body, dict):
+            raise HubOperationError(400, "invalid_artifact", "artifact request body must be a JSON object")
+
+        filename = _validate_artifact_filename(body.get("filename"))
+
+        content = body.get("content")
+        if not isinstance(content, str):
+            raise HubOperationError(400, "invalid_content", "content must be a UTF-8 string")
+        if "\x00" in content:
+            raise HubOperationError(400, "invalid_content", "content must not contain NUL bytes")
+        content_bytes = content.encode("utf-8")
+        if len(content_bytes) == 0:
+            raise HubOperationError(400, "empty_content", "content must not be empty")
+        if len(content_bytes) > MAX_ARTIFACT_BYTES:
+            raise HubOperationError(413, "payload_too_large", "artifact content exceeds 1 MiB limit")
+
+        if filename.lower().endswith(".json"):
+            try:
+                json.loads(content, parse_constant=_reject_json_constant)
+            except ValueError as exc:
+                raise HubOperationError(400, "invalid_artifact_json", f"artifact .json content is invalid: {exc}") from exc
+
+        auto_commit = body.get("auto_commit", True)
+        if not isinstance(auto_commit, bool):
+            raise HubOperationError(400, "invalid_auto_commit", "auto_commit must be a boolean")
+
+        raw_msg = body.get("commit_message")
+        if raw_msg is None or raw_msg == "":
+            commit_msg = f"settlement-sim: save artifact {filename}"
+        elif isinstance(raw_msg, str):
+            cleaned_msg = raw_msg.strip()
+            if (
+                not cleaned_msg
+                or len(cleaned_msg) > MAX_COMMIT_MESSAGE_LEN
+                or any(ch in ("\r", "\n", "\x00") for ch in cleaned_msg)
+                or not all(32 <= ord(ch) <= 126 for ch in cleaned_msg)
+            ):
+                raise HubOperationError(
+                    400,
+                    "invalid_commit_message",
+                    f"commit_message must be single-line printable ASCII (<= {MAX_COMMIT_MESSAGE_LEN} chars)",
+                )
+            commit_msg = cleaned_msg
+        else:
+            raise HubOperationError(400, "invalid_commit_message", "commit_message must be a string")
+
+        sha256 = hashlib.sha256(content_bytes).hexdigest()
+        pending_events: list[tuple[str, dict[str, Any]]] = []
+
+        async with self._locks[entry.id]:
+            state = self._states[entry.id]
+            wt_path = await self._ensure_worktree_unlocked(entry, state)
+            if wt_path is None:
+                raise HubOperationError(
+                    409,
+                    "repo_unavailable",
+                    state.last_error or f"repository {repo_id!r} worktree is unavailable",
+                )
+
+            relpath, _target = _write_artifact_file_strict(wt_path, filename, content_bytes)
+
+            committed = False
+            commit_sha: str | None = None
+            if auto_commit:
+                add_res = await _run_git(wt_path, ["add", "-f", "--", relpath])
+                if add_res.returncode != 0:
+                    raise HubOperationError(500, "git_stage_failed", add_res.stderr_text.strip()[:240])
+
+                status_res = await _run_git(wt_path, ["status", "--porcelain", "--", relpath])
+                if status_res.returncode != 0:
+                    raise HubOperationError(500, "git_status_failed", status_res.stderr_text.strip()[:240])
+                if status_res.stdout_text.strip():
+                    author_args = await self._git_author_args(wt_path)
+                    commit_res = await _run_git(
+                        wt_path,
+                        [
+                            *author_args,
+                            "-c",
+                            "commit.gpgsign=false",
+                            "commit",
+                            "--no-verify",
+                            "--only",
+                            "-m",
+                            commit_msg,
+                            "--",
+                            relpath,
+                        ],
+                    )
+                    if commit_res.returncode != 0:
+                        raise HubOperationError(500, "git_commit_failed", commit_res.stderr_text.strip()[:240])
+                    committed = True
+
+                head_res = await _run_git(wt_path, ["rev-parse", "HEAD"])
+                commit_sha = head_res.stdout_text.strip() if head_res.returncode == 0 else None
+
+            await self._inspect_unlocked(entry, state, wt_path)
+            pending_events.extend(self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
+            status_dict = state.to_status_dict(entry)
+
+            artifact_event = {
+                "repo_id": entry.id,
+                "filename": filename,
+                "relpath": relpath,
+                "sha256": sha256,
+                "bytes": len(content_bytes),
+                "committed": committed,
+                "commit_sha": commit_sha,
+            }
+            pending_events.append(("repo.artifact_saved", artifact_event))
+            pending_events.append(("repo.updated", {"repo_id": entry.id, "repo": status_dict}))
+
+        await self._flush_events(pending_events)
+        return {
+            "ok": True,
+            "repo_id": entry.id,
+            "filename": filename,
+            "relpath": relpath,
+            "sha256": sha256,
+            "bytes": len(content_bytes),
+            "committed": committed,
+            "commit_sha": commit_sha,
+            "repo": status_dict,
+        }
+
+    def _anthro_policy_roots(self) -> list[Path]:
+        entry = self.registry.get("humanoid-robotics")
+        if entry is None:
+            for item in self.registry.repos:
+                if item.feed_adapter == "humanoid_robotics":
+                    entry = item
+                    break
+        if entry is None:
+            return []
+
+        roots: list[Path] = []
+        state = self._states.get(entry.id)
+        wt_path = (self.worktrees_root / entry.id).resolve()
+        if state is not None and state.worktree_ready and wt_path.is_dir():
+            roots.append(wt_path)
+        user_repo = self._resolve_user_repo(entry)
+        if user_repo is not None and user_repo.is_dir():
+            roots.append(user_repo)
+        return roots
+
+    def list_anthro_policies(self) -> list[dict[str, Any]]:
+        """Discover valid Anthro-01 RL policy exports across humanoid-robotics worktree and checkout."""
+        return [summary for summary, _file_path, _root in discover_anthro_policies(self._anthro_policy_roots())]
+
+    def read_anthro_policy(self, policy_id: str) -> bytes:
+        """Read and re-validate a discovered Anthro-01 RL policy JSON by strict policy_id."""
+        if not is_valid_anthro_policy_id(policy_id):
+            raise HubOperationError(400, "invalid_policy_id", "policy_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+        for summary, file_real, root_real in discover_anthro_policies(self._anthro_policy_roots()):
+            if summary["policy_id"] != policy_id:
+                continue
+            read_res = _read_regular_file_bounded(file_real, root_real, MAX_ANTHRO_POLICY_BYTES)
+            if read_res is None:
+                raise HubOperationError(404, "policy_not_found", "policy file is unavailable")
+            raw_bytes, _st = read_res
+            if validate_anthro_policy_bytes(raw_bytes) is None:
+                raise HubOperationError(404, "policy_invalid", "policy file failed schema validation")
+            return raw_bytes
+        raise HubOperationError(404, "policy_not_found", f"unknown policy {policy_id!r}")
+
+    def get_spectator_repo_summaries(self) -> list[dict[str, Any]]:
+        """Return sanitized read-only repo metadata for the opt-in spectator gallery (zero host paths or tokens)."""
+        summaries: list[dict[str, Any]] = []
+        for entry in self.registry.repos:
+            state = self._states[entry.id]
+            wt_path = (self.worktrees_root / entry.id).resolve() if state.worktree_ready else None
+            artifact_count = count_repo_artifacts(wt_path)
+            latest_action: dict[str, Any] | None = None
+            if isinstance(state.last_run, dict):
+                latest_action = {
+                    "action_id": str(state.last_run.get("action_id") or ""),
+                    "status": str(state.last_run.get("status") or ""),
+                    "exit_code": state.last_run.get("exit_code"),
+                    "finished_at": str(state.last_run.get("finished_at") or ""),
+                    "commit_sha": state.last_run.get("commit_sha"),
+                }
+            summaries.append(
+                {
+                    "id": entry.id,
+                    "title": entry.title,
+                    "zone_id": entry.zone_id,
+                    "description": entry.description,
+                    "sync_state": state.sync_state,
+                    "head_sha": state.sim_head or state.user_head,
+                    "user_branch": state.user_branch,
+                    "ahead": state.ahead,
+                    "behind": state.behind,
+                    "worktree_ready": state.worktree_ready,
+                    "latest_action": latest_action,
+                    "artifact_count": artifact_count,
+                }
+            )
+        return summaries
