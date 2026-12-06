@@ -1593,7 +1593,8 @@ func _build_surface_parcel() -> void:
 			solar_transforms.append(Transform3D(tilt, Vector3(sx, 0.72, row_z)))
 			solar_positions.append(Vector3(sx, 0.0, row_z))
 	var mm_solar := _add_multimesh_boxes(_surface_root, "MM_SurfaceSolarPanels", Vector3(4.6, 0.14, 2.1), Color.html("#1f334d"), 0.26, 0.34, solar_transforms, false)
-	for sp in solar_positions:
+	for idx in range(solar_positions.size()):
+		var sp: Vector3 = solar_positions[idx]
 		_register_tier1_slot(
 			_surface_root,
 			"solar_panel_row_5kw",
@@ -1602,9 +1603,14 @@ func _build_surface_parcel() -> void:
 			[mm_solar],
 			0.0
 		)
-	# Collision bounds for the 2 solar rows (each 4-panel bay uniformly scales to 3.50 x 1.65 x 1.69 m)
-	_add_collision_only_box(_surface_root, "Col_SolarRow_N", Vector3(0.0, 0.825, -28.0), Vector3(31.0, 1.65, 1.85))
-	_add_collision_only_box(_surface_root, "Col_SolarRow_S", Vector3(0.0, 0.825, -24.0), Vector3(31.0, 1.65, 1.85))
+		# Per-bay collider matching the uniformly fitted 3.50 x 1.65 x 1.69 m 4-panel bay
+		# so the five 1.85 m service walkways between bays remain genuinely walkable.
+		_add_collision_only_box(
+			_surface_root,
+			"Col_SolarBay_%d" % idx,
+			sp + Vector3(0.0, 0.825, 0.0),
+			Vector3(3.55, 1.65, 1.75)
+		)
 
 	# Surface Specialized Zones (all aligned to RobotFleetSim.ZONE_WAYPOINTS)
 	_build_surface_animal_pen()
@@ -1638,10 +1644,15 @@ func _build_surface_animal_pen() -> void:
 	var sh_wbn := _add_static_box(shelter, "Shelter_WindbreakN", Vector3(0.0, 1.05, -1.18), Vector3(3.40, 2.1, 0.16), shelter_col, 0.78, 0.40, true)
 	var sh_wbw := _add_static_box(shelter, "Shelter_WindbreakW", Vector3(-1.62, 1.05, 0.0), Vector3(0.18, 2.1, 2.36), shelter_col, 0.78, 0.40, true)
 	var sh_wbe := _add_static_box(shelter, "Shelter_WindbreakE", Vector3(1.62, 1.05, 0.0), Vector3(0.18, 2.1, 2.36), shelter_col, 0.78, 0.40, true)
+	# Slim South front-jamb wing walls matching the Tier-1 cedar framing while keeping central 2.14 m doorway wide open.
+	var sh_jamb_w := _add_static_box(shelter, "Shelter_FrontJambW", Vector3(-1.32, 1.05, 0.90), Vector3(0.60, 2.1, 0.16), shelter_col, 0.78, 0.40, true)
+	var sh_jamb_e := _add_static_box(shelter, "Shelter_FrontJambE", Vector3(1.37, 1.05, 0.90), Vector3(0.50, 2.1, 0.16), shelter_col, 0.78, 0.40, true)
 	shelter_tier0.append(_mesh_of(sh_roof))
 	shelter_tier0.append(_mesh_of(sh_wbn))
 	shelter_tier0.append(_mesh_of(sh_wbw))
 	shelter_tier0.append(_mesh_of(sh_wbe))
+	shelter_tier0.append(_mesh_of(sh_jamb_w))
+	shelter_tier0.append(_mesh_of(sh_jamb_e))
 	for px in [-1.62, 1.62]:
 		for pz in [-1.18, 1.18]:
 			var sh_post := _add_static_box(shelter, "Shelter_Post_%.0f_%.0f" % [px * 10.0, pz * 10.0], Vector3(px, 1.05, pz), Vector3(0.18, 2.1, 0.18), fence_col, 0.78, 0.38, true)

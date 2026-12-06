@@ -178,6 +178,14 @@ LOW_PROFILE_Z_SPECS: dict[str, dict[str, Any]] = {
     },
 }
 
+# Explicit opt-in allowlist for pre-decimation micro-hole closure on high-genus perforated meshes.
+# Only allowlisted assets run close_high_genus_micro_holes() and weighted/auto-smooth sharp normals,
+# keeping all prior AI-ingested assets (hydro_rack_4tier, florida_pine_tree, etc.) untouched on re-ingest.
+HIGH_GENUS_CLEANUP_SPECS: dict[str, str] = {
+    "battery_cabinet_20kwh": "uv_delimited_clean",
+    "storage_shelf": "storage_shelf_frame",
+}
+
 LOD_AABB_MIN_RATIO = 0.80
 LOD_AABB_MAX_RATIO = 1.15
 LOD_GROUND_TOL_M = 0.08
@@ -1136,28 +1144,30 @@ def _build_walkthrough_cutter_mesh(name: str, spec: dict[str, Any], mat: bpy.typ
         z0 = float(spec["cut_z_min"])
         z1 = float(spec["cut_z_max"])
         bm_bay = bmesh.new()
-        vb = [
-            bm_bay.verts.new((x0, y0, z0)),
-            bm_bay.verts.new((x1, y0, z0)),
-            bm_bay.verts.new((x1, y1, z0)),
-            bm_bay.verts.new((x0, y1, z0)),
-        ]
-        vt = [
-            bm_bay.verts.new((x0, y0, z1)),
-            bm_bay.verts.new((x1, y0, z1)),
-            bm_bay.verts.new((x1, y1, z1)),
-            bm_bay.verts.new((x0, y1, z1)),
-        ]
-        bm_bay.faces.new((vb[3], vb[2], vb[1], vb[0]))
-        bm_bay.faces.new((vt[0], vt[1], vt[2], vt[3]))
-        for i in range(4):
-            j = (i + 1) % 4
-            bm_bay.faces.new((vb[i], vb[j], vt[j], vt[i]))
-        bmesh.ops.recalc_face_normals(bm_bay, faces=list(bm_bay.faces))
-        bmesh.ops.triangulate(bm_bay, faces=list(bm_bay.faces))
-        me_bay = bpy.data.meshes.new(f"{name}_Bay")
-        bm_bay.to_mesh(me_bay)
-        bm_bay.free()
+        try:
+            vb = [
+                bm_bay.verts.new((x0, y0, z0)),
+                bm_bay.verts.new((x1, y0, z0)),
+                bm_bay.verts.new((x1, y1, z0)),
+                bm_bay.verts.new((x0, y1, z0)),
+            ]
+            vt = [
+                bm_bay.verts.new((x0, y0, z1)),
+                bm_bay.verts.new((x1, y0, z1)),
+                bm_bay.verts.new((x1, y1, z1)),
+                bm_bay.verts.new((x0, y1, z1)),
+            ]
+            bm_bay.faces.new((vb[3], vb[2], vb[1], vb[0]))
+            bm_bay.faces.new((vt[0], vt[1], vt[2], vt[3]))
+            for i in range(4):
+                j = (i + 1) % 4
+                bm_bay.faces.new((vb[i], vb[j], vt[j], vt[i]))
+            bmesh.ops.recalc_face_normals(bm_bay, faces=list(bm_bay.faces))
+            bmesh.ops.triangulate(bm_bay, faces=list(bm_bay.faces))
+            me_bay = bpy.data.meshes.new(f"{name}_Bay")
+            bm_bay.to_mesh(me_bay)
+        finally:
+            bm_bay.free()
         me_bay.materials.append(mat)
         for p in me_bay.polygons:
             p.material_index = 0
@@ -1177,84 +1187,88 @@ def _build_walkthrough_cutter_mesh(name: str, spec: dict[str, Any], mat: bpy.typ
 
     # 1) Central interior room + open floor shaft cutter prism (optional upper dome vault taper)
     bm_room = bmesh.new()
-    if r_taper < 0.999 and r_taper_z < r_top - 0.05:
-        v_bot = [
-            bm_room.verts.new((-rx, -ry, z_bot)),
-            bm_room.verts.new((rx, -ry, z_bot)),
-            bm_room.verts.new((rx, ry, z_bot)),
-            bm_room.verts.new((-rx, ry, z_bot)),
-        ]
-        v_mid = [
-            bm_room.verts.new((-rx, -ry, r_taper_z)),
-            bm_room.verts.new((rx, -ry, r_taper_z)),
-            bm_room.verts.new((rx, ry, r_taper_z)),
-            bm_room.verts.new((-rx, ry, r_taper_z)),
-        ]
-        tx = rx * r_taper
-        ty = ry * r_taper
-        v_top = [
-            bm_room.verts.new((-tx, -ty, r_top)),
-            bm_room.verts.new((tx, -ty, r_top)),
-            bm_room.verts.new((tx, ty, r_top)),
-            bm_room.verts.new((-tx, ty, r_top)),
-        ]
-        bm_room.faces.new((v_bot[3], v_bot[2], v_bot[1], v_bot[0]))
-        bm_room.faces.new((v_top[0], v_top[1], v_top[2], v_top[3]))
-        for i in range(4):
-            j = (i + 1) % 4
-            bm_room.faces.new((v_bot[i], v_bot[j], v_mid[j], v_mid[i]))
-            bm_room.faces.new((v_mid[i], v_mid[j], v_top[j], v_top[i]))
-    else:
-        v_bot = [
-            bm_room.verts.new((-rx, -ry, z_bot)),
-            bm_room.verts.new((rx, -ry, z_bot)),
-            bm_room.verts.new((rx, ry, z_bot)),
-            bm_room.verts.new((-rx, ry, z_bot)),
-        ]
-        v_top = [
-            bm_room.verts.new((-rx, -ry, r_top)),
-            bm_room.verts.new((rx, -ry, r_top)),
-            bm_room.verts.new((rx, ry, r_top)),
-            bm_room.verts.new((-rx, ry, r_top)),
-        ]
-        bm_room.faces.new((v_bot[3], v_bot[2], v_bot[1], v_bot[0]))
-        bm_room.faces.new((v_top[0], v_top[1], v_top[2], v_top[3]))
-        for i in range(4):
-            j = (i + 1) % 4
-            bm_room.faces.new((v_bot[i], v_bot[j], v_top[j], v_top[i]))
-    bmesh.ops.recalc_face_normals(bm_room, faces=list(bm_room.faces))
-    bmesh.ops.triangulate(bm_room, faces=list(bm_room.faces))
-    me_room = bpy.data.meshes.new(f"{name}_Room")
-    bm_room.to_mesh(me_room)
-    bm_room.free()
+    try:
+        if r_taper < 0.999 and r_taper_z < r_top - 0.05:
+            v_bot = [
+                bm_room.verts.new((-rx, -ry, z_bot)),
+                bm_room.verts.new((rx, -ry, z_bot)),
+                bm_room.verts.new((rx, ry, z_bot)),
+                bm_room.verts.new((-rx, ry, z_bot)),
+            ]
+            v_mid = [
+                bm_room.verts.new((-rx, -ry, r_taper_z)),
+                bm_room.verts.new((rx, -ry, r_taper_z)),
+                bm_room.verts.new((rx, ry, r_taper_z)),
+                bm_room.verts.new((-rx, ry, r_taper_z)),
+            ]
+            tx = rx * r_taper
+            ty = ry * r_taper
+            v_top = [
+                bm_room.verts.new((-tx, -ty, r_top)),
+                bm_room.verts.new((tx, -ty, r_top)),
+                bm_room.verts.new((tx, ty, r_top)),
+                bm_room.verts.new((-tx, ty, r_top)),
+            ]
+            bm_room.faces.new((v_bot[3], v_bot[2], v_bot[1], v_bot[0]))
+            bm_room.faces.new((v_top[0], v_top[1], v_top[2], v_top[3]))
+            for i in range(4):
+                j = (i + 1) % 4
+                bm_room.faces.new((v_bot[i], v_bot[j], v_mid[j], v_mid[i]))
+                bm_room.faces.new((v_mid[i], v_mid[j], v_top[j], v_top[i]))
+        else:
+            v_bot = [
+                bm_room.verts.new((-rx, -ry, z_bot)),
+                bm_room.verts.new((rx, -ry, z_bot)),
+                bm_room.verts.new((rx, ry, z_bot)),
+                bm_room.verts.new((-rx, ry, z_bot)),
+            ]
+            v_top = [
+                bm_room.verts.new((-rx, -ry, r_top)),
+                bm_room.verts.new((rx, -ry, r_top)),
+                bm_room.verts.new((rx, ry, r_top)),
+                bm_room.verts.new((-rx, ry, r_top)),
+            ]
+            bm_room.faces.new((v_bot[3], v_bot[2], v_bot[1], v_bot[0]))
+            bm_room.faces.new((v_top[0], v_top[1], v_top[2], v_top[3]))
+            for i in range(4):
+                j = (i + 1) % 4
+                bm_room.faces.new((v_bot[i], v_bot[j], v_top[j], v_top[i]))
+        bmesh.ops.recalc_face_normals(bm_room, faces=list(bm_room.faces))
+        bmesh.ops.triangulate(bm_room, faces=list(bm_room.faces))
+        me_room = bpy.data.meshes.new(f"{name}_Room")
+        bm_room.to_mesh(me_room)
+    finally:
+        bm_room.free()
     me_room.materials.append(mat)
     o_room = bpy.data.objects.new(f"{name}_Room", me_room)
     bpy.context.collection.objects.link(o_room)
 
     # 2) North entryway doorway cutter (+Y in Blender = -Z North in Godot), overlapping room at y=0
     bm_door = bmesh.new()
-    vd_bot = [
-        bm_door.verts.new((-dx, -0.25, z_bot - 0.03)),
-        bm_door.verts.new((dx, -0.25, z_bot - 0.03)),
-        bm_door.verts.new((dx, d_ymax, z_bot - 0.03)),
-        bm_door.verts.new((-dx, d_ymax, z_bot - 0.03)),
-    ]
-    vd_top = [
-        bm_door.verts.new((-dx, -0.25, d_top)),
-        bm_door.verts.new((dx, -0.25, d_top)),
-        bm_door.verts.new((dx, d_ymax, d_top)),
-        bm_door.verts.new((-dx, d_ymax, d_top)),
-    ]
-    bm_door.faces.new((vd_bot[3], vd_bot[2], vd_bot[1], vd_bot[0]))
-    bm_door.faces.new((vd_top[0], vd_top[1], vd_top[2], vd_top[3]))
-    for i in range(4):
-        j = (i + 1) % 4
-        bm_door.faces.new((vd_bot[i], vd_bot[j], vd_top[j], vd_top[i]))
-    bmesh.ops.recalc_face_normals(bm_door, faces=list(bm_door.faces))
-    bmesh.ops.triangulate(bm_door, faces=list(bm_door.faces))
-    me_door = bpy.data.meshes.new(f"{name}_Door")
-    bm_door.to_mesh(me_door)
-    bm_door.free()
+    try:
+        vd_bot = [
+            bm_door.verts.new((-dx, -0.25, z_bot - 0.03)),
+            bm_door.verts.new((dx, -0.25, z_bot - 0.03)),
+            bm_door.verts.new((dx, d_ymax, z_bot - 0.03)),
+            bm_door.verts.new((-dx, d_ymax, z_bot - 0.03)),
+        ]
+        vd_top = [
+            bm_door.verts.new((-dx, -0.25, d_top)),
+            bm_door.verts.new((dx, -0.25, d_top)),
+            bm_door.verts.new((dx, d_ymax, d_top)),
+            bm_door.verts.new((-dx, d_ymax, d_top)),
+        ]
+        bm_door.faces.new((vd_bot[3], vd_bot[2], vd_bot[1], vd_bot[0]))
+        bm_door.faces.new((vd_top[0], vd_top[1], vd_top[2], vd_top[3]))
+        for i in range(4):
+            j = (i + 1) % 4
+            bm_door.faces.new((vd_bot[i], vd_bot[j], vd_top[j], vd_top[i]))
+        bmesh.ops.recalc_face_normals(bm_door, faces=list(bm_door.faces))
+        bmesh.ops.triangulate(bm_door, faces=list(bm_door.faces))
+        me_door = bpy.data.meshes.new(f"{name}_Door")
+        bm_door.to_mesh(me_door)
+    finally:
+        bm_door.free()
     me_door.materials.append(mat)
     o_door = bpy.data.objects.new(f"{name}_Door", me_door)
     bpy.context.collection.objects.link(o_door)
@@ -1999,71 +2013,84 @@ def _apply_decimate_pass(
     protect_group: str | None = None,
 ) -> bool:
     """Apply a single COLLAPSE decimation pass, rolling back cleanly if it empties the mesh."""
-    backup = obj.data.copy()
-    src_vs = backup.vertices
-    if len(src_vs) > 0:
-        bmin_x = min(v.co.x for v in src_vs)
-        bmax_x = max(v.co.x for v in src_vs)
-        bmin_y = min(v.co.y for v in src_vs)
-        bmax_y = max(v.co.y for v in src_vs)
-        bmin_z = min(v.co.z for v in src_vs)
-        bmax_z = max(v.co.z for v in src_vs)
-    else:
-        bmin_x = bmax_x = bmin_y = bmax_y = bmin_z = bmax_z = 0.0
-    mod = obj.modifiers.new(name="IngestDecimate", type="DECIMATE")
-    mod.decimate_type = "COLLAPSE"
-    mod.ratio = max(0.01, min(0.99, float(ratio)))
-    mod.use_collapse_triangulate = True
-    delimit: set[str] = set()
-    if preserve_material_seam and len(obj.data.materials) > 1:
-        delimit.add("MATERIAL")
-    if preserve_uv_seam and len(obj.data.uv_layers) > 0:
-        delimit.add("UV")
-    if delimit:
-        mod.delimit = delimit
-    if protect_group and obj.vertex_groups.get(protect_group) is not None:
-        mod.vertex_group = protect_group
-        mod.invert_vertex_group = True
-        mod.vertex_group_factor = 1.0
+    backup: bpy.types.Mesh | None = obj.data.copy()
+    mod_name = "IngestDecimate"
+    restored = False
+    try:
+        src_vs = backup.vertices
+        has_src_vs = len(src_vs) > 0
+        if has_src_vs:
+            bmin_x = min(v.co.x for v in src_vs)
+            bmax_x = max(v.co.x for v in src_vs)
+            bmin_y = min(v.co.y for v in src_vs)
+            bmax_y = max(v.co.y for v in src_vs)
+            bmin_z = min(v.co.z for v in src_vs)
+            bmax_z = max(v.co.z for v in src_vs)
+        else:
+            bmin_x = bmax_x = bmin_y = bmax_y = bmin_z = bmax_z = 0.0
+        mod = obj.modifiers.new(name=mod_name, type="DECIMATE")
+        mod.decimate_type = "COLLAPSE"
+        mod.ratio = max(0.01, min(0.99, float(ratio)))
+        mod.use_collapse_triangulate = True
+        delimit: set[str] = set()
+        if preserve_material_seam and len(obj.data.materials) > 1:
+            delimit.add("MATERIAL")
+        if preserve_uv_seam and len(obj.data.uv_layers) > 0:
+            delimit.add("UV")
+        if delimit:
+            mod.delimit = delimit
+        if protect_group and obj.vertex_groups.get(protect_group) is not None:
+            mod.vertex_group = protect_group
+            mod.invert_vertex_group = True
+            mod.vertex_group_factor = 1.0
 
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-    bpy.ops.object.modifier_apply(modifier=mod.name)
+        bpy.ops.object.select_all(action="DESELECT")
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.modifier_apply(modifier=mod.name)
 
-    bm = bmesh.new()
-    bm.from_mesh(obj.data)
-    loose_verts = [v for v in bm.verts if len(v.link_faces) == 0]
-    if loose_verts:
-        bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
-    if len(src_vs) > 0:
-        for v in bm.verts:
-            if v.co.x < bmin_x - 0.01:
-                v.co.x = bmin_x
-            elif v.co.x > bmax_x + 0.01:
-                v.co.x = bmax_x
-            if v.co.y < bmin_y - 0.01:
-                v.co.y = bmin_y
-            elif v.co.y > bmax_y + 0.01:
-                v.co.y = bmax_y
-            if v.co.z < bmin_z - 0.01:
-                v.co.z = bmin_z
-            elif v.co.z > bmax_z + 0.01:
-                v.co.z = bmax_z
-    bmesh.ops.triangulate(bm, faces=list(bm.faces))
-    face_count = len(bm.faces)
-    bm.to_mesh(obj.data)
-    bm.free()
-    obj.data.validate(verbose=False, clean_customdata=False)
+        bm = bmesh.new()
+        try:
+            bm.from_mesh(obj.data)
+            loose_verts = [v for v in bm.verts if len(v.link_faces) == 0]
+            if loose_verts:
+                bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
+            if has_src_vs:
+                for v in bm.verts:
+                    if v.co.x < bmin_x - 0.01:
+                        v.co.x = bmin_x
+                    elif v.co.x > bmax_x + 0.01:
+                        v.co.x = bmax_x
+                    if v.co.y < bmin_y - 0.01:
+                        v.co.y = bmin_y
+                    elif v.co.y > bmax_y + 0.01:
+                        v.co.y = bmax_y
+                    if v.co.z < bmin_z - 0.01:
+                        v.co.z = bmin_z
+                    elif v.co.z > bmax_z + 0.01:
+                        v.co.z = bmax_z
+            bmesh.ops.triangulate(bm, faces=list(bm.faces))
+            face_count = len(bm.faces)
+            bm.to_mesh(obj.data)
+        finally:
+            bm.free()
+        obj.data.validate(verbose=False, clean_customdata=False)
 
-    if face_count < max(2, min_faces):
-        bad_mesh = obj.data
-        obj.data = backup
-        bpy.data.meshes.remove(bad_mesh, do_unlink=True)
-        return False
+        if face_count < max(2, min_faces):
+            bad_mesh = obj.data
+            obj.data = backup
+            restored = True
+            if bad_mesh is not None and bad_mesh.users == 0:
+                bpy.data.meshes.remove(bad_mesh, do_unlink=True)
+            return False
 
-    bpy.data.meshes.remove(backup, do_unlink=True)
-    return True
+        return True
+    finally:
+        stale_mod = obj.modifiers.get(mod_name)
+        if stale_mod is not None:
+            obj.modifiers.remove(stale_mod)
+        if not restored and backup is not None and backup.users == 0:
+            bpy.data.meshes.remove(backup, do_unlink=True)
 
 
 def _weld_vertices_for_decimation(
@@ -2217,102 +2244,171 @@ def _append_storage_shelf_corner_frame(
 ) -> None:
     """Append 4 straight vertical steel corner uprights and 8 side tie-bars using the shelf's UV/material."""
     bm = bmesh.new()
-    bm.from_mesh(obj.data)
-    uv_layer = bm.loops.layers.uv.active or bm.loops.layers.uv.new("UVMap")
-    u_val, v_val = frame_spec["post_uv"]
+    try:
+        bm.from_mesh(obj.data)
+        uv_layer = bm.loops.layers.uv.active or bm.loops.layers.uv.new("UVMap")
+        u_val, v_val = frame_spec["post_uv"]
 
-    x_min = float(frame_spec["x_min"])
-    x_max = float(frame_spec["x_max"])
-    y_min = float(frame_spec["y_min"])
-    y_max = float(frame_spec["y_max"])
-    z_min = float(frame_spec["z_min"])
-    z_max = float(frame_spec["z_max"])
-    deck_zs: list[float] = list(frame_spec["deck_zs"])
+        x_min = float(frame_spec["x_min"])
+        x_max = float(frame_spec["x_max"])
+        y_min = float(frame_spec["y_min"])
+        y_max = float(frame_spec["y_max"])
+        z_min = float(frame_spec["z_min"])
+        z_max = float(frame_spec["z_max"])
+        deck_zs: list[float] = list(frame_spec["deck_zs"])
 
-    post_w = 0.052
-    post_d = 0.052
-    post_h = max(z_max - z_min, 0.2)
-    z_mid = 0.5 * (z_min + z_max)
+        post_w = 0.052
+        post_d = 0.052
+        post_h = max(z_max - z_min, 0.2)
+        z_mid = 0.5 * (z_min + z_max)
 
-    def _add_box(cx: float, cy: float, cz: float, sx: float, sy: float, sz: float) -> None:
-        mat = Matrix.Translation((cx, cy, cz)) @ Matrix.Diagonal((sx, sy, sz, 1.0))
-        res = bmesh.ops.create_cube(bm, size=1.0, matrix=mat)
-        new_verts = set(res["verts"])
-        new_faces = [f for f in bm.faces if all(v in new_verts for v in f.verts)]
-        bmesh.ops.triangulate(bm, faces=new_faces)
-        for f in bm.faces:
-            if all(v in new_verts for v in f.verts):
-                f.material_index = 0
-                for loop in f.loops:
-                    loop[uv_layer].uv = (u_val, v_val)
+        def _add_box(cx: float, cy: float, cz: float, sx: float, sy: float, sz: float) -> None:
+            mat = Matrix.Translation((cx, cy, cz)) @ Matrix.Diagonal((sx, sy, sz, 1.0))
+            res = bmesh.ops.create_cube(bm, size=1.0, matrix=mat)
+            new_verts = set(res["verts"])
+            new_faces = [f for f in bm.faces if all(v in new_verts for v in f.verts)]
+            bmesh.ops.triangulate(bm, faces=new_faces)
+            for f in bm.faces:
+                if all(v in new_verts for v in f.verts):
+                    f.material_index = 0
+                    for loop in f.loops:
+                        loop[uv_layer].uv = (u_val, v_val)
 
-    # 4 corner steel uprights anchored flush at z_min..z_max
-    x_left = x_min + post_w * 0.5
-    x_right = x_max - post_w * 0.5
-    y_front = y_min + post_d * 0.5
-    y_back = y_max - post_d * 0.5
-    for px in (x_left, x_right):
-        for py in (y_front, y_back):
-            _add_box(px, py, z_mid, post_w, post_d, post_h)
-
-    # 8 horizontal side end-rails bridging front/back uprights at each of the 4 shelf decks
-    rail_len_y = max((y_back - y_front), 0.1)
-    for dz in deck_zs:
+        # 4 corner steel uprights anchored flush at z_min..z_max
+        x_left = x_min + post_w * 0.5
+        x_right = x_max - post_w * 0.5
+        y_front = y_min + post_d * 0.5
+        y_back = y_max - post_d * 0.5
         for px in (x_left, x_right):
-            _add_box(px, 0.5 * (y_front + y_back), dz, post_w * 0.85, rail_len_y, 0.044)
+            for py in (y_front, y_back):
+                _add_box(px, py, z_mid, post_w, post_d, post_h)
 
-    bm.to_mesh(obj.data)
-    bm.free()
+        # 8 horizontal side end-rails bridging front/back uprights at each of the 4 shelf decks
+        rail_len_y = max((y_back - y_front), 0.1)
+        for dz in deck_zs:
+            for px in (x_left, x_right):
+                _add_box(px, 0.5 * (y_front + y_back), dz, post_w * 0.85, rail_len_y, 0.044)
+
+        bm.to_mesh(obj.data)
+    finally:
+        bm.free()
     obj.data.validate(verbose=False, clean_customdata=False)
 
 
 def close_high_genus_micro_holes(obj: bpy.types.Object, asset_id: str = "") -> dict[str, Any] | None:
-    """Close microscopic perforated vent/bolt holes on high-genus meshes while preserving PBR UVs.
+    """Close microscopic perforated vent/bolt holes on allowlisted high-genus meshes while preserving PBR UVs.
 
-    Raw AI-generated meshes with hundreds of tiny punched perforations (e.g., perforated battery
-    drawer grilles or slotted angle-iron shelving posts) have extreme negative Euler characteristic
-    (V - E + F < -200). Topology-preserving COLLAPSE decimation cannot remove those micro-holes,
-    forcing hundreds of triangles onto perforations and starving main structural forms.
+    Explicitly gated by HIGH_GENUS_CLEANUP_SPECS so prior AI-ingested assets (hydro_rack_4tier,
+    florida_pine_tree, weightlifting_rack, air_scrubber_unit, etc.) remain untouched on re-ingest.
     """
+    cleanup_kind = HIGH_GENUS_CLEANUP_SPECS.get(asset_id)
+    if cleanup_kind is None:
+        return None
     mesh = obj.data
     if mesh is None or len(mesh.polygons) < 4000:
         return None
 
     bm = bmesh.new()
-    bm.from_mesh(mesh)
-    init_euler = len(bm.verts) - len(bm.edges) + len(bm.faces)
-    if init_euler >= -200 or not bm.verts:
-        bm.free()
-        return None
+    try:
+        bm.from_mesh(mesh)
+        init_euler = len(bm.verts) - len(bm.edges) + len(bm.faces)
+        if init_euler >= -200 or not bm.verts:
+            return None
 
-    xs = [v.co.x for v in bm.verts]
-    ys = [v.co.y for v in bm.verts]
-    zs = [v.co.z for v in bm.verts]
-    x_min, x_max = min(xs), max(xs)
-    y_min, y_max = min(ys), max(ys)
-    z_min, z_max = min(zs), max(zs)
-    span = max(x_max - x_min, y_max - y_min, z_max - z_min, 1e-4)
+        xs = [v.co.x for v in bm.verts]
+        ys = [v.co.y for v in bm.verts]
+        zs = [v.co.z for v in bm.verts]
+        x_min, x_max = min(xs), max(xs)
+        y_min, y_max = min(ys), max(ys)
+        z_min, z_max = min(zs), max(zs)
+        span = max(x_max - x_min, y_max - y_min, z_max - z_min, 1e-4)
 
-    result_info: dict[str, Any] = {"kind": "uv_delimited_clean"}
+        result_info: dict[str, Any] = {"kind": cleanup_kind}
 
-    if asset_id == "storage_shelf":
-        # 975 / 1192 genus comes from hundreds of punched bolt holes along the 4 thin outer corner posts.
-        # Sample the outer steel post UV color, trim those perforated outer strips, clean the middle decks/cargo
-        # with 100% original Tripo PBR UVs, and rebuild the 4 straight corner posts + side rails cleanly per LOD.
-        uv_layer = bm.loops.layers.uv.active
-        post_uvs: list[tuple[float, float]] = []
-        trim_x = max(abs(x_min), abs(x_max)) * 0.918
-        if uv_layer is not None:
+        if cleanup_kind == "storage_shelf_frame":
+            # 975 / 1192 genus comes from hundreds of punched bolt holes along the 4 thin outer corner posts.
+            # Sample the outer steel post UV color, trim those perforated outer strips, clean the middle decks/cargo
+            # with 100% original Tripo PBR UVs, and rebuild the 4 straight corner posts + side rails cleanly per LOD.
+            uv_layer = bm.loops.layers.uv.active
+            post_uvs: list[tuple[float, float]] = []
+            trim_x = max(abs(x_min), abs(x_max)) * 0.918
+            if uv_layer is not None:
+                for f in bm.faces:
+                    c = f.calc_center_median()
+                    if abs(c.x) > trim_x and (z_min + 0.35 * (z_max - z_min)) < c.z < (z_min + 0.65 * (z_max - z_min)):
+                        for loop in f.loops:
+                            post_uvs.append((float(loop[uv_layer].uv.x), float(loop[uv_layer].uv.y)))
+            post_uv = post_uvs[len(post_uvs) // 2] if post_uvs else (0.5, 0.5)
+
+            outer_faces = [f for f in bm.faces if abs(f.calc_center_median().x) > trim_x]
+            if outer_faces:
+                bmesh.ops.delete(bm, geom=outer_faces, context="FACES")
+                le = [e for e in bm.edges if len(e.link_faces) == 0]
+                if le:
+                    bmesh.ops.delete(bm, geom=le, context="EDGES")
+                lv = [v for v in bm.verts if len(v.link_faces) == 0]
+                if lv:
+                    bmesh.ops.delete(bm, geom=lv, context="VERTS")
+
+            # Measure exact horizontal shelf deck Z heights from middle faces
+            deck_buckets: dict[float, float] = {}
             for f in bm.faces:
                 c = f.calc_center_median()
-                if abs(c.x) > trim_x and (z_min + 0.35 * (z_max - z_min)) < c.z < (z_min + 0.65 * (z_max - z_min)):
-                    for loop in f.loops:
-                        post_uvs.append((float(loop[uv_layer].uv.x), float(loop[uv_layer].uv.y)))
-        post_uv = post_uvs[len(post_uvs) // 2] if post_uvs else (0.5, 0.5)
+                if abs(f.normal.z) > 0.85 and abs(c.x) < trim_x * 0.9:
+                    zb = round(c.z, 2)
+                    deck_buckets[zb] = deck_buckets.get(zb, 0.0) + f.calc_area()
+            # Pick up to 4 well-separated peak deck heights (min 0.30 m spacing)
+            deck_zs: list[float] = []
+            for zb, _area in sorted(deck_buckets.items(), key=lambda kv: -kv[1]):
+                if all(abs(zb - prev) >= 0.30 for prev in deck_zs):
+                    deck_zs.append(zb)
+                if len(deck_zs) >= 4:
+                    break
+            deck_zs.sort()
+            if len(deck_zs) < 4:
+                h_s = max(z_max - z_min, 1.0)
+                deck_zs = [z_min + f * h_s for f in (0.07, 0.31, 0.55, 0.82)]
 
-        outer_faces = [f for f in bm.faces if abs(f.calc_center_median().x) > trim_x]
-        if outer_faces:
-            bmesh.ops.delete(bm, geom=outer_faces, context="FACES")
+            result_info = {
+                "kind": "storage_shelf_frame",
+                "x_min": x_min,
+                "x_max": x_max,
+                "y_min": y_min,
+                "y_max": y_max,
+                "z_min": z_min,
+                "z_max": z_max,
+                "post_uv": post_uv,
+                "deck_zs": deck_zs,
+                "frame_tris": (4 + 2 * len(deck_zs)) * 12,
+            }
+
+        # Gentle UV-preserving short-edge collapse (1.0% of span) + non-manifold fin cleanup
+        short_edges = [e for e in bm.edges if e.calc_length() < span * 0.010]
+        if short_edges:
+            bmesh.ops.collapse(bm, edges=short_edges, uvs=True)
+
+        for _pass in range(4):
+            bm.verts.index_update()
+            deg = [f for f in bm.faces if f.calc_area() < 1e-8]
+            seen: dict[frozenset[int], bmesh.types.BMFace] = {}
+            dups: list[bmesh.types.BMFace] = []
+            for f in bm.faces:
+                key = frozenset(v.index for v in f.verts)
+                if key in seen:
+                    dups.append(f)
+                    dups.append(seen[key])
+                else:
+                    seen[key] = f
+            nm_faces: set[bmesh.types.BMFace] = set()
+            for e in bm.edges:
+                if len(e.link_faces) > 2:
+                    fs = sorted(e.link_faces, key=lambda f: f.calc_area())
+                    for f in fs[:-2]:
+                        nm_faces.add(f)
+            to_del = list(set(deg) | set(dups) | nm_faces)
+            if not to_del:
+                break
+            bmesh.ops.delete(bm, geom=to_del, context="FACES")
             le = [e for e in bm.edges if len(e.link_faces) == 0]
             if le:
                 bmesh.ops.delete(bm, geom=le, context="EDGES")
@@ -2320,83 +2416,20 @@ def close_high_genus_micro_holes(obj: bpy.types.Object, asset_id: str = "") -> d
             if lv:
                 bmesh.ops.delete(bm, geom=lv, context="VERTS")
 
-        # Measure exact horizontal shelf deck Z heights from middle faces
-        deck_buckets: dict[float, float] = {}
-        for f in bm.faces:
-            c = f.calc_center_median()
-            if abs(f.normal.z) > 0.85 and abs(c.x) < trim_x * 0.9:
-                zb = round(c.z, 2)
-                deck_buckets[zb] = deck_buckets.get(zb, 0.0) + f.calc_area()
-        # Pick up to 4 well-separated peak deck heights (min 0.30 m spacing)
-        deck_zs: list[float] = []
-        for zb, _area in sorted(deck_buckets.items(), key=lambda kv: -kv[1]):
-            if all(abs(zb - prev) >= 0.30 for prev in deck_zs):
-                deck_zs.append(zb)
-            if len(deck_zs) >= 4:
-                break
-        deck_zs.sort()
-        if len(deck_zs) < 4:
-            h_s = max(z_max - z_min, 1.0)
-            deck_zs = [z_min + f * h_s for f in (0.07, 0.31, 0.55, 0.82)]
+        if cleanup_kind != "storage_shelf_frame":
+            bound_edges = [e for e in bm.edges if e.is_boundary]
+            if bound_edges:
+                bmesh.ops.holes_fill(bm, edges=bound_edges, sides=8)
 
-        result_info = {
-            "kind": "storage_shelf_frame",
-            "x_min": x_min,
-            "x_max": x_max,
-            "y_min": y_min,
-            "y_max": y_max,
-            "z_min": z_min,
-            "z_max": z_max,
-            "post_uv": post_uv,
-            "deck_zs": deck_zs,
-            "frame_tris": (4 + 2 * len(deck_zs)) * 12,
-        }
+        if bm.faces:
+            bmesh.ops.triangulate(bm, faces=list(bm.faces))
 
-    # Gentle UV-preserving short-edge collapse (1.0% of span) + non-manifold fin cleanup
-    short_edges = [e for e in bm.edges if e.calc_length() < span * 0.010]
-    if short_edges:
-        bmesh.ops.collapse(bm, edges=short_edges, uvs=True)
+        end_euler = len(bm.verts) - len(bm.edges) + len(bm.faces)
+        end_tris = len(bm.faces)
+        bm.to_mesh(mesh)
+    finally:
+        bm.free()
 
-    for _pass in range(4):
-        deg = [f for f in bm.faces if f.calc_area() < 1e-8]
-        seen: dict[frozenset[int], bmesh.types.BMFace] = {}
-        dups: list[bmesh.types.BMFace] = []
-        for f in bm.faces:
-            key = frozenset(v.index for v in f.verts)
-            if key in seen:
-                dups.append(f)
-                dups.append(seen[key])
-            else:
-                seen[key] = f
-        nm_faces: set[bmesh.types.BMFace] = set()
-        for e in bm.edges:
-            if len(e.link_faces) > 2:
-                fs = sorted(e.link_faces, key=lambda f: f.calc_area())
-                for f in fs[:-2]:
-                    nm_faces.add(f)
-        to_del = list(set(deg) | set(dups) | nm_faces)
-        if not to_del:
-            break
-        bmesh.ops.delete(bm, geom=to_del, context="FACES")
-        le = [e for e in bm.edges if len(e.link_faces) == 0]
-        if le:
-            bmesh.ops.delete(bm, geom=le, context="EDGES")
-        lv = [v for v in bm.verts if len(v.link_faces) == 0]
-        if lv:
-            bmesh.ops.delete(bm, geom=lv, context="VERTS")
-
-    if asset_id != "storage_shelf":
-        bound_edges = [e for e in bm.edges if e.is_boundary]
-        if bound_edges:
-            bmesh.ops.holes_fill(bm, edges=bound_edges, sides=8)
-
-    if bm.faces:
-        bmesh.ops.triangulate(bm, faces=list(bm.faces))
-
-    end_euler = len(bm.verts) - len(bm.edges) + len(bm.faces)
-    end_tris = len(bm.faces)
-    bm.to_mesh(mesh)
-    bm.free()
     mesh.validate(verbose=False, clean_customdata=False)
     print(
         f"  [TOPO] Closed micro-holes with UV-preserving fin cleanup "
@@ -3025,35 +3058,47 @@ def generate_three_lods(
     # normals on hole-sealed hard-surface meshes so flat panels avoid diagonal shading creases).
     for obj in lods:
         bm = bmesh.new()
-        bm.from_mesh(obj.data)
-        loose_verts = [v for v in bm.verts if len(v.link_faces) == 0]
-        if loose_verts:
-            bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
-        if len(bm.verts) > 0:
-            min_v = Vector((min(v.co.x for v in bm.verts), min(v.co.y for v in bm.verts), min(v.co.z for v in bm.verts)))
-            max_v = Vector((max(v.co.x for v in bm.verts), max(v.co.y for v in bm.verts), max(v.co.z for v in bm.verts)))
-            shift = Vector((-(min_v.x + max_v.x) * 0.5, -(min_v.y + max_v.y) * 0.5, -min_v.z))
-            if shift.length > 1e-6:
-                bmesh.ops.transform(bm, matrix=Matrix.Translation(shift), verts=bm.verts)
-        bmesh.ops.triangulate(bm, faces=list(bm.faces))
-        bm.to_mesh(obj.data)
-        bm.free()
+        try:
+            bm.from_mesh(obj.data)
+            loose_verts = [v for v in bm.verts if len(v.link_faces) == 0]
+            if loose_verts:
+                bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
+            if len(bm.verts) > 0:
+                min_v = Vector((min(v.co.x for v in bm.verts), min(v.co.y for v in bm.verts), min(v.co.z for v in bm.verts)))
+                max_v = Vector((max(v.co.x for v in bm.verts), max(v.co.y for v in bm.verts), max(v.co.z for v in bm.verts)))
+                shift = Vector((-(min_v.x + max_v.x) * 0.5, -(min_v.y + max_v.y) * 0.5, -min_v.z))
+                if shift.length > 1e-6:
+                    bmesh.ops.transform(bm, matrix=Matrix.Translation(shift), verts=bm.verts)
+            bmesh.ops.triangulate(bm, faces=list(bm.faces))
+            bm.to_mesh(obj.data)
+        finally:
+            bm.free()
         obj.data.validate(verbose=False, clean_customdata=False)
         clear_custom_split_normals(obj)
         poly_count = len(obj.data.polygons)
         if poly_count > 0:
             obj.data.polygons.foreach_set("use_smooth", [True] * poly_count)
-        if high_genus_info is not None and high_genus_info.get("kind") == "uv_delimited_clean":
+        if (
+            HIGH_GENUS_CLEANUP_SPECS.get(asset_id) == "uv_delimited_clean"
+            and high_genus_info is not None
+            and high_genus_info.get("kind") == "uv_delimited_clean"
+        ):
             if hasattr(obj.data, "use_auto_smooth"):
                 obj.data.use_auto_smooth = True
                 obj.data.auto_smooth_angle = math.radians(42.0)
-            bpy.ops.object.select_all(action="DESELECT")
-            obj.select_set(True)
-            bpy.context.view_layer.objects.active = obj
-            wn = obj.modifiers.new(name="IngestWeightedNormal", type="WEIGHTED_NORMAL")
-            wn.keep_sharp = True
-            wn.weight = 80
-            bpy.ops.object.modifier_apply(modifier=wn.name)
+            wn_name = "IngestWeightedNormal"
+            try:
+                bpy.ops.object.select_all(action="DESELECT")
+                obj.select_set(True)
+                bpy.context.view_layer.objects.active = obj
+                wn = obj.modifiers.new(name=wn_name, type="WEIGHTED_NORMAL")
+                wn.keep_sharp = True
+                wn.weight = 80
+                bpy.ops.object.modifier_apply(modifier=wn.name)
+            finally:
+                stale_wn = obj.modifiers.get(wn_name)
+                if stale_wn is not None:
+                    obj.modifiers.remove(stale_wn)
         obj.data.update()
         ensure_emissive_slot_present(obj, asset_id, expected_emissive_material)
 
