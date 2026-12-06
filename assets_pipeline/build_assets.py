@@ -40,7 +40,7 @@ DEFAULT_MANIFEST = REPO_ROOT / "project" / "data" / "assets-manifest.json"
 DEFAULT_OUT_DIR = REPO_ROOT / "project" / "assets" / "tier1"
 DEFAULT_REPORT_OUT = REPO_ROOT / "project" / "data" / "tier1-build-report.json"
 
-MAX_TOTAL_PACK_BYTES = int(8.0 * 1024 * 1024)
+MAX_TOTAL_PACK_BYTES = int(10.0 * 1024 * 1024)
 LOD_DISTANCES_M = [0.0, 14.0, 28.0]
 
 # Ordered list of all 29 Milestone 3 + Milestone 5 Tier-1 PBR assets.

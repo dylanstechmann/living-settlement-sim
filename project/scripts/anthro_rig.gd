@@ -20,6 +20,92 @@ const HAIR_VISIBLE_THRESHOLD_PER_CM2 := 5.0
 const MUSCLE_UPDATE_INTERVAL_S := 1.0 / 30.0
 const LOW_TIER_MUSCLE_COUNT := 64
 const DEFAULT_WALK_STRIDE_M := 1.2
+const VALID_STATION_PROFILES: Array[String] = [
+	"none",
+	"work_bench",
+	"tend_crops",
+	"inspect",
+	"recharge_dock",
+]
+const IRIS_PIGMENT_PALETTE := {
+	"cyan_sensor": {
+		"albedo": Color(0.1725, 0.9098, 1.0, 1.0),
+		"emission": Color(0.1725, 0.9098, 1.0, 1.0),
+		"emission_energy": 1.6,
+		"roughness": 0.18,
+		"metallic": 0.08,
+	},
+	"amber_hazel": {
+		"albedo": Color(0.71, 0.49, 0.18, 1.0),
+		"emission": Color(0.48, 0.31, 0.09, 1.0),
+		"emission_energy": 0.14,
+		"roughness": 0.08,
+		"metallic": 0.04,
+	},
+	"emerald_green": {
+		"albedo": Color(0.18, 0.56, 0.34, 1.0),
+		"emission": Color(0.10, 0.36, 0.22, 1.0),
+		"emission_energy": 0.14,
+		"roughness": 0.08,
+		"metallic": 0.04,
+	},
+	"sapphire_blue": {
+		"albedo": Color(0.17, 0.43, 0.76, 1.0),
+		"emission": Color(0.09, 0.27, 0.50, 1.0),
+		"emission_energy": 0.14,
+		"roughness": 0.08,
+		"metallic": 0.04,
+	},
+	"warm_brown": {
+		"albedo": Color(0.37, 0.21, 0.11, 1.0),
+		"emission": Color(0.23, 0.13, 0.06, 1.0),
+		"emission_energy": 0.10,
+		"roughness": 0.08,
+		"metallic": 0.04,
+	},
+}
+const HAIR_PIGMENT_PALETTE := {
+	"obsidian_black": Color(0.106, 0.098, 0.106, 1.0),
+	"chestnut_brown": Color(0.290, 0.176, 0.114, 1.0),
+	"auburn_copper": Color(0.549, 0.243, 0.122, 1.0),
+	"golden_blonde": Color(0.800, 0.643, 0.353, 1.0),
+	"silver_platinum": Color(0.812, 0.835, 0.863, 1.0),
+}
+const STATION_MOD_JOINTS: Array[String] = [
+	"flex_extension",
+	"axial_rotation",
+	"lat_bending",
+	"elv_angle_r",
+	"shoulder_elv_r",
+	"shoulder_rot_r",
+	"elbow_flexion_r",
+	"pro_sup_r",
+	"flexion_r",
+	"elv_angle_l",
+	"shoulder_elv_l",
+	"shoulder_rot_l",
+	"elbow_flexion_l",
+	"pro_sup_l",
+	"flexion_l",
+	"mp_flexion_r",
+	"mcp2_flexion_r",
+	"pm2_flexion_r",
+	"mcp3_flexion_r",
+	"pm3_flexion_r",
+	"mcp4_flexion_r",
+	"pm4_flexion",
+	"mcp5_flexion_r",
+	"pm5_flexion_r",
+	"mp_flexion_l",
+	"mcp2_flexion_l",
+	"pm2_flexion_l",
+	"mcp3_flexion_l",
+	"pm3_flexion_l",
+	"mcp4_flexion_l",
+	"pm4_flexion_l",
+	"mcp5_flexion_l",
+	"pm5_flexion_l",
+]
 
 # Anatomical root centering in MuJoCo standing space (x=-0.025, y=0.1292)
 const STANDING_CENTER_X_M := -0.025
@@ -64,6 +150,9 @@ static var _ligament_tendons: Array[Dictionary] = []
 static var _joint_cap_defs: Array[Dictionary] = []
 static var _standing_qpos: PackedFloat64Array = PackedFloat64Array()
 static var _standing_min_foot_z_m: float = 0.00937
+static var _station_joint_adrs: PackedInt32Array = PackedInt32Array()
+static var _station_joint_mins: PackedFloat32Array = PackedFloat32Array()
+static var _station_joint_maxs: PackedFloat32Array = PackedFloat32Array()
 
 # Per-instance state
 var active_quality_tier: String = "medium"
@@ -115,6 +204,8 @@ var _cover_hair_root: Node3D = null
 var _cover_hair_meshes: Array[MeshInstance3D] = []
 var _cover_hair_tier_mid: Array[MeshInstance3D] = []
 var _cover_hair_tier_full: Array[MeshInstance3D] = []
+var _iris_pigment: String = RobotFleetSim.DEFAULT_IRIS_PIGMENT
+var _hair_pigment: String = RobotFleetSim.DEFAULT_HAIR_PIGMENT
 
 var _current_qpos: PackedFloat64Array = PackedFloat64Array()
 var _last_body_xpos: Array[Vector3] = []
@@ -155,6 +246,10 @@ var _hand_blend_weights: Dictionary = {
 	"pinch": 0.0,
 	"point": 0.0,
 }
+var _active_station_profile: String = "none"
+var _manual_station_profile: String = "none"
+var _station_profile_phase: float = 0.0
+var _station_profile_blend: float = 0.0
 
 # Modular part modifiers
 var _arm_radius_scale: float = 1.0
@@ -562,6 +657,28 @@ static func _parse_rig_manifest_tables() -> void:
 	else:
 		_standing_qpos = _build_standing_qpos_from_manifest()
 
+	# Pre-cache joint addresses & anatomical limits for zero-allocation station work modulation
+	var n_sj := STATION_MOD_JOINTS.size()
+	_station_joint_adrs.resize(n_sj)
+	_station_joint_mins.resize(n_sj)
+	_station_joint_maxs.resize(n_sj)
+	for sj_i in range(n_sj):
+		var jn := STATION_MOD_JOINTS[sj_i]
+		if _joint_by_name.has(jn):
+			var jrec: Dictionary = _joint_by_name[jn]
+			_station_joint_adrs[sj_i] = int(jrec.get("qposadr", -1))
+			var jrng: Variant = jrec.get("range", [-1.5, 1.5])
+			if bool(jrec.get("limited", false)) and jrng is Array and (jrng as Array).size() >= 2:
+				_station_joint_mins[sj_i] = float((jrng as Array)[0])
+				_station_joint_maxs[sj_i] = float((jrng as Array)[1])
+			else:
+				_station_joint_mins[sj_i] = -3.14
+				_station_joint_maxs[sj_i] = 3.14
+		else:
+			_station_joint_adrs[sj_i] = -1
+			_station_joint_mins[sj_i] = -1.5
+			_station_joint_maxs[sj_i] = 1.5
+
 
 static func _build_standing_qpos_from_manifest() -> PackedFloat64Array:
 	var q := PackedFloat64Array()
@@ -784,6 +901,7 @@ func setup(quality_tier: String = "medium", view_mode: String = "all") -> bool:
 	apply_qpos(_standing_qpos, true)
 	if _active_covering_id != "none":
 		set_covering_layer(_active_covering_id, _covering_opacity, _covering_skin_metrics)
+	_apply_bioprinted_pigments()
 	return true
 
 
@@ -1072,6 +1190,91 @@ func get_skull_sensor_material() -> StandardMaterial3D:
 	return _mat_skull_sensor
 
 
+func get_iris_material() -> StandardMaterial3D:
+	return _mat_skull_sensor
+
+
+func get_iris_pigment() -> String:
+	return _iris_pigment
+
+
+func get_hair_pigment() -> String:
+	return _hair_pigment
+
+
+func is_bioprinted_iris_active() -> bool:
+	return _active_covering_id == "bioprinted_skin" and _covering_opacity > 0.02
+
+
+func set_bioprinted_pigments(iris_pigment: String, hair_pigment: String) -> Dictionary:
+	var clean_iris := iris_pigment.strip_edges().to_lower()
+	var clean_hair := hair_pigment.strip_edges().to_lower()
+	if not RobotFleetSim.VALID_IRIS_PIGMENTS.has(clean_iris) or not RobotFleetSim.VALID_HAIR_PIGMENTS.has(clean_hair):
+		return {
+			"ok": false,
+			"reason": "invalid_pigment",
+			"error": "invalid_pigment",
+			"iris_pigment": _iris_pigment,
+			"hair_pigment": _hair_pigment,
+		}
+	_iris_pigment = clean_iris
+	_hair_pigment = clean_hair
+	_apply_bioprinted_pigments()
+	return {
+		"ok": true,
+		"reason": "",
+		"error": "",
+		"iris_pigment": _iris_pigment,
+		"hair_pigment": _hair_pigment,
+	}
+
+
+func apply_iris_pigment_visual() -> void:
+	if _mat_skull_sensor == null:
+		return
+	var spec: Dictionary
+	if is_bioprinted_iris_active():
+		spec = IRIS_PIGMENT_PALETTE.get(_iris_pigment, IRIS_PIGMENT_PALETTE["cyan_sensor"])
+	else:
+		spec = IRIS_PIGMENT_PALETTE["cyan_sensor"]
+	_mat_skull_sensor.albedo_color = spec["albedo"] as Color
+	_mat_skull_sensor.roughness = float(spec["roughness"])
+	_mat_skull_sensor.metallic = float(spec["metallic"])
+	_mat_skull_sensor.emission_enabled = true
+	_mat_skull_sensor.emission = spec["emission"] as Color
+	_mat_skull_sensor.emission_energy_multiplier = float(spec["emission_energy"])
+
+
+func _apply_hair_pigment_visual() -> void:
+	if _cover_mat_hair == null:
+		return
+	var hair_col: Color = HAIR_PIGMENT_PALETTE.get(_hair_pigment, HAIR_PIGMENT_PALETTE["obsidian_black"])
+	if _active_covering_id == "bioprinted_skin" and _covering_opacity < 0.20:
+		_cover_mat_hair.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_cover_mat_hair.albedo_color = Color(hair_col.r, hair_col.g, hair_col.b, clampf(_covering_opacity * 5.0, 0.0, 1.0))
+	else:
+		_cover_mat_hair.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+		_cover_mat_hair.albedo_color = hair_col
+
+
+func _apply_bioprinted_pigments() -> void:
+	_apply_hair_pigment_visual()
+	apply_iris_pigment_visual()
+
+
+func get_active_station_profile() -> String:
+	return _active_station_profile
+
+
+func set_station_work_profile(profile: String) -> String:
+	var clean := profile.strip_edges().to_lower()
+	if not VALID_STATION_PROFILES.has(clean):
+		clean = "none"
+	_manual_station_profile = clean
+	_active_station_profile = clean
+	return _active_station_profile
+
+
 func get_bone_titanium_material() -> StandardMaterial3D:
 	return _mat_titanium
 
@@ -1338,6 +1541,7 @@ func set_covering_layer(
 
 	if clean == "none":
 		_hide_all_covering_meshes()
+		apply_iris_pigment_visual()
 		return {
 			"ok": true,
 			"error": "",
@@ -1683,13 +1887,9 @@ func _apply_covering_visual_mode() -> void:
 				for full_mi in _cover_hair_tier_full:
 					if full_mi != null and is_instance_valid(full_mi):
 						full_mi.visible = density >= 100.0
-				var hair_col := Color.html("#2f221b")
-				if op < 0.20:
-					_cover_mat_hair.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-					_cover_mat_hair.albedo_color = Color(hair_col.r, hair_col.g, hair_col.b, clampf(op * 5.0, 0.0, 1.0))
-				else:
-					_cover_mat_hair.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
-					_cover_mat_hair.albedo_color = hair_col
+				_apply_hair_pigment_visual()
+
+	apply_iris_pigment_visual()
 
 
 ## Returns the sternum front anchor in AnthroRig local coordinates so RobotVisual3D
@@ -2427,8 +2627,15 @@ func step_kinematic(
 	var clean_task := task_str.strip_edges().to_lower()
 	var speed := maxf(0.0, ground_speed_m_s) if is_finite(ground_speed_m_s) else 0.0
 
-	var is_moving := speed > 0.08 or (clean_state in ["moving", "following"] and speed > 0.02)
-	var is_working := (not is_moving) and (working_flag or clean_state == "working")
+	var halted_state := (clean_state == "battery_depleted" or clean_state == "path_blocked")
+	var is_moving := (not halted_state) and (speed > 0.08 or (clean_state in ["moving", "following"] and speed > 0.02))
+	var station_profile := _resolve_station_profile(clean_state, clean_task, is_moving, working_flag)
+	_active_station_profile = station_profile
+	var is_working := (not is_moving) and (not halted_state) and (
+		working_flag
+		or clean_state == "working"
+		or station_profile in ["work_bench", "tend_crops", "inspect"]
+	)
 
 	# Blend weights smoothly between idle_breathing, walk, and work_reach
 	var target_walk := 1.0 if is_moving else 0.0
@@ -2444,6 +2651,11 @@ func step_kinematic(
 	_w_work /= w_sum
 	_w_idle /= w_sum
 
+	var target_station_blend := 1.0 if (not is_moving and station_profile != "none") else 0.0
+	_station_profile_blend = lerpf(_station_profile_blend, target_station_blend, blend_alpha)
+	if safe_dt > 0.0:
+		_station_profile_phase = fposmod(_station_profile_phase + safe_dt * 1.45, TAU)
+
 	# Advance clip phases
 	var clips_dict: Dictionary = _motion_clips.get("clips", {})
 	var idle_dur := maxf(0.2, float((clips_dict.get("idle_breathing", {}) as Dictionary).get("duration_s", 3.2)))
@@ -2458,9 +2670,15 @@ func step_kinematic(
 	elif is_moving:
 		_walk_phase = fposmod(_walk_phase + safe_dt, 1.0)
 
-	# Determine desired hand posture (power_grasp working, pinch inspecting/precision, open idle/walking)
+	# Determine desired hand posture (power_grasp tending/working, pinch bench/inspect, open idle/walking/dock)
 	var target_hp := "open"
-	if is_working:
+	if station_profile == "recharge_dock":
+		target_hp = "open"
+	elif station_profile == "work_bench" or station_profile == "inspect":
+		target_hp = "pinch"
+	elif station_profile == "tend_crops":
+		target_hp = "power_grasp"
+	elif is_working:
 		if clean_task in ["bioprinting_assist", "regen_lab_assist", "drone_fabrication", "maintenance"]:
 			target_hp = "pinch"
 		else:
@@ -2570,7 +2788,179 @@ func _sample_blended_qpos() -> PackedFloat64Array:
 			if ws > 1e-4:
 				q_out[adr] = float(hp_acc[adr_var]) / ws
 
+	if _station_profile_blend > 1e-4 and _active_station_profile != "none":
+		_apply_station_work_modulation(q_out)
+
 	return apply_couplings(q_out)
+
+
+func _resolve_station_profile(clean_state: String, clean_task: String, is_moving: bool, working_flag: bool) -> String:
+	if is_moving or clean_state == "battery_depleted" or clean_state == "path_blocked":
+		return "none"
+	if clean_state == "work_bench" or clean_state == "tend_crops" or clean_state == "inspect" or clean_state == "recharge_dock":
+		return clean_state
+	if clean_task == "work_bench" or clean_task == "tend_crops" or clean_task == "inspect" or clean_task == "recharge_dock":
+		return clean_task
+	if clean_task == "grow_room_tending" or clean_task == "cleaning":
+		return "tend_crops"
+	if (
+		clean_task == "assist_bioprinting"
+		or clean_task == "bioprinting_assist"
+		or clean_task == "run_drone_fabrication"
+		or clean_task == "drone_fabrication"
+		or clean_task == "maintain_power_water"
+		or clean_task == "maintenance"
+		or clean_task == "kitchen_prep"
+	):
+		return "work_bench"
+	if (
+		clean_task == "experiment_motor_lab"
+		or clean_task == "patrol_surface_yard"
+		or clean_task == "regen_lab_assist"
+		or clean_task == "animal_training"
+		or clean_state == "inspecting"
+	):
+		return "inspect"
+	if clean_task == "recharge" or clean_task == "dock_workshop" or clean_state == "charging" or clean_state == "docked":
+		return "recharge_dock"
+	if _manual_station_profile != "none" and (clean_task.is_empty() or clean_task == "idle"):
+		return _manual_station_profile
+	if working_flag or clean_state == "working":
+		return "work_bench"
+	return "none"
+
+
+func _add_station_joint_delta(q_out: PackedFloat64Array, sj_idx: int, delta_rad: float) -> void:
+	if sj_idx < 0 or sj_idx >= _station_joint_adrs.size():
+		return
+	var adr := _station_joint_adrs[sj_idx]
+	if adr < 0 or adr >= q_out.size():
+		return
+	var next_v := float(q_out[adr]) + delta_rad * _station_profile_blend
+	q_out[adr] = clampf(next_v, _station_joint_mins[sj_idx], _station_joint_maxs[sj_idx])
+
+
+func _blend_station_joint_target(q_out: PackedFloat64Array, sj_idx: int, target_rad: float) -> void:
+	if sj_idx < 0 or sj_idx >= _station_joint_adrs.size():
+		return
+	var adr := _station_joint_adrs[sj_idx]
+	if adr < 0 or adr >= q_out.size():
+		return
+	var clamped_t := clampf(target_rad, _station_joint_mins[sj_idx], _station_joint_maxs[sj_idx])
+	q_out[adr] = lerpf(float(q_out[adr]), clamped_t, _station_profile_blend)
+
+
+## Zero-allocation articulated upper-limb, trunk/head gaze & 5-finger fine manipulation modulation
+## matching STATION_MOD_JOINTS indices (0=flex_extension, 1=axial_rotation, 2=lat_bending,
+## 3..8=right arm/wrist, 9..14=left arm/wrist, 15..23=right 5 fingers, 24..32=left 5 fingers).
+func _apply_station_work_modulation(q_out: PackedFloat64Array) -> void:
+	var ph := _station_profile_phase
+	var s1 := sin(ph)
+	var c1 := cos(ph)
+	var s2 := sin(ph * 2.0)
+
+	match _active_station_profile:
+		"work_bench":
+			# Gentle forward bench gaze nod + alternating precision elbow/wrist work + 5-finger manipulation curl
+			_add_station_joint_delta(q_out, 0, -0.06 + 0.025 * s1)
+			_add_station_joint_delta(q_out, 1, 0.04 * c1)
+			_add_station_joint_delta(q_out, 4, 0.22 + 0.06 * s1)
+			_add_station_joint_delta(q_out, 6, 0.26 + 0.08 * c1)
+			_add_station_joint_delta(q_out, 7, 0.18 * s1)
+			_add_station_joint_delta(q_out, 8, -0.10 + 0.08 * s2)
+			_add_station_joint_delta(q_out, 10, 0.20 - 0.05 * s1)
+			_add_station_joint_delta(q_out, 12, 0.24 - 0.07 * c1)
+			_add_station_joint_delta(q_out, 13, -0.15 * s1)
+			_add_station_joint_delta(q_out, 14, -0.08 - 0.06 * s2)
+			# Right & left articulated 5-finger fine bench manipulation oscillation
+			_add_station_joint_delta(q_out, 15, 0.12 * s1)
+			_add_station_joint_delta(q_out, 16, 0.22 + 0.14 * s1)
+			_add_station_joint_delta(q_out, 17, 0.20 + 0.14 * c1)
+			_add_station_joint_delta(q_out, 18, 0.20 + 0.12 * c1)
+			_add_station_joint_delta(q_out, 19, 0.18 + 0.12 * s2)
+			_add_station_joint_delta(q_out, 20, 0.16 + 0.10 * s1)
+			_add_station_joint_delta(q_out, 21, 0.15 + 0.10 * c1)
+			_add_station_joint_delta(q_out, 22, 0.14 + 0.10 * s2)
+			_add_station_joint_delta(q_out, 23, 0.14 + 0.08 * s1)
+			_add_station_joint_delta(q_out, 24, 0.10 * c1)
+			_add_station_joint_delta(q_out, 25, 0.18 - 0.12 * s1)
+			_add_station_joint_delta(q_out, 26, 0.16 + 0.12 * c1)
+			_add_station_joint_delta(q_out, 27, 0.16 - 0.10 * c1)
+			_add_station_joint_delta(q_out, 28, 0.15 + 0.10 * s2)
+			_add_station_joint_delta(q_out, 29, 0.14 - 0.08 * s1)
+			_add_station_joint_delta(q_out, 30, 0.13 + 0.08 * c1)
+			_add_station_joint_delta(q_out, 31, 0.12 + 0.08 * s2)
+			_add_station_joint_delta(q_out, 32, 0.12 - 0.08 * s1)
+
+		"tend_crops":
+			# Elevated canopy reach + lateral rack sweep + articulated 5-finger pruning/harvesting curl
+			_add_station_joint_delta(q_out, 0, -0.03 + 0.04 * s1)
+			_add_station_joint_delta(q_out, 1, 0.07 * sin(ph * 0.5))
+			_add_station_joint_delta(q_out, 3, 0.14 * s1)
+			_add_station_joint_delta(q_out, 4, 0.34 + 0.14 * s1)
+			_add_station_joint_delta(q_out, 6, 0.22 + 0.12 * c1)
+			_add_station_joint_delta(q_out, 7, 0.24 * c1)
+			_add_station_joint_delta(q_out, 8, 0.10 * s2)
+			_add_station_joint_delta(q_out, 9, -0.12 * s1)
+			_add_station_joint_delta(q_out, 10, 0.30 - 0.12 * s1)
+			_add_station_joint_delta(q_out, 12, 0.26 - 0.10 * c1)
+			_add_station_joint_delta(q_out, 13, -0.20 * c1)
+			_add_station_joint_delta(q_out, 14, -0.08 * s2)
+			# Synchronized 5-finger canopy grip & release wave
+			var curl_r := 0.24 + 0.18 * (0.5 + 0.5 * s1)
+			var curl_l := 0.24 + 0.18 * (0.5 - 0.5 * s1)
+			_add_station_joint_delta(q_out, 15, 0.16 * s1)
+			_add_station_joint_delta(q_out, 16, curl_r)
+			_add_station_joint_delta(q_out, 17, curl_r * 0.9)
+			_add_station_joint_delta(q_out, 18, curl_r)
+			_add_station_joint_delta(q_out, 19, curl_r * 0.9)
+			_add_station_joint_delta(q_out, 20, curl_r * 0.85)
+			_add_station_joint_delta(q_out, 21, curl_r * 0.85)
+			_add_station_joint_delta(q_out, 22, curl_r * 0.80)
+			_add_station_joint_delta(q_out, 23, curl_r * 0.80)
+			_add_station_joint_delta(q_out, 24, -0.14 * s1)
+			_add_station_joint_delta(q_out, 25, curl_l)
+			_add_station_joint_delta(q_out, 26, curl_l * 0.9)
+			_add_station_joint_delta(q_out, 27, curl_l)
+			_add_station_joint_delta(q_out, 28, curl_l * 0.9)
+			_add_station_joint_delta(q_out, 29, curl_l * 0.85)
+			_add_station_joint_delta(q_out, 30, curl_l * 0.85)
+			_add_station_joint_delta(q_out, 31, curl_l * 0.80)
+			_add_station_joint_delta(q_out, 32, curl_l * 0.80)
+
+		"inspect":
+			# Focused inspection gaze + raised right forearm diagnostic wrist turn + delicate index/thumb pinch
+			_add_station_joint_delta(q_out, 0, -0.07 + 0.03 * c1)
+			_add_station_joint_delta(q_out, 1, 0.09 * sin(ph * 0.6))
+			_add_station_joint_delta(q_out, 2, 0.025 * s1)
+			_add_station_joint_delta(q_out, 4, 0.30 + 0.06 * s1)
+			_add_station_joint_delta(q_out, 6, 0.44 + 0.08 * c1)
+			_add_station_joint_delta(q_out, 7, 0.30 * s1)
+			_add_station_joint_delta(q_out, 8, 0.08 * c1)
+			_add_station_joint_delta(q_out, 10, 0.08 + 0.03 * c1)
+			_add_station_joint_delta(q_out, 12, 0.16 + 0.04 * s1)
+			_add_station_joint_delta(q_out, 15, 0.14 + 0.08 * s1)
+			_add_station_joint_delta(q_out, 16, 0.28 + 0.10 * s1)
+			_add_station_joint_delta(q_out, 17, 0.24 + 0.10 * c1)
+			_add_station_joint_delta(q_out, 18, 0.14 + 0.06 * c1)
+			_add_station_joint_delta(q_out, 20, 0.10)
+			_add_station_joint_delta(q_out, 22, 0.08)
+
+		"recharge_dock":
+			# Calm, symmetric upright charging standby posture with relaxed arms and open 5-finger hands
+			_blend_station_joint_target(q_out, 0, -0.01 + 0.01 * sin(ph * 0.5))
+			_blend_station_joint_target(q_out, 1, 0.0)
+			_blend_station_joint_target(q_out, 2, 0.0)
+			_blend_station_joint_target(q_out, 4, 0.08)
+			_blend_station_joint_target(q_out, 6, 0.18 + 0.02 * sin(ph * 0.5))
+			_blend_station_joint_target(q_out, 7, 0.0)
+			_blend_station_joint_target(q_out, 8, 0.0)
+			_blend_station_joint_target(q_out, 10, 0.08)
+			_blend_station_joint_target(q_out, 12, 0.18 + 0.02 * sin(ph * 0.5))
+			_blend_station_joint_target(q_out, 13, 0.0)
+			_blend_station_joint_target(q_out, 14, 0.0)
+			for fi in range(15, 33):
+				_blend_station_joint_target(q_out, fi, 0.06)
 
 
 func _sample_clip_frame(clip: Dictionary, phase: float) -> Dictionary:

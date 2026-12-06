@@ -68,6 +68,7 @@ from hub.terminal import (  # noqa: E402
     make_vendor_xterm_handler,
 )
 from hub.worktrees import (  # noqa: E402
+    MAX_ARTIFACT_REQUEST_BYTES,
     MAX_SESSION_BODY_BYTES,
     HubOperationError,
     WorktreeManager,
@@ -100,6 +101,29 @@ API_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
     "X-Content-Type-Options": "nosniff",
 }
+
+ANTHRO_POLICY_HEADERS = {
+    "Cache-Control": "no-store",
+    "Cross-Origin-Resource-Policy": "cross-origin",
+    "X-Content-Type-Options": "nosniff",
+}
+
+SPECTATOR_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+    "frame-ancestors 'none'; base-uri 'self'"
+)
+
+SPECTATOR_HEADERS = {
+    "Content-Security-Policy": SPECTATOR_CSP,
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+
+SPECTATOR_STATIC_DIR = (_HUB_DIR / "static").resolve()
 
 MIME_OVERRIDES = {
     ".html": "text/html; charset=utf-8",
@@ -225,21 +249,27 @@ class EventBus:
                     pass
 
 
-def _json_response(payload: Any, *, status: int = 200) -> web.Response:
+def _json_response(payload: Any, *, status: int = 200, headers: dict[str, str] | None = None) -> web.Response:
     text = json.dumps(payload, sort_keys=True, ensure_ascii=True, allow_nan=False)
     return web.Response(
         status=status,
         text=text,
         content_type="application/json",
-        headers=API_HEADERS,
+        headers=headers or API_HEADERS,
     )
 
 
-def _error_response(status: int, error: str, detail: str = "") -> web.Response:
+def _error_response(
+    status: int,
+    error: str,
+    detail: str = "",
+    *,
+    headers: dict[str, str] | None = None,
+) -> web.Response:
     body: dict[str, Any] = {"error": error}
     if detail:
         body["detail"] = detail
-    return _json_response(body, status=status)
+    return _json_response(body, status=status, headers=headers)
 
 
 def _loopback_only_for(cfg: HubConfig) -> bool:
@@ -507,6 +537,126 @@ async def handle_commit_session(request: web.Request) -> web.Response:
     return _json_response(result, status=201)
 
 
+async def handle_save_repo_artifact(request: web.Request) -> web.Response:
+    _require_auth_with_origin(request, owner_only=True)
+    repo_id = request.match_info["repo_id"]
+    wt = request.app[APP_WORKTREES]
+
+    try:
+        raw = await _read_bounded_body(request, MAX_ARTIFACT_REQUEST_BYTES)
+    except PayloadTooLargeError as exc:
+        return _error_response(413, "payload_too_large", str(exc))
+
+    try:
+        result = await wt.save_artifact(repo_id, raw)
+    except HubOperationError as exc:
+        return _error_response(exc.status, exc.reason, exc.detail)
+    return _json_response(result, status=200)
+
+
+async def handle_list_anthro_policies(request: web.Request) -> web.Response:
+    try:
+        request.app[APP_AUTH].require_auth(request)
+    except web.HTTPException as exc:
+        exc.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+        raise
+    wt = request.app[APP_WORKTREES]
+    policies = await asyncio.to_thread(wt.list_anthro_policies)
+    return _json_response({"ok": True, "policies": policies}, headers=ANTHRO_POLICY_HEADERS)
+
+
+async def handle_get_anthro_policy(request: web.Request) -> web.Response:
+    try:
+        request.app[APP_AUTH].require_auth(request)
+    except web.HTTPException as exc:
+        exc.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+        raise
+
+    raw_path_low = request.raw_path.split("?", 1)[0].lower()
+    if any(tok in raw_path_low for tok in ("%2e%2e", "%2f", "%5c", "%00")):
+        return _error_response(400, "invalid_policy_id", "forbidden encoded path segment", headers=ANTHRO_POLICY_HEADERS)
+
+    policy_id = request.match_info["policy_id"]
+    wt = request.app[APP_WORKTREES]
+    try:
+        raw_bytes = await asyncio.to_thread(wt.read_anthro_policy, policy_id)
+    except HubOperationError as exc:
+        return _error_response(exc.status, exc.reason, exc.detail, headers=ANTHRO_POLICY_HEADERS)
+
+    return web.Response(
+        status=200,
+        body=raw_bytes,
+        content_type="application/json",
+        charset="utf-8",
+        headers=ANTHRO_POLICY_HEADERS,
+    )
+
+
+async def handle_spectator_summary(request: web.Request) -> web.Response:
+    cfg = request.app[APP_CONFIG]
+    if not cfg.spectators:
+        return _error_response(
+            403,
+            "spectators_disabled",
+            "spectator gallery is disabled unless server starts with --spectators",
+        )
+    wt = request.app[APP_WORKTREES]
+    storage = request.app[APP_STORAGE]
+    repos, policies, latest_save_meta = await asyncio.gather(
+        asyncio.to_thread(wt.get_spectator_repo_summaries),
+        asyncio.to_thread(wt.list_anthro_policies),
+        asyncio.to_thread(storage.get_latest_save_meta),
+    )
+    return _json_response(
+        {
+            "ok": True,
+            "mode": "spectator_read_only",
+            "generated_at": utc_now_iso(),
+            "hub_version": HUB_VERSION,
+            "repos": repos,
+            "anthro_policies": policies,
+            "latest_save_meta": latest_save_meta,
+        }
+    )
+
+
+def _serve_spectator_static(request: web.Request, filename: str, content_type: str) -> web.Response:
+    cfg = request.app[APP_CONFIG]
+    require_valid_host(
+        request,
+        loopback_only=_loopback_only_for(cfg),
+        bound_port=cfg.port,
+    )
+    if not cfg.spectators:
+        return _error_response(
+            403,
+            "spectators_disabled",
+            "spectator gallery is disabled unless server starts with --spectators",
+        )
+    target = (SPECTATOR_STATIC_DIR / filename).resolve()
+    if not target.is_relative_to(SPECTATOR_STATIC_DIR) or not target.is_file():
+        return _error_response(404, "not_found")
+    try:
+        text = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return _error_response(500, "spectator_asset_read_failed")
+    return web.Response(
+        status=200,
+        text=text,
+        content_type=content_type,
+        charset="utf-8",
+        headers=SPECTATOR_HEADERS,
+    )
+
+
+async def handle_spectator_page(request: web.Request) -> web.Response:
+    return _serve_spectator_static(request, "spectator.html", "text/html")
+
+
+async def handle_spectator_js(request: web.Request) -> web.Response:
+    return _serve_spectator_static(request, "spectator.js", "text/javascript")
+
+
 async def handle_merge_repo(request: web.Request) -> web.Response:
     _require_auth_with_origin(request, owner_only=True)
     repo_id = request.match_info["repo_id"]
@@ -704,7 +854,9 @@ def _guess_content_type(path: Path) -> str:
 
 async def handle_static(request: web.Request) -> web.StreamResponse:
     raw_tail = request.match_info.get("tail", "")
-    if raw_tail in ("api", "term", "files") or raw_tail.startswith(("api/", "term/", "files/")):
+    if raw_tail in ("api", "term", "files", "spectator", "static") or raw_tail.startswith(
+        ("api/", "term/", "files/", "spectator/", "static/")
+    ):
         return _error_response(404, "not_found")
 
     cfg = request.app[APP_CONFIG]
@@ -868,10 +1020,16 @@ def create_app(config: HubConfig) -> web.Application:
     app.router.add_get("/api/feeds", handle_get_all_feeds)
     app.router.add_post("/api/repos/{repo_id}/actions/{action_id}", handle_run_action)
     app.router.add_post("/api/repos/{repo_id}/commit-session", handle_commit_session)
+    app.router.add_post("/api/repos/{repo_id}/artifacts", handle_save_repo_artifact)
     app.router.add_post("/api/repos/{repo_id}/merge", handle_merge_repo)
+    app.router.add_get("/api/anthro/policies", handle_list_anthro_policies)
+    app.router.add_get("/api/anthro/policies/{policy_id:.+}", handle_get_anthro_policy)
+    app.router.add_get("/api/spectator/summary", handle_spectator_summary)
     app.router.add_get("/api/saves/{slot}", handle_get_save)
     app.router.add_put("/api/saves/{slot}", handle_put_save)
     app.router.add_get("/api/events", handle_events_ws)
+    app.router.add_get("/spectator", handle_spectator_page)
+    app.router.add_get("/static/spectator.js", handle_spectator_js)
     app.router.add_get("/static/vendor/xterm/{filename:.*}", handle_vendor)
     app.router.add_get("/term/{repo_id}", handle_term_page)
     app.router.add_get("/term/{repo_id}/ws", handle_term_ws)
@@ -937,7 +1095,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--spectators",
         action="store_true",
-        help="Enable read-only spectator.token authentication (off by default).",
+        help=(
+            "Enable read-only spectator.token authentication AND unauthenticated read-only "
+            "access to /spectator and /api/spectator/summary (off by default; exposes the "
+            "read-only gallery on the LAN when combined with --lan)."
+        ),
     )
     parser.add_argument(
         "--push",
@@ -1089,12 +1251,19 @@ async def _serve(config: HubConfig) -> int:
     LOGGER.info("Owner token file: %s (mode 0600)", auth.owner_token_path)
     if auth.spectators_enabled:
         LOGGER.info("Spectator token file: %s (mode 0600)", auth.spectator_token_path)
+        LOGGER.info(
+            "Spectator mode enabled: unauthenticated read-only research gallery active at /spectator and /api/spectator/summary."
+        )
     if config.lan or config.host == "0.0.0.0":
         LOGGER.warning(
             "LAN binding enabled on %s:%d; ensure firewall rules restrict access and protect owner.token.",
             config.host,
             config.port,
         )
+        if auth.spectators_enabled:
+            LOGGER.warning(
+                "Both --lan and --spectators are enabled: /spectator and /api/spectator/summary are readable without a token from LAN peers."
+            )
 
     runner = web.AppRunner(app, access_log=None)
     try:

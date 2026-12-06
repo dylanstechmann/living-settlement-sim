@@ -1,12 +1,15 @@
 class_name SettlementSim
 extends RefCounted
 
-const SAVE_SCHEMA := "living-settlement-sim/save/6"
+signal state_mutated()
+
+const SAVE_SCHEMA := "living-settlement-sim/save/7"
 const SAVE_SCHEMA_V1 := "living-settlement-sim/save/1"
 const SAVE_SCHEMA_V2 := "living-settlement-sim/save/2"
 const SAVE_SCHEMA_V3 := "living-settlement-sim/save/3"
 const SAVE_SCHEMA_V4 := "living-settlement-sim/save/4"
 const SAVE_SCHEMA_V5 := "living-settlement-sim/save/5"
+const SAVE_SCHEMA_V6 := "living-settlement-sim/save/6"
 const SUPPORTED_SAVE_SCHEMAS: Array[String] = [
 	"living-settlement-sim/save/1",
 	"living-settlement-sim/save/2",
@@ -14,6 +17,7 @@ const SUPPORTED_SAVE_SCHEMAS: Array[String] = [
 	"living-settlement-sim/save/4",
 	"living-settlement-sim/save/5",
 	"living-settlement-sim/save/6",
+	"living-settlement-sim/save/7",
 ]
 const CATALOG_PATH := "res://data/catalog.json"
 const BASE_FACILITY_LOAD_KW := 0.8
@@ -318,6 +322,56 @@ func set_robot_covering_opacity(robot_id: String, opacity: float) -> Dictionary:
 	return robots.set_robot_covering_opacity(robot_id, opacity)
 
 
+func set_robot_task(robot_id: String, task_id: String, disable_auto: bool = false) -> Dictionary:
+	var res := robots.set_robot_task(robot_id, task_id, disable_auto)
+	if bool(res.get("ok", false)):
+		state_mutated.emit()
+	return res
+
+
+func set_robot_auto_assign(robot_id: String, enabled: bool) -> Dictionary:
+	var res := robots.set_robot_auto_assign(robot_id, enabled)
+	if bool(res.get("ok", false)):
+		state_mutated.emit()
+	return res
+
+
+func set_robot_pigments(robot_id: String, iris_pigment: String, hair_pigment: String) -> Dictionary:
+	var res := robots.set_robot_pigments(robot_id, iris_pigment, hair_pigment)
+	if bool(res.get("ok", false)):
+		state_mutated.emit()
+	return res
+
+
+func run_humanoid_experiment(robot_id: String, experiment_id: String) -> Dictionary:
+	var biome := get_biome_config()
+	var gravity_g := clampf(float(biome.get("gravity_scale", 1.0)), 0.05, 3.0)
+	var res := robots.run_humanoid_experiment(robot_id, experiment_id, biome_id, gravity_g, clock.sim_hours)
+	if bool(res.get("ok", false)):
+		var run_d: Dictionary = res.get("run", {})
+		var alert_msg := ""
+		if bool(run_d.get("thermal_throttle", false)):
+			var r := robots.get_robot(robot_id)
+			var rname := str(r.get("name", robot_id))
+			var temp_c := float(r.get("motor_temp_c", 75.0))
+			var sev := "red" if temp_c >= RobotFleetSim.OVERHEAT_RED_C else "amber"
+			alert_msg = "%s thermal throttle triggered during %s (%.1f C)" % [
+				rname,
+				str(run_d.get("experiment_id", experiment_id)),
+				temp_c,
+			]
+			hazards.raise_hazard(
+				"robot_overheat_%s" % robot_id,
+				sev,
+				str(r.get("zone", "robot_workshop")),
+				alert_msg,
+				clock.sim_hours
+			)
+		res["alert"] = alert_msg
+		state_mutated.emit()
+	return res
+
+
 func run_diaper_test_cycle() -> Dictionary:
 	var res := bio_labs.run_diaper_test_cycle(hazards, clock.sim_hours)
 	var rp := maxf(0.0, float(res.get("research_points_gained", 0.0)))
@@ -544,11 +598,84 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 	var hydro_res := hydro.step_hours(dt_h, hour_of_day, power_frac, water_frac, hazards, now_h)
 	var robot_res := robots.step_hours(dt_h, power_frac, hydro, drone_fab, hazards, now_h)
 
-	var tend_boost := float(robot_res.get("drone_tending_boost", 0.0))
+	# Autonomous fleet scheduler & covering specialization bonuses (M9)
+	var crop_need := 0.0
+	if hydro.rack_count > 0:
+		crop_need = clampf(
+			(100.0 - hydro.crop_health_pct) / 40.0 + (hydro.grime_pct / 80.0) + 0.25,
+			0.0,
+			1.0
+		)
+	var batt_frac := power_water.battery_soc_kwh / maxf(1.0, power_water.battery_capacity_kwh)
+	var cistern_frac := power_water.water_cistern_l / maxf(1.0, power_water.water_tank_capacity_l)
+	var pw_need := clampf(
+		maxf(1.0 - batt_frac, 1.0 - cistern_frac)
+		+ (0.35 if power_water.subsurface_temp_c >= 26.0 else 0.0)
+		+ (0.45 if drone_fab.maintenance_needed else 0.0)
+		+ 0.15,
+		0.0,
+		1.0
+	)
+	var bioprint_active := not str(bio_labs.bioprinting.get("active_batch", "")).is_empty() or bool(bio_labs.regen.get("assay_active", false))
+	var fab_active := not drone_fab.active_job.is_empty() or not drone_fab.job_queue.is_empty()
+	var max_animal_hunger := 0.0
+	for a_entry in recreation.animals:
+		max_animal_hunger = maxf(max_animal_hunger, float((a_entry as Dictionary).get("hunger_pct", 0.0)))
+	var surface_need := clampf(
+		(max_animal_hunger / 100.0) * 0.65 + (economy.surface_stealth_risk_pct / 100.0) * 0.35 + 0.15,
+		0.0,
+		1.0
+	)
+	var storm_active := (weather.regime in ["convective_storm", "hurricane_squall", "dust_storm"]) or weather.is_dust_alert()
+	var settlement_needs := {
+		"crop_need": crop_need,
+		"power_water_need": pw_need,
+		"bioprint_active": bioprint_active,
+		"fab_active": fab_active,
+		"surface_need": surface_need,
+		"biome_id": biome_id,
+		"storm_active": storm_active,
+		"power_available_frac": power_frac,
+		"_already_stepped_in_substep": true,
+	}
+	var auto_res := robots.step_autonomous_fleet(dt_h, settlement_needs)
+	robots.sync_fleet_hazards(hazards, now_h)
+
+	var auto_crop_bonus := float(auto_res.get("crop_health_bonus_per_h", 0.0))
+	if auto_crop_bonus > 0.0 and hydro.rack_count > 0 and hydro.crop_health_pct > 5.0:
+		hydro.apply_cleaning(minf(4.0, auto_crop_bonus * 1.2) * dt_h)
+		if hydro.crop_health_pct < 100.0:
+			hydro.crop_health_pct = clampf(hydro.crop_health_pct + minf(1.8, auto_crop_bonus * 0.45) * dt_h, 0.0, 100.0)
+			hydro_res["crop_health_pct"] = hydro.crop_health_pct
+
+	var auto_pw_repair := float(auto_res.get("power_water_repair_per_h", 0.0))
+	if auto_pw_repair > 0.0:
+		if power_water.subsurface_temp_c > 22.5:
+			power_water.subsurface_temp_c = maxf(22.5, power_water.subsurface_temp_c - minf(0.4, auto_pw_repair * 0.12) * dt_h)
+		if not power_water.water_makeup_outage and power_water.water_cistern_l < power_water.water_tank_capacity_l:
+			power_water.water_cistern_l = clampf(
+				power_water.water_cistern_l + minf(0.6, auto_pw_repair * 0.25) * dt_h,
+				0.0,
+				power_water.water_tank_capacity_l
+			)
+		if not drone_fab.maintenance_needed and drone_fab.wear_hours > 0.0:
+			drone_fab.wear_hours = maxf(0.0, drone_fab.wear_hours - minf(0.25, auto_pw_repair * 0.10) * dt_h)
+
+	var auto_fab_boost := maxf(0.0, float(auto_res.get("fab_speed_mult", 1.0)) - 1.0)
+	var tend_boost := clampf(float(robot_res.get("drone_tending_boost", 0.0)) + auto_fab_boost, 0.0, 2.0)
 	var drone_res := drone_fab.step_hours(dt_h, power_frac, tend_boost, hazards, now_h)
 
 	var robot_bio_boost := float(robot_res.get("research_rate_bonus", 0.0))
-	var bio_res := bio_labs.step_hours(dt_h, power_frac, water_frac, robot_bio_boost, hazards, now_h)
+	var auto_bio_boost := maxf(0.0, float(auto_res.get("bioprint_speed_mult", 1.0)) - 1.0)
+	var bio_step_boost := clampf(robot_bio_boost + auto_bio_boost, 0.0, 2.0)
+	var bio_res := bio_labs.step_hours(dt_h, power_frac, water_frac, bio_step_boost, hazards, now_h)
+	var auto_sterility_bonus := float(auto_res.get("bioprint_sterility_bonus_per_h", 0.0))
+	if auto_sterility_bonus > 0.0 and bool(bio_labs.bioprinting.get("sterile_hood_on", false)) and power_frac >= 0.3:
+		bio_labs.bioprinting["sterility_pct"] = clampf(
+			float(bio_labs.bioprinting.get("sterility_pct", 100.0)) + minf(6.0, auto_sterility_bonus) * dt_h,
+			0.0,
+			100.0
+		)
 	if bool(bio_res.get("anthro_skin_completed", false)):
 		var skin_grant := robots.grant_bioprinted_skin_construct(bio_res.get("anthro_skin_metrics", {}))
 		bio_res["anthro_skin_grant"] = skin_grant
@@ -560,6 +687,13 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 	var robot_sports_h := float(robot_res.get("recreation_h", 0.0))
 	var robot_gym_h := float(robot_res.get("strength_training_h", 0.0))
 	var rec_res := recreation.step_hours(dt_h, weather, kitchen, robot_animal_h, robot_sports_h, robot_gym_h, hazards, now_h)
+	var auto_animal_care := float(auto_res.get("animal_care_bonus_per_h", 0.0))
+	if auto_animal_care > 0.0:
+		for a_care in recreation.animals:
+			var ad: Dictionary = a_care
+			if bool(ad.get("sheltered", true)):
+				ad["mood_pct"] = clampf(float(ad.get("mood_pct", 85.0)) + minf(3.0, auto_animal_care * 0.6) * dt_h, 0.0, 100.0)
+				ad["hydration_pct"] = clampf(float(ad.get("hydration_pct", 95.0)) + minf(2.0, auto_animal_care * 0.4) * dt_h, 0.0, 100.0)
 
 	var total_research_bonus := robot_bio_boost + float(bonuses.get("research_rate_bonus", 0.0))
 	var econ_res := economy.step_hours(dt_h, now_h, weather, hazards, power_frac, total_research_bonus)
@@ -608,6 +742,7 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 		"offworld_eclss": eclss_res,
 		"hydro": hydro_res,
 		"robots": robot_res,
+		"autonomous_fleet": auto_res,
 		"drone_fab": drone_res,
 		"bio_labs": bio_res,
 		"kitchen": kitchen_res,
@@ -910,7 +1045,12 @@ func _validate_drone_job(raw: Variant, label: String) -> Dictionary:
 	}
 
 
-func _validate_robots_section(raw: Variant, require_covering: bool = false, is_v6: bool = false) -> Dictionary:
+func _validate_robots_section(
+	raw: Variant,
+	require_covering: bool = false,
+	is_v6_or_newer: bool = false,
+	is_v7: bool = false
+) -> Dictionary:
 	if not (raw is Dictionary):
 		return {"ok": false, "error": "robots section must be a Dictionary"}
 	var d: Dictionary = raw
@@ -930,7 +1070,7 @@ func _validate_robots_section(raw: Variant, require_covering: bool = false, is_v
 		"printed_metal": 0,
 		"bioprinted_skin": 0,
 	}
-	if is_v6 or d.has("covering_inventory"):
+	if is_v6_or_newer or d.has("covering_inventory"):
 		if not d.has("covering_inventory") or not (d["covering_inventory"] is Dictionary):
 			return {"ok": false, "error": "robots.covering_inventory must be a Dictionary"}
 		var raw_inv: Dictionary = d["covering_inventory"]
@@ -947,7 +1087,7 @@ func _validate_robots_section(raw: Variant, require_covering: bool = false, is_v
 		"printed_metal": 0,
 		"bioprinted_skin": 0,
 	}
-	if is_v6 or d.has("fabricated_coverings_total"):
+	if is_v6_or_newer or d.has("fabricated_coverings_total"):
 		if not d.has("fabricated_coverings_total") or not (d["fabricated_coverings_total"] is Dictionary):
 			return {"ok": false, "error": "robots.fabricated_coverings_total must be a Dictionary"}
 		var raw_tot: Dictionary = d["fabricated_coverings_total"]
@@ -959,7 +1099,7 @@ func _validate_robots_section(raw: Variant, require_covering: bool = false, is_v
 				return tr
 			fab_totals[str(tk)] = int(tr["value"])
 
-	if is_v6 or d.has("bioprinted_skin_batches"):
+	if is_v6_or_newer or d.has("bioprinted_skin_batches"):
 		if not d.has("bioprinted_skin_batches") or not (d["bioprinted_skin_batches"] is Array):
 			return {"ok": false, "error": "robots.bioprinted_skin_batches must be an Array"}
 		for bi in range((d["bioprinted_skin_batches"] as Array).size()):
@@ -978,7 +1118,7 @@ func _validate_robots_section(raw: Variant, require_covering: bool = false, is_v
 				if not bch["ok"]:
 					return bch
 
-	if is_v6 or d.has("fabricated_coverings_history"):
+	if is_v6_or_newer or d.has("fabricated_coverings_history"):
 		if not d.has("fabricated_coverings_history") or not (d["fabricated_coverings_history"] is Array):
 			return {"ok": false, "error": "robots.fabricated_coverings_history must be an Array"}
 		for hi in range((d["fabricated_coverings_history"] as Array).size()):
@@ -997,6 +1137,67 @@ func _validate_robots_section(raw: Variant, require_covering: bool = false, is_v
 				return {"ok": false, "error": "%s.covering '%s' is not a fabricable covering" % [hlbl, str(hcov["value"])]}
 			if str(hsrc["value"]).strip_edges().is_empty():
 				return {"ok": false, "error": "%s.source cannot be empty" % hlbl}
+
+	var max_exp_seq := 0
+	if is_v7 or d.has("experiment_runs"):
+		if not d.has("experiment_runs") or not (d["experiment_runs"] is Array):
+			return {"ok": false, "error": "robots.experiment_runs must be an Array"}
+		var exp_arr: Array = d["experiment_runs"]
+		if exp_arr.size() > RobotFleetSim.MAX_EXPERIMENT_RUNS:
+			return {"ok": false, "error": "robots.experiment_runs exceeds MAX_EXPERIMENT_RUNS (%d)" % RobotFleetSim.MAX_EXPERIMENT_RUNS}
+		for ei in range(exp_arr.size()):
+			var ev: Variant = exp_arr[ei]
+			if not (ev is Dictionary):
+				return {"ok": false, "error": "robots.experiment_runs[%d] must be a Dictionary" % ei}
+			var ed: Dictionary = ev
+			var elbl := "robots.experiment_runs[%d]" % ei
+			var erid := _req_str(ed, "run_id", elbl)
+			var eseq := _req_int(ed, "seq", 1, elbl)
+			var erob := _req_str(ed, "robot_id", elbl)
+			var ername := _req_str(ed, "robot_name", elbl)
+			var eexp := _req_str(ed, "experiment_id", elbl)
+			var ebio := _req_str(ed, "biome_id", elbl)
+			var egrav := _req_float(ed, "gravity_g", 0.05, 3.0, elbl)
+			var ecov := _req_str(ed, "covering", elbl)
+			var earch := _req_str(ed, "archetype", elbl)
+			var esimh := _req_float(ed, "sim_hours", 0.0, 1e12, elbl)
+			var ethr := _req_bool(ed, "thermal_throttle", elbl)
+			var esum := _req_str(ed, "summary", elbl)
+			if not erid["ok"] or not eseq["ok"] or not erob["ok"] or not ername["ok"] or not eexp["ok"] or not ebio["ok"] or not egrav["ok"] or not ecov["ok"] or not earch["ok"] or not esimh["ok"] or not ethr["ok"] or not esum["ok"]:
+				return {"ok": false, "error": "Invalid fields in %s" % elbl}
+			if str(erid["value"]).strip_edges().is_empty() or str(erid["value"]).length() > 64:
+				return {"ok": false, "error": "%s.run_id must be a non-empty String (<= 64 chars)" % elbl}
+			var rob_id_s := str(erob["value"])
+			if not RobotFleetSim.CORE_ROBOT_IDS.has(rob_id_s) and not RobotFleetSim.FABRICATED_SLOT_IDS.has(rob_id_s):
+				return {"ok": false, "error": "%s.robot_id '%s' is not a valid robot slot" % [elbl, rob_id_s]}
+			if str(ername["value"]).length() > 64:
+				return {"ok": false, "error": "%s.robot_name exceeds 64 chars" % elbl}
+			if not RobotFleetSim.VALID_EXPERIMENTS.has(str(eexp["value"])):
+				return {"ok": false, "error": "%s.experiment_id must be one of %s" % [elbl, str(RobotFleetSim.VALID_EXPERIMENTS)]}
+			if str(ebio["value"]).strip_edges().is_empty() or str(ebio["value"]).length() > 64:
+				return {"ok": false, "error": "%s.biome_id must be a non-empty String (<= 64 chars)" % elbl}
+			if str(esum["value"]).length() > 512:
+				return {"ok": false, "error": "%s.summary exceeds 512 chars" % elbl}
+			if not RobotFleetSim.VALID_COVERINGS.has(str(ecov["value"])):
+				return {"ok": false, "error": "%s.covering is invalid" % elbl}
+			if not RobotFleetSim.VALID_ARCHETYPES.has(str(earch["value"])):
+				return {"ok": false, "error": "%s.archetype is invalid" % elbl}
+			if not ed.has("metrics") or not (ed["metrics"] is Dictionary):
+				return {"ok": false, "error": "%s.metrics must be a Dictionary" % elbl}
+			for mk in (ed["metrics"] as Dictionary).keys():
+				if typeof(mk) != TYPE_STRING or str(mk).is_empty():
+					return {"ok": false, "error": "%s.metrics keys must be non-empty Strings" % elbl}
+				var mv: Variant = (ed["metrics"] as Dictionary)[mk]
+				if typeof(mv) != TYPE_BOOL and not _is_num(mv):
+					return {"ok": false, "error": "%s.metrics[%s] must be a bool or finite number" % [elbl, str(mk)]}
+			max_exp_seq = maxi(max_exp_seq, int(eseq["value"]))
+
+	if is_v7 or d.has("next_experiment_seq"):
+		var nseq := _req_int(d, "next_experiment_seq", 1, "robots")
+		if not nseq["ok"]:
+			return nseq
+		if int(nseq["value"]) <= max_exp_seq:
+			return {"ok": false, "error": "robots.next_experiment_seq must exceed highest experiment_runs seq"}
 
 	var equipped_counts := {
 		"printed_polymer": 0,
@@ -1062,22 +1263,22 @@ func _validate_robots_section(raw: Variant, require_covering: bool = false, is_v
 			if not RobotFleetSim.VALID_COVERINGS.has(clean_cov):
 				return {"ok": false, "error": "%s.covering '%s' must be one of %s" % [lbl, clean_cov, str(RobotFleetSim.VALID_COVERINGS)]}
 			if RobotFleetSim.FABRICABLE_COVERINGS.has(clean_cov):
-				if not is_v6:
-					return {"ok": false, "error": "%s.covering '%s' requires fabrication in save/6" % [lbl, clean_cov]}
+				if not is_v6_or_newer:
+					return {"ok": false, "error": "%s.covering '%s' requires fabrication in save/6+" % [lbl, clean_cov]}
 				equipped_counts[clean_cov] = int(equipped_counts[clean_cov]) + 1
-		if is_v6 or e.has("covering_opacity"):
+		if is_v6_or_newer or e.has("covering_opacity"):
 			var op_r := _req_float(e, "covering_opacity", 0.0, 1.0, lbl)
 			if not op_r["ok"]:
 				return op_r
-		if is_v6 or e.has("archetype"):
+		if is_v6_or_newer or e.has("archetype"):
 			var arch_r := _req_str(e, "archetype", lbl)
 			if not arch_r["ok"] or not RobotFleetSim.VALID_ARCHETYPES.has(str(arch_r["value"]).strip_edges().to_lower()):
 				return {"ok": false, "error": "%s.archetype must be one of %s" % [lbl, str(RobotFleetSim.VALID_ARCHETYPES)]}
-		if is_v6 or e.has("role_focus"):
+		if is_v6_or_newer or e.has("role_focus"):
 			var role_r := _req_str(e, "role_focus", lbl)
 			if not role_r["ok"] or not RobotFleetSim.VALID_ROLE_FOCUSES.has(str(role_r["value"]).strip_edges().to_lower()):
 				return {"ok": false, "error": "%s.role_focus must be one of %s" % [lbl, str(RobotFleetSim.VALID_ROLE_FOCUSES)]}
-		if is_v6 or e.has("fabricated"):
+		if is_v6_or_newer or e.has("fabricated"):
 			var fab_r := _req_bool(e, "fabricated", lbl)
 			if not fab_r["ok"]:
 				return fab_r
@@ -1085,7 +1286,7 @@ func _validate_robots_section(raw: Variant, require_covering: bool = false, is_v
 				return {"ok": false, "error": "%s.fabricated cannot be true for core robot" % lbl}
 			if RobotFleetSim.FABRICATED_SLOT_IDS.has(rid_str) and not bool(fab_r["value"]):
 				return {"ok": false, "error": "%s.fabricated cannot be false for fabricated humanoid slot" % lbl}
-		if is_v6 or e.has("skin_metrics"):
+		if is_v6_or_newer or e.has("skin_metrics"):
 			if not e.has("skin_metrics") or not (e["skin_metrics"] is Dictionary):
 				return {"ok": false, "error": "%s.skin_metrics must be a Dictionary" % lbl}
 			var sm: Dictionary = e["skin_metrics"]
@@ -1095,6 +1296,30 @@ func _validate_robots_section(raw: Variant, require_covering: bool = false, is_v
 				var shf := _req_float(sm, "hair_follicle_density_per_cm2", 40.0, 180.0, lbl + ".skin_metrics")
 				if not svp["ok"] or not scv["ok"] or not shf["ok"]:
 					return {"ok": false, "error": "Invalid metrics in %s.skin_metrics" % lbl}
+		if is_v7 or e.has("assigned_task"):
+			var at_r := _req_str(e, "assigned_task", lbl)
+			if not at_r["ok"] or not RobotFleetSim.VALID_ASSIGNED_TASKS.has(str(at_r["value"]).strip_edges().to_lower()):
+				return {"ok": false, "error": "%s.assigned_task must be one of %s" % [lbl, str(RobotFleetSim.VALID_ASSIGNED_TASKS)]}
+		if is_v7 or e.has("auto_assign"):
+			var aa_r := _req_bool(e, "auto_assign", lbl)
+			if not aa_r["ok"]:
+				return aa_r
+		if is_v7 or e.has("task_progress"):
+			var tp_r := _req_float(e, "task_progress", 0.0, 1.0, lbl)
+			if not tp_r["ok"]:
+				return tp_r
+		if is_v7 or e.has("iris_pigment"):
+			var ip_r := _req_str(e, "iris_pigment", lbl)
+			if not ip_r["ok"] or not RobotFleetSim.VALID_IRIS_PIGMENTS.has(str(ip_r["value"]).strip_edges().to_lower()):
+				return {"ok": false, "error": "%s.iris_pigment must be one of %s" % [lbl, str(RobotFleetSim.VALID_IRIS_PIGMENTS)]}
+		if is_v7 or e.has("hair_pigment"):
+			var hp_r := _req_str(e, "hair_pigment", lbl)
+			if not hp_r["ok"] or not RobotFleetSim.VALID_HAIR_PIGMENTS.has(str(hp_r["value"]).strip_edges().to_lower()):
+				return {"ok": false, "error": "%s.hair_pigment must be one of %s" % [lbl, str(RobotFleetSim.VALID_HAIR_PIGMENTS)]}
+		if is_v7 or e.has("thermal_throttle"):
+			var tt_r := _req_bool(e, "thermal_throttle", lbl)
+			if not tt_r["ok"]:
+				return tt_r
 
 	for cov in RobotFleetSim.FABRICABLE_COVERINGS:
 		var eq_cnt := int(equipped_counts[cov])
@@ -1145,7 +1370,7 @@ func from_save_dict(d: Dictionary) -> bool:
 	return bool(load_save_dict(d).get("ok", false))
 
 
-## Strictly validates a decoded save Dictionary (save/1..save/6) BEFORE mutating live state.
+## Strictly validates a decoded save Dictionary (save/1..save/7) BEFORE mutating live state.
 ## Returns {ok: bool, error: String}.
 func load_save_dict(root: Dictionary) -> Dictionary:
 	if not (root is Dictionary):
@@ -1156,13 +1381,14 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 	if not SUPPORTED_SAVE_SCHEMAS.has(schema_str):
 		return {
 			"ok": false,
-			"error": "Unsupported save schema '%s' (expected '%s', '%s', '%s', '%s', '%s', or '%s')" % [
+			"error": "Unsupported save schema '%s' (expected '%s', '%s', '%s', '%s', '%s', '%s', or '%s')" % [
 				schema_str,
 				SAVE_SCHEMA_V1,
 				SAVE_SCHEMA_V2,
 				SAVE_SCHEMA_V3,
 				SAVE_SCHEMA_V4,
 				SAVE_SCHEMA_V5,
+				SAVE_SCHEMA_V6,
 				SAVE_SCHEMA,
 			],
 		}
@@ -1171,21 +1397,29 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 		or schema_str == SAVE_SCHEMA_V3
 		or schema_str == SAVE_SCHEMA_V4
 		or schema_str == SAVE_SCHEMA_V5
+		or schema_str == SAVE_SCHEMA_V6
 		or schema_str == SAVE_SCHEMA
 	)
 	var is_v3_or_newer := (
 		schema_str == SAVE_SCHEMA_V3
 		or schema_str == SAVE_SCHEMA_V4
 		or schema_str == SAVE_SCHEMA_V5
+		or schema_str == SAVE_SCHEMA_V6
 		or schema_str == SAVE_SCHEMA
 	)
 	var is_v4_or_newer := (
 		schema_str == SAVE_SCHEMA_V4
 		or schema_str == SAVE_SCHEMA_V5
+		or schema_str == SAVE_SCHEMA_V6
 		or schema_str == SAVE_SCHEMA
 	)
-	var is_v5_or_newer := (schema_str == SAVE_SCHEMA_V5 or schema_str == SAVE_SCHEMA)
-	var is_v6 := (schema_str == SAVE_SCHEMA)
+	var is_v5_or_newer := (
+		schema_str == SAVE_SCHEMA_V5
+		or schema_str == SAVE_SCHEMA_V6
+		or schema_str == SAVE_SCHEMA
+	)
+	var is_v6_or_newer := (schema_str == SAVE_SCHEMA_V6 or schema_str == SAVE_SCHEMA)
+	var is_v7 := (schema_str == SAVE_SCHEMA)
 
 	for sec in REQUIRED_SAVE_SECTIONS:
 		if not root.has(sec) or not (root[sec] is Dictionary):
@@ -1504,7 +1738,7 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 		staged_milestones.append(str(mv))
 
 	# --- 8. Validate robots ---
-	var robots_val := _validate_robots_section(root["robots"], is_v5_or_newer, is_v6)
+	var robots_val := _validate_robots_section(root["robots"], is_v5_or_newer, is_v6_or_newer, is_v7)
 	if not bool(robots_val.get("ok", false)):
 		return {"ok": false, "error": str(robots_val.get("error", "invalid robots section"))}
 

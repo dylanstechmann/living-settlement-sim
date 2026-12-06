@@ -24,6 +24,10 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     robotStates: {},
     robotCoverings: {},
     robotCoveringOpacities: {},
+    robotTasks: {},
+    robotAutoAssign: {},
+    robotPigments: {},
+    experimentRunCount: 0,
     coveringInventory: {},
     fleetSummary: {},
     anthroViewMode: "all",
@@ -179,6 +183,10 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         robotStates: this.robotStates,
         robotCoverings: this.robotCoverings,
         robotCoveringOpacities: this.robotCoveringOpacities,
+        robotTasks: this.robotTasks,
+        robotAutoAssign: this.robotAutoAssign,
+        robotPigments: this.robotPigments,
+        experimentRunCount: this.experimentRunCount,
         coveringInventory: this.coveringInventory,
         fleetSummary: this.fleetSummary,
         anthroViewMode: this.anthroViewMode,
@@ -272,6 +280,35 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     decommissionHumanoid: function(robotId) { return this._call("decommissionHumanoid", [robotId]); },
     getFleetSummary: function() { return this._call("getFleetSummary", []); },
     startAnthroSkinPrint: function() { return this._call("startAnthroSkinPrint", []); },
+    setRobotTask: function(robotId, taskId, disableAuto) {
+      return arguments.length >= 3
+        ? this._call("setRobotTask", [robotId, taskId, disableAuto])
+        : this._call("setRobotTask", [robotId, taskId]);
+    },
+    setRobotAutoAssign: function(robotId, enabled) {
+      return this._call("setRobotAutoAssign", [robotId, enabled]);
+    },
+    setRobotPigments: function(robotId, irisPigment, hairPigment) {
+      return this._call("setRobotPigments", [robotId, irisPigment, hairPigment]);
+    },
+    runHumanoidExperiment: function(robotId, experimentId) {
+      return this._call("runHumanoidExperiment", [robotId, experimentId]);
+    },
+    getExperimentRuns: function(robotId) {
+      return arguments.length >= 1
+        ? this._call("getExperimentRuns", [robotId])
+        : this._call("getExperimentRuns", []);
+    },
+    exportExperimentRunsJson: function(robotId) {
+      return arguments.length >= 1
+        ? this._call("exportExperimentRunsJson", [robotId])
+        : this._call("exportExperimentRunsJson", []);
+    },
+    exportExperimentRunsCsv: function(robotId) {
+      return arguments.length >= 1
+        ? this._call("exportExperimentRunsCsv", [robotId])
+        : this._call("exportExperimentRunsCsv", []);
+    },
     setAnthroViewMode: function(mode) { return this._call("setAnthroViewMode", [mode]); },
     openMotorLab: function(robotId) {
       return arguments.length >= 1
@@ -345,6 +382,20 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     getHubSnapshot: function() { return this._call("getHubSnapshot", []); },
     dispatchLabExperiment: function(labKey) { return this._call("dispatchLabExperiment", [labKey]); },
     getLabExperimentState: function(labKey) { return this._call("getLabExperimentState", [labKey]); },
+    saveExperimentArtifact: function(labKey, filename, contentText, autoCommit) {
+      var args = [labKey];
+      if (arguments.length >= 2) args.push(filename);
+      if (arguments.length >= 3) args.push(contentText);
+      if (arguments.length >= 4) args.push(autoCommit);
+      return this._call("saveExperimentArtifact", args);
+    },
+    getHubAnthroPolicies: function() { return this._call("getHubAnthroPolicies", []); },
+    refreshHubAnthroPolicies: function() { return this._call("refreshHubAnthroPolicies", []); },
+    loadHubAnthroPolicy: function(policyId) { return this._call("loadHubAnthroPolicy", [policyId]); },
+    saveBrowserSlot: function(slotId) { return this._call("saveBrowserSlot", [slotId]); },
+    loadBrowserSlot: function(slotId) { return this._call("loadBrowserSlot", [slotId]); },
+    listBrowserSlots: function() { return this._call("listBrowserSlots", []); },
+    deleteBrowserSlot: function(slotId) { return this._call("deleteBrowserSlot", [slotId]); },
     setWorkbenchOverlayOpen: function(isOpen, repoId) {
       return arguments.length >= 2
         ? this._call("setWorkbenchOverlayOpen", [isOpen, repoId])
@@ -359,6 +410,10 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
   };
 })();
 """
+
+const VALID_LOCAL_SAVE_SLOTS: Array[String] = ["slot_1", "slot_2", "slot_3", "autosave"]
+const LOCAL_SAVE_SLOTS_DIR := "user://save_slots"
+const MAX_LOCAL_SAVE_SLOT_BYTES := 4 * 1024 * 1024
 
 var sim: SettlementSim = null
 var quality_manager: QualityManager = null
@@ -382,6 +437,7 @@ var anthro_view_mode: String = "all"
 var is_ready: bool = false
 
 var _inspect_camera: Camera3D = null
+var _inspect_camera_robot_id: String = ""
 var _hud_refresh_accum: float = 0.0
 var _hud_dirty: bool = false
 var _soft_contact_play_accum: float = 0.0
@@ -547,6 +603,8 @@ func _connect_signals() -> void:
 			hud.panel_changed.connect(_on_hud_panel_changed)
 		if not hud.state_mutated.is_connected(_on_state_mutated):
 			hud.state_mutated.connect(_on_state_mutated)
+		if not hud.save_experiment_artifact_requested.is_connected(_on_hud_save_experiment_artifact_requested):
+			hud.save_experiment_artifact_requested.connect(_on_hud_save_experiment_artifact_requested)
 
 	if voice_bridge != null:
 		if not voice_bridge.settings_changed.is_connected(_on_voice_settings_changed):
@@ -595,6 +653,12 @@ func _connect_signals() -> void:
 			hub_client.save_sync_completed.connect(_on_hub_save_sync_completed)
 		if not hub_client.lab_experiment_updated.is_connected(_on_hub_lab_experiment_updated):
 			hub_client.lab_experiment_updated.connect(_on_hub_lab_experiment_updated)
+		if not hub_client.artifact_saved.is_connected(_on_hub_artifact_saved):
+			hub_client.artifact_saved.connect(_on_hub_artifact_saved)
+		if not hub_client.hub_anthro_policies_updated.is_connected(_on_hub_anthro_policies_updated):
+			hub_client.hub_anthro_policies_updated.connect(_on_hub_anthro_policies_updated)
+		if not hub_client.hub_policy_load_failed.is_connected(_on_hub_policy_load_failed):
+			hub_client.hub_policy_load_failed.connect(_on_hub_policy_load_failed)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -615,9 +679,11 @@ func _physics_process(delta: float) -> void:
 
 	var safe_dt := clampf(delta, 0.0, 0.25)
 	var p_pos := player.global_position if (player != null and player.is_inside_tree()) else Vector3(0.0, -8.0, 2.0)
+	var inspect_cam_active := _inspect_camera != null and is_instance_valid(_inspect_camera) and _inspect_camera.current
 	for rid in robot_visuals.keys():
 		var rv := robot_visuals[rid] as RobotVisual3D
 		if rv != null and is_instance_valid(rv):
+			rv.station_walk_paused = inspect_cam_active and (_inspect_camera_robot_id == str(rid))
 			rv.step_visual(safe_dt, p_pos, world_builder)
 
 	if activity_entities != null and is_instance_valid(activity_entities):
@@ -952,8 +1018,11 @@ func decommission_humanoid(robot_id: String) -> Dictionary:
 	var was_ml_open := anthro_bridge != null and anthro_bridge.motor_lab_open
 	var res := sim.decommission_humanoid(robot_id)
 	if bool(res.get("ok", false)):
+		var was_inspecting_removed := (_inspect_camera_robot_id == robot_id)
+		if was_inspecting_removed:
+			_inspect_camera_robot_id = ""
 		_ensure_robot_visuals()
-		if was_ml_open and anthro_bridge != null and not anthro_bridge.motor_lab_open:
+		if was_inspecting_removed or (was_ml_open and anthro_bridge != null and not anthro_bridge.motor_lab_open):
 			if _inspect_camera != null and is_instance_valid(_inspect_camera) and _inspect_camera.current:
 				focus_anthro_camera("", "reset")
 		if dialogue_bridge != null and is_instance_valid(dialogue_bridge) and dialogue_bridge.active_robot_id == robot_id:
@@ -1001,6 +1070,12 @@ func get_fleet_summary() -> Dictionary:
 			"zone": str(r.get("zone", "")),
 			"covering": sim.robots.get_robot_covering(rid),
 			"covering_opacity": sim.robots.get_robot_covering_opacity(rid),
+			"assigned_task": str(r.get("assigned_task", "idle")),
+			"auto_assign": bool(r.get("auto_assign", true)),
+			"task_progress": float(r.get("task_progress", 0.0)),
+			"iris_pigment": str(r.get("iris_pigment", RobotFleetSim.DEFAULT_IRIS_PIGMENT)),
+			"hair_pigment": str(r.get("hair_pigment", RobotFleetSim.DEFAULT_HAIR_PIGMENT)),
+			"thermal_throttle": bool(r.get("thermal_throttle", false)),
 			"skin_metrics": (sm as Dictionary).duplicate(true) if sm is Dictionary else {},
 		}
 	out["robots"] = per_robot
@@ -1018,6 +1093,82 @@ func start_anthro_skin_print() -> Dictionary:
 			hud.refresh_hud()
 		_push_js_bridge_state()
 	return res
+
+
+func set_robot_task(robot_id: String, task_id: String, disable_auto: bool = false) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var res := sim.set_robot_task(robot_id, task_id, disable_auto)
+	if bool(res.get("ok", false)):
+		var rv := get_robot_visual(robot_id)
+		var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
+		if rv != null:
+			rv.apply_robot_state(sim.robots.get_robot(robot_id), shared_lib)
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func set_robot_auto_assign(robot_id: String, enabled: bool) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var res := sim.set_robot_auto_assign(robot_id, enabled)
+	if bool(res.get("ok", false)):
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func set_robot_pigments(robot_id: String, iris_pigment: String, hair_pigment: String) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var res := sim.set_robot_pigments(robot_id, iris_pigment, hair_pigment)
+	if bool(res.get("ok", false)):
+		var rv := get_robot_visual(robot_id)
+		var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
+		if rv != null:
+			rv.apply_robot_state(sim.robots.get_robot(robot_id), shared_lib)
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func run_humanoid_experiment(robot_id: String, experiment_id: String) -> Dictionary:
+	if sim == null:
+		return {"ok": false, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var res := sim.run_humanoid_experiment(robot_id, experiment_id)
+	if bool(res.get("ok", false)):
+		var rv := get_robot_visual(robot_id)
+		var shared_lib: AssetLibrary = world_builder.asset_library if world_builder != null else null
+		if rv != null:
+			rv.apply_robot_state(sim.robots.get_robot(robot_id), shared_lib)
+		if consequence_vfx != null:
+			consequence_vfx.update_from_sim(0.016)
+		if hud != null:
+			hud.refresh_hud()
+		_push_js_bridge_state()
+	return res
+
+
+func get_experiment_runs(robot_id: String = "") -> Array:
+	if sim == null:
+		return []
+	return sim.robots.get_experiment_runs(robot_id)
+
+
+func export_experiment_runs_json(robot_id: String = "") -> String:
+	if sim == null:
+		return ""
+	return sim.robots.export_experiment_runs_json(robot_id)
+
+
+func export_experiment_runs_csv(robot_id: String = "") -> String:
+	if sim == null:
+		return ""
+	return sim.robots.export_experiment_runs_csv(robot_id)
 
 
 func set_anthro_view_mode(mode: String) -> Dictionary:
@@ -1100,6 +1251,8 @@ func reset_motor_lab_stand() -> Dictionary:
 
 
 func set_anthro_policy(policy_id: String) -> Dictionary:
+	if hub_client != null:
+		hub_client.cancel_pending_hub_policy_loads()
 	if anthro_bridge == null:
 		return {"ok": false, "reason": "anthro_bridge_unavailable"}
 	var res := anthro_bridge.select_policy(policy_id)
@@ -1111,6 +1264,8 @@ func set_anthro_policy(policy_id: String) -> Dictionary:
 
 
 func load_uploaded_policy_json(policy_id: String, json_text: String) -> Dictionary:
+	if hub_client != null:
+		hub_client.cancel_pending_hub_policy_loads()
 	if anthro_bridge == null:
 		return {
 			"ok": false,
@@ -1183,6 +1338,7 @@ func load_anthro_physics() -> Dictionary:
 func focus_anthro_camera(robot_id: String = "atlas-01", preset: String = "full") -> Dictionary:
 	var clean_preset := preset.strip_edges().to_lower()
 	if clean_preset == "reset" or clean_preset == "off" or clean_preset == "player":
+		_inspect_camera_robot_id = ""
 		if _inspect_camera != null and is_instance_valid(_inspect_camera):
 			_inspect_camera.current = false
 		if player != null:
@@ -1195,6 +1351,7 @@ func focus_anthro_camera(robot_id: String = "atlas-01", preset: String = "full")
 	var rv := get_robot_visual(robot_id if not robot_id.strip_edges().is_empty() else "atlas-01")
 	if rv == null:
 		return {"ok": false, "reason": "unknown_robot"}
+	_inspect_camera_robot_id = rv.robot_id
 
 	if _inspect_camera == null or not is_instance_valid(_inspect_camera):
 		_inspect_camera = Camera3D.new()
@@ -1624,6 +1781,10 @@ func load_save_json(raw_json: String) -> Dictionary:
 			var sync_bake := not nav_manager.should_use_async_bake(false)
 			nav_manager.bake_all_chunks(sync_bake)
 		_ensure_robot_visuals()
+		if not _inspect_camera_robot_id.is_empty() and not robot_visuals.has(_inspect_camera_robot_id):
+			_inspect_camera_robot_id = ""
+			if _inspect_camera != null and is_instance_valid(_inspect_camera) and _inspect_camera.current:
+				focus_anthro_camera("", "reset")
 		for rid in robot_visuals.keys():
 			var rv := robot_visuals[rid] as RobotVisual3D
 			if rv != null and is_instance_valid(rv):
@@ -1887,6 +2048,339 @@ func sync_save_slot_to_hub(slot: String = "slot1", raw_json: String = "") -> Dic
 	return hub_client.save_slot_to_hub(slot, payload_str)
 
 
+func save_experiment_artifact(
+	lab_key: String,
+	filename: String = "",
+	content_text: String = "",
+	auto_commit: bool = true
+) -> Dictionary:
+	var clean_lab := lab_key.strip_edges().to_lower()
+	if hub_client == null:
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"error": "hub_offline",
+			"lab_key": clean_lab,
+		}
+	var use_filename := filename.strip_edges()
+	var use_content := content_text
+	if use_filename.is_empty() or use_content.is_empty():
+		var built: Dictionary = hud.build_lab_artifact_payload(clean_lab) if hud != null else {}
+		if use_filename.is_empty():
+			use_filename = str(built.get("filename", "settlement_run.json"))
+		if use_content.is_empty():
+			use_content = str(built.get("content", sim.robots.export_experiment_runs_json("") if sim != null else "{}"))
+	var res := hub_client.save_experiment_artifact(clean_lab, use_filename, use_content, auto_commit)
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func get_hub_anthro_policies() -> Array[Dictionary]:
+	if hub_client == null:
+		return []
+	return hub_client.get_hub_anthro_policies()
+
+
+func refresh_hub_anthro_policies() -> Dictionary:
+	if hub_client == null:
+		return {"ok": false, "reason": "hub_offline", "error": "hub_offline", "policies": []}
+	var res := hub_client.fetch_hub_anthro_policies()
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func load_hub_anthro_policy(policy_id: String, auto_select: bool = true) -> Dictionary:
+	if hub_client == null:
+		return {"ok": false, "reason": "hub_offline", "error": "hub_offline", "policy_id": policy_id}
+	var res := hub_client.load_hub_anthro_policy(policy_id, auto_select)
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+static func is_valid_local_slot_id(slot_id: String) -> bool:
+	return VALID_LOCAL_SAVE_SLOTS.has(slot_id.strip_edges())
+
+
+func _local_slot_file_path(slot_id: String) -> String:
+	return "%s/%s.json" % [LOCAL_SAVE_SLOTS_DIR, slot_id]
+
+
+static func _extract_local_save_meta(parsed: Dictionary) -> Dictionary:
+	var sim_h := 0.0
+	if parsed.get("clock", null) is Dictionary and (parsed["clock"] as Dictionary).has("sim_hours"):
+		sim_h = float((parsed["clock"] as Dictionary).get("sim_hours", 0.0))
+	else:
+		sim_h = float(parsed.get("sim_hours", 0.0))
+	var day_n := int(floor(maxf(0.0, sim_h) / 24.0)) + 1
+	var cash_v := 0
+	if parsed.get("economy", null) is Dictionary and (parsed["economy"] as Dictionary).has("cash_usd"):
+		cash_v = int(round(float((parsed["economy"] as Dictionary).get("cash_usd", 0.0))))
+	else:
+		cash_v = int(round(float(parsed.get("cash_usd", 0.0))))
+	var biome_s := str(parsed.get("biome_id", BiomeConfig.DEFAULT_BIOME_ID))
+	var fleet_n := 0
+	var exp_n := 0
+	var rob_var: Variant = parsed.get("robots", null)
+	if rob_var is Dictionary:
+		var rob_d := rob_var as Dictionary
+		if rob_d.get("robots", null) is Dictionary:
+			fleet_n = (rob_d["robots"] as Dictionary).size()
+		if rob_d.get("experiment_runs", null) is Array:
+			exp_n = (rob_d["experiment_runs"] as Array).size()
+	return {
+		"schema": str(parsed.get("schema", "")),
+		"day": day_n,
+		"biome_id": biome_s,
+		"cash_usd": cash_v,
+		"fleet_count": fleet_n,
+		"experiment_count": exp_n,
+	}
+
+
+func save_local_slot(slot_id: String) -> Dictionary:
+	var clean_slot := slot_id.strip_edges()
+	if not is_valid_local_slot_id(clean_slot):
+		return {"ok": false, "slot_id": clean_slot, "reason": "invalid_slot", "error": "invalid_slot"}
+	if sim == null:
+		return {"ok": false, "slot_id": clean_slot, "reason": "sim_unavailable", "error": "sim_unavailable"}
+	var raw_json := sim.serialize_save_json()
+	var byte_len := raw_json.to_utf8_buffer().size()
+	if byte_len <= 0 or byte_len > MAX_LOCAL_SAVE_SLOT_BYTES:
+		return {
+			"ok": false,
+			"slot_id": clean_slot,
+			"reason": "payload_too_large",
+			"error": "Save payload exceeds 4 MiB local slot cap",
+		}
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win == null or win.__LIVING_SETTLEMENT_SAVES__ == null:
+			return {"ok": false, "slot_id": clean_slot, "reason": "storage_unavailable", "error": "storage_unavailable"}
+		var ret_str := str(win.__LIVING_SETTLEMENT_SAVES__.saveSlotJson(clean_slot, raw_json))
+		var parsed_ret: Variant = JSON.parse_string(ret_str)
+		if parsed_ret is Dictionary:
+			if hud != null:
+				hud.refresh_local_save_slots()
+			return parsed_ret as Dictionary
+		return {"ok": false, "slot_id": clean_slot, "reason": "storage_error", "error": "storage_error"}
+
+	var abs_dir := ProjectSettings.globalize_path(LOCAL_SAVE_SLOTS_DIR)
+	var mk_err := DirAccess.make_dir_recursive_absolute(abs_dir)
+	if mk_err != OK and not DirAccess.dir_exists_absolute(abs_dir):
+		return {"ok": false, "slot_id": clean_slot, "reason": "storage_unavailable", "error": "Unable to create save_slots dir"}
+	var slot_path := _local_slot_file_path(clean_slot)
+	var fh := FileAccess.open(slot_path, FileAccess.WRITE)
+	if fh == null:
+		return {"ok": false, "slot_id": clean_slot, "reason": "storage_write_failed", "error": "Unable to write local slot"}
+	fh.store_string(raw_json)
+	fh.close()
+	var parsed_save: Variant = JSON.parse_string(raw_json)
+	var meta: Dictionary = _extract_local_save_meta(parsed_save as Dictionary) if parsed_save is Dictionary else {}
+	if hud != null:
+		hud.refresh_local_save_slots()
+	return {
+		"ok": true,
+		"slot_id": clean_slot,
+		"saved_at": Time.get_datetime_string_from_system(true) + "Z",
+		"bytes": byte_len,
+		"meta": meta,
+		"reason": "",
+		"error": "",
+	}
+
+
+func _read_native_local_slot_bounded(slot_id: String) -> Dictionary:
+	var slot_path := _local_slot_file_path(slot_id)
+	if not FileAccess.file_exists(slot_path):
+		return {"ok": false, "slot_id": slot_id, "reason": "slot_empty", "error": "slot_empty", "json_text": "", "bytes": 0}
+	var fh := FileAccess.open(slot_path, FileAccess.READ)
+	if fh == null:
+		return {"ok": false, "slot_id": slot_id, "reason": "storage_unavailable", "error": "Unable to read local slot", "json_text": "", "bytes": 0}
+	var file_len := fh.get_length()
+	if file_len <= 0:
+		fh.close()
+		return {"ok": false, "slot_id": slot_id, "reason": "slot_empty", "error": "slot_empty", "json_text": "", "bytes": 0}
+	if file_len > MAX_LOCAL_SAVE_SLOT_BYTES:
+		fh.close()
+		return {"ok": false, "slot_id": slot_id, "reason": "payload_too_large", "error": "payload_too_large", "json_text": "", "bytes": int(file_len)}
+	var text := fh.get_as_text()
+	fh.close()
+	return {"ok": true, "slot_id": slot_id, "reason": "", "error": "", "json_text": text, "bytes": int(file_len)}
+
+
+func get_local_slot_json(slot_id: String) -> Dictionary:
+	var clean_slot := slot_id.strip_edges()
+	if not is_valid_local_slot_id(clean_slot):
+		return {"ok": false, "slot_id": clean_slot, "reason": "invalid_slot", "error": "invalid_slot", "json_text": ""}
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win == null or win.__LIVING_SETTLEMENT_SAVES__ == null:
+			return {"ok": false, "slot_id": clean_slot, "reason": "storage_unavailable", "error": "storage_unavailable", "json_text": ""}
+		var ret_str := str(win.__LIVING_SETTLEMENT_SAVES__.loadSlotJson(clean_slot))
+		var parsed_ret: Variant = JSON.parse_string(ret_str)
+		if parsed_ret is Dictionary:
+			return parsed_ret as Dictionary
+		return {"ok": false, "slot_id": clean_slot, "reason": "storage_error", "error": "storage_error", "json_text": ""}
+	var read_res := _read_native_local_slot_bounded(clean_slot)
+	if not bool(read_res.get("ok", false)):
+		return read_res
+	var raw_text := str(read_res.get("json_text", ""))
+	var parser := JSON.new()
+	if parser.parse(raw_text) != OK or not (parser.data is Dictionary):
+		return {"ok": false, "slot_id": clean_slot, "reason": "corrupt_slot", "error": "corrupt_slot", "json_text": ""}
+	return {
+		"ok": true,
+		"slot_id": clean_slot,
+		"bytes": int(read_res.get("bytes", raw_text.to_utf8_buffer().size())),
+		"meta": _extract_local_save_meta(parser.data as Dictionary),
+		"json_text": raw_text,
+		"reason": "",
+		"error": "",
+	}
+
+
+func load_local_slot(slot_id: String) -> Dictionary:
+	var clean_slot := slot_id.strip_edges()
+	if not is_valid_local_slot_id(clean_slot):
+		return {"ok": false, "slot_id": clean_slot, "reason": "invalid_slot", "error": "invalid_slot"}
+	var raw_json := ""
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win == null or win.__LIVING_SETTLEMENT_SAVES__ == null:
+			return {"ok": false, "slot_id": clean_slot, "reason": "storage_unavailable", "error": "storage_unavailable"}
+		var ret_str := str(win.__LIVING_SETTLEMENT_SAVES__.loadSlotJson(clean_slot))
+		var parsed_ret: Variant = JSON.parse_string(ret_str)
+		if not (parsed_ret is Dictionary):
+			return {"ok": false, "slot_id": clean_slot, "reason": "storage_error", "error": "storage_error"}
+		var rd := parsed_ret as Dictionary
+		if not bool(rd.get("ok", false)):
+			return rd
+		raw_json = str(rd.get("json_text", ""))
+	else:
+		var read_res := _read_native_local_slot_bounded(clean_slot)
+		if not bool(read_res.get("ok", false)):
+			return {
+				"ok": false,
+				"slot_id": clean_slot,
+				"reason": str(read_res.get("reason", "slot_empty")),
+				"error": str(read_res.get("error", "slot_empty")),
+			}
+		raw_json = str(read_res.get("json_text", ""))
+
+	if raw_json.is_empty():
+		return {"ok": false, "slot_id": clean_slot, "reason": "slot_empty", "error": "slot_empty"}
+	if raw_json.to_utf8_buffer().size() > MAX_LOCAL_SAVE_SLOT_BYTES:
+		return {"ok": false, "slot_id": clean_slot, "reason": "payload_too_large", "error": "payload_too_large"}
+
+	var res := load_save_json(raw_json)
+	if not bool(res.get("ok", false)):
+		return {
+			"ok": false,
+			"slot_id": clean_slot,
+			"reason": "invalid_save",
+			"error": str(res.get("error", "invalid_save")),
+		}
+	if hud != null:
+		hud.refresh_local_save_slots()
+	return {
+		"ok": true,
+		"slot_id": clean_slot,
+		"day": (sim.clock.day_index + 1) if sim != null else 1,
+		"cash_usd": sim.economy.cash_usd if sim != null else 0.0,
+		"fleet_count": sim.robots.robots.size() if (sim != null and sim.robots != null) else 0,
+		"reason": "",
+		"error": "",
+	}
+
+
+func list_local_slots() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null and win.__LIVING_SETTLEMENT_SAVES__ != null:
+			var ret_str := str(win.__LIVING_SETTLEMENT_SAVES__.listSlotsJson())
+			var parsed_ret: Variant = JSON.parse_string(ret_str)
+			if parsed_ret is Dictionary and (parsed_ret as Dictionary).get("slots", null) is Array:
+				for item in ((parsed_ret as Dictionary)["slots"] as Array):
+					if item is Dictionary:
+						out.append((item as Dictionary).duplicate(true))
+				return out
+		return out
+
+	for sid in VALID_LOCAL_SAVE_SLOTS:
+		var slot_path := _local_slot_file_path(sid)
+		var read_res := _read_native_local_slot_bounded(sid)
+		if not bool(read_res.get("ok", false)):
+			var err_code := str(read_res.get("reason", ""))
+			out.append({
+				"slot_id": sid,
+				"occupied": false,
+				"saved_at": "",
+				"bytes": int(read_res.get("bytes", 0)),
+				"meta": null,
+				"error": "" if err_code == "slot_empty" else err_code,
+			})
+			continue
+		var raw_text := str(read_res.get("json_text", ""))
+		var parser := JSON.new()
+		if parser.parse(raw_text) != OK or not (parser.data is Dictionary):
+			out.append({
+				"slot_id": sid,
+				"occupied": false,
+				"saved_at": "",
+				"bytes": int(read_res.get("bytes", 0)),
+				"meta": null,
+				"error": "corrupt_slot",
+			})
+			continue
+		var mtime := FileAccess.get_modified_time(slot_path)
+		var saved_at := Time.get_datetime_string_from_unix_time(mtime) + "Z" if mtime > 0 else ""
+		out.append({
+			"slot_id": sid,
+			"occupied": true,
+			"saved_at": saved_at,
+			"bytes": int(read_res.get("bytes", 0)),
+			"meta": _extract_local_save_meta(parser.data as Dictionary),
+			"error": "",
+		})
+	return out
+
+
+func delete_local_slot(slot_id: String) -> Dictionary:
+	var clean_slot := slot_id.strip_edges()
+	if not is_valid_local_slot_id(clean_slot):
+		return {"ok": false, "slot_id": clean_slot, "reason": "invalid_slot", "error": "invalid_slot"}
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win == null or win.__LIVING_SETTLEMENT_SAVES__ == null:
+			return {"ok": false, "slot_id": clean_slot, "reason": "storage_unavailable", "error": "storage_unavailable"}
+		var ret_str := str(win.__LIVING_SETTLEMENT_SAVES__.deleteSlotJson(clean_slot))
+		var parsed_ret: Variant = JSON.parse_string(ret_str)
+		if hud != null:
+			hud.refresh_local_save_slots()
+		if parsed_ret is Dictionary:
+			return parsed_ret as Dictionary
+		return {"ok": false, "slot_id": clean_slot, "reason": "storage_error", "error": "storage_error"}
+
+	var slot_path := _local_slot_file_path(clean_slot)
+	if FileAccess.file_exists(slot_path):
+		var abs_path := ProjectSettings.globalize_path(slot_path)
+		var rm_err := DirAccess.remove_absolute(abs_path)
+		if rm_err != OK:
+			return {"ok": false, "slot_id": clean_slot, "reason": "delete_failed", "error": "Unable to delete slot"}
+	if hud != null:
+		hud.refresh_local_save_slots()
+	return {"ok": true, "slot_id": clean_slot, "reason": "", "error": ""}
+
+
 func _on_player_chat_open_requested() -> void:
 	if hud == null:
 		return
@@ -2087,6 +2581,54 @@ func _on_hub_lab_experiment_updated(_lab_key: String, _exp_state: Dictionary) ->
 	_push_js_bridge_state()
 
 
+func _on_hud_save_experiment_artifact_requested(lab_key: String, payload_json: String) -> void:
+	var fname := ""
+	if hud != null:
+		fname = str(hud._last_requested_artifact_filename).strip_edges()
+		if fname.is_empty():
+			var built: Dictionary = hud.build_lab_artifact_payload(lab_key)
+			fname = str(built.get("filename", "settlement_run.json"))
+	else:
+		fname = "settlement_run.json"
+	var res := save_experiment_artifact(lab_key, fname, payload_json, true)
+	if hud != null:
+		hud._last_artifact_dispatch_result = res.duplicate(true)
+
+
+func _on_hub_artifact_saved(lab_key: String, result: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		if bool(result.get("ok", false)):
+			var rel := str(result.get("relpath", result.get("filename", "artifact")))
+			var sha := str(result.get("commit_sha", "")).left(8)
+			var sha_note := (" [%s]" % sha) if not sha.is_empty() else ""
+			hud.show_toast("Saved live artifact to %s%s." % [rel, sha_note], false)
+		else:
+			var err_txt := str(result.get("error", result.get("reason", "artifact_save_failed")))
+			hud.show_toast("Live artifact save failed (%s): %s" % [lab_key, err_txt], true)
+		hud.refresh_lab_experiment_strips()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_anthro_policies_updated(_policies: Array) -> void:
+	_hud_dirty = true
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_policy_load_failed(policy_id: String, result: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		var err_txt := str(result.get("error", result.get("reason", "policy_load_failed")))
+		hud.show_toast("Hub RL policy '%s' failed: %s" % [policy_id, err_txt], true)
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
 func _build_bridge_soft_contact_state() -> Dictionary:
 	var raw := get_soft_contact_state()
 	var out := raw.duplicate(true)
@@ -2271,6 +2813,9 @@ func get_bridge_state() -> Dictionary:
 	var robot_states_out: Dictionary = {}
 	var robot_coverings_out: Dictionary = {}
 	var robot_opacities_out: Dictionary = {}
+	var robot_tasks_out: Dictionary = {}
+	var robot_auto_assign_out: Dictionary = {}
+	var robot_pigments_out: Dictionary = {}
 	if sim != null:
 		for rid in sim.robots.get_robot_ids():
 			var r := sim.robots.get_robot(rid)
@@ -2279,13 +2824,29 @@ func get_bridge_state() -> Dictionary:
 				parts = (r["installed_parts"] as Dictionary).duplicate(true)
 			var cov := sim.robots.get_robot_covering(rid)
 			var cov_op := sim.robots.get_robot_covering_opacity(rid)
+			var atask := str(r.get("assigned_task", "idle"))
+			var auto_a := bool(r.get("auto_assign", true))
+			var iris_p := str(r.get("iris_pigment", RobotFleetSim.DEFAULT_IRIS_PIGMENT))
+			var hair_p := str(r.get("hair_pigment", RobotFleetSim.DEFAULT_HAIR_PIGMENT))
 			var sm: Variant = r.get("skin_metrics", {})
 			robot_coverings_out[rid] = cov
 			robot_opacities_out[rid] = cov_op
+			robot_tasks_out[rid] = atask
+			robot_auto_assign_out[rid] = auto_a
+			robot_pigments_out[rid] = {
+				"iris_pigment": iris_p,
+				"hair_pigment": hair_p,
+			}
 			robot_states_out[rid] = {
 				"name": str(r.get("name", rid)),
 				"zone": str(r.get("zone", "")),
 				"current_task": str(r.get("current_task", "idle")),
+				"assigned_task": atask,
+				"auto_assign": auto_a,
+				"task_progress": float(r.get("task_progress", 0.0)),
+				"iris_pigment": iris_p,
+				"hair_pigment": hair_p,
+				"thermal_throttle": bool(r.get("thermal_throttle", false)),
 				"state": str(r.get("state", "idle")),
 				"battery_wh": float(r.get("battery_wh", 0.0)),
 				"path_blocked": bool(r.get("path_blocked", false)),
@@ -2355,6 +2916,10 @@ func get_bridge_state() -> Dictionary:
 		"robotStates": robot_states_out,
 		"robotCoverings": robot_coverings_out,
 		"robotCoveringOpacities": robot_opacities_out,
+		"robotTasks": robot_tasks_out,
+		"robotAutoAssign": robot_auto_assign_out,
+		"robotPigments": robot_pigments_out,
+		"experimentRunCount": sim.robots.experiment_runs.size() if sim != null else 0,
 		"coveringInventory": sim.robots.covering_inventory.duplicate(true) if sim != null else {},
 		"fleetSummary": get_fleet_summary(),
 		"anthroViewMode": anthro_view_mode,
@@ -2748,6 +3313,64 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 		"startAnthroSkinPrint":
 			result = start_anthro_skin_print()
 
+		"setRobotTask":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_robot_id"}
+			elif args.size() < 2 or args[1] == null or typeof(args[1]) != TYPE_STRING or str(args[1]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_task"}
+			elif args.size() >= 3 and (args[2] == null or typeof(args[2]) != TYPE_BOOL):
+				result = {"ok": false, "reason": "invalid_disable_auto"}
+			else:
+				var task_disable_auto := bool(args[2]) if args.size() >= 3 else false
+				result = set_robot_task(str(args[0]).strip_edges(), str(args[1]).strip_edges(), task_disable_auto)
+
+		"setRobotAutoAssign":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_robot_id"}
+			elif args.size() < 2 or args[1] == null or typeof(args[1]) != TYPE_BOOL:
+				result = {"ok": false, "reason": "invalid_auto_assign"}
+			else:
+				result = set_robot_auto_assign(str(args[0]).strip_edges(), bool(args[1]))
+
+		"setRobotPigments":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_robot_id"}
+			elif args.size() < 2 or args[1] == null or typeof(args[1]) != TYPE_STRING or str(args[1]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_iris_pigment"}
+			elif args.size() < 3 or args[2] == null or typeof(args[2]) != TYPE_STRING or str(args[2]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_hair_pigment"}
+			else:
+				result = set_robot_pigments(str(args[0]).strip_edges(), str(args[1]).strip_edges(), str(args[2]).strip_edges())
+
+		"runHumanoidExperiment":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_robot_id"}
+			elif args.size() < 2 or args[1] == null or typeof(args[1]) != TYPE_STRING or str(args[1]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_experiment"}
+			else:
+				result = run_humanoid_experiment(str(args[0]).strip_edges(), str(args[1]).strip_edges())
+
+		"getExperimentRuns":
+			if args.size() >= 1 and args[0] != null and typeof(args[0]) != TYPE_STRING:
+				result = []
+			else:
+				var exp_filter_rid := str(args[0]).strip_edges() if (args.size() >= 1 and args[0] != null) else ""
+				result = get_experiment_runs(exp_filter_rid)
+
+		"exportExperimentRunsJson":
+			if args.size() >= 1 and args[0] != null and typeof(args[0]) != TYPE_STRING:
+				result = ""
+			else:
+				var exp_json_rid := str(args[0]).strip_edges() if (args.size() >= 1 and args[0] != null) else ""
+				result = export_experiment_runs_json(exp_json_rid)
+
+		"exportExperimentRunsCsv":
+			if args.size() >= 1 and args[0] != null and typeof(args[0]) != TYPE_STRING:
+				result = ""
+			else:
+				var exp_csv_rid := str(args[0]).strip_edges() if (args.size() >= 1 and args[0] != null) else ""
+				result = export_experiment_runs_csv(exp_csv_rid)
+
 		"setAnthroViewMode":
 			var view_val := _arg_str(args, 0, "all")
 			result = set_anthro_view_mode(view_val)
@@ -2862,6 +3485,55 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 		"getLabExperimentState":
 			var st_lab_key := _arg_str(args, 0, "")
 			result = get_lab_experiment_state(st_lab_key)
+
+		"saveExperimentArtifact":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_lab_key", "error": "invalid_lab_key"}
+			elif args.size() >= 2 and args[1] != null and typeof(args[1]) != TYPE_STRING:
+				result = {"ok": false, "reason": "invalid_filename", "error": "invalid_filename"}
+			elif args.size() >= 3 and args[2] != null and typeof(args[2]) != TYPE_STRING:
+				result = {"ok": false, "reason": "invalid_content", "error": "invalid_content"}
+			elif args.size() >= 4 and args[3] != null and typeof(args[3]) != TYPE_BOOL:
+				result = {"ok": false, "reason": "invalid_auto_commit", "error": "invalid_auto_commit"}
+			else:
+				var art_lab := str(args[0]).strip_edges()
+				var art_fname := str(args[1]).strip_edges() if (args.size() >= 2 and args[1] != null) else ""
+				var art_content := str(args[2]) if (args.size() >= 3 and args[2] != null) else ""
+				var art_commit := bool(args[3]) if (args.size() >= 4 and args[3] != null) else true
+				result = save_experiment_artifact(art_lab, art_fname, art_content, art_commit)
+
+		"getHubAnthroPolicies":
+			result = get_hub_anthro_policies()
+
+		"refreshHubAnthroPolicies":
+			result = refresh_hub_anthro_policies()
+
+		"loadHubAnthroPolicy":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or str(args[0]).strip_edges().is_empty():
+				result = {"ok": false, "reason": "invalid_policy_id", "error": "invalid_policy_id"}
+			else:
+				result = load_hub_anthro_policy(str(args[0]).strip_edges(), true)
+
+		"saveBrowserSlot":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or not is_valid_local_slot_id(str(args[0])):
+				result = {"ok": false, "reason": "invalid_slot", "error": "invalid_slot"}
+			else:
+				result = save_local_slot(str(args[0]).strip_edges())
+
+		"loadBrowserSlot":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or not is_valid_local_slot_id(str(args[0])):
+				result = {"ok": false, "reason": "invalid_slot", "error": "invalid_slot"}
+			else:
+				result = load_local_slot(str(args[0]).strip_edges())
+
+		"listBrowserSlots":
+			result = list_local_slots()
+
+		"deleteBrowserSlot":
+			if args.size() < 1 or args[0] == null or typeof(args[0]) != TYPE_STRING or not is_valid_local_slot_id(str(args[0])):
+				result = {"ok": false, "reason": "invalid_slot", "error": "invalid_slot"}
+			else:
+				result = delete_local_slot(str(args[0]).strip_edges())
 
 		"setWorkbenchOverlayOpen":
 			var wb_open := _arg_bool(args, 0, false)

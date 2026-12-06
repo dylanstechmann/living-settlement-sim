@@ -3,6 +3,7 @@ extends CanvasLayer
 
 signal panel_changed(panel_name: String)
 signal state_mutated()
+signal save_experiment_artifact_requested(lab_key: String, payload_json: String)
 
 const DEFAULT_SAVE_SLOT_PATH := "user://living_settlement_save_slot1.json"
 
@@ -325,6 +326,23 @@ var _ws_mill_metal_btn: Button = null
 var _ws_grow_skin_btn: Button = null
 var _ws_anthro_view_opt: OptionButton = null
 var _ws_anthro_mode_label: Label = null
+var _ws_task_opt: OptionButton = null
+var _ws_auto_assign_check: CheckBox = null
+var _ws_covering_spec_label: Label = null
+var _ws_iris_pigment_opt: OptionButton = null
+var _ws_hair_pigment_opt: OptionButton = null
+var _ws_pigment_hint_label: Label = null
+var _ws_exp_locomotion_btn: Button = null
+var _ws_exp_dexterous_btn: Button = null
+var _ws_exp_thermal_btn: Button = null
+var _ws_exp_vascular_btn: Button = null
+var _ws_exp_copy_json_btn: Button = null
+var _ws_exp_copy_csv_btn: Button = null
+var _ws_exp_save_repo_btn: Button = null
+var _ws_exp_log_label: RichTextLabel = null
+var _ws_exp_log_cache_sig: String = ""
+var _last_exported_experiments_json: String = ""
+var _last_exported_experiments_csv: String = ""
 var _ws_status_label: Label = null
 var _ws_slot_current_labels: Dictionary = {}
 var _ws_slot_options: Dictionary = {}
@@ -360,6 +378,54 @@ const WS_ROLE_FOCUS_LABELS := {
 }
 const WS_ANTHRO_VIEW_IDS: Array[String] = ["all", "bones", "muscles", "tendons"]
 const WS_ANTHRO_VIEW_LABELS: Array[String] = ["All", "Bones", "Muscles", "Tendons"]
+const WS_TASK_IDS: Array[String] = [
+	"idle",
+	"tend_crops",
+	"maintain_power_water",
+	"assist_bioprinting",
+	"run_drone_fabrication",
+	"patrol_surface_yard",
+	"recharge_dock",
+	"experiment_motor_lab",
+]
+const WS_TASK_LABELS: Array[String] = [
+	"Idle / Standby",
+	"Tend Hydroponic Crops",
+	"Maintain Power & Water",
+	"Assist Bioprinting",
+	"Run Drone Fabrication",
+	"Patrol Surface Yard",
+	"Recharge at Dock",
+	"Motor Lab Experiments",
+]
+const WS_IRIS_PIGMENT_IDS: Array[String] = [
+	"cyan_sensor",
+	"amber_hazel",
+	"emerald_green",
+	"sapphire_blue",
+	"warm_brown",
+]
+const WS_IRIS_PIGMENT_LABELS: Array[String] = [
+	"Cyan Optical Sensor",
+	"Amber Hazel",
+	"Emerald Green",
+	"Sapphire Blue",
+	"Warm Brown",
+]
+const WS_HAIR_PIGMENT_IDS: Array[String] = [
+	"obsidian_black",
+	"chestnut_brown",
+	"auburn_copper",
+	"golden_blonde",
+	"silver_platinum",
+]
+const WS_HAIR_PIGMENT_LABELS: Array[String] = [
+	"Obsidian Black",
+	"Chestnut Brown",
+	"Auburn Copper",
+	"Golden Blonde",
+	"Silver Platinum",
+]
 
 # Motor Lab controls (Anthro-01 Physics Test Stand)
 var _ml_robot_selector_box: HFlowContainer = null
@@ -372,8 +438,10 @@ var _ml_exc_slider: HSlider = null
 var _ml_exc_spin: SpinBox = null
 var _ml_policy_opt: OptionButton = null
 var _ml_policy_ids: Array[String] = []
+var _ml_hub_unloaded_policy_ids: Dictionary = {}
 var _last_ml_policy_sig: String = ""
 var _ml_load_policy_btn: Button = null
+var _ml_refresh_hub_policies_btn: Button = null
 var _ml_policy_badge_panel: PanelContainer = null
 var _ml_policy_badge_label: Label = null
 var _ml_policy_warning_panel: PanelContainer = null
@@ -390,6 +458,16 @@ var _ml_status_label: Label = null
 # In-game live repo experiment strips across Bioprinting, Regen, Grow Room, and Motor Lab
 var _lab_exp_buttons: Dictionary = {}
 var _lab_exp_status_labels: Dictionary = {}
+var _lab_artifact_buttons: Dictionary = {}
+
+# Client-side 3-slot + autosave local save controls in SettingsSavePanel
+var _local_slot_meta_labels: Dictionary = {}
+var _local_slot_load_buttons: Dictionary = {}
+var _local_slot_delete_buttons: Dictionary = {}
+var _local_slot_download_buttons: Dictionary = {}
+var _local_slot_status_label: Label = null
+var _last_requested_artifact_filename: String = ""
+var _last_artifact_dispatch_result: Dictionary = {}
 
 # Lab Workbench / Hub drawer controls (Offline static hint + Native desktop workbench)
 var _selected_workbench_repo_id: String = "humanoid-robotics"
@@ -1041,6 +1119,7 @@ func open_panel(panel_name: String) -> bool:
 		sync_voice_controls_from_bridge()
 		sync_provider_controls_from_bridge(true)
 		_sync_sidecar_controls_from_sim()
+		refresh_local_save_slots()
 		if _save_json_text != null and _save_json_text.text.strip_edges().is_empty() and sim != null:
 			_save_json_text.text = sim.serialize_save_json()
 
@@ -2011,6 +2090,264 @@ func set_workshop_anthro_view_mode(mode: String) -> Dictionary:
 	return res
 
 
+func set_workshop_robot_task(robot_id: String, task_id: String, disable_auto: bool = true) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("set_robot_task"):
+		res = main_ref.call("set_robot_task", robot_id, task_id, disable_auto)
+	elif sim != null:
+		res = sim.set_robot_task(robot_id, task_id, disable_auto)
+	if bool(res.get("ok", false)):
+		var nice := RobotVisual3D.get_task_badge_label(str(res.get("assigned_task", task_id)))
+		var msg := "Assigned %s -> %s (Auto: %s)." % [
+			robot_id,
+			nice,
+			"ON" if bool(res.get("auto_assign", false)) else "OFF",
+		]
+		last_error_message = ""
+		show_toast(msg, false)
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		state_mutated.emit()
+	else:
+		var err := "Task assignment failed (%s)." % str(res.get("reason", "invalid_task"))
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_hud()
+	return res
+
+
+func set_workshop_robot_auto_assign(robot_id: String, enabled: bool) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("set_robot_auto_assign"):
+		res = main_ref.call("set_robot_auto_assign", robot_id, enabled)
+	elif sim != null:
+		res = sim.set_robot_auto_assign(robot_id, enabled)
+	if bool(res.get("ok", false)):
+		var msg := "Auto-Assign for %s set %s." % [robot_id, "ON" if enabled else "OFF"]
+		last_error_message = ""
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_CYAN)
+		state_mutated.emit()
+	else:
+		var err := "Auto-Assign update failed (%s)." % str(res.get("reason", "error"))
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_hud()
+	return res
+
+
+func set_workshop_robot_pigments(robot_id: String, iris_pigment: String, hair_pigment: String) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("set_robot_pigments"):
+		res = main_ref.call("set_robot_pigments", robot_id, iris_pigment, hair_pigment)
+	elif sim != null:
+		res = sim.set_robot_pigments(robot_id, iris_pigment, hair_pigment)
+	if bool(res.get("ok", false)):
+		var msg := "Updated %s pigments: Iris %s | Hair %s." % [
+			robot_id,
+			str(res.get("iris_pigment", iris_pigment)),
+			str(res.get("hair_pigment", hair_pigment)),
+		]
+		last_error_message = ""
+		show_toast(msg, false)
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		state_mutated.emit()
+	else:
+		var err := "Pigment update rejected (%s)." % str(res.get("reason", "invalid_pigment"))
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_AMBER)
+	refresh_hud()
+	return res
+
+
+func run_workshop_humanoid_experiment(robot_id: String, experiment_id: String) -> Dictionary:
+	var res: Dictionary = {"ok": false, "reason": "sim_unavailable"}
+	if main_ref != null and main_ref.has_method("run_humanoid_experiment"):
+		res = main_ref.call("run_humanoid_experiment", robot_id, experiment_id)
+	elif sim != null:
+		res = sim.run_humanoid_experiment(robot_id, experiment_id)
+	if bool(res.get("ok", false)):
+		var run_d: Dictionary = res.get("run", {})
+		var throttled := bool(run_d.get("thermal_throttle", false))
+		var msg := "%s: %s" % [str(run_d.get("run_id", "exp")), str(run_d.get("summary", experiment_id))]
+		last_error_message = ""
+		show_toast(msg, throttled)
+		if _ws_status_label != null:
+			_ws_status_label.text = msg
+			_ws_status_label.add_theme_color_override("font_color", COL_AMBER if throttled else COL_EMERALD)
+		state_mutated.emit()
+	else:
+		var err := "Experiment failed (%s)." % str(res.get("reason", "error"))
+		show_toast(err, true)
+		if _ws_status_label != null:
+			_ws_status_label.text = err
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_hud()
+	return res
+
+
+func export_workshop_experiments_json(robot_id: String = "") -> String:
+	var out := ""
+	if main_ref != null and main_ref.has_method("export_experiment_runs_json"):
+		out = str(main_ref.call("export_experiment_runs_json", robot_id))
+	elif sim != null:
+		out = sim.robots.export_experiment_runs_json(robot_id)
+	_last_exported_experiments_json = out
+	if not out.is_empty() and DisplayServer.get_name() != "headless" and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		DisplayServer.clipboard_set(out)
+	var msg := "Exported experiment runs JSON (%d bytes)." % out.length()
+	show_toast(msg, false)
+	if _ws_status_label != null:
+		_ws_status_label.text = msg
+		_ws_status_label.add_theme_color_override("font_color", COL_CYAN)
+	return out
+
+
+func export_workshop_experiments_csv(robot_id: String = "") -> String:
+	var out := ""
+	if main_ref != null and main_ref.has_method("export_experiment_runs_csv"):
+		out = str(main_ref.call("export_experiment_runs_csv", robot_id))
+	elif sim != null:
+		out = sim.robots.export_experiment_runs_csv(robot_id)
+	_last_exported_experiments_csv = out
+	if not out.is_empty() and DisplayServer.get_name() != "headless" and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		DisplayServer.clipboard_set(out)
+	var msg := "Exported experiment runs CSV (%d bytes)." % out.length()
+	show_toast(msg, false)
+	if _ws_status_label != null:
+		_ws_status_label.text = msg
+		_ws_status_label.add_theme_color_override("font_color", COL_CYAN)
+	return out
+
+
+func build_lab_artifact_payload(lab_key: String = "workshop_experiments") -> Dictionary:
+	var clean_key := lab_key.strip_edges().to_lower()
+	var day_num := (sim.clock.day_index + 1) if sim != null else 1
+	var sim_h := snappedf(sim.clock.sim_hours, 0.01) if sim != null else 0.0
+	var biome := sim.biome_id if sim != null else BiomeConfig.DEFAULT_BIOME_ID
+	if clean_key == "bioprinting":
+		var bp_data: Dictionary = sim.bio_labs.bioprinting.duplicate(true) if (sim != null and sim.bio_labs != null) else {}
+		var doc := {
+			"schema": "living-settlement-sim/bioprinting-telemetry/1",
+			"lab_key": "bioprinting",
+			"day": day_num,
+			"sim_hours": sim_h,
+			"biome_id": biome,
+			"simulation_only": true,
+			"bioprinting": bp_data,
+		}
+		return {
+			"lab_key": "bioprinting",
+			"repo_id": "bioprinting-workbench",
+			"filename": "bioprint-day%03d_batch.json" % day_num,
+			"content": JSON.stringify(doc, "  "),
+		}
+	if clean_key == "grow":
+		var hydro_data: Dictionary = {}
+		if sim != null and sim.hydro != null:
+			hydro_data = {
+				"ppfd_umol": snappedf(sim.hydro.ppfd_umol, 0.1),
+				"photoperiod_h": snappedf(sim.hydro.photoperiod_h, 0.1),
+				"target_temp_c": snappedf(sim.hydro.target_temp_c, 0.1),
+				"actual_temp_c": snappedf(sim.hydro.actual_temp_c, 0.1),
+				"target_rh_pct": snappedf(sim.hydro.target_rh_pct, 0.1),
+				"actual_rh_pct": snappedf(sim.hydro.actual_rh_pct, 0.1),
+				"vpd_kpa": snappedf(sim.hydro.vpd_kpa, 0.001),
+				"irrigation_l_per_h": snappedf(sim.hydro.irrigation_l_per_h, 0.1),
+				"salt_ec_ms": snappedf(sim.hydro.salt_ec_ms, 0.01),
+				"co2_ppm": snappedf(sim.hydro.co2_ppm, 1.0),
+				"crop_health_pct": snappedf(sim.hydro.crop_health_pct, 0.1),
+				"biomass_kg": snappedf(sim.hydro.biomass_kg, 0.01),
+				"harvested_food_kg": snappedf(sim.hydro.harvested_food_kg, 0.01),
+				"rack_count": sim.hydro.rack_count,
+				"visual_tint_state": sim.hydro.visual_tint_state,
+			}
+		var doc := {
+			"schema": "living-settlement-sim/grow-telemetry/1",
+			"lab_key": "grow",
+			"day": day_num,
+			"sim_hours": sim_h,
+			"biome_id": biome,
+			"simulation_only": true,
+			"hydroponics": hydro_data,
+		}
+		return {
+			"lab_key": "grow",
+			"repo_id": "rural-florida-agriculture",
+			"filename": "grow-day%03d_hydroponics.json" % day_num,
+			"content": JSON.stringify(doc, "  "),
+		}
+	var payload_json := sim.robots.export_experiment_runs_json("") if sim != null else "{\"runs\":[]}"
+	var run_count := sim.robots.experiment_runs.size() if (sim != null and sim.robots != null) else 0
+	return {
+		"lab_key": clean_key,
+		"repo_id": "humanoid-robotics",
+		"filename": "exp-day%03d_runs%03d.json" % [day_num, run_count],
+		"content": payload_json,
+	}
+
+
+func request_save_experiment_artifact(lab_key: String = "workshop_experiments") -> Dictionary:
+	var built := build_lab_artifact_payload(lab_key)
+	var payload_json := str(built.get("content", ""))
+	var filename := str(built.get("filename", "settlement_run.json"))
+	var is_owner := (
+		hub_client != null
+		and hub_client.connection_state == "connected"
+		and hub_client.authenticated
+		and hub_client.role == "owner"
+	)
+	if not is_owner:
+		var hint := HubClient.OFFLINE_ARTIFACT_HINT if (hub_client == null or hub_client.connection_state != "connected") else HubClient.OWNER_AUTH_ARTIFACT_HINT
+		show_toast(hint, false)
+		if _ws_status_label != null and (lab_key == "workshop_experiments" or lab_key == "workshop"):
+			_ws_status_label.text = hint
+			_ws_status_label.add_theme_color_override("font_color", COL_AMBER)
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"lab_key": lab_key,
+			"filename": filename,
+			"payload_bytes": payload_json.length(),
+		}
+	_last_requested_artifact_filename = filename
+	_last_artifact_dispatch_result = {}
+	save_experiment_artifact_requested.emit(lab_key, payload_json)
+	var async_or_unhandled := _last_artifact_dispatch_result.is_empty() or bool(_last_artifact_dispatch_result.get("async_pending", false))
+	if async_or_unhandled:
+		var ok_msg := "Queued %s (%d bytes) for Local Hub." % [filename, payload_json.length()]
+		show_toast(ok_msg, false)
+		if _ws_status_label != null and (lab_key == "workshop_experiments" or lab_key == "workshop"):
+			_ws_status_label.text = ok_msg
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+	elif _ws_status_label != null and (lab_key == "workshop_experiments" or lab_key == "workshop"):
+		if bool(_last_artifact_dispatch_result.get("ok", false)):
+			var rel := str(_last_artifact_dispatch_result.get("relpath", filename))
+			_ws_status_label.text = "Saved %s to live repo." % rel
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		else:
+			var err_s := str(_last_artifact_dispatch_result.get("error", _last_artifact_dispatch_result.get("reason", "artifact_save_failed")))
+			_ws_status_label.text = "Artifact save failed: %s" % err_s
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
+	return {
+		"ok": true,
+		"reason": "queued",
+		"lab_key": lab_key,
+		"filename": filename,
+		"payload_bytes": payload_json.length(),
+	}
+
+
 func complete_freelance_contract(contract_id: String) -> Dictionary:
 	if sim == null:
 		return {"ok": false, "reason": "sim_unavailable"}
@@ -2662,7 +2999,72 @@ func _refresh_workshop_panel() -> void:
 		var view_idx := WS_ANTHRO_VIEW_IDS.find(cur_view)
 		if view_idx >= 0 and view_idx < _ws_anthro_view_opt.item_count and _ws_anthro_view_opt.selected != view_idx:
 			_ws_anthro_view_opt.select(view_idx)
+
+	if _ws_task_opt != null:
+		var cur_atask := str(r.get("assigned_task", "idle")).strip_edges().to_lower()
+		var t_idx := WS_TASK_IDS.find(cur_atask)
+		if t_idx < 0:
+			t_idx = 0
+		if _ws_task_opt.selected != t_idx:
+			_ws_task_opt.select(t_idx)
+	if _ws_auto_assign_check != null:
+		_ws_auto_assign_check.button_pressed = bool(r.get("auto_assign", true))
+
+	if _ws_iris_pigment_opt != null:
+		var cur_iris := str(r.get("iris_pigment", RobotFleetSim.DEFAULT_IRIS_PIGMENT)).strip_edges().to_lower()
+		var iris_idx := WS_IRIS_PIGMENT_IDS.find(cur_iris)
+		if iris_idx < 0:
+			iris_idx = 0
+		if _ws_iris_pigment_opt.selected != iris_idx:
+			_ws_iris_pigment_opt.select(iris_idx)
+	if _ws_hair_pigment_opt != null:
+		var cur_hair := str(r.get("hair_pigment", RobotFleetSim.DEFAULT_HAIR_PIGMENT)).strip_edges().to_lower()
+		var hair_idx := WS_HAIR_PIGMENT_IDS.find(cur_hair)
+		if hair_idx < 0:
+			hair_idx = 0
+		if _ws_hair_pigment_opt.selected != hair_idx:
+			_ws_hair_pigment_opt.select(hair_idx)
 	_syncing_ui = prev_sync
+
+	if _ws_pigment_hint_label != null:
+		var next_hint := (
+			"Living iris & Anagen hair pigments active on Bioprinted Skin."
+			if cur_cov == "bioprinted_skin"
+			else "(applies when Bioprinted Skin is equipped; uncovered sensors stay glowing cyan)"
+		)
+		if _ws_pigment_hint_label.text != next_hint:
+			_ws_pigment_hint_label.text = next_hint
+		_ws_pigment_hint_label.add_theme_color_override("font_color", COL_EMERALD if cur_cov == "bioprinted_skin" else COL_MUTED)
+
+	if _ws_covering_spec_label != null:
+		_ws_covering_spec_label.text = _format_workshop_covering_spec(_selected_workshop_robot)
+		_ws_covering_spec_label.add_theme_color_override("font_color", COL_EMERALD if cur_cov == "bioprinted_skin" else COL_CYAN)
+
+	if _ws_exp_log_label != null:
+		var runs_now: Array = sim.robots.get_experiment_runs("") if sim != null else []
+		var last_rid := str((runs_now[runs_now.size() - 1] as Dictionary).get("run_id", "")) if not runs_now.is_empty() else ""
+		var log_sig := "%d:%s" % [runs_now.size(), last_rid]
+		if log_sig != _ws_exp_log_cache_sig:
+			_ws_exp_log_cache_sig = log_sig
+			var next_log := _format_workshop_experiment_log()
+			if _ws_exp_log_label.text != next_log:
+				_ws_exp_log_label.text = next_log
+
+	if _ws_exp_save_repo_btn != null:
+		var conn_state := hub_client.connection_state if hub_client != null else "offline_static"
+		var is_hub_owner := (
+			hub_client != null
+			and hub_client.connection_state == "connected"
+			and hub_client.authenticated
+			and hub_client.role == "owner"
+		)
+		_ws_exp_save_repo_btn.disabled = not is_hub_owner
+		if is_hub_owner:
+			_ws_exp_save_repo_btn.tooltip_text = "Save experiment runs JSON to humanoid-robotics/experiments/settlement_runs/ on settlement-sim/live"
+		elif conn_state == "offline_static" or conn_state == "connecting" or conn_state == "reconnecting":
+			_ws_exp_save_repo_btn.tooltip_text = HubClient.OFFLINE_ARTIFACT_HINT
+		else:
+			_ws_exp_save_repo_btn.tooltip_text = HubClient.OWNER_AUTH_ARTIFACT_HINT
 
 	if _ws_anthro_mode_label != null:
 		if anthro_bridge != null and anthro_bridge.is_exact_wrap_active():
@@ -2680,6 +3082,49 @@ func _refresh_workshop_panel() -> void:
 		var lbl := _ws_slot_current_labels.get(slot, null) as Label
 		if lbl != null:
 			lbl.text = "%s: %s" % [slot.replace("_", " ").capitalize(), cur_name]
+
+
+func _format_workshop_covering_spec(robot_id: String) -> String:
+	if sim == null:
+		return "Uncovered: +10% Telemetry | +12% Cooling"
+	var spec := sim.robots.get_covering_specialization(robot_id)
+	var cov := str(spec.get("covering", "none"))
+	match cov:
+		"printed_metal":
+			return "Printed Metal: -45% Wear | +25% Maint | +15% Fab"
+		"printed_polymer":
+			return "Printed Polymer: -25% Wear | +15% Crops | +12% Fab"
+		"bioprinted_skin":
+			var heal := float(spec.get("passive_heal_pct_per_h", 0.0))
+			if heal > 0.0:
+				return "Bioprinted Skin: +18%% Bio Care | Passive Healing (%.1f%%/h)" % heal
+			return "Bioprinted Skin: +18% Bio Care | Passive Healing (perfusion <60%)"
+		"legacy_printed_shell":
+			return "Legacy Printed Shell: Baseline Specs (1.0x)"
+		_:
+			return "Uncovered: +10% Telemetry | +12% Cooling"
+
+
+func _format_workshop_experiment_log() -> String:
+	if sim == null:
+		return "No experiment runs yet."
+	var runs := sim.robots.get_experiment_runs("")
+	if runs.is_empty():
+		return "No experiment runs yet. Run any benchmark above to record quantitative metrics."
+	var lines: PackedStringArray = []
+	var start_idx := runs.size() - 1
+	var stop_idx := maxi(0, runs.size() - 12)
+	for i in range(start_idx, stop_idx - 1, -1):
+		var d: Dictionary = runs[i]
+		var run_id := str(d.get("run_id", ""))
+		var rname := str(d.get("robot_name", str(d.get("robot_id", ""))))
+		var exp_id := str(d.get("experiment_id", ""))
+		var grav := float(d.get("gravity_g", 1.0))
+		var summ := str(d.get("summary", ""))
+		var thr := bool(d.get("thermal_throttle", false))
+		var thr_tag := " [THROTTLED]" if (thr and not summ.contains("THROTTLED")) else ""
+		lines.append("%s | %s | %s (%.2fg) | %s%s" % [run_id, rname, exp_id, grav, summ, thr_tag])
+	return "\n".join(lines)
 
 
 func _refresh_satellite_panel() -> void:
@@ -4459,7 +4904,13 @@ func _build_grow_console_modal() -> void:
 	_grow_warnings_label.scroll_active = false
 	warn_card.add_child(_grow_warnings_label)
 
-	_build_lab_experiment_card(content, "grow", "GrowLabRunExperimentBtn", "GrowLabExperimentStatusLabel")
+	_build_lab_experiment_card(
+		content,
+		"grow",
+		"GrowLabRunExperimentBtn",
+		"GrowLabExperimentStatusLabel",
+		"GrowLabSaveArtifactBtn"
+	)
 
 
 func _add_slider_spin_row(grid: GridContainer, label_text: String, min_v: float, max_v: float, step_v: float, init_v: float) -> Dictionary:
@@ -4965,6 +5416,222 @@ func _build_workshop_modal() -> void:
 	)
 	cov_fab_row.add_child(_ws_grow_skin_btn)
 
+	# Bioprinted Living Iris & Anagen Hair Pigment pickers (stored per robot; visually active on Bioprinted Skin)
+	var pigment_row := HBoxContainer.new()
+	pigment_row.name = "WorkshopPigmentRow"
+	pigment_row.add_theme_constant_override("separation", 8)
+	anthro_vb.add_child(pigment_row)
+
+	var iris_lbl := Label.new()
+	iris_lbl.text = "Iris Pigment:"
+	iris_lbl.add_theme_font_size_override("font_size", 12)
+	pigment_row.add_child(iris_lbl)
+
+	_ws_iris_pigment_opt = OptionButton.new()
+	_ws_iris_pigment_opt.name = "WorkshopIrisPigmentOption"
+	_ws_iris_pigment_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ws_iris_pigment_opt.tooltip_text = "Living bioprinted iris pigment (restores cyan optical sensors when uncovered)."
+	for ii in range(WS_IRIS_PIGMENT_IDS.size()):
+		_ws_iris_pigment_opt.add_item(WS_IRIS_PIGMENT_LABELS[ii])
+	_ws_iris_pigment_opt.select(0)
+	_ws_iris_pigment_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= WS_IRIS_PIGMENT_IDS.size():
+			return
+		var hair_idx := clampi(_ws_hair_pigment_opt.selected if _ws_hair_pigment_opt != null else 0, 0, WS_HAIR_PIGMENT_IDS.size() - 1)
+		set_workshop_robot_pigments(_selected_workshop_robot, WS_IRIS_PIGMENT_IDS[idx], WS_HAIR_PIGMENT_IDS[hair_idx])
+	)
+	pigment_row.add_child(_ws_iris_pigment_opt)
+
+	var hair_lbl := Label.new()
+	hair_lbl.text = "Hair Pigment:"
+	hair_lbl.add_theme_font_size_override("font_size", 12)
+	pigment_row.add_child(hair_lbl)
+
+	_ws_hair_pigment_opt = OptionButton.new()
+	_ws_hair_pigment_opt.name = "WorkshopHairPigmentOption"
+	_ws_hair_pigment_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ws_hair_pigment_opt.tooltip_text = "Anagen scalp hair crown pigment when Bioprinted Skin is equipped."
+	for hi in range(WS_HAIR_PIGMENT_IDS.size()):
+		_ws_hair_pigment_opt.add_item(WS_HAIR_PIGMENT_LABELS[hi])
+	_ws_hair_pigment_opt.select(0)
+	_ws_hair_pigment_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= WS_HAIR_PIGMENT_IDS.size():
+			return
+		var iris_idx := clampi(_ws_iris_pigment_opt.selected if _ws_iris_pigment_opt != null else 0, 0, WS_IRIS_PIGMENT_IDS.size() - 1)
+		set_workshop_robot_pigments(_selected_workshop_robot, WS_IRIS_PIGMENT_IDS[iris_idx], WS_HAIR_PIGMENT_IDS[idx])
+	)
+	pigment_row.add_child(_ws_hair_pigment_opt)
+
+	_ws_pigment_hint_label = Label.new()
+	_ws_pigment_hint_label.name = "WorkshopPigmentHintLabel"
+	_ws_pigment_hint_label.text = "(applies when Bioprinted Skin is equipped; uncovered sensors stay glowing cyan)"
+	_ws_pigment_hint_label.add_theme_font_size_override("font_size", 11)
+	_ws_pigment_hint_label.add_theme_color_override("font_color", COL_MUTED)
+	_ws_pigment_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	anthro_vb.add_child(_ws_pigment_hint_label)
+
+	# 1b. Autonomous Fleet Schedule & Covering Specialization card (M9)
+	var sched_card := PanelContainer.new()
+	sched_card.name = "WorkshopScheduleCard"
+	sched_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	slots_box.add_child(sched_card)
+
+	var sched_vb := VBoxContainer.new()
+	sched_vb.add_theme_constant_override("separation", 6)
+	sched_card.add_child(sched_vb)
+
+	var sched_hdr := Label.new()
+	sched_hdr.text = "FLEET SCHEDULE & COVERING SPECIALIZATION"
+	sched_hdr.add_theme_font_size_override("font_size", 11)
+	sched_hdr.add_theme_color_override("font_color", COL_CYAN)
+	sched_vb.add_child(sched_hdr)
+
+	var sched_row := HBoxContainer.new()
+	sched_row.add_theme_constant_override("separation", 8)
+	sched_vb.add_child(sched_row)
+
+	var task_lbl := Label.new()
+	task_lbl.text = "Assigned Task:"
+	task_lbl.add_theme_font_size_override("font_size", 12)
+	sched_row.add_child(task_lbl)
+
+	_ws_task_opt = OptionButton.new()
+	_ws_task_opt.name = "WorkshopTaskOption"
+	_ws_task_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ws_task_opt.fit_to_longest_item = false
+	_ws_task_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_ws_task_opt.clip_text = true
+	for ti in range(WS_TASK_IDS.size()):
+		_ws_task_opt.add_item(WS_TASK_LABELS[ti])
+	_ws_task_opt.select(0)
+	_ws_task_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= WS_TASK_IDS.size():
+			return
+		set_workshop_robot_task(_selected_workshop_robot, WS_TASK_IDS[idx], true)
+	)
+	sched_row.add_child(_ws_task_opt)
+
+	_ws_auto_assign_check = CheckBox.new()
+	_ws_auto_assign_check.name = "WorkshopAutoAssignCheck"
+	_ws_auto_assign_check.text = "Auto-Assign"
+	_ws_auto_assign_check.button_pressed = true
+	_ws_auto_assign_check.toggled.connect(func(on: bool) -> void:
+		if _syncing_ui:
+			return
+		set_workshop_robot_auto_assign(_selected_workshop_robot, on)
+	)
+	sched_row.add_child(_ws_auto_assign_check)
+
+	_ws_covering_spec_label = Label.new()
+	_ws_covering_spec_label.name = "WorkshopCoveringSpecLabel"
+	_ws_covering_spec_label.text = "Uncovered: +10% Telemetry | +12% Cooling"
+	_ws_covering_spec_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ws_covering_spec_label.add_theme_font_size_override("font_size", 11)
+	_ws_covering_spec_label.add_theme_color_override("font_color", COL_CYAN)
+	sched_vb.add_child(_ws_covering_spec_label)
+
+	# 1c. Humanoid Experiments Runner & Live Run Log card (M9)
+	var exp_card := PanelContainer.new()
+	exp_card.name = "WorkshopExperimentsCard"
+	exp_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	slots_box.add_child(exp_card)
+
+	var exp_vb := VBoxContainer.new()
+	exp_vb.add_theme_constant_override("separation", 6)
+	exp_card.add_child(exp_vb)
+
+	var exp_hdr := Label.new()
+	exp_hdr.text = "HUMANOID EXPERIMENTS (QUANTITATIVE BENCHMARKS - NO SAFETY LOCKOUTS)"
+	exp_hdr.add_theme_font_size_override("font_size", 11)
+	exp_hdr.add_theme_color_override("font_color", COL_AMBER)
+	exp_vb.add_child(exp_hdr)
+
+	var exp_btn_row := HFlowContainer.new()
+	exp_btn_row.add_theme_constant_override("h_separation", 6)
+	exp_btn_row.add_theme_constant_override("v_separation", 4)
+	exp_vb.add_child(exp_btn_row)
+
+	_ws_exp_locomotion_btn = Button.new()
+	_ws_exp_locomotion_btn.name = "WorkshopExpLocomotionBtn"
+	_ws_exp_locomotion_btn.text = "Locomotion Benchmark"
+	_style_chip_button(_ws_exp_locomotion_btn, COL_CYAN, false)
+	_ws_exp_locomotion_btn.pressed.connect(func() -> void:
+		run_workshop_humanoid_experiment(_selected_workshop_robot, "locomotion_benchmark")
+	)
+	exp_btn_row.add_child(_ws_exp_locomotion_btn)
+
+	_ws_exp_dexterous_btn = Button.new()
+	_ws_exp_dexterous_btn.name = "WorkshopExpDexterousBtn"
+	_ws_exp_dexterous_btn.text = "Dexterous Manipulation"
+	_style_chip_button(_ws_exp_dexterous_btn, COL_EMERALD, false)
+	_ws_exp_dexterous_btn.pressed.connect(func() -> void:
+		run_workshop_humanoid_experiment(_selected_workshop_robot, "dexterous_manipulation")
+	)
+	exp_btn_row.add_child(_ws_exp_dexterous_btn)
+
+	_ws_exp_thermal_btn = Button.new()
+	_ws_exp_thermal_btn.name = "WorkshopExpThermalBtn"
+	_ws_exp_thermal_btn.text = "Thermal & Wear Stress"
+	_style_chip_button(_ws_exp_thermal_btn, COL_AMBER, false)
+	_ws_exp_thermal_btn.pressed.connect(func() -> void:
+		run_workshop_humanoid_experiment(_selected_workshop_robot, "thermal_wear_stress")
+	)
+	exp_btn_row.add_child(_ws_exp_thermal_btn)
+
+	_ws_exp_vascular_btn = Button.new()
+	_ws_exp_vascular_btn.name = "WorkshopExpVascularBtn"
+	_ws_exp_vascular_btn.text = "Vascular Skin Flex"
+	_style_chip_button(_ws_exp_vascular_btn, COL_EMERALD, false)
+	_ws_exp_vascular_btn.pressed.connect(func() -> void:
+		run_workshop_humanoid_experiment(_selected_workshop_robot, "vascular_skin_flex")
+	)
+	exp_btn_row.add_child(_ws_exp_vascular_btn)
+
+	var exp_export_row := HFlowContainer.new()
+	exp_export_row.add_theme_constant_override("h_separation", 6)
+	exp_export_row.add_theme_constant_override("v_separation", 4)
+	exp_vb.add_child(exp_export_row)
+
+	_ws_exp_copy_json_btn = Button.new()
+	_ws_exp_copy_json_btn.name = "WorkshopExpCopyJsonBtn"
+	_ws_exp_copy_json_btn.text = "Copy JSON"
+	_style_chip_button(_ws_exp_copy_json_btn, COL_BORDER, false)
+	_ws_exp_copy_json_btn.pressed.connect(func() -> void:
+		export_workshop_experiments_json("")
+	)
+	exp_export_row.add_child(_ws_exp_copy_json_btn)
+
+	_ws_exp_copy_csv_btn = Button.new()
+	_ws_exp_copy_csv_btn.name = "WorkshopExpCopyCsvBtn"
+	_ws_exp_copy_csv_btn.text = "Copy CSV"
+	_style_chip_button(_ws_exp_copy_csv_btn, COL_BORDER, false)
+	_ws_exp_copy_csv_btn.pressed.connect(func() -> void:
+		export_workshop_experiments_csv("")
+	)
+	exp_export_row.add_child(_ws_exp_copy_csv_btn)
+
+	_ws_exp_save_repo_btn = Button.new()
+	_ws_exp_save_repo_btn.name = "WorkshopExpSaveRepoBtn"
+	_ws_exp_save_repo_btn.text = "Save Run to Live Repo"
+	_ws_exp_save_repo_btn.disabled = true
+	_ws_exp_save_repo_btn.tooltip_text = "Offline on GitHub Pages (owner-only with Local Hub). Use Copy JSON / CSV offline."
+	_style_chip_button(_ws_exp_save_repo_btn, COL_CYAN, false)
+	_ws_exp_save_repo_btn.pressed.connect(func() -> void:
+		request_save_experiment_artifact("workshop_experiments")
+	)
+	exp_export_row.add_child(_ws_exp_save_repo_btn)
+
+	_ws_exp_log_label = RichTextLabel.new()
+	_ws_exp_log_label.name = "WorkshopExpLogLabel"
+	_ws_exp_log_label.bbcode_enabled = false
+	_ws_exp_log_label.fit_content = false
+	_ws_exp_log_label.scroll_active = true
+	_ws_exp_log_label.custom_minimum_size = Vector2(0.0, 92.0)
+	_ws_exp_log_label.add_theme_font_size_override("normal_font_size", 11)
+	_ws_exp_log_label.add_theme_color_override("default_color", COL_TEXT)
+	_ws_exp_log_label.text = "No experiment runs yet. Run any benchmark above to record quantitative metrics."
+	exp_vb.add_child(_ws_exp_log_label)
+
 	# 2. Multi-Humanoid Fleet Fabrication card (Anthro-03..06)
 	var fab_card := PanelContainer.new()
 	fab_card.name = "WorkshopFleetFabCard"
@@ -5364,6 +6031,87 @@ func _build_settings_save_modal() -> void:
 	_sc_sidecar_status_label.add_theme_color_override("font_color", COL_MUTED)
 	sc_vbox.add_child(_sc_sidecar_status_label)
 
+	# Client-Side 3-Slot Local Save Manager (browser localStorage / native user://save_slots/)
+	var slots_card := PanelContainer.new()
+	slots_card.name = "LocalSaveSlotsCard"
+	slots_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 8, 6))
+	body.add_child(slots_card)
+
+	var slots_vb := VBoxContainer.new()
+	slots_vb.add_theme_constant_override("separation", 5)
+	slots_card.add_child(slots_vb)
+
+	var slots_hdr := Label.new()
+	slots_hdr.text = "LOCAL SAVE SLOTS (BROWSER LOCALSTORAGE / DESKTOP USER DATA)"
+	slots_hdr.add_theme_font_size_override("font_size", 11)
+	slots_hdr.add_theme_color_override("font_color", COL_CYAN)
+	slots_vb.add_child(slots_hdr)
+
+	var slot_defs: Array = [
+		["slot_1", "Slot 1"],
+		["slot_2", "Slot 2"],
+		["slot_3", "Slot 3"],
+		["autosave", "Autosave"],
+	]
+	for sdef in slot_defs:
+		var sid := str(sdef[0])
+		var stitle := str(sdef[1])
+		var row := HBoxContainer.new()
+		row.name = "LocalSlotRow_%s" % sid
+		row.add_theme_constant_override("separation", 6)
+		slots_vb.add_child(row)
+
+		var meta_lbl := Label.new()
+		meta_lbl.name = "LocalSlotMetaLabel_%s" % sid
+		meta_lbl.text = "%s: Empty" % stitle
+		meta_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		meta_lbl.add_theme_font_size_override("font_size", 11)
+		meta_lbl.add_theme_color_override("font_color", COL_MUTED)
+		row.add_child(meta_lbl)
+		_local_slot_meta_labels[sid] = meta_lbl
+
+		var save_b := Button.new()
+		save_b.name = "LocalSlotSaveBtn_%s" % sid
+		save_b.text = "Save"
+		_style_chip_button(save_b, COL_EMERALD, false)
+		save_b.pressed.connect(_on_local_slot_save_pressed.bind(sid))
+		row.add_child(save_b)
+
+		var load_b := Button.new()
+		load_b.name = "LocalSlotLoadBtn_%s" % sid
+		load_b.text = "Load"
+		load_b.disabled = true
+		_style_chip_button(load_b, COL_CYAN, false)
+		load_b.pressed.connect(_on_local_slot_load_pressed.bind(sid))
+		row.add_child(load_b)
+		_local_slot_load_buttons[sid] = load_b
+
+		var del_b := Button.new()
+		del_b.name = "LocalSlotDeleteBtn_%s" % sid
+		del_b.text = "Del"
+		del_b.disabled = true
+		_style_chip_button(del_b, COL_AMBER, false)
+		del_b.pressed.connect(_on_local_slot_delete_pressed.bind(sid))
+		row.add_child(del_b)
+		_local_slot_delete_buttons[sid] = del_b
+
+		var dl_b := Button.new()
+		dl_b.name = "LocalSlotDownloadBtn_%s" % sid
+		dl_b.text = ".json"
+		dl_b.disabled = true
+		_style_chip_button(dl_b, COL_BORDER, false)
+		dl_b.pressed.connect(_on_local_slot_download_pressed.bind(sid))
+		row.add_child(dl_b)
+		_local_slot_download_buttons[sid] = dl_b
+
+	_local_slot_status_label = Label.new()
+	_local_slot_status_label.name = "LocalSaveSlotsStatusLabel"
+	_local_slot_status_label.text = "Saves stay on your device (up to 4 MiB per slot) and validate save/7 atomically on load."
+	_local_slot_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_local_slot_status_label.add_theme_font_size_override("font_size", 11)
+	_local_slot_status_label.add_theme_color_override("font_color", COL_MUTED)
+	slots_vb.add_child(_local_slot_status_label)
+
 	# Save / Load action row
 	var srow := HBoxContainer.new()
 	srow.add_theme_constant_override("separation", 8)
@@ -5412,7 +6160,7 @@ func _build_settings_save_modal() -> void:
 	_save_json_text.name = "SaveJsonText"
 	_save_json_text.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_save_json_text.custom_minimum_size = Vector2(0.0, 140.0)
-	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a living-settlement-sim/save/6 JSON payload here..."
+	_save_json_text.placeholder_text = "Click 'Export JSON' or paste a %s JSON payload here..." % SettlementSim.SAVE_SCHEMA
 	body.add_child(_save_json_text)
 
 	# Controls & Disclaimers card
@@ -5567,7 +6315,13 @@ func _build_bio_labs_modal() -> void:
 	_bp_warnings_label.scroll_active = false
 	bp_wc.add_child(_bp_warnings_label)
 
-	_build_lab_experiment_card(bp_box, "bioprinting", "BioLabRunExperimentBtn", "BioLabExperimentStatusLabel")
+	_build_lab_experiment_card(
+		bp_box,
+		"bioprinting",
+		"BioLabRunExperimentBtn",
+		"BioLabExperimentStatusLabel",
+		"BioLabSaveArtifactBtn"
+	)
 
 	# --- Tab 1: Regen / Virtual Cell ---
 	var rg_scroll := ScrollContainer.new()
@@ -8313,6 +9067,18 @@ func _build_motor_lab_modal() -> void:
 		if _syncing_ui or idx < 0 or idx >= _ml_policy_ids.size():
 			return
 		var pol_id := _ml_policy_ids[idx]
+		if _ml_hub_unloaded_policy_ids.has(pol_id) and hub_client != null:
+			var load_res := hub_client.load_hub_anthro_policy(pol_id, true)
+			if not bool(load_res.get("ok", false)):
+				show_toast("Hub policy load failed: %s" % str(load_res.get("error", "error")), true)
+			elif bool(load_res.get("async_pending", false)):
+				show_toast("Loading Hub RL policy '%s'..." % pol_id, false)
+			else:
+				show_toast("Loaded Hub RL policy '%s'." % pol_id, false)
+			_refresh_motor_lab_panel()
+			return
+		if hub_client != null:
+			hub_client.cancel_pending_hub_policy_loads()
 		if main_ref != null and main_ref.has_method("set_anthro_policy"):
 			main_ref.call("set_anthro_policy", pol_id)
 		elif anthro_bridge != null:
@@ -8332,6 +9098,15 @@ func _build_motor_lab_modal() -> void:
 	_style_chip_button(_ml_load_policy_btn, COL_CYAN, false)
 	_ml_load_policy_btn.pressed.connect(_on_ml_load_policy_pressed)
 	pol_upload_row.add_child(_ml_load_policy_btn)
+
+	_ml_refresh_hub_policies_btn = Button.new()
+	_ml_refresh_hub_policies_btn.name = "MotorLabRefreshHubPoliciesBtn"
+	_ml_refresh_hub_policies_btn.text = "Refresh Hub Policies"
+	_ml_refresh_hub_policies_btn.disabled = true
+	_ml_refresh_hub_policies_btn.tooltip_text = HubClient.OFFLINE_ARTIFACT_HINT
+	_style_chip_button(_ml_refresh_hub_policies_btn, COL_EMERALD, false)
+	_ml_refresh_hub_policies_btn.pressed.connect(_on_ml_refresh_hub_policies_pressed)
+	pol_upload_row.add_child(_ml_refresh_hub_policies_btn)
 
 	_ml_policy_upload_status_label = Label.new()
 	_ml_policy_upload_status_label.name = "MotorLabPolicyUploadStatusLabel"
@@ -8571,7 +9346,8 @@ func _build_lab_experiment_card(
 	parent_box: VBoxContainer,
 	lab_key: String,
 	btn_name: String,
-	status_name: String
+	status_name: String,
+	save_artifact_btn_name: String = ""
 ) -> void:
 	var card := PanelContainer.new()
 	card.name = "%sCard" % btn_name
@@ -8603,6 +9379,19 @@ func _build_lab_experiment_card(
 		_on_run_lab_experiment_pressed(lab_key)
 	)
 	row.add_child(btn)
+
+	if not save_artifact_btn_name.is_empty():
+		var art_btn := Button.new()
+		art_btn.name = save_artifact_btn_name
+		art_btn.text = "Save Run to Live Repo"
+		art_btn.tooltip_text = HubClient.OFFLINE_ARTIFACT_HINT
+		art_btn.disabled = true
+		_style_chip_button(art_btn, COL_CYAN, false)
+		art_btn.pressed.connect(func() -> void:
+			request_save_experiment_artifact(lab_key)
+		)
+		row.add_child(art_btn)
+		_lab_artifact_buttons[lab_key] = art_btn
 
 	var status_lbl := Label.new()
 	status_lbl.name = status_name
@@ -8687,6 +9476,17 @@ func _refresh_lab_experiment_strip(lab_key: String) -> void:
 			btn.tooltip_text = HubClient.OWNER_AUTH_EXPERIMENT_HINT
 		else:
 			btn.tooltip_text = "Run %s / %s in isolated settlement-sim/live worktree" % [repo_id, action_id]
+
+	var art_btn := _lab_artifact_buttons.get(clean_key, null) as Button
+	if art_btn != null:
+		art_btn.disabled = not owner_ok
+		if conn_state == "offline_static" or conn_state == "connecting" or conn_state == "reconnecting":
+			art_btn.tooltip_text = HubClient.OFFLINE_ARTIFACT_HINT
+		elif not owner_ok:
+			art_btn.tooltip_text = HubClient.OWNER_AUTH_ARTIFACT_HINT
+		else:
+			var art_repo := HubClient.map_lab_key_to_repo_id(clean_key)
+			art_btn.tooltip_text = "Save telemetry JSON to %s/experiments/settlement_runs/ on settlement-sim/live" % art_repo
 
 	if lbl != null:
 		if status_str != "idle":
@@ -8821,6 +9621,172 @@ func load_policy_json_from_file(file_path: String) -> Dictionary:
 	return res
 
 
+func _on_ml_refresh_hub_policies_pressed() -> void:
+	if hub_client == null or not hub_client.is_hub_connected():
+		show_toast(HubClient.OFFLINE_ARTIFACT_HINT, false)
+		return
+	var res := hub_client.fetch_hub_anthro_policies()
+	if bool(res.get("ok", false)):
+		if bool(res.get("async_pending", false)):
+			show_toast("Refreshing Anthro-01 RL policies from Local Hub...", false)
+		else:
+			var count := (res.get("policies", []) as Array).size()
+			show_toast("Discovered %d Anthro-01 RL policies from Local Hub." % count, false)
+	else:
+		show_toast("Hub policy refresh failed: %s" % str(res.get("error", "error")), true)
+	_populate_motor_lab_policies()
+	_refresh_motor_lab_panel()
+
+
+func refresh_local_save_slots() -> void:
+	if _local_slot_meta_labels.is_empty():
+		return
+	var slots: Array = []
+	if main_ref != null and main_ref.has_method("list_local_slots"):
+		var raw: Variant = main_ref.call("list_local_slots")
+		if raw is Array:
+			slots = raw as Array
+	var by_id: Dictionary = {}
+	for item in slots:
+		if item is Dictionary:
+			by_id[str((item as Dictionary).get("slot_id", ""))] = item as Dictionary
+
+	var title_map := {"slot_1": "Slot 1", "slot_2": "Slot 2", "slot_3": "Slot 3", "autosave": "Autosave"}
+	for sid in ["slot_1", "slot_2", "slot_3", "autosave"]:
+		var lbl := _local_slot_meta_labels.get(sid, null) as Label
+		var load_b := _local_slot_load_buttons.get(sid, null) as Button
+		var del_b := _local_slot_delete_buttons.get(sid, null) as Button
+		var dl_b := _local_slot_download_buttons.get(sid, null) as Button
+		var rec: Dictionary = by_id.get(sid, {}) as Dictionary
+		var occupied := bool(rec.get("occupied", false))
+		if lbl != null:
+			if occupied:
+				var meta: Dictionary = rec.get("meta", {}) as Dictionary if rec.get("meta", null) is Dictionary else {}
+				var day_n := int(meta.get("day", 1))
+				var cash_n := int(meta.get("cash_usd", 0))
+				var fleet_n := int(meta.get("fleet_count", 0))
+				var biome_s := str(meta.get("biome_id", BiomeConfig.DEFAULT_BIOME_ID))
+				lbl.text = "%s: Day %d | $%d | %d robots | %s" % [title_map[sid], day_n, cash_n, fleet_n, biome_s]
+				lbl.add_theme_color_override("font_color", COL_TEXT)
+			else:
+				lbl.text = "%s: Empty" % title_map[sid]
+				lbl.add_theme_color_override("font_color", COL_MUTED)
+		if load_b != null:
+			load_b.disabled = not occupied
+		if del_b != null:
+			del_b.disabled = not occupied
+		if dl_b != null:
+			dl_b.disabled = not occupied
+
+
+func _on_local_slot_save_pressed(slot_id: String) -> void:
+	var res: Dictionary = {"ok": false, "error": "unavailable"}
+	if main_ref != null and main_ref.has_method("save_local_slot"):
+		var raw: Variant = main_ref.call("save_local_slot", slot_id)
+		if raw is Dictionary:
+			res = raw as Dictionary
+	if bool(res.get("ok", false)):
+		var msg := "Saved %s locally (%d bytes)." % [slot_id, int(res.get("bytes", 0))]
+		show_toast(msg, false)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = msg
+			_local_slot_status_label.add_theme_color_override("font_color", COL_EMERALD)
+	else:
+		var err := "Local save failed (%s): %s" % [slot_id, str(res.get("error", res.get("reason", "error")))]
+		show_toast(err, true)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = err
+			_local_slot_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_local_save_slots()
+
+
+func _on_local_slot_load_pressed(slot_id: String) -> void:
+	var res: Dictionary = {"ok": false, "error": "unavailable"}
+	if main_ref != null and main_ref.has_method("load_local_slot"):
+		var raw: Variant = main_ref.call("load_local_slot", slot_id)
+		if raw is Dictionary:
+			res = raw as Dictionary
+	if bool(res.get("ok", false)):
+		var msg := "Loaded %s atomically (Day %d, $%.0f)." % [
+			slot_id,
+			(sim.clock.day_index + 1) if sim != null else 1,
+			sim.economy.cash_usd if sim != null else 0.0,
+		]
+		show_toast(msg, false)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = msg
+			_local_slot_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		sync_controls_from_sim()
+	else:
+		var err := "Local load failed (%s): %s" % [slot_id, str(res.get("error", res.get("reason", "error")))]
+		show_toast(err, true)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = err
+			_local_slot_status_label.add_theme_color_override("font_color", COL_RED)
+	refresh_local_save_slots()
+
+
+func _on_local_slot_delete_pressed(slot_id: String) -> void:
+	var res: Dictionary = {"ok": false, "error": "unavailable"}
+	if main_ref != null and main_ref.has_method("delete_local_slot"):
+		var raw: Variant = main_ref.call("delete_local_slot", slot_id)
+		if raw is Dictionary:
+			res = raw as Dictionary
+	if bool(res.get("ok", false)):
+		var msg := "Cleared local save %s." % slot_id
+		show_toast(msg, false)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = msg
+			_local_slot_status_label.add_theme_color_override("font_color", COL_AMBER)
+	else:
+		show_toast("Delete failed (%s): %s" % [slot_id, str(res.get("error", "error"))], true)
+	refresh_local_save_slots()
+
+
+func _on_local_slot_download_pressed(slot_id: String) -> void:
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null and win.__LIVING_SETTLEMENT_SAVES__ != null:
+			var ret_raw := str(win.__LIVING_SETTLEMENT_SAVES__.downloadSlotJsonStr(slot_id))
+			var parsed: Variant = JSON.parse_string(ret_raw)
+			if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+				var msg := "Downloaded %s JSON (%d bytes)." % [slot_id, int((parsed as Dictionary).get("bytes", 0))]
+				show_toast(msg, false)
+				if _local_slot_status_label != null:
+					_local_slot_status_label.text = msg
+					_local_slot_status_label.add_theme_color_override("font_color", COL_EMERALD)
+			else:
+				var err_s := str((parsed as Dictionary).get("error", "download_failed")) if parsed is Dictionary else "download_failed"
+				var err_msg := "Download failed (%s): %s" % [slot_id, err_s]
+				show_toast(err_msg, true)
+				if _local_slot_status_label != null:
+					_local_slot_status_label.text = err_msg
+					_local_slot_status_label.add_theme_color_override("font_color", COL_RED)
+			return
+	if main_ref != null and main_ref.has_method("get_local_slot_json"):
+		var raw_ret: Variant = main_ref.call("get_local_slot_json", slot_id)
+		if raw_ret is Dictionary and bool((raw_ret as Dictionary).get("ok", false)):
+			var slot_json := str((raw_ret as Dictionary).get("json_text", ""))
+			if _save_json_text != null:
+				_save_json_text.text = slot_json
+			if DisplayServer.get_name() != "headless" and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+				DisplayServer.clipboard_set(slot_json)
+			var ok_msg := "Exported stored %s JSON (%d bytes) without changing live state." % [slot_id, slot_json.length()]
+			show_toast(ok_msg, false)
+			if _local_slot_status_label != null:
+				_local_slot_status_label.text = ok_msg
+				_local_slot_status_label.add_theme_color_override("font_color", COL_EMERALD)
+			return
+		var err_s := str((raw_ret as Dictionary).get("error", "slot_empty")) if raw_ret is Dictionary else "slot_empty"
+		var err_msg := "Export failed (%s): %s" % [slot_id, err_s]
+		show_toast(err_msg, true)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = err_msg
+			_local_slot_status_label.add_theme_color_override("font_color", COL_RED)
+		return
+	show_toast("Local slot export unavailable for %s." % slot_id, true)
+
+
 func _populate_motor_lab_policies() -> void:
 	if _ml_policy_opt == null:
 		return
@@ -8839,14 +9805,32 @@ func _populate_motor_lab_policies() -> void:
 	var ids: Array[String] = ["manual"]
 	var labels: Array[String] = ["Manual Muscle Excitation"]
 	var sig_parts: PackedStringArray = ["manual"]
+	var loaded_set: Dictionary = {"manual": true}
 	for entry in entries:
 		var pid := str(entry.get("id", "")).strip_edges()
-		if pid.is_empty() or pid == "manual":
+		if pid.is_empty() or pid == "manual" or loaded_set.has(pid):
 			continue
 		var lbl := str(entry.get("label", AnthroBridge.format_policy_label(entry)))
 		ids.append(pid)
 		labels.append(lbl)
+		loaded_set[pid] = true
 		sig_parts.append("%s=%s" % [pid, lbl])
+
+	var next_unloaded: Dictionary = {}
+	if anthro_bridge != null:
+		var hub_disc := anthro_bridge.get_hub_discovered_policies()
+		for h_entry in hub_disc:
+			var hpid := str(h_entry.get("id", h_entry.get("policy_id", ""))).strip_edges()
+			if hpid.is_empty() or loaded_set.has(hpid):
+				continue
+			var hlbl := str(h_entry.get("label", AnthroBridge.format_policy_label(h_entry)))
+			ids.append(hpid)
+			labels.append(hlbl)
+			loaded_set[hpid] = true
+			next_unloaded[hpid] = true
+			sig_parts.append("hub:%s=%s" % [hpid, hlbl])
+
+	_ml_hub_unloaded_policy_ids = next_unloaded
 
 	var sig := "|".join(sig_parts)
 	if sig == _last_ml_policy_sig and _ml_policy_opt.item_count == ids.size():
@@ -9062,6 +10046,14 @@ func _refresh_motor_lab_panel() -> void:
 
 	if _ml_status_label != null:
 		_ml_status_label.text = str(st.get("status_message", ""))
+	if _ml_refresh_hub_policies_btn != null:
+		var hub_ready := hub_client != null and hub_client.is_hub_connected()
+		_ml_refresh_hub_policies_btn.disabled = not hub_ready
+		_ml_refresh_hub_policies_btn.tooltip_text = (
+			"Refresh auto-discovered RTX 3080 RL policies from Local Settlement Hub"
+			if hub_ready
+			else HubClient.OFFLINE_ARTIFACT_HINT
+		)
 	_refresh_lab_experiment_strip("motor_lab")
 
 

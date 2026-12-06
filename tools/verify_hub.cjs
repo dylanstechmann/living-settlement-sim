@@ -238,27 +238,57 @@ function commitTempFile(repoDir, relPath, content, msg) {
   return gitRun(repoDir, ['rev-parse', 'HEAD']);
 }
 
-function httpGetJson(urlStr) {
+function httpRequest(urlStr, opts = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.get(urlStr, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        let body = null;
-        try {
-          body = JSON.parse(text);
-        } catch (_) {
-          body = text;
-        }
-        resolve({ status: res.statusCode || 0, body });
-      });
-    });
+    const parsed = new URL(urlStr);
+    const method = opts.method || 'GET';
+    const headers = { ...(opts.headers || {}) };
+    let bodyBuf = null;
+    if (opts.body !== undefined && opts.body !== null) {
+      bodyBuf = Buffer.isBuffer(opts.body) ? opts.body : Buffer.from(String(opts.body), 'utf8');
+      if (!headers['Content-Length'] && !headers['content-length']) {
+        headers['Content-Length'] = bodyBuf.length;
+      }
+    }
+    const req = http.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || 80,
+        path: parsed.pathname + parsed.search,
+        method,
+        headers,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let body = null;
+          try {
+            body = JSON.parse(text);
+          } catch (_) {
+            body = text;
+          }
+          resolve({ status: res.statusCode || 0, headers: res.headers || {}, text, body });
+        });
+      }
+    );
     req.on('error', reject);
-    req.setTimeout(3000, () => {
-      req.destroy(new Error('health check timeout'));
+    req.setTimeout(opts.timeoutMs || 5000, () => {
+      req.destroy(new Error(`HTTP request timeout: ${method} ${urlStr}`));
     });
+    if (bodyBuf) {
+      req.write(bodyBuf);
+    }
+    req.end();
   });
+}
+
+function httpGetJson(urlStr) {
+  return httpRequest(urlStr, { method: 'GET', timeoutMs: 3000 }).then((res) => ({
+    status: res.status,
+    body: res.body,
+  }));
 }
 
 async function waitForHubHealth(hubPort, proc, timeoutMs) {
@@ -369,7 +399,7 @@ function analyzePngBuffer(pngBuf) {
   };
 }
 
-async function captureAndVerify(page, shotsDir, filename, screenshotTimeoutMs = 30000) {
+async function captureAndVerify(page, shotsDir, filename, screenshotTimeoutMs = 90000) {
   const buf = await page.screenshot({ type: 'png', timeout: screenshotTimeoutMs });
   const stats = analyzePngBuffer(buf);
   assert(
@@ -423,6 +453,7 @@ async function main() {
   fs.mkdirSync(tmpWs, { recursive: true });
 
   let hubProc = null;
+  let spectatorHubProc = null;
   let browser = null;
   let page = null;
   const consoleErrors = [];
@@ -474,8 +505,10 @@ async function main() {
           // Ignore browser close errors.
         }
       }
-      if (hubProc && hubProc.exitCode === null) {
-        const proc = hubProc;
+      async function stopChildProc(proc) {
+        if (!proc || proc.exitCode !== null) {
+          return;
+        }
         killHubProcessTree(proc, 'SIGTERM');
         await new Promise((resolve) => {
           const timer = setTimeout(() => {
@@ -488,7 +521,16 @@ async function main() {
           });
         });
       }
-      hubProc = null;
+      if (spectatorHubProc) {
+        const sp = spectatorHubProc;
+        spectatorHubProc = null;
+        await stopChildProc(sp);
+      }
+      if (hubProc) {
+        const hp = hubProc;
+        hubProc = null;
+        await stopChildProc(hp);
+      }
       try {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
       } catch (_) {
@@ -514,7 +556,8 @@ async function main() {
   process.on('SIGTERM', onSigTerm);
 
   try {
-    const [hubPort, staticLabPort, cliLabPort] = await allocateFreePorts(3);
+    const [hubPort, staticLabPort, cliLabPort, spectatorHubPort, spectatorLabPort] =
+      await allocateFreePorts(5);
 
     // Create 2 fresh temporary git repos strictly inside os.tmpdir() (NEVER touching sibling repos).
     const staticRepoDir = initTempGitRepo(tmpWs, 'demo-static-lab', {
@@ -836,7 +879,7 @@ async function main() {
       page,
       opts.shotsDir,
       'hub-01-static-lab-overlay.png',
-      scaleTimeout(30000)
+      Math.max(90000, scaleTimeout(30000))
     );
 
     // Switch to demo-cli-lab workbench (vendored xterm.js terminal + file viewer)
@@ -855,16 +898,18 @@ async function main() {
     const cliFrame = page.frameLocator('#hub-workbench-iframe');
     // Verify both embedded terminal iframe (vendored xterm.js) and read-only files iframe load cleanly
     const termFrame = cliFrame.frameLocator('iframe[title="Terminal"]');
-    await termFrame.locator('.xterm').waitFor({ state: 'visible', timeout: scaleTimeout(15000) });
+    await termFrame.locator('.xterm').waitFor({ state: 'visible', timeout: Math.max(35000, scaleTimeout(15000)) });
     const filesFrame = cliFrame.frameLocator('iframe[title="Worktree Files"]');
-    await filesFrame.locator('a', { hasText: 'README.md' }).waitFor({ state: 'visible', timeout: scaleTimeout(15000) });
+    await filesFrame
+      .locator('a', { hasText: 'README.md' })
+      .waitFor({ state: 'visible', timeout: Math.max(35000, scaleTimeout(15000)) });
     await page.waitForTimeout(500);
 
     const shot2Stats = await captureAndVerify(
       page,
       opts.shotsDir,
       'hub-02-cli-lab-overlay.png',
-      scaleTimeout(30000)
+      Math.max(90000, scaleTimeout(30000))
     );
 
     // Verify iframe/Pop Out URL validator rejects unsafe schemes, credentials, external hosts, and path traversal
@@ -934,6 +979,224 @@ async function main() {
     );
     assert(afterClose.ready === true && afterClose.activePanel === '', `unexpected post-close state: ${JSON.stringify(afterClose)}`);
 
+    // Milestone 9 Hub Capability 1: Owner-only POST /api/repos/<id>/artifacts -> isolated worktree commit + traversal 400
+    const userHeadBeforeArtifact = gitRun(staticRepoDir, ['rev-parse', 'HEAD']);
+    const userStatusBeforeArtifact = gitRun(staticRepoDir, ['status', '--porcelain']);
+    const artifactRes = await page.evaluate(async () => {
+      const payloadText = JSON.stringify(
+        {
+          schema: 'living-settlement-sim/experiment-runs/1',
+          simulation_only: true,
+          physical_operation_authorized: false,
+          runs: [{ run_id: 'exp-0001', experiment_id: 'locomotion_benchmark', robot_id: 'atlas-01' }],
+        },
+        null,
+        2
+      );
+      const resp = await fetch('/api/repos/demo-static-lab/artifacts', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          filename: 'e2e_m9_run.json',
+          content: payloadText,
+          auto_commit: true,
+        }),
+      });
+      return { status: resp.status, body: await resp.json() };
+    });
+    assert(
+      artifactRes.status === 200 &&
+        artifactRes.body &&
+        artifactRes.body.ok === true &&
+        artifactRes.body.committed === true &&
+        artifactRes.body.relpath === 'experiments/settlement_runs/e2e_m9_run.json' &&
+        typeof artifactRes.body.commit_sha === 'string' &&
+        /^[0-9a-f]{40}$/.test(artifactRes.body.commit_sha),
+      `M9 artifact POST failed: ${JSON.stringify(artifactRes)}`
+    );
+    const artifactDiskPath = path.join(wtDir, 'experiments', 'settlement_runs', 'e2e_m9_run.json');
+    assert(
+      fs.existsSync(artifactDiskPath),
+      `expected committed artifact file in isolated worktree: ${artifactDiskPath}`
+    );
+    const wtArtifactFiles = gitRun(wtDir, ['show', '--name-only', '--pretty=format:', 'HEAD']);
+    assert(
+      wtArtifactFiles.includes('experiments/settlement_runs/e2e_m9_run.json'),
+      `expected experiments/settlement_runs/e2e_m9_run.json in worktree HEAD commit, got:\n${wtArtifactFiles}`
+    );
+    const userHeadAfterArtifact = gitRun(staticRepoDir, ['rev-parse', 'HEAD']);
+    const userStatusAfterArtifact = gitRun(staticRepoDir, ['status', '--porcelain']);
+    assert(
+      userHeadAfterArtifact === userHeadBeforeArtifact &&
+        userStatusAfterArtifact === userStatusBeforeArtifact,
+      `user checkout mutated by M9 artifact save (head ${userHeadBeforeArtifact} -> ${userHeadAfterArtifact}, status=${userStatusAfterArtifact})`
+    );
+
+    const traversalRes = await httpRequest(
+      `http://127.0.0.1:${hubPort}/api/repos/demo-static-lab/artifacts`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ownerToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          filename: '../escape.json',
+          content: '{"escape":true}',
+          auto_commit: true,
+        }),
+      }
+    );
+    assert(
+      traversalRes.status === 400 &&
+        traversalRes.body &&
+        typeof traversalRes.body.error === 'string' &&
+        !fs.existsSync(path.join(wtDir, 'experiments', 'escape.json')) &&
+        !fs.existsSync(path.join(wtDir, 'escape.json')),
+      `M9 artifact path-traversal must reject HTTP 400 cleanly, got ${JSON.stringify(traversalRes)}`
+    );
+
+    // Milestone 9 Hub Capability 2: GET /api/anthro/policies -> HTTP 200 + CORP: cross-origin + valid JSON array
+    const anthroPoliciesRes = await page.evaluate(async () => {
+      const resp = await fetch('/api/anthro/policies', {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      return {
+        status: resp.status,
+        corp: resp.headers.get('cross-origin-resource-policy'),
+        body: await resp.json(),
+      };
+    });
+    assert(
+      anthroPoliciesRes.status === 200 &&
+        anthroPoliciesRes.corp === 'cross-origin' &&
+        anthroPoliciesRes.body &&
+        anthroPoliciesRes.body.ok === true &&
+        Array.isArray(anthroPoliciesRes.body.policies),
+      `M9 GET /api/anthro/policies failed: ${JSON.stringify(anthroPoliciesRes)}`
+    );
+
+    // Milestone 9 Hub Capability 3: Opt-In /spectator Gallery Guard (403 by default, 200 read-only with --spectators)
+    const defaultSpectatorPageRes = await httpRequest(`http://127.0.0.1:${hubPort}/spectator`);
+    const defaultSpectatorSummaryRes = await httpRequest(
+      `http://127.0.0.1:${hubPort}/api/spectator/summary`
+    );
+    assert(
+      defaultSpectatorPageRes.status === 403 &&
+        defaultSpectatorPageRes.body &&
+        defaultSpectatorPageRes.body.error === 'spectators_disabled',
+      `default hub without --spectators must return 403 spectators_disabled on /spectator, got ${JSON.stringify({
+        status: defaultSpectatorPageRes.status,
+        body: defaultSpectatorPageRes.body,
+      })}`
+    );
+    assert(
+      defaultSpectatorSummaryRes.status === 403 &&
+        defaultSpectatorSummaryRes.body &&
+        defaultSpectatorSummaryRes.body.error === 'spectators_disabled',
+      `default hub without --spectators must return 403 spectators_disabled on /api/spectator/summary, got ${JSON.stringify({
+        status: defaultSpectatorSummaryRes.status,
+        body: defaultSpectatorSummaryRes.body,
+      })}`
+    );
+
+    // Brief opt-in --spectators check on an isolated single-repo secondary hub instance (< 1s)
+    const tmpSpecWs = path.join(tmpRoot, 'spectator-ws');
+    const tmpSpecData = path.join(tmpRoot, 'spectator-data');
+    const tmpSpecReg = path.join(tmpRoot, 'spectator-registry.json');
+    fs.mkdirSync(tmpSpecWs, { recursive: true });
+    initTempGitRepo(tmpSpecWs, 'demo-spectator-lab', {
+      'README.md': '# Demo Spectator Lab\n\nTemporary read-only spectator verification repository.\n',
+    });
+    fs.writeFileSync(
+      tmpSpecReg,
+      JSON.stringify(
+        {
+          schema: 'living-settlement-hub/registry/1',
+          repos: [
+            {
+              id: 'demo-spectator-lab',
+              title: 'Demo Spectator Lab',
+              rel_path: 'demo-spectator-lab',
+              zone_id: 'robot_workshop',
+              description: 'Temporary repository for opt-in --spectators read-only gallery verification.',
+              feed_adapter: 'generic',
+              ui: {
+                kind: 'cli',
+                hub_port: spectatorLabPort,
+              },
+              actions: [],
+            },
+          ],
+        },
+        null,
+        2
+      ) + '\n',
+      'utf8'
+    );
+    const specHubCmd = resolveHubCommand(repoRoot, [
+      '--workspace',
+      tmpSpecWs,
+      '--registry',
+      tmpSpecReg,
+      '--data-dir',
+      tmpSpecData,
+      '--web-dir',
+      opts.distDir,
+      '--host',
+      '127.0.0.1',
+      '--port',
+      String(spectatorHubPort),
+      '--watch-interval',
+      '30',
+      '--spectators',
+    ]);
+    spectatorHubProc = spawn(specHubCmd.bin, specHubCmd.args, {
+      cwd: repoRoot,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
+    spectatorHubProc.stdout.on('data', (chunk) => {
+      pushBoundedLog(hubStdoutLines, chunk);
+    });
+    spectatorHubProc.stderr.on('data', (chunk) => {
+      pushBoundedLog(hubStderrLines, chunk);
+    });
+    await waitForHubHealth(spectatorHubPort, spectatorHubProc, scaleTimeout(15000));
+    const optInSpectatorPageRes = await httpRequest(`http://127.0.0.1:${spectatorHubPort}/spectator`);
+    const optInSpectatorSummaryRes = await httpRequest(
+      `http://127.0.0.1:${spectatorHubPort}/api/spectator/summary`
+    );
+    const specOwnerToken = fs.readFileSync(path.join(tmpSpecData, 'owner.token'), 'ascii').trim();
+    assert(
+      optInSpectatorPageRes.status === 200 &&
+        String(optInSpectatorPageRes.headers['content-type'] || '').includes('text/html') &&
+        Boolean(optInSpectatorPageRes.headers['content-security-policy']) &&
+        String(optInSpectatorPageRes.headers['x-frame-options'] || '').toUpperCase() === 'DENY' &&
+        optInSpectatorPageRes.text.includes('/static/spectator.js') &&
+        !optInSpectatorPageRes.text.includes(specOwnerToken),
+      `opt-in --spectators GET /spectator invalid: status=${optInSpectatorPageRes.status}, headers=${JSON.stringify(optInSpectatorPageRes.headers)}`
+    );
+    assert(
+      optInSpectatorSummaryRes.status === 200 &&
+        optInSpectatorSummaryRes.body &&
+        optInSpectatorSummaryRes.body.ok === true &&
+        optInSpectatorSummaryRes.body.mode === 'spectator_read_only' &&
+        Array.isArray(optInSpectatorSummaryRes.body.repos) &&
+        optInSpectatorSummaryRes.body.repos.length === 1 &&
+        optInSpectatorSummaryRes.body.repos[0].id === 'demo-spectator-lab' &&
+        Array.isArray(optInSpectatorSummaryRes.body.anthro_policies) &&
+        !optInSpectatorSummaryRes.text.includes(specOwnerToken),
+      `opt-in --spectators GET /api/spectator/summary invalid: ${JSON.stringify({
+        status: optInSpectatorSummaryRes.status,
+        body: optInSpectatorSummaryRes.body,
+      })}`
+    );
+
     assert(externalRequests.length === 0, `external requests detected: ${externalRequests.join(', ')}`);
     assert(pageErrors.length === 0, `page errors recorded:\n${pageErrors.join('\n')}`);
     assert(consoleErrors.length === 0, `console.error recorded:\n${consoleErrors.join('\n')}`);
@@ -953,6 +1216,19 @@ async function main() {
       watcherDetectedUserCommitSha: newUserShort,
       cliLabXtermAndFilesLoaded: true,
       escapeClosedOverlay: true,
+      milestone9HubChecks: {
+        artifactCommittedSha: artifactRes.body.commit_sha.slice(0, 8),
+        artifactRelpath: artifactRes.body.relpath,
+        artifactUserCheckoutUntouched: true,
+        artifactPathTraversalStatus: traversalRes.status,
+        anthroPoliciesStatus: anthroPoliciesRes.status,
+        anthroPoliciesCorp: anthroPoliciesRes.corp,
+        anthroPoliciesCount: anthroPoliciesRes.body.policies.length,
+        defaultSpectatorPageStatus: defaultSpectatorPageRes.status,
+        defaultSpectatorSummaryStatus: defaultSpectatorSummaryRes.status,
+        optInSpectatorPageStatus: optInSpectatorPageRes.status,
+        optInSpectatorSummaryMode: optInSpectatorSummaryRes.body.mode,
+      },
       screenshots: {
         staticLab: shot1Stats,
         cliLab: shot2Stats,

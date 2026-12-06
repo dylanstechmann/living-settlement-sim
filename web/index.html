@@ -2009,6 +2009,8 @@
         actionRunning: false,
         lastActionResult: null,
         lastMergeResult: null,
+        lastArtifactResult: null,
+        anthroPolicies: [],
         recentEvents: [],
         _onState: null,
         _onRepos: null,
@@ -2017,6 +2019,9 @@
         _onWorkbench: null,
         _onSaveSync: null,
         _onActionResult: null,
+        _onArtifactResult: null,
+        _onAnthroPolicies: null,
+        _onAnthroPolicyPayload: null,
 
         get hubState() {
           return this.state;
@@ -2066,6 +2071,13 @@
           safeHubCallback(this._onFeeds, JSON.stringify(this.feedsPayload || {}));
         },
 
+        _emitAnthroPolicies() {
+          safeHubCallback(
+            this._onAnthroPolicies,
+            JSON.stringify({ policies: Array.isArray(this.anthroPolicies) ? this.anthroPolicies : [] })
+          );
+        },
+
         _emitWorkbench() {
           safeHubCallback(
             this._onWorkbench,
@@ -2084,6 +2096,9 @@
           }
           if (this.feedsPayload && this.feedsPayload.repos && Object.keys(this.feedsPayload.repos).length > 0) {
             this._emitFeeds();
+          }
+          if (Array.isArray(this.anthroPolicies) && this.anthroPolicies.length > 0) {
+            this._emitAnthroPolicies();
           }
           if (this.workbenchOpen) {
             this._emitWorkbench();
@@ -2213,7 +2228,10 @@
           this.feedsPayload = { repos: {}, verified_anchors: {} };
           this.lastActionResult = null;
           this.lastMergeResult = null;
+          this.lastArtifactResult = null;
+          this.anthroPolicies = [];
           this._emitFeeds();
+          this._emitAnthroPolicies();
           if (wbActionOutEl) {
             wbActionOutEl.style.display = 'none';
             wbActionOutEl.textContent = '';
@@ -2277,9 +2295,10 @@
           if (!this.enabled || !this.authenticated) {
             return { ok: false, error: 'unauthenticated' };
           }
-          const [rRepos, rFeeds] = await Promise.all([
+          const [rRepos, rFeeds, rPolicies] = await Promise.all([
             this._apiFetch('/repos', { method: 'GET' }),
             this._apiFetch('/feeds', { method: 'GET' }),
+            this._apiFetch('/anthro/policies', { method: 'GET' }),
           ]);
           if (rRepos.ok && rRepos.data && Array.isArray(rRepos.data.repos)) {
             this._replaceReposList(rRepos.data.repos);
@@ -2287,6 +2306,10 @@
           if (rFeeds.ok && rFeeds.data && typeof rFeeds.data === 'object') {
             this.feedsPayload = rFeeds.data;
             this._emitFeeds();
+          }
+          if (rPolicies.ok && rPolicies.data && Array.isArray(rPolicies.data.policies)) {
+            this.anthroPolicies = rPolicies.data.policies;
+            this._emitAnthroPolicies();
           }
           return { ok: rRepos.ok };
         },
@@ -2298,6 +2321,169 @@
             this.feedsPayload = rFeeds.data;
             this._emitFeeds();
           }
+        },
+
+        async fetchAnthroPolicies() {
+          if (!this.enabled || !this.authenticated) {
+            return { ok: false, error: this.enabled ? 'unauthenticated' : 'hub_offline', policies: [] };
+          }
+          const res = await this._apiFetch('/anthro/policies', { method: 'GET' });
+          if (res.ok && res.data && Array.isArray(res.data.policies)) {
+            this.anthroPolicies = res.data.policies;
+            this._emitAnthroPolicies();
+            return { ok: true, policies: this.anthroPolicies.slice() };
+          }
+          return { ok: false, error: res.error || 'policies_fetch_failed', policies: [] };
+        },
+
+        async loadAnthroPolicy(policyId, autoSelect, loadEpoch) {
+          const cleanId = String(policyId || '').trim();
+          const wantSelect = autoSelect !== false;
+          const epochNum = Number.isFinite(Number(loadEpoch)) ? Math.floor(Number(loadEpoch)) : 0;
+          const emitResult = (payload) => {
+            const enriched = Object.assign({ load_epoch: epochNum }, payload);
+            safeHubCallback(this._onAnthroPolicyPayload, JSON.stringify(enriched));
+            return enriched;
+          };
+          if (!this.enabled || !this.authenticated) {
+            return emitResult({
+              ok: false,
+              policy_id: cleanId,
+              auto_select: wantSelect,
+              error: this.enabled ? 'unauthenticated' : 'hub_offline',
+              json_text: '',
+            });
+          }
+          if (
+            !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(cleanId) ||
+            cleanId.includes('..') ||
+            ANTHRO_RESERVED_POLICY_IDS.has(cleanId.toLowerCase())
+          ) {
+            return emitResult({
+              ok: false,
+              policy_id: cleanId,
+              auto_select: wantSelect,
+              error: 'invalid_policy_id',
+              json_text: '',
+            });
+          }
+          try {
+            const resp = await fetch(
+              this._apiBase() + '/anthro/policies/' + encodeURIComponent(cleanId),
+              {
+                method: 'GET',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: { Accept: 'application/json' },
+              }
+            );
+            if (!resp.ok) {
+              return emitResult({
+                ok: false,
+                policy_id: cleanId,
+                auto_select: wantSelect,
+                status: resp.status,
+                error: 'http_' + String(resp.status),
+                json_text: '',
+              });
+            }
+            const rawText = await resp.text();
+            const byteLen = new TextEncoder().encode(rawText).length;
+            if (!rawText || byteLen > ANTHRO_MAX_POLICY_JSON_BYTES) {
+              return emitResult({
+                ok: false,
+                policy_id: cleanId,
+                auto_select: wantSelect,
+                error: 'policy_too_large',
+                json_text: '',
+              });
+            }
+            return emitResult({
+              ok: true,
+              policy_id: cleanId,
+              auto_select: wantSelect,
+              status: resp.status,
+              error: '',
+              json_text: rawText,
+            });
+          } catch (err) {
+            return emitResult({
+              ok: false,
+              policy_id: cleanId,
+              auto_select: wantSelect,
+              error: err && err.message ? String(err.message) : 'network_error',
+              json_text: '',
+            });
+          }
+        },
+
+        async saveRepoArtifact(labKey, repoId, filename, contentText, autoCommit, commitMessage) {
+          const cleanLab = String(labKey || '').trim().toLowerCase();
+          const cleanRepo = String(repoId || '').trim();
+          const cleanFile = String(filename || '').trim();
+          const rawContent = String(contentText == null ? '' : contentText);
+          const emitArt = (payload) => {
+            this.lastArtifactResult = payload;
+            safeHubCallback(this._onArtifactResult, JSON.stringify(payload));
+            return payload;
+          };
+          if (!this.enabled) {
+            return emitArt({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, filename: cleanFile, error: 'hub_offline' });
+          }
+          if (!this.authenticated || this.role !== 'owner') {
+            return emitArt({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, filename: cleanFile, error: 'owner_auth_required' });
+          }
+          if (
+            !cleanRepo ||
+            !cleanFile ||
+            cleanFile.includes('..') ||
+            !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(json|md)$/.test(cleanFile)
+          ) {
+            return emitArt({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, filename: cleanFile, error: 'invalid_filename' });
+          }
+          const byteLen = new TextEncoder().encode(rawContent).length;
+          if (byteLen === 0) {
+            return emitArt({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, filename: cleanFile, error: 'empty_content' });
+          }
+          if (byteLen > 1048576) {
+            return emitArt({ ok: false, lab_key: cleanLab, repo_id: cleanRepo, filename: cleanFile, error: 'payload_too_large' });
+          }
+          const reqBody = {
+            filename: cleanFile,
+            content: rawContent,
+            auto_commit: autoCommit !== false,
+          };
+          if (typeof commitMessage === 'string' && commitMessage.trim()) {
+            reqBody.commit_message = commitMessage.trim();
+          }
+          const res = await this._apiFetch('/repos/' + encodeURIComponent(cleanRepo) + '/artifacts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify(reqBody),
+          });
+          if (res.ok && res.data) {
+            if (res.data.repo) {
+              this._mergeSingleRepo(res.data.repo);
+            }
+            return emitArt({
+              ok: true,
+              lab_key: cleanLab,
+              repo_id: cleanRepo,
+              filename: cleanFile,
+              status: Number(res.status || 200),
+              error: '',
+              data: res.data,
+            });
+          }
+          return emitArt({
+            ok: false,
+            lab_key: cleanLab,
+            repo_id: cleanRepo,
+            filename: cleanFile,
+            status: Number(res.status || 0),
+            error: String(res.error || 'artifact_save_failed'),
+            data: res.data || null,
+          });
         },
 
         _connectWs() {
@@ -2347,11 +2533,14 @@
                 this._mergeSingleRepo(msg.repo);
               } else if (evType === 'repo.action_completed') {
                 this.lastActionResult = msg;
+              } else if (evType === 'repo.artifact_saved') {
+                this.lastArtifactResult = msg;
               } else if (evType === 'repo.merged') {
                 this.lastMergeResult = msg;
               } else if (evType === 'anthro.model_updated') {
                 anthroBridge.notifyHubAnthroUpdate(msg);
                 this.fetchFeeds();
+                this.fetchAnthroPolicies();
               }
               safeHubCallback(this._onEvent, JSON.stringify(msg));
             };
@@ -2904,6 +3093,303 @@
         },
       };
       window.__LIVING_SETTLEMENT_HUB__ = hubBridge;
+
+      // Client-side browser localStorage 3-slot + autosave manager (100% local, zero network).
+      const LOCAL_SAVE_PREFIX = 'living_settlement_sim.save_slot.';
+      const LOCAL_SAVE_SLOTS = ['slot_1', 'slot_2', 'slot_3', 'autosave'];
+      const LOCAL_SAVE_SLOT_SET = new Set(LOCAL_SAVE_SLOTS);
+      const LOCAL_SAVE_MAX_BYTES = 4 * 1024 * 1024;
+
+      function utf8ByteLength(str) {
+        try {
+          return new TextEncoder().encode(String(str == null ? '' : str)).length;
+        } catch (_) {
+          return String(str == null ? '' : str).length * 2;
+        }
+      }
+
+      function extractLocalSaveMeta(parsedSave) {
+        if (!parsedSave || typeof parsedSave !== 'object' || Array.isArray(parsedSave)) {
+          return { schema: '', day: 1, biome_id: 'earth_underground_fl', cash_usd: 0, fleet_count: 0, experiment_count: 0 };
+        }
+        const clockBlock = parsedSave.clock && typeof parsedSave.clock === 'object' ? parsedSave.clock : null;
+        const rawHours = clockBlock && clockBlock.sim_hours != null ? clockBlock.sim_hours : parsedSave.sim_hours;
+        const simHours = Number(rawHours);
+        const day = Number.isFinite(simHours) && simHours >= 0 ? Math.floor(simHours / 24) + 1 : 1;
+        const econBlock = parsedSave.economy && typeof parsedSave.economy === 'object' ? parsedSave.economy : null;
+        const rawCash = econBlock && econBlock.cash_usd != null ? econBlock.cash_usd : parsedSave.cash_usd;
+        const cashVal = Number(rawCash);
+        const robotsBlock = parsedSave.robots && typeof parsedSave.robots === 'object' ? parsedSave.robots : null;
+        let fleetCount = 0;
+        let expCount = 0;
+        if (robotsBlock) {
+          if (robotsBlock.robots && typeof robotsBlock.robots === 'object') {
+            fleetCount = Object.keys(robotsBlock.robots).length;
+          }
+          if (Array.isArray(robotsBlock.experiment_runs)) {
+            expCount = robotsBlock.experiment_runs.length;
+          }
+        }
+        return {
+          schema: typeof parsedSave.schema === 'string' ? parsedSave.schema : '',
+          day,
+          biome_id:
+            typeof parsedSave.biome_id === 'string' && parsedSave.biome_id
+              ? parsedSave.biome_id
+              : 'earth_underground_fl',
+          cash_usd: Number.isFinite(cashVal) ? Math.round(cashVal) : 0,
+          fleet_count: fleetCount,
+          experiment_count: expCount,
+        };
+      }
+
+      const localSavesBridge = {
+        prefix: LOCAL_SAVE_PREFIX,
+        allowedSlots: LOCAL_SAVE_SLOTS.slice(),
+        maxBytes: LOCAL_SAVE_MAX_BYTES,
+
+        isValidSlot(slotId) {
+          return typeof slotId === 'string' && LOCAL_SAVE_SLOT_SET.has(slotId.trim());
+        },
+
+        _keyFor(slotId) {
+          return LOCAL_SAVE_PREFIX + String(slotId).trim();
+        },
+
+        _classifyStorageError(err) {
+          const name = err && err.name ? String(err.name) : '';
+          if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') {
+            return 'quota_exceeded';
+          }
+          if (name === 'SecurityError') {
+            return 'storage_unavailable';
+          }
+          return 'storage_error';
+        },
+
+        saveSlot(slotId, jsonStr) {
+          const cleanSlot = typeof slotId === 'string' ? slotId.trim() : '';
+          if (!LOCAL_SAVE_SLOT_SET.has(cleanSlot)) {
+            return { ok: false, slot_id: cleanSlot, reason: 'invalid_slot', error: 'invalid_slot' };
+          }
+          if (typeof jsonStr !== 'string' || !jsonStr.trim()) {
+            return { ok: false, slot_id: cleanSlot, reason: 'empty_payload', error: 'empty_payload' };
+          }
+          const rawBytes = utf8ByteLength(jsonStr);
+          if (rawBytes > LOCAL_SAVE_MAX_BYTES) {
+            return {
+              ok: false,
+              slot_id: cleanSlot,
+              reason: 'payload_too_large',
+              error: 'Save payload exceeds 4 MiB local slot cap',
+            };
+          }
+          let parsedSave = null;
+          try {
+            parsedSave = JSON.parse(jsonStr);
+          } catch (_) {
+            return { ok: false, slot_id: cleanSlot, reason: 'invalid_json', error: 'invalid_json' };
+          }
+          if (!parsedSave || typeof parsedSave !== 'object' || Array.isArray(parsedSave)) {
+            return { ok: false, slot_id: cleanSlot, reason: 'invalid_save_root', error: 'invalid_save_root' };
+          }
+          const savedAt = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+          const meta = extractLocalSaveMeta(parsedSave);
+          const envelope = JSON.stringify({
+            _slot_envelope: 1,
+            slot_id: cleanSlot,
+            saved_at: savedAt,
+            bytes: rawBytes,
+            meta,
+            save_json: jsonStr,
+          });
+          if (utf8ByteLength(envelope) > LOCAL_SAVE_MAX_BYTES) {
+            return {
+              ok: false,
+              slot_id: cleanSlot,
+              reason: 'payload_too_large',
+              error: 'Serialized local save envelope exceeds 4 MiB cap',
+            };
+          }
+          try {
+            window.localStorage.setItem(this._keyFor(cleanSlot), envelope);
+            return {
+              ok: true,
+              slot_id: cleanSlot,
+              saved_at: savedAt,
+              bytes: rawBytes,
+              meta,
+              reason: '',
+              error: '',
+            };
+          } catch (err) {
+            const code = this._classifyStorageError(err);
+            return {
+              ok: false,
+              slot_id: cleanSlot,
+              reason: code,
+              error: err && err.message ? String(err.message) : code,
+            };
+          }
+        },
+
+        loadSlot(slotId) {
+          const cleanSlot = typeof slotId === 'string' ? slotId.trim() : '';
+          if (!LOCAL_SAVE_SLOT_SET.has(cleanSlot)) {
+            return { ok: false, slot_id: cleanSlot, reason: 'invalid_slot', error: 'invalid_slot', json_text: '' };
+          }
+          let stored = null;
+          try {
+            stored = window.localStorage.getItem(this._keyFor(cleanSlot));
+          } catch (err) {
+            const code = this._classifyStorageError(err);
+            return { ok: false, slot_id: cleanSlot, reason: code, error: code, json_text: '' };
+          }
+          if (typeof stored !== 'string' || !stored.trim()) {
+            return { ok: false, slot_id: cleanSlot, reason: 'slot_empty', error: 'slot_empty', json_text: '' };
+          }
+          const storedBytes = utf8ByteLength(stored);
+          if (storedBytes > LOCAL_SAVE_MAX_BYTES) {
+            return { ok: false, slot_id: cleanSlot, reason: 'payload_too_large', error: 'payload_too_large', json_text: '' };
+          }
+          let parsed = null;
+          try {
+            parsed = JSON.parse(stored);
+          } catch (_) {
+            return { ok: false, slot_id: cleanSlot, reason: 'corrupt_slot', error: 'corrupt_slot', json_text: '' };
+          }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return { ok: false, slot_id: cleanSlot, reason: 'corrupt_slot', error: 'corrupt_slot', json_text: '' };
+          }
+          if (parsed._slot_envelope === 1) {
+            if (typeof parsed.save_json !== 'string' || !parsed.save_json.trim()) {
+              return { ok: false, slot_id: cleanSlot, reason: 'corrupt_slot', error: 'corrupt_slot', json_text: '' };
+            }
+            const innerBytes = utf8ByteLength(parsed.save_json);
+            if (innerBytes > LOCAL_SAVE_MAX_BYTES) {
+              return { ok: false, slot_id: cleanSlot, reason: 'payload_too_large', error: 'payload_too_large', json_text: '' };
+            }
+            let innerParsed = null;
+            try {
+              innerParsed = JSON.parse(parsed.save_json);
+            } catch (_) {
+              return { ok: false, slot_id: cleanSlot, reason: 'corrupt_slot', error: 'corrupt_slot', json_text: '' };
+            }
+            if (!innerParsed || typeof innerParsed !== 'object' || Array.isArray(innerParsed)) {
+              return { ok: false, slot_id: cleanSlot, reason: 'corrupt_slot', error: 'corrupt_slot', json_text: '' };
+            }
+            return {
+              ok: true,
+              slot_id: cleanSlot,
+              saved_at: String(parsed.saved_at || ''),
+              bytes: innerBytes,
+              meta: extractLocalSaveMeta(innerParsed),
+              json_text: parsed.save_json,
+              reason: '',
+              error: '',
+            };
+          }
+          return {
+            ok: true,
+            slot_id: cleanSlot,
+            saved_at: '',
+            bytes: storedBytes,
+            meta: extractLocalSaveMeta(parsed),
+            json_text: stored,
+            reason: '',
+            error: '',
+          };
+        },
+
+        listSlots() {
+          const out = [];
+          for (let i = 0; i < LOCAL_SAVE_SLOTS.length; i += 1) {
+            const sid = LOCAL_SAVE_SLOTS[i];
+            const rec = this.loadSlot(sid);
+            if (rec.ok) {
+              out.push({
+                slot_id: sid,
+                occupied: true,
+                saved_at: rec.saved_at,
+                bytes: rec.bytes,
+                meta: rec.meta,
+              });
+            } else {
+              out.push({
+                slot_id: sid,
+                occupied: false,
+                saved_at: '',
+                bytes: 0,
+                meta: null,
+                error: rec.reason === 'slot_empty' ? '' : rec.reason,
+              });
+            }
+          }
+          return out;
+        },
+
+        deleteSlot(slotId) {
+          const cleanSlot = typeof slotId === 'string' ? slotId.trim() : '';
+          if (!LOCAL_SAVE_SLOT_SET.has(cleanSlot)) {
+            return { ok: false, slot_id: cleanSlot, reason: 'invalid_slot', error: 'invalid_slot' };
+          }
+          try {
+            window.localStorage.removeItem(this._keyFor(cleanSlot));
+            return { ok: true, slot_id: cleanSlot, reason: '', error: '' };
+          } catch (err) {
+            const code = this._classifyStorageError(err);
+            return { ok: false, slot_id: cleanSlot, reason: code, error: code };
+          }
+        },
+
+        downloadSlotJson(slotId) {
+          const rec = this.loadSlot(slotId);
+          if (!rec.ok || !rec.json_text) {
+            return { ok: false, slot_id: rec.slot_id, reason: rec.reason || 'slot_empty', error: rec.error || 'slot_empty' };
+          }
+          try {
+            const blob = new Blob([rec.json_text], { type: 'application/json;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'living-settlement-' + rec.slot_id + '.json';
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            return { ok: true, slot_id: rec.slot_id, bytes: rec.bytes, reason: '', error: '' };
+          } catch (err) {
+            return {
+              ok: false,
+              slot_id: rec.slot_id,
+              reason: 'download_failed',
+              error: err && err.message ? String(err.message) : 'download_failed',
+            };
+          }
+        },
+
+        saveSlotJson(slotId, jsonStr) {
+          return JSON.stringify(this.saveSlot(slotId, jsonStr));
+        },
+
+        loadSlotJson(slotId) {
+          return JSON.stringify(this.loadSlot(slotId));
+        },
+
+        listSlotsJson() {
+          return JSON.stringify({ ok: true, slots: this.listSlots() });
+        },
+
+        deleteSlotJson(slotId) {
+          return JSON.stringify(this.deleteSlot(slotId));
+        },
+
+        downloadSlotJsonStr(slotId) {
+          return JSON.stringify(this.downloadSlotJson(slotId));
+        },
+      };
+      window.__LIVING_SETTLEMENT_SAVES__ = localSavesBridge;
 
       if (wbTabsEl) {
         wbTabsEl.addEventListener('click', (ev) => {

@@ -557,12 +557,31 @@ func _step_animals(dt: float, player_pos: Vector3, robot_visuals: Dictionary) ->
 		var move_speed := 1.45
 		var is_drill := last_cmd in ["sit", "heel", "fetch", "agility", "robot_drill"]
 
+		var shelter_apron := Vector3(_shelter_pos.x, 0.0, _shelter_pos.z + 2.15)
+		var east_clear_stage := Vector3(_shelter_pos.x + 2.4, 0.0, _shelter_pos.z + 2.15)
+		var in_shelter_x := (cur_xz.x >= _shelter_pos.x - 1.65 and cur_xz.x <= _shelter_pos.x + 1.70)
+		var inside_shelter := (in_shelter_x and cur_xz.z <= _shelter_pos.z + 1.35)
+		var clearing_exit := (in_shelter_x and cur_xz.z <= _shelter_pos.z + 1.85)
 		if sheltered:
-			target_xz = entry["shelter_slot"]
+			# Route cleanly around the East wall (when in NE pen corner) and through the open South (+Z) doorway.
+			if not inside_shelter and cur_xz.x > _shelter_pos.x + 1.70 and cur_xz.z < _shelter_pos.z + 1.65:
+				target_xz = east_clear_stage
+			elif not inside_shelter and (
+				cur_xz.x > _shelter_pos.x + 0.95
+				or cur_xz.x < _shelter_pos.x - 0.95
+				or cur_xz.z > _shelter_pos.z + 2.35
+			):
+				target_xz = shelter_apron
+			else:
+				target_xz = entry["shelter_slot"]
 			move_speed = 3.2 if is_severe_weather else 2.2
 		elif last_cmd == "sit":
 			target_xz = cur_xz
 			move_speed = 0.0
+		elif clearing_exit:
+			# Walk straight South past the SE post & front jamb (z > _shelter_pos.z + 1.85) before turning East.
+			target_xz = shelter_apron
+			move_speed = 2.6 if (last_cmd == "heel" or is_drill) else 1.85
 		elif last_cmd == "heel" and has_trainer:
 			target_xz = Vector3(
 				clampf(trainer_pos.x, PEN_MIN_X + 0.4, PEN_MAX_X - 0.4),

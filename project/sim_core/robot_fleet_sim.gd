@@ -84,6 +84,42 @@ const HUMANOID_FABRICATION_ENERGY_KWH := 12.0
 const DEFAULT_COVERING_OPACITY := 0.65
 const FABRICATED_SPAWN_X_OFFSETS: Array[float] = [-1.2, -0.4, 0.4, 1.2]
 
+const VALID_ASSIGNED_TASKS: Array[String] = [
+	"idle",
+	"tend_crops",
+	"maintain_power_water",
+	"assist_bioprinting",
+	"run_drone_fabrication",
+	"patrol_surface_yard",
+	"recharge_dock",
+	"experiment_motor_lab",
+]
+const VALID_IRIS_PIGMENTS: Array[String] = [
+	"cyan_sensor",
+	"amber_hazel",
+	"emerald_green",
+	"sapphire_blue",
+	"warm_brown",
+]
+const VALID_HAIR_PIGMENTS: Array[String] = [
+	"obsidian_black",
+	"chestnut_brown",
+	"auburn_copper",
+	"golden_blonde",
+	"silver_platinum",
+]
+const VALID_EXPERIMENTS: Array[String] = [
+	"locomotion_benchmark",
+	"dexterous_manipulation",
+	"thermal_wear_stress",
+	"vascular_skin_flex",
+]
+const DEFAULT_IRIS_PIGMENT := "cyan_sensor"
+const DEFAULT_HAIR_PIGMENT := "obsidian_black"
+const MAX_EXPERIMENT_RUNS: int = 64
+const AUTO_RECHARGE_ENTER_PCT: float = 25.0
+const AUTO_RECHARGE_EXIT_PCT: float = 80.0
+
 const COVERING_SPECS := {
 	"none": {
 		"cost_usd": 0.0,
@@ -321,6 +357,8 @@ var fabricated_coverings_total: Dictionary = {
 }
 var bioprinted_skin_batches: Array[Dictionary] = []
 var fabricated_coverings_history: Array[Dictionary] = []
+var experiment_runs: Array = []
+var _next_experiment_seq: int = 1
 var _parts_catalog: Dictionary = {}
 
 
@@ -362,6 +400,8 @@ func _init_default_robots() -> void:
 	}
 	bioprinted_skin_batches.clear()
 	fabricated_coverings_history.clear()
+	experiment_runs.clear()
+	_next_experiment_seq = 1
 
 	robots["atlas-01"] = _make_robot(
 		"atlas-01",
@@ -432,6 +472,12 @@ func _make_robot(
 		"state": "docked" if docked else "idle",
 		"current_task": "idle",
 		"task_progress_pct": 0.0,
+		"assigned_task": "idle",
+		"auto_assign": true,
+		"task_progress": 0.0,
+		"iris_pigment": DEFAULT_IRIS_PIGMENT,
+		"hair_pigment": DEFAULT_HAIR_PIGMENT,
+		"thermal_throttle": false,
 		"battery_wh": 1800.0,
 		"max_battery_wh": 1800.0,
 		"motor_temp_c": 28.0,
@@ -1039,7 +1085,890 @@ func get_fleet_summary() -> Dictionary:
 		"covering_inventory": covering_inventory.duplicate(true),
 		"fabricated_coverings_total": fabricated_coverings_total.duplicate(true),
 		"bioprinted_skin_batches_count": bioprinted_skin_batches.size(),
+		"experiment_runs_count": experiment_runs.size(),
 	}
+
+
+# ==============================================================================
+# Autonomous Work Scheduler, Covering Specialization, Pigments & Experiments (M9)
+# ==============================================================================
+
+func set_robot_task(robot_id: String, task_id: String, disable_auto: bool = false) -> Dictionary:
+	if not robots.has(robot_id):
+		return {
+			"ok": false,
+			"reason": "unknown_robot",
+			"robot_id": robot_id,
+			"assigned_task": "",
+			"auto_assign": false,
+		}
+	var r: Dictionary = robots[robot_id]
+	var cur_task := str(r.get("assigned_task", "idle"))
+	var clean_task := task_id.strip_edges().to_lower()
+	if not VALID_ASSIGNED_TASKS.has(clean_task):
+		return {
+			"ok": false,
+			"reason": "invalid_task",
+			"robot_id": robot_id,
+			"requested_task": clean_task,
+			"assigned_task": cur_task,
+			"auto_assign": bool(r.get("auto_assign", true)),
+		}
+	r["assigned_task"] = clean_task
+	if cur_task != clean_task:
+		r["task_progress"] = 0.0
+	if disable_auto:
+		r["auto_assign"] = false
+	return {
+		"ok": true,
+		"reason": "",
+		"robot_id": robot_id,
+		"assigned_task": clean_task,
+		"auto_assign": bool(r.get("auto_assign", true)),
+	}
+
+
+func set_robot_auto_assign(robot_id: String, enabled: bool) -> Dictionary:
+	if not robots.has(robot_id):
+		return {
+			"ok": false,
+			"reason": "unknown_robot",
+			"robot_id": robot_id,
+			"auto_assign": false,
+		}
+	robots[robot_id]["auto_assign"] = enabled
+	return {
+		"ok": true,
+		"reason": "",
+		"robot_id": robot_id,
+		"auto_assign": enabled,
+	}
+
+
+func set_robot_pigments(robot_id: String, iris_pigment: String, hair_pigment: String) -> Dictionary:
+	if not robots.has(robot_id):
+		return {
+			"ok": false,
+			"reason": "unknown_robot",
+			"robot_id": robot_id,
+			"iris_pigment": "",
+			"hair_pigment": "",
+		}
+	var r: Dictionary = robots[robot_id]
+	var cur_iris := str(r.get("iris_pigment", DEFAULT_IRIS_PIGMENT))
+	var cur_hair := str(r.get("hair_pigment", DEFAULT_HAIR_PIGMENT))
+	var clean_iris := iris_pigment.strip_edges().to_lower()
+	var clean_hair := hair_pigment.strip_edges().to_lower()
+
+	if not clean_iris.is_empty() and not VALID_IRIS_PIGMENTS.has(clean_iris):
+		return {
+			"ok": false,
+			"reason": "invalid_iris_pigment",
+			"robot_id": robot_id,
+			"iris_pigment": cur_iris,
+			"hair_pigment": cur_hair,
+		}
+	if not clean_hair.is_empty() and not VALID_HAIR_PIGMENTS.has(clean_hair):
+		return {
+			"ok": false,
+			"reason": "invalid_hair_pigment",
+			"robot_id": robot_id,
+			"iris_pigment": cur_iris,
+			"hair_pigment": cur_hair,
+		}
+
+	var next_iris := cur_iris if clean_iris.is_empty() else clean_iris
+	var next_hair := cur_hair if clean_hair.is_empty() else clean_hair
+	r["iris_pigment"] = next_iris
+	r["hair_pigment"] = next_hair
+	return {
+		"ok": true,
+		"reason": "",
+		"robot_id": robot_id,
+		"iris_pigment": next_iris,
+		"hair_pigment": next_hair,
+	}
+
+
+func get_covering_specialization(robot_id: String) -> Dictionary:
+	var cov := get_robot_covering(robot_id)
+	match cov:
+		"printed_metal":
+			return {
+				"covering": "printed_metal",
+				"wear_mult": 0.55,
+				"maintenance_bonus": 1.25,
+				"fab_bonus": 1.15,
+				"bio_bonus": 0.90,
+				"crop_bonus": 0.95,
+				"animal_bonus": 0.90,
+				"telemetry_bonus": 0.95,
+				"thermal_dissipation_mult": 0.92,
+				"passive_heal_pct_per_h": 0.0,
+			}
+		"printed_polymer":
+			return {
+				"covering": "printed_polymer",
+				"wear_mult": 0.75,
+				"maintenance_bonus": 1.05,
+				"fab_bonus": 1.12,
+				"bio_bonus": 1.00,
+				"crop_bonus": 1.15,
+				"animal_bonus": 1.00,
+				"telemetry_bonus": 0.98,
+				"thermal_dissipation_mult": 0.95,
+				"passive_heal_pct_per_h": 0.0,
+			}
+		"bioprinted_skin":
+			# Note: COVERING_SPECS["bioprinted_skin"]["wear_mult"] (0.70) models chassis abrasion
+			# shielding in M8 step_hours(), whereas M9 covering specialization uses 0.88 for soft
+			# dermal stress wear, offset by vascular-perfusion passive wear healing below.
+			var heal_rate := 0.0
+			if robots.has(robot_id):
+				var sm: Variant = (robots[robot_id] as Dictionary).get("skin_metrics", {})
+				if sm is Dictionary and not (sm as Dictionary).is_empty():
+					var perf := clampf(_sanitize_finite((sm as Dictionary).get("vascular_perfusion_pct", 0.0), 0.0), 0.0, 100.0)
+					if perf >= 60.0:
+						heal_rate = snappedf(0.4 + ((perf - 60.0) / 40.0) * 1.6, 0.001)
+			return {
+				"covering": "bioprinted_skin",
+				"wear_mult": 0.88,
+				"maintenance_bonus": 0.95,
+				"fab_bonus": 1.00,
+				"bio_bonus": 1.18,
+				"crop_bonus": 1.10,
+				"animal_bonus": 1.20,
+				"telemetry_bonus": 1.00,
+				"thermal_dissipation_mult": 1.02,
+				"passive_heal_pct_per_h": heal_rate,
+			}
+		"legacy_printed_shell":
+			return {
+				"covering": "legacy_printed_shell",
+				"wear_mult": 1.00,
+				"maintenance_bonus": 1.00,
+				"fab_bonus": 1.00,
+				"bio_bonus": 1.00,
+				"crop_bonus": 1.00,
+				"animal_bonus": 1.00,
+				"telemetry_bonus": 1.00,
+				"thermal_dissipation_mult": 1.00,
+				"passive_heal_pct_per_h": 0.0,
+			}
+		_:
+			return {
+				"covering": "none",
+				"wear_mult": 1.00,
+				"maintenance_bonus": 1.00,
+				"fab_bonus": 1.00,
+				"bio_bonus": 1.00,
+				"crop_bonus": 1.00,
+				"animal_bonus": 1.00,
+				"telemetry_bonus": 1.10,
+				"thermal_dissipation_mult": 1.12,
+				"passive_heal_pct_per_h": 0.0,
+			}
+
+
+func _autonomous_task_live_need(task_id: String, needs: Dictionary) -> float:
+	var crop_need := clampf(_sanitize_nonneg(needs.get("crop_need", 0.35), 0.35), 0.0, 1.0)
+	var pw_need := clampf(_sanitize_nonneg(needs.get("power_water_need", 0.35), 0.35), 0.0, 1.0)
+	var bio_active := bool(needs.get("bioprint_active", false))
+	var fab_active := bool(needs.get("fab_active", false))
+	var surf_need := clampf(_sanitize_nonneg(needs.get("surface_need", 0.25), 0.25), 0.0, 1.0)
+	var storm_active := bool(needs.get("storm_active", false))
+
+	match task_id:
+		"tend_crops":
+			return crop_need
+		"maintain_power_water":
+			return pw_need
+		"assist_bioprinting":
+			return 0.75 if bio_active else 0.0
+		"run_drone_fabrication":
+			return 0.75 if fab_active else 0.0
+		"patrol_surface_yard":
+			return surf_need * (0.45 if storm_active else 1.0)
+		"experiment_motor_lab":
+			return 0.25
+		_:
+			return 0.0
+
+
+func _choose_autonomous_task(robot: Dictionary, needs: Dictionary, assigned_counts: Dictionary) -> String:
+	var role := str(robot.get("role_focus", "general")).strip_edges().to_lower()
+	var crop_need := clampf(_sanitize_nonneg(needs.get("crop_need", 0.35), 0.35), 0.0, 1.0)
+	var pw_need := clampf(_sanitize_nonneg(needs.get("power_water_need", 0.35), 0.35), 0.0, 1.0)
+	var bio_active := bool(needs.get("bioprint_active", false))
+	var fab_active := bool(needs.get("fab_active", false))
+	var surf_need := clampf(_sanitize_nonneg(needs.get("surface_need", 0.25), 0.25), 0.0, 1.0)
+	var storm_active := bool(needs.get("storm_active", false))
+
+	var candidates: Array[String] = [
+		"tend_crops",
+		"maintain_power_water",
+		"assist_bioprinting",
+		"run_drone_fabrication",
+		"patrol_surface_yard",
+		"experiment_motor_lab",
+	]
+
+	var best_task := ""
+	var best_score := 0.001
+
+	for cand in candidates:
+		var base_need := _autonomous_task_live_need(cand, needs)
+		var score := base_need
+
+		# Role affinity weighting
+		match role:
+			"grow_room_tending", "agriculture":
+				if cand == "tend_crops":
+					score = (crop_need * 1.6 + 0.45) if crop_need > 0.001 else 0.0
+			"maintenance":
+				if cand == "maintain_power_water":
+					score = (pw_need * 1.60 + 0.65) if pw_need > 0.001 else 0.0
+				elif cand == "patrol_surface_yard":
+					var eff_surf := surf_need * (0.45 if storm_active else 1.0)
+					score = (eff_surf * 1.05 + 0.15) if eff_surf > 0.001 else 0.0
+			"bioprinting_assist", "bio_lab":
+				if cand == "assist_bioprinting":
+					score = 1.45 if bio_active else 0.0
+				elif cand == "tend_crops" and crop_need > 0.001:
+					score += 0.15
+			"drone_fabrication", "fabrication":
+				if cand == "run_drone_fabrication":
+					score = 1.45 if fab_active else 0.0
+				elif cand == "maintain_power_water" and pw_need > 0.001:
+					score += 0.15
+			"motor_lab_subject":
+				if cand == "experiment_motor_lab":
+					score = 1.25
+			_:
+				# General role avoids motor lab unless nothing else is active, and spreads load
+				if cand == "experiment_motor_lab":
+					score = 0.05
+				var crowd := int(assigned_counts.get(cand, 0))
+				if score > 0.001 and crowd > 0:
+					score = maxf(0.01, score - 0.08 * float(crowd))
+
+		if score > best_score:
+			best_score = score
+			best_task = cand
+
+	if not best_task.is_empty():
+		return best_task
+
+	# Fallback so active autonomous robots keep busy usefully
+	match role:
+		"grow_room_tending", "agriculture":
+			return "tend_crops"
+		"maintenance":
+			return "maintain_power_water"
+		"motor_lab_subject":
+			return "experiment_motor_lab"
+		_:
+			var fallbacks: Array[String] = ["tend_crops", "maintain_power_water", "patrol_surface_yard"]
+			if storm_active:
+				fallbacks = ["maintain_power_water", "tend_crops"]
+			var pick := fallbacks[0]
+			var min_cnt := int(assigned_counts.get(pick, 0))
+			for fb in fallbacks:
+				var c := int(assigned_counts.get(fb, 0))
+				if c < min_cnt:
+					min_cnt = c
+					pick = fb
+			return pick
+
+
+func _reassign_task_count(counts: Dictionary, old_task: String, new_task: String) -> void:
+	if old_task == new_task:
+		return
+	if not old_task.is_empty() and old_task != "idle" and old_task != "recharge_dock":
+		counts[old_task] = maxi(0, int(counts.get(old_task, 0)) - 1)
+	if not new_task.is_empty() and new_task != "idle" and new_task != "recharge_dock":
+		counts[new_task] = int(counts.get(new_task, 0)) + 1
+
+
+func step_autonomous_fleet(dt_h: float, settlement_needs: Dictionary = {}) -> Dictionary:
+	var active_counts: Dictionary = {}
+	for t_id in VALID_ASSIGNED_TASKS:
+		active_counts[t_id] = 0
+
+	var zero_res := {
+		"crop_health_bonus_per_h": 0.0,
+		"power_water_repair_per_h": 0.0,
+		"bioprint_speed_mult": 1.0,
+		"bioprint_sterility_bonus_per_h": 0.0,
+		"fab_speed_mult": 1.0,
+		"animal_care_bonus_per_h": 0.0,
+		"motor_lab_telemetry_bonus": 1.0,
+		"active_workers_by_task": active_counts,
+	}
+	if is_nan(dt_h) or is_inf(dt_h) or dt_h <= 0.0:
+		for rid in get_robot_ids():
+			var task_cur := str((robots[rid] as Dictionary).get("assigned_task", "idle"))
+			if not VALID_ASSIGNED_TASKS.has(task_cur):
+				task_cur = "idle"
+			active_counts[task_cur] = int(active_counts[task_cur]) + 1
+		return zero_res
+
+	var safe_dt := dt_h
+	var needs: Dictionary = settlement_needs if settlement_needs is Dictionary else {}
+	var p_frac := clampf(_sanitize_nonneg(needs.get("power_available_frac", 1.0), 1.0), 0.0, 1.0)
+	var already_stepped_in_substep := bool(needs.get("_already_stepped_in_substep", false)) or bool(needs.get("_already_stepped_charging", false))
+	var crop_need_v := clampf(_sanitize_nonneg(needs.get("crop_need", 0.35), 0.35), 0.0, 1.0)
+	var pw_need_v := clampf(_sanitize_nonneg(needs.get("power_water_need", 0.35), 0.35), 0.0, 1.0)
+
+	var crop_bonus_sum := 0.0
+	var pw_repair_sum := 0.0
+	var bio_speed_add := 0.0
+	var bio_sterility_sum := 0.0
+	var fab_speed_add := 0.0
+	var animal_care_sum := 0.0
+	var motor_telem_add := 0.0
+
+	var robot_ids := get_robot_ids()
+	# Pre-seed current autonomous work counts so load-balancing is unbiased by robot ID order
+	var assigned_counts: Dictionary = {}
+	for rid in robot_ids:
+		var rr: Dictionary = robots[rid]
+		if str(rr.get("current_task", "idle")) != "idle":
+			continue
+		var cur_t := str(rr.get("assigned_task", "idle"))
+		if VALID_ASSIGNED_TASKS.has(cur_t) and cur_t != "idle" and cur_t != "recharge_dock":
+			assigned_counts[cur_t] = int(assigned_counts.get(cur_t, 0)) + 1
+
+	for rid in robot_ids:
+		var r: Dictionary = robots[rid]
+		var cur_assigned := str(r.get("assigned_task", "idle"))
+		if not VALID_ASSIGNED_TASKS.has(cur_assigned):
+			cur_assigned = "idle"
+			r["assigned_task"] = "idle"
+		var cmd_task := str(r.get("current_task", "idle"))
+
+		# Yield completely when an explicit M1-M8 command task is active (no dual-stepping!)
+		if cmd_task != "idle":
+			r["thermal_throttle"] = float(r.get("motor_temp_c", 28.0)) >= OVERHEAT_AMBER_C
+			active_counts[cur_assigned] = int(active_counts.get(cur_assigned, 0)) + 1
+			continue
+
+		var max_bat := maxf(100.0, _sanitize_nonneg(r.get("max_battery_wh", 1800.0), 1800.0))
+		var bat_wh := clampf(_sanitize_nonneg(r.get("battery_wh", max_bat), max_bat), 0.0, max_bat)
+		var bat_pct := (bat_wh / max_bat) * 100.0
+		var temp_c := clampf(_sanitize_finite(r.get("motor_temp_c", 28.0), 28.0), -20.0, MAX_TEMP_C)
+		var wear_pct := clampf(_sanitize_nonneg(r.get("wear_pct", 0.0), 0.0), 0.0, 100.0)
+		var auto_on := bool(r.get("auto_assign", true))
+		var can_charge := (p_frac > 0.05) and bool(r.get("charging_enabled", true))
+		var cov_spec := get_covering_specialization(rid)
+
+		# 1. Autonomous task selection with battery hysteresis (gated on can_charge!)
+		if auto_on:
+			if bat_pct < AUTO_RECHARGE_ENTER_PCT and can_charge:
+				if cur_assigned != "recharge_dock":
+					_reassign_task_count(assigned_counts, cur_assigned, "recharge_dock")
+					cur_assigned = "recharge_dock"
+					r["assigned_task"] = "recharge_dock"
+					r["task_progress"] = 0.0
+			elif cur_assigned == "recharge_dock":
+				if bat_pct >= AUTO_RECHARGE_EXIT_PCT or not can_charge:
+					var next_after_charge := _choose_autonomous_task(r, needs, assigned_counts)
+					_reassign_task_count(assigned_counts, cur_assigned, next_after_charge)
+					cur_assigned = next_after_charge
+					r["assigned_task"] = cur_assigned
+					r["task_progress"] = 0.0
+			else:
+				var role := str(r.get("role_focus", "general")).strip_edges().to_lower()
+				var specialty_ready := (
+					(role in ["bioprinting_assist", "bio_lab"] and bool(needs.get("bioprint_active", false)) and cur_assigned != "assist_bioprinting")
+					or (role in ["drone_fabrication", "fabrication"] and bool(needs.get("fab_active", false)) and cur_assigned != "run_drone_fabrication")
+					or (role in ["grow_room_tending", "agriculture"] and crop_need_v >= 0.25 and cur_assigned != "tend_crops")
+					or (role == "maintenance" and pw_need_v >= 0.25 and cur_assigned != "maintain_power_water")
+				)
+				var live_need := _autonomous_task_live_need(cur_assigned, needs)
+				if cur_assigned == "idle" or live_need <= 0.001 or specialty_ready:
+					var next_t := _choose_autonomous_task(r, needs, assigned_counts)
+					if next_t != cur_assigned:
+						_reassign_task_count(assigned_counts, cur_assigned, next_t)
+						cur_assigned = next_t
+						r["assigned_task"] = cur_assigned
+						r["task_progress"] = 0.0
+
+		# 2. Execute autonomous shift physics (charging, cooling, passive skin heal, wear & work output)
+		var therm_mult := clampf(float(cov_spec.get("thermal_dissipation_mult", 1.0)), 0.5, 2.0)
+		var wear_mult := clampf(float(cov_spec.get("wear_mult", 1.0)), 0.2, 2.0)
+		var heal_rate := maxf(0.0, float(cov_spec.get("passive_heal_pct_per_h", 0.0)))
+		var draw_kw := maxf(0.05, _sanitize_nonneg(r.get("draw_kw", 0.46), 0.46))
+
+		if cur_assigned == "recharge_dock":
+			var at_workshop := (str(r.get("zone", "")) == "robot_workshop") or bool(r.get("docked_at_workshop", false))
+			var workshop_already_charged := already_stepped_in_substep and at_workshop
+			if can_charge and not workshop_already_charged:
+				var charge_w := CHARGER_RATE_KW * 1000.0 * p_frac * CHARGER_EFFICIENCY
+				bat_wh = clampf(bat_wh + charge_w * safe_dt, 0.0, max_bat)
+				r["battery_wh"] = bat_wh
+				bat_pct = (bat_wh / max_bat) * 100.0
+			r["task_progress"] = clampf(bat_pct / 100.0, 0.0, 1.0)
+			if not already_stepped_in_substep:
+				var dock_decay := exp(-THERMAL_COOL_RATE_PER_H * therm_mult * safe_dt)
+				var dock_eq := AMBIENT_TEMP_C + 5.0
+				temp_c = clampf(dock_eq + (temp_c - dock_eq) * dock_decay, -20.0, MAX_TEMP_C)
+				r["motor_temp_c"] = temp_c
+			if heal_rate > 0.0:
+				wear_pct = clampf(wear_pct - heal_rate * safe_dt, 0.0, 100.0)
+				r["wear_pct"] = wear_pct
+			if auto_on and bat_pct >= AUTO_RECHARGE_EXIT_PCT:
+				var resumed := _choose_autonomous_task(r, needs, assigned_counts)
+				_reassign_task_count(assigned_counts, cur_assigned, resumed)
+				cur_assigned = resumed
+				r["assigned_task"] = cur_assigned
+				r["task_progress"] = 0.0
+		elif cur_assigned == "idle":
+			if not already_stepped_in_substep:
+				var idle_decay := exp(-THERMAL_COOL_RATE_PER_H * therm_mult * safe_dt)
+				var idle_eq := AMBIENT_TEMP_C + 2.0
+				temp_c = clampf(idle_eq + (temp_c - idle_eq) * idle_decay, -20.0, MAX_TEMP_C)
+				r["motor_temp_c"] = temp_c
+			if heal_rate > 0.0:
+				wear_pct = clampf(wear_pct - heal_rate * safe_dt, 0.0, 100.0)
+				r["wear_pct"] = wear_pct
+		else:
+			# Active autonomous work task (path_blocked or depleted robots emit zero ghost work)
+			var throttled := temp_c >= OVERHEAT_AMBER_C
+			var eff := 1.0
+			if bat_wh <= 1e-3 or bool(r.get("path_blocked", false)):
+				eff = 0.0
+			else:
+				if temp_c >= OVERHEAT_RED_C:
+					eff *= 0.40
+				elif throttled:
+					eff *= 0.65
+				if bat_pct < 15.0:
+					eff *= 0.60
+				if wear_pct >= 80.0:
+					eff *= 0.75
+
+			if eff > 0.0:
+				var prog := _sanitize_nonneg(r.get("task_progress", 0.0), 0.0)
+				r["task_progress"] = fposmod(prog + safe_dt * 0.45 * eff, 1.0)
+
+				var auto_draw_wh := draw_kw * 0.18 * 1000.0 * safe_dt
+				bat_wh = maxf(0.0, bat_wh - auto_draw_wh)
+				r["battery_wh"] = bat_wh
+				var work_eq := AMBIENT_TEMP_C + (14.0 / therm_mult)
+				if already_stepped_in_substep:
+					# step_hours() already applied cooling this substep; only apply positive work warming
+					if temp_c < work_eq:
+						var warm_alpha := 1.0 - exp(-THERMAL_COOL_RATE_PER_H * therm_mult * safe_dt)
+						temp_c = clampf(temp_c + (work_eq - temp_c) * warm_alpha, -20.0, MAX_TEMP_C)
+						r["motor_temp_c"] = temp_c
+				else:
+					var work_decay := exp(-THERMAL_COOL_RATE_PER_H * therm_mult * safe_dt)
+					temp_c = clampf(work_eq + (temp_c - work_eq) * work_decay, -20.0, MAX_TEMP_C)
+					r["motor_temp_c"] = temp_c
+				wear_pct = clampf(wear_pct + 0.08 * wear_mult * safe_dt, 0.0, 100.0)
+				r["wear_pct"] = wear_pct
+
+				# Bioprinted vascular skin gently heals wear during bio-lab assistance too
+				if cur_assigned == "assist_bioprinting" and heal_rate > 0.0:
+					wear_pct = clampf(wear_pct - heal_rate * 0.85 * safe_dt, 0.0, 100.0)
+					r["wear_pct"] = wear_pct
+
+				match cur_assigned:
+					"tend_crops":
+						crop_bonus_sum += 1.2 * float(cov_spec.get("crop_bonus", 1.0)) * eff
+					"maintain_power_water":
+						pw_repair_sum += 1.0 * float(cov_spec.get("maintenance_bonus", 1.0)) * eff
+					"assist_bioprinting":
+						var bb := float(cov_spec.get("bio_bonus", 1.0))
+						bio_speed_add += 0.18 * bb * eff
+						bio_sterility_sum += 2.5 * bb * eff
+					"run_drone_fabrication":
+						fab_speed_add += 0.20 * float(cov_spec.get("fab_bonus", 1.0)) * eff
+					"patrol_surface_yard":
+						animal_care_sum += 1.0 * float(cov_spec.get("animal_bonus", 1.0)) * eff
+					"experiment_motor_lab":
+						motor_telem_add += 0.12 * float(cov_spec.get("telemetry_bonus", 1.0)) * eff
+
+		r["thermal_throttle"] = float(r.get("motor_temp_c", 28.0)) >= OVERHEAT_AMBER_C
+		active_counts[cur_assigned] = int(active_counts.get(cur_assigned, 0)) + 1
+
+	return {
+		"crop_health_bonus_per_h": clampf(crop_bonus_sum, 0.0, 6.0),
+		"power_water_repair_per_h": clampf(pw_repair_sum, 0.0, 6.0),
+		"bioprint_speed_mult": clampf(1.0 + bio_speed_add, 1.0, 2.0),
+		"bioprint_sterility_bonus_per_h": clampf(bio_sterility_sum, 0.0, 8.0),
+		"fab_speed_mult": clampf(1.0 + fab_speed_add, 1.0, 2.0),
+		"animal_care_bonus_per_h": clampf(animal_care_sum, 0.0, 6.0),
+		"motor_lab_telemetry_bonus": clampf(1.0 + motor_telem_add, 1.0, 2.0),
+		"active_workers_by_task": active_counts,
+	}
+
+
+func sync_fleet_hazards(hazards: HazardEngine, now_h: float) -> void:
+	if hazards == null:
+		return
+	var safe_now := _sanitize_nonneg(now_h, 0.0)
+	for rid in get_robot_ids():
+		_sync_robot_hazards(rid, robots[rid], hazards, safe_now)
+
+
+func _sanitize_ascii_token(raw: String, fallback: String, max_len: int = 64) -> String:
+	var out := ""
+	for i in range(raw.length()):
+		var cp := raw.unicode_at(i)
+		if cp >= 32 and cp <= 126:
+			out += char(cp)
+	out = out.strip_edges()
+	if out.length() > max_len:
+		out = out.substr(0, max_len).strip_edges()
+	return fallback if out.is_empty() else out
+
+
+func run_humanoid_experiment(
+	robot_id: String,
+	experiment_id: String,
+	biome_id: String = BiomeConfig.DEFAULT_BIOME_ID,
+	gravity_g: float = 1.0,
+	now_h: float = 0.0
+) -> Dictionary:
+	if not robots.has(robot_id):
+		return {"ok": false, "reason": "unknown_robot", "robot_id": robot_id}
+	var clean_exp := experiment_id.strip_edges().to_lower()
+	if not VALID_EXPERIMENTS.has(clean_exp):
+		return {
+			"ok": false,
+			"reason": "invalid_experiment",
+			"robot_id": robot_id,
+			"experiment_id": clean_exp,
+		}
+	if is_nan(gravity_g) or is_inf(gravity_g) or gravity_g < 0.05 or gravity_g > 3.0:
+		return {"ok": false, "reason": "invalid_gravity", "robot_id": robot_id}
+	if is_nan(now_h) or is_inf(now_h) or now_h < 0.0 or now_h > 1e12:
+		return {"ok": false, "reason": "invalid_time", "robot_id": robot_id}
+
+	var clean_biome := _sanitize_ascii_token(biome_id, BiomeConfig.DEFAULT_BIOME_ID, 64)
+	var r: Dictionary = robots[robot_id]
+	var archetype := str(r.get("archetype", "standard_anthro"))
+	var covering := get_robot_covering(robot_id)
+	var cov_spec := get_covering_specialization(robot_id)
+	var installed: Dictionary = r.get("installed_parts", {})
+	var mass_kg := maxf(10.0, _sanitize_nonneg(r.get("mass_kg", 54.0), 54.0))
+	var speed_mps := maxf(0.4, _sanitize_nonneg(r.get("speed_mps", BASE_WALK_SPEED_MPS), BASE_WALK_SPEED_MPS))
+	var heat_factor := clampf(_sanitize_finite(r.get("motor_heat_factor", 1.0), 1.0), 0.25, 3.0)
+	var max_bat := maxf(100.0, _sanitize_nonneg(r.get("max_battery_wh", 1800.0), 1800.0))
+	var bat_wh := clampf(_sanitize_nonneg(r.get("battery_wh", max_bat), max_bat), 0.0, max_bat)
+	var bat_frac := bat_wh / max_bat
+	var temp_c := clampf(_sanitize_finite(r.get("motor_temp_c", 28.0), 28.0), -20.0, MAX_TEMP_C)
+	var wear_pct := clampf(_sanitize_nonneg(r.get("wear_pct", 0.0), 0.0), 0.0, 100.0)
+	var pre_throttled := temp_c >= OVERHEAT_AMBER_C
+	var therm_mult := clampf(float(cov_spec.get("thermal_dissipation_mult", 1.0)), 0.5, 2.0)
+	var wear_mult := clampf(float(cov_spec.get("wear_mult", 1.0)), 0.2, 2.0)
+	var telem_bonus := float(cov_spec.get("telemetry_bonus", 1.0))
+
+	var metrics: Dictionary = {}
+	var summary_str := ""
+
+	match clean_exp:
+		"locomotion_benchmark":
+			var arch_stab := 94.5 if archetype == "heavy_utility" else (90.5 if archetype == "compact_lab" else 92.5)
+			var sensor_bonus := 2.5 if str(installed.get("sensor_head", "")) == "sensor_head_lidar_bio" else 0.0
+			var chassis_bonus := 2.0 if str(installed.get("chassis", "")) == "chassis_carbon_agile" else 0.0
+			var grav_stab_pen := 6.5 * maxf(0.0, 1.0 - gravity_g) + 5.5 * maxf(0.0, gravity_g - 1.0)
+			var com_stab := snappedf(
+				clampf(
+					arch_stab + sensor_bonus + chassis_bonus - grav_stab_pen - wear_pct * 0.14 - (1.0 - bat_frac) * 8.0 - (12.0 if pre_throttled else 0.0),
+					20.0,
+					99.8
+				),
+				0.01
+			)
+			var cov_mass_mult := 1.09 if covering == "printed_metal" else (1.03 if covering == "printed_polymer" else (1.01 if covering == "bioprinted_skin" else 1.0))
+			var peak_torque := snappedf(
+				mass_kg * gravity_g * 1.15 * cov_mass_mult * (1.0 + wear_pct * 0.003),
+				0.01
+			)
+			var energy_wh_km := snappedf(
+				((mass_kg * (0.45 + 0.55 * gravity_g) * 1.95) / maxf(0.5, speed_mps)) * cov_mass_mult * (1.0 + wear_pct * 0.0025 + (0.12 if pre_throttled else 0.0)),
+				0.01
+			)
+			var arch_sym := 95.8 if archetype == "compact_lab" else (95.2 if archetype == "heavy_utility" else 96.8)
+			var gait_sym := snappedf(
+				clampf(
+					arch_sym - 4.0 * maxf(0.0, 1.0 - gravity_g) - wear_pct * 0.18 - (6.0 if bat_frac < 0.15 else 0.0) - (8.0 if pre_throttled else 0.0),
+					30.0,
+					99.9
+				),
+				0.01
+			)
+			var telem_fid := snappedf(
+				clampf(
+					88.0 * telem_bonus + (2.0 if str(installed.get("sensor_head", "")) == "sensor_head_lidar_bio" else 0.0) - (5.0 if pre_throttled else 0.0),
+					40.0,
+					99.9
+				),
+				0.01
+			)
+			metrics = {
+				"com_stability_pct": com_stab,
+				"peak_joint_torque_nm": peak_torque,
+				"energy_wh_per_km": energy_wh_km,
+				"gait_symmetry_pct": gait_sym,
+				"telemetry_fidelity_pct": telem_fid,
+			}
+			# Honest physical side-effects
+			r["battery_wh"] = maxf(0.0, bat_wh - 22.0 * (0.5 + 0.5 * gravity_g))
+			r["motor_temp_c"] = clampf(temp_c + (4.5 * gravity_g * heat_factor) / therm_mult, -20.0, MAX_TEMP_C)
+			r["wear_pct"] = clampf(wear_pct + 0.35 * gravity_g * wear_mult, 0.0, 100.0)
+			summary_str = "Locomotion (%.2fg): stab %.1f%%, torque %.1f Nm, %.1f Wh/km, telem %.1f%%" % [
+				gravity_g,
+				com_stab,
+				peak_torque,
+				energy_wh_km,
+				telem_fid,
+			]
+
+		"dexterous_manipulation":
+			var arm_id := str(installed.get("arm", ""))
+			var grip_id := str(installed.get("gripper", ""))
+			var arm_mult := 0.45 if arm_id == "arm_precision_micro" else (1.45 if arm_id == "arm_heavy_actuator" else 1.0)
+			var grip_mult := 0.62 if grip_id == "gripper_dexterous_5f" else (1.65 if grip_id == "gripper_heavy_clamp" else 1.0)
+			var cov_acc_mult := 0.80 if covering == "bioprinted_skin" else (1.15 if covering == "printed_metal" else (0.96 if covering == "printed_polymer" else 0.94))
+			var pipette_um := snappedf(
+				clampf(
+					(48.0 * arm_mult * grip_mult * cov_acc_mult + wear_pct * 0.65 + (28.0 if pre_throttled else 0.0) + (18.0 if bat_frac < 0.10 else 0.0)) * (0.95 + 0.05 * gravity_g),
+					8.0,
+					500.0
+				),
+				0.01
+			)
+			var grip_comp_delta := 14.0 if grip_id == "gripper_dexterous_5f" else (-22.0 if grip_id == "gripper_heavy_clamp" else 0.0)
+			var cov_comp_delta := 7.5 if covering == "bioprinted_skin" else (-8.0 if covering == "printed_metal" else (2.0 if covering == "printed_polymer" else 3.0))
+			var finger_comp := snappedf(
+				clampf(78.0 + grip_comp_delta + cov_comp_delta - wear_pct * 0.15 - (9.0 if pre_throttled else 0.0), 20.0, 99.8),
+				0.01
+			)
+			var base_cycle := 12.8 if archetype == "compact_lab" else (17.2 if archetype == "heavy_utility" else 14.2)
+			var cycle_s := snappedf(
+				base_cycle
+				* (0.85 if grip_id == "gripper_dexterous_5f" else 1.0)
+				* (0.90 if arm_id == "arm_precision_micro" else 1.0)
+				* (0.94 if covering == "bioprinted_skin" else 1.0)
+				* (1.35 if pre_throttled else 1.0)
+				* (1.25 if bat_frac < 0.10 else 1.0)
+				* (1.0 + wear_pct * 0.003),
+				0.01
+			)
+			var grip_stab := snappedf(
+				clampf(
+					88.0
+					+ (6.0 if grip_id == "gripper_dexterous_5f" else 0.0)
+					+ (4.5 if covering == "bioprinted_skin" else (-3.0 if covering == "printed_metal" else 0.0))
+					- wear_pct * 0.16
+					- (10.0 if pre_throttled else 0.0)
+					- (8.0 if bat_frac < 0.10 else 0.0),
+					25.0,
+					99.8
+				),
+				0.01
+			)
+			metrics = {
+				"pipette_accuracy_um": pipette_um,
+				"finger_compliance_pct": finger_comp,
+				"cycle_time_s": cycle_s,
+				"grip_stability_pct": grip_stab,
+			}
+			r["battery_wh"] = maxf(0.0, bat_wh - 14.0)
+			r["motor_temp_c"] = clampf(temp_c + (3.0 * heat_factor) / therm_mult, -20.0, MAX_TEMP_C)
+			r["wear_pct"] = clampf(wear_pct + 0.20 * wear_mult, 0.0, 100.0)
+			summary_str = "Dexterity: pipette %.1f um, compliance %.1f%%, cycle %.1f s" % [
+				pipette_um,
+				finger_comp,
+				cycle_s,
+			]
+
+		"thermal_wear_stress":
+			var heat_rise := (24.0 + 6.0 * gravity_g) * heat_factor / therm_mult
+			var peak_temp := clampf(temp_c + heat_rise, -20.0, MAX_TEMP_C)
+			var throttled_now := peak_temp >= OVERHEAT_AMBER_C
+			var delta_wear := snappedf(
+				clampf((3.2 + 0.8 * gravity_g) * wear_mult * (1.35 if throttled_now else 1.0), 0.1, 25.0),
+				0.01
+			)
+			var margin_c := snappedf(OVERHEAT_RED_C - peak_temp, 0.01)
+			r["motor_temp_c"] = peak_temp
+			r["wear_pct"] = clampf(wear_pct + delta_wear, 0.0, 100.0)
+			r["battery_wh"] = maxf(0.0, bat_wh - 45.0)
+			metrics = {
+				"peak_actuator_temp_c": snappedf(peak_temp, 0.01),
+				"delta_wear_pct": delta_wear,
+				"thermal_margin_c": margin_c,
+				"throttled": throttled_now,
+			}
+			summary_str = "Thermal/Wear Stress: peak %.1f C, +%.2f%% wear, margin %.1f C%s" % [
+				peak_temp,
+				delta_wear,
+				margin_c,
+				" [THROTTLED]" if throttled_now else "",
+			]
+
+		"vascular_skin_flex":
+			var wearing_skin := (covering == "bioprinted_skin")
+			if not wearing_skin:
+				metrics = {
+					"perfusion_retention_pct": 0.0,
+					"follicle_retention_pct": 0.0,
+					"dermal_strain_pct": 0.0,
+					"wearing_bioprinted_skin": false,
+				}
+				r["battery_wh"] = maxf(0.0, bat_wh - 8.0)
+				r["motor_temp_c"] = clampf(temp_c + 1.5 / therm_mult, -20.0, MAX_TEMP_C)
+				summary_str = "Vascular Skin Flex: no bioprinted_skin equipped (0% biological reading)"
+			else:
+				var sm_raw: Variant = r.get("skin_metrics", {})
+				var sm: Dictionary = _sanitize_skin_metrics(sm_raw as Dictionary) if (sm_raw is Dictionary and not (sm_raw as Dictionary).is_empty()) else _default_skin_metrics()
+				var base_perf := float(sm["vascular_perfusion_pct"])
+				var base_fol := float(sm["hair_follicle_density_per_cm2"])
+				var strain := snappedf(
+					clampf(8.5 + 3.2 * gravity_g + wear_pct * 0.12 + (4.5 if pre_throttled else 0.0), 2.0, 45.0),
+					0.01
+				)
+				var perf_loss := strain * 0.18 + maxf(0.0, temp_c - 42.0) * 0.35
+				var perf_ret := snappedf(clampf(base_perf - perf_loss, 15.0, 100.0), 0.01)
+				var fol_ret := snappedf(
+					clampf((base_fol / 150.0) * 100.0 - strain * 0.15 - (8.0 if pre_throttled else 0.0), 10.0, 100.0),
+					0.01
+				)
+				metrics = {
+					"perfusion_retention_pct": perf_ret,
+					"follicle_retention_pct": fol_ret,
+					"dermal_strain_pct": strain,
+					"wearing_bioprinted_skin": true,
+				}
+				r["battery_wh"] = maxf(0.0, bat_wh - 12.0)
+				r["motor_temp_c"] = clampf(temp_c + 2.2 / therm_mult, -20.0, MAX_TEMP_C)
+				r["wear_pct"] = clampf(wear_pct + 0.25 * wear_mult, 0.0, 100.0)
+				sm["vascular_perfusion_pct"] = clampf(base_perf - perf_loss * 0.12, 50.0, 100.0)
+				r["skin_metrics"] = sm
+				summary_str = "Vascular Skin Flex: perfusion %.1f%%, follicles %.1f%%, strain %.1f%%" % [
+					perf_ret,
+					fol_ret,
+					strain,
+				]
+
+	var final_throttled := float(r.get("motor_temp_c", 28.0)) >= OVERHEAT_AMBER_C
+	r["thermal_throttle"] = final_throttled
+
+	var seq := _next_experiment_seq
+	_next_experiment_seq += 1
+	var run_id := "exp-%04d" % seq
+	var safe_robot_name := str(r.get("name", robot_id))
+	if safe_robot_name.length() > 64:
+		safe_robot_name = safe_robot_name.substr(0, 64)
+	var safe_summary := summary_str
+	if safe_summary.length() > 512:
+		safe_summary = safe_summary.substr(0, 512)
+	var run_dict := {
+		"run_id": run_id,
+		"seq": seq,
+		"robot_id": robot_id,
+		"robot_name": safe_robot_name,
+		"experiment_id": clean_exp,
+		"biome_id": clean_biome,
+		"gravity_g": snappedf(gravity_g, 0.001),
+		"covering": covering,
+		"archetype": archetype,
+		"sim_hours": snappedf(now_h, 0.001),
+		"thermal_throttle": final_throttled,
+		"summary": safe_summary,
+		"metrics": metrics,
+	}
+	experiment_runs.append(run_dict)
+	while experiment_runs.size() > MAX_EXPERIMENT_RUNS:
+		experiment_runs.pop_front()
+
+	return {
+		"ok": true,
+		"reason": "",
+		"run": run_dict.duplicate(true),
+	}
+
+
+func get_experiment_runs(robot_id: String = "") -> Array:
+	var filter_id := robot_id.strip_edges()
+	var out: Array = []
+	for item in experiment_runs:
+		if item is Dictionary:
+			var d: Dictionary = item
+			if filter_id.is_empty() or str(d.get("robot_id", "")) == filter_id:
+				out.append(d.duplicate(true))
+	return out
+
+
+func export_experiment_runs_json(robot_id: String = "") -> String:
+	var runs := get_experiment_runs(robot_id)
+	var payload := {
+		"schema": "living-settlement-sim/experiment-runs/1",
+		"simulation_only": true,
+		"physical_operation_authorized": false,
+		"robot_filter": robot_id.strip_edges(),
+		"run_count": runs.size(),
+		"runs": runs,
+	}
+	return JSON.stringify(payload, "  ", true)
+
+
+func _csv_escape_cell(raw_val: String, neutralize_formula: bool = true) -> String:
+	var has_leading_ctl := false
+	if not raw_val.is_empty():
+		var first_raw_cp := raw_val.unicode_at(0)
+		if first_raw_cp == 9 or first_raw_cp == 10 or first_raw_cp == 13:
+			has_leading_ctl = true
+	var ascii_only := ""
+	for i in range(raw_val.length()):
+		var cp := raw_val.unicode_at(i)
+		if cp == 9 or cp == 10 or cp == 13:
+			ascii_only += " "
+		elif cp >= 32 and cp <= 126:
+			ascii_only += char(cp)
+		else:
+			ascii_only += "?"
+	var safe := ascii_only
+	if neutralize_formula and not safe.is_empty():
+		var trimmed_left := safe.lstrip(" \t\r\n")
+		var leading_trigger := (not trimmed_left.is_empty()) and (trimmed_left.substr(0, 1) in ["=", "+", "-", "@"])
+		if has_leading_ctl or leading_trigger:
+			safe = "'" + safe
+	var needs_quote := safe.contains(",") or safe.contains("\"") or safe.contains("\n") or safe.contains("\r")
+	if needs_quote:
+		return "\"" + safe.replace("\"", "\"\"") + "\""
+	return safe
+
+
+func export_experiment_runs_csv(robot_id: String = "") -> String:
+	var lines: Array[String] = [
+		"run_id,seq,robot_id,robot_name,experiment_id,biome_id,gravity_g,covering,archetype,sim_hours,thermal_throttle,summary,metrics_json"
+	]
+	for item in get_experiment_runs(robot_id):
+		var d: Dictionary = item
+		var metrics_str := JSON.stringify(d.get("metrics", {}), "", true)
+		var row: Array[String] = [
+			_csv_escape_cell(str(d.get("run_id", "")), true),
+			_csv_escape_cell(str(int(d.get("seq", 0))), false),
+			_csv_escape_cell(str(d.get("robot_id", "")), true),
+			_csv_escape_cell(str(d.get("robot_name", "")), true),
+			_csv_escape_cell(str(d.get("experiment_id", "")), true),
+			_csv_escape_cell(str(d.get("biome_id", "")), true),
+			_csv_escape_cell("%.3f" % float(d.get("gravity_g", 1.0)), false),
+			_csv_escape_cell(str(d.get("covering", "none")), true),
+			_csv_escape_cell(str(d.get("archetype", "standard_anthro")), true),
+			_csv_escape_cell("%.3f" % float(d.get("sim_hours", 0.0)), false),
+			"true" if bool(d.get("thermal_throttle", false)) else "false",
+			_csv_escape_cell(str(d.get("summary", "")), true),
+			_csv_escape_cell(metrics_str, true),
+		]
+		lines.append(",".join(row))
+	return "\n".join(lines) + "\n"
 
 
 ## Syncs live 3D visual pose back into authoritative sim state (used by RobotVisual3D during 1x-10x follow/walk).
@@ -1469,9 +2398,16 @@ func compute_charging_load_kw(dt_h: float = 0.0) -> float:
 	for rid in robots.keys():
 		var r: Dictionary = robots[rid]
 		var task := str(r.get("current_task", "idle"))
+		var assigned := str(r.get("assigned_task", "idle"))
 		var at_workshop := str(r.get("zone", "")) == "robot_workshop" or bool(r.get("docked_at_workshop", false))
-		var wants_charge := (task == "recharge") or (at_workshop and bool(r.get("charging_enabled", true)) and task in ["dock_workshop", "idle"])
-		if at_workshop and wants_charge:
+		var idle_autonomous := assigned in ["idle", "recharge_dock"]
+		var wants_charge := (
+			(at_workshop and task == "recharge")
+			or (at_workshop and task == "dock_workshop" and bool(r.get("charging_enabled", true)))
+			or (at_workshop and task == "idle" and idle_autonomous and bool(r.get("charging_enabled", true)))
+			or (task == "idle" and assigned == "recharge_dock" and bool(r.get("charging_enabled", true)))
+		)
+		if wants_charge:
 			var bat := _sanitize_nonneg(r.get("battery_wh", 0.0), 0.0)
 			var max_bat := maxf(100.0, _sanitize_nonneg(r.get("max_battery_wh", 1800.0), 1800.0))
 			var deficit_wh := maxf(0.0, max_bat - bat)
@@ -1616,9 +2552,14 @@ func step_hours(
 			_sync_robot_hazards(rid, r, hazards, safe_now)
 			continue
 
-		# 2. Check workshop charging condition (at workshop, recharge/dock/idle with charging_enabled)
+		# 2. Check workshop charging condition (skip passive idle charging while working autonomously!)
 		var at_workshop := (cur_zone == "robot_workshop") or bool(r.get("docked_at_workshop", false))
-		var is_charging_task := (task == "recharge") or (task in ["dock_workshop", "idle"] and bool(r.get("charging_enabled", true)))
+		var assigned_t := str(r.get("assigned_task", "idle"))
+		var is_charging_task := (
+			(task == "recharge")
+			or (task == "dock_workshop" and bool(r.get("charging_enabled", true)))
+			or (task == "idle" and (assigned_t in ["idle", "recharge_dock"]) and bool(r.get("charging_enabled", true)))
+		)
 
 		# If robot is battery-depleted and NOT able to charge at workshop right now, it stalls
 		if bat_wh <= 1e-6 and not (at_workshop and is_charging_task and p_frac > 0.05):
@@ -1905,11 +2846,98 @@ func _parse_nonneg_int(v: Variant) -> Dictionary:
 	return {"ok": true, "value": int(round(f))}
 
 
+func _validate_experiment_run_entry(raw: Variant) -> Dictionary:
+	if not (raw is Dictionary):
+		return {"ok": false}
+	var d: Dictionary = raw
+	if typeof(d.get("run_id", null)) != TYPE_STRING:
+		return {"ok": false}
+	var raw_run_id := str(d["run_id"])
+	var run_id := raw_run_id.strip_edges()
+	if run_id.is_empty() or raw_run_id.length() > 64:
+		return {"ok": false}
+	var seq_p := _parse_nonneg_int(d.get("seq", null))
+	if not bool(seq_p["ok"]) or int(seq_p["value"]) < 1:
+		return {"ok": false}
+	if typeof(d.get("robot_id", null)) != TYPE_STRING:
+		return {"ok": false}
+	var rid := str(d["robot_id"])
+	if not CORE_ROBOT_IDS.has(rid) and not FABRICATED_SLOT_IDS.has(rid):
+		return {"ok": false}
+	if typeof(d.get("robot_name", null)) != TYPE_STRING or str(d["robot_name"]).length() > 64:
+		return {"ok": false}
+	if typeof(d.get("experiment_id", null)) != TYPE_STRING or not VALID_EXPERIMENTS.has(str(d["experiment_id"])):
+		return {"ok": false}
+	if typeof(d.get("biome_id", null)) != TYPE_STRING:
+		return {"ok": false}
+	var raw_biome := str(d["biome_id"])
+	var biome_str := raw_biome.strip_edges()
+	if biome_str.is_empty() or raw_biome.length() > 64:
+		return {"ok": false}
+	if not _is_finite_num(d.get("gravity_g", null)):
+		return {"ok": false}
+	var grav := float(d["gravity_g"])
+	if grav < 0.05 or grav > 3.0:
+		return {"ok": false}
+	if typeof(d.get("covering", null)) != TYPE_STRING or not VALID_COVERINGS.has(str(d["covering"])):
+		return {"ok": false}
+	if typeof(d.get("archetype", null)) != TYPE_STRING or not VALID_ARCHETYPES.has(str(d["archetype"])):
+		return {"ok": false}
+	if not _is_finite_num(d.get("sim_hours", null)) or float(d["sim_hours"]) < 0.0 or float(d["sim_hours"]) > 1e12:
+		return {"ok": false}
+	if typeof(d.get("thermal_throttle", null)) != TYPE_BOOL:
+		return {"ok": false}
+	if typeof(d.get("summary", null)) != TYPE_STRING or str(d["summary"]).length() > 512:
+		return {"ok": false}
+	if not (d.get("metrics", null) is Dictionary):
+		return {"ok": false}
+	var raw_metrics: Dictionary = d["metrics"]
+	var clean_metrics: Dictionary = {}
+	for mk in raw_metrics.keys():
+		if typeof(mk) != TYPE_STRING or str(mk).is_empty():
+			return {"ok": false}
+		var mv: Variant = raw_metrics[mk]
+		var mvt := typeof(mv)
+		if mvt == TYPE_BOOL:
+			clean_metrics[str(mk)] = bool(mv)
+		elif _is_finite_num(mv):
+			clean_metrics[str(mk)] = float(mv)
+		else:
+			return {"ok": false}
+	return {
+		"ok": true,
+		"value": {
+			"run_id": run_id,
+			"seq": int(seq_p["value"]),
+			"robot_id": rid,
+			"robot_name": str(d["robot_name"]),
+			"experiment_id": str(d["experiment_id"]),
+			"biome_id": biome_str,
+			"gravity_g": grav,
+			"covering": str(d["covering"]),
+			"archetype": str(d["archetype"]),
+			"sim_hours": float(d["sim_hours"]),
+			"thermal_throttle": bool(d["thermal_throttle"]),
+			"summary": str(d["summary"]),
+			"metrics": clean_metrics,
+		},
+	}
+
+
 func to_save_dict() -> Dictionary:
 	var saved_robots: Dictionary = {}
 	for rid in get_robot_ids():
 		var r: Dictionary = robots[rid]
 		var pos: Vector3 = r.get("position", Vector3.ZERO)
+		var assigned_t := str(r.get("assigned_task", "idle"))
+		if not VALID_ASSIGNED_TASKS.has(assigned_t):
+			assigned_t = "idle"
+		var iris_p := str(r.get("iris_pigment", DEFAULT_IRIS_PIGMENT))
+		if not VALID_IRIS_PIGMENTS.has(iris_p):
+			iris_p = DEFAULT_IRIS_PIGMENT
+		var hair_p := str(r.get("hair_pigment", DEFAULT_HAIR_PIGMENT))
+		if not VALID_HAIR_PIGMENTS.has(hair_p):
+			hair_p = DEFAULT_HAIR_PIGMENT
 		saved_robots[rid] = {
 			"id": str(r.get("id", rid)),
 			"name": str(r.get("name", rid)),
@@ -1919,6 +2947,12 @@ func to_save_dict() -> Dictionary:
 			"state": str(r.get("state", "idle")),
 			"current_task": str(r.get("current_task", "idle")),
 			"task_progress_pct": float(r.get("task_progress_pct", 0.0)),
+			"assigned_task": assigned_t,
+			"auto_assign": bool(r.get("auto_assign", true)),
+			"task_progress": clampf(_sanitize_nonneg(r.get("task_progress", 0.0), 0.0), 0.0, 1.0),
+			"iris_pigment": iris_p,
+			"hair_pigment": hair_p,
+			"thermal_throttle": bool(r.get("thermal_throttle", false)),
 			"battery_wh": float(r.get("battery_wh", 1800.0)),
 			"motor_temp_c": float(r.get("motor_temp_c", 28.0)),
 			"wear_pct": float(r.get("wear_pct", 0.0)),
@@ -1956,6 +2990,13 @@ func to_save_dict() -> Dictionary:
 			"completed_at_h": _sanitize_nonneg(h.get("completed_at_h", 0.0), 0.0),
 		})
 
+	var saved_experiments: Array = []
+	for item in experiment_runs:
+		if item is Dictionary:
+			var vr := _validate_experiment_run_entry(item)
+			if bool(vr.get("ok", false)):
+				saved_experiments.append(vr["value"])
+
 	return {
 		"robots": saved_robots,
 		"spare_parts": spare_parts.duplicate(true),
@@ -1963,6 +3004,8 @@ func to_save_dict() -> Dictionary:
 		"fabricated_coverings_total": _serialize_covering_counts(fabricated_coverings_total),
 		"bioprinted_skin_batches": saved_batches,
 		"fabricated_coverings_history": saved_history,
+		"experiment_runs": saved_experiments,
+		"next_experiment_seq": maxi(1, _next_experiment_seq),
 	}
 
 
@@ -2068,6 +3111,33 @@ func from_save_dict(data: Dictionary) -> bool:
 				"energy_kwh": float(hd["energy_kwh"]),
 				"completed_at_h": h_at,
 			})
+
+	# Validate M9 experiment_runs & next_experiment_seq (optional for save/1..6 migration)
+	var next_experiments: Array = []
+	var max_seen_seq := 0
+	if data.has("experiment_runs"):
+		if not (data["experiment_runs"] is Array):
+			return false
+		var raw_exps: Array = data["experiment_runs"]
+		if raw_exps.size() > MAX_EXPERIMENT_RUNS:
+			return false
+		for ev in raw_exps:
+			var vr := _validate_experiment_run_entry(ev)
+			if not bool(vr.get("ok", false)):
+				return false
+			var clean_ev: Dictionary = vr["value"]
+			max_seen_seq = maxi(max_seen_seq, int(clean_ev["seq"]))
+			next_experiments.append(clean_ev)
+
+	var next_seq := maxi(1, max_seen_seq + 1)
+	if data.has("next_experiment_seq"):
+		var parsed_seq := _parse_nonneg_int(data["next_experiment_seq"])
+		if not bool(parsed_seq["ok"]) or int(parsed_seq["value"]) < 1:
+			return false
+		var seq_val := int(parsed_seq["value"])
+		if seq_val <= max_seen_seq:
+			return false
+		next_seq = seq_val
 
 	# Validate all robots before mutating live state
 	var next_robots: Dictionary = {}
@@ -2180,6 +3250,61 @@ func from_save_dict(data: Dictionary) -> bool:
 				}
 		r["skin_metrics"] = sm_out
 
+		# Validate M9 per-robot fields (optional for save/1..6 migration; fail-closed if present)
+		var assigned_t := "idle"
+		if e.has("assigned_task"):
+			if typeof(e["assigned_task"]) != TYPE_STRING:
+				return false
+			var clean_at := str(e["assigned_task"]).strip_edges().to_lower()
+			if not VALID_ASSIGNED_TASKS.has(clean_at):
+				return false
+			assigned_t = clean_at
+		r["assigned_task"] = assigned_t
+
+		var auto_flag := true
+		if e.has("auto_assign"):
+			if typeof(e["auto_assign"]) != TYPE_BOOL:
+				return false
+			auto_flag = bool(e["auto_assign"])
+		r["auto_assign"] = auto_flag
+
+		var prog_val := 0.0
+		if e.has("task_progress"):
+			if not _is_finite_num(e["task_progress"]):
+				return false
+			var fprog := float(e["task_progress"])
+			if fprog < 0.0 or fprog > 1.0:
+				return false
+			prog_val = fprog
+		r["task_progress"] = prog_val
+
+		var iris_p := DEFAULT_IRIS_PIGMENT
+		if e.has("iris_pigment"):
+			if typeof(e["iris_pigment"]) != TYPE_STRING:
+				return false
+			var clean_ip := str(e["iris_pigment"]).strip_edges().to_lower()
+			if not VALID_IRIS_PIGMENTS.has(clean_ip):
+				return false
+			iris_p = clean_ip
+		r["iris_pigment"] = iris_p
+
+		var hair_p := DEFAULT_HAIR_PIGMENT
+		if e.has("hair_pigment"):
+			if typeof(e["hair_pigment"]) != TYPE_STRING:
+				return false
+			var clean_hp := str(e["hair_pigment"]).strip_edges().to_lower()
+			if not VALID_HAIR_PIGMENTS.has(clean_hp):
+				return false
+			hair_p = clean_hp
+		r["hair_pigment"] = hair_p
+
+		var throttle_flag := false
+		if e.has("thermal_throttle"):
+			if typeof(e["thermal_throttle"]) != TYPE_BOOL:
+				return false
+			throttle_flag = bool(e["thermal_throttle"])
+		r["thermal_throttle"] = throttle_flag
+
 		r["position"] = pos_val
 		var tgt := str(e.get("target_zone", zone_str))
 		r["target_zone"] = resolve_zone(tgt) if not tgt.is_empty() else ""
@@ -2223,6 +3348,8 @@ func from_save_dict(data: Dictionary) -> bool:
 	fabricated_coverings_total = next_fab_total
 	bioprinted_skin_batches = next_skin_batches
 	fabricated_coverings_history = next_history
+	experiment_runs = next_experiments
+	_next_experiment_seq = next_seq
 	for rid in robots.keys():
 		recompute_robot_specs(str(rid))
 	return true

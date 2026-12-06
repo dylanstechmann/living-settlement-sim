@@ -412,7 +412,7 @@ func _test_multi_humanoid_fleet_fabrication_decommission_and_stepping(t: TestHar
 
 
 func _test_save_v6_roundtrip_migrations_and_atomic_rollback(t: TestHarness) -> void:
-	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/6", "SAVE_SCHEMA == living-settlement-sim/save/6")
+	t.assert_eq(SettlementSim.SAVE_SCHEMA, "living-settlement-sim/save/7", "SAVE_SCHEMA == living-settlement-sim/save/7")
 
 	# 1. Build rich 6-robot save/6 state with all 3 fabricable coverings, skin metrics, and custom opacity
 	var src := SettlementSim.new()
@@ -437,7 +437,7 @@ func _test_save_v6_roundtrip_migrations_and_atomic_rollback(t: TestHarness) -> v
 
 	var raw_v6 := src.serialize_save_json()
 	var parsed_v6: Dictionary = JSON.parse_string(raw_v6)
-	t.assert_eq(str(parsed_v6.get("schema", "")), "living-settlement-sim/save/6", "exported save uses save/6")
+	t.assert_eq(str(parsed_v6.get("schema", "")), SettlementSim.SAVE_SCHEMA, "exported save uses " + SettlementSim.SAVE_SCHEMA)
 
 	var dst := SettlementSim.new()
 	var load_v6 := dst.load_save_json(raw_v6)
@@ -464,6 +464,8 @@ func _test_save_v6_roundtrip_migrations_and_atomic_rollback(t: TestHarness) -> v
 	legacy_robots_v5.erase("fabricated_coverings_total")
 	legacy_robots_v5.erase("bioprinted_skin_batches")
 	legacy_robots_v5.erase("fabricated_coverings_history")
+	legacy_robots_v5.erase("experiment_runs")
+	legacy_robots_v5.erase("next_experiment_seq")
 	for rid in (legacy_robots_v5["robots"] as Dictionary).keys():
 		var rd: Dictionary = legacy_robots_v5["robots"][rid]
 		rd.erase("covering_opacity")
@@ -471,6 +473,12 @@ func _test_save_v6_roundtrip_migrations_and_atomic_rollback(t: TestHarness) -> v
 		rd.erase("role_focus")
 		rd.erase("fabricated")
 		rd.erase("skin_metrics")
+		rd.erase("assigned_task")
+		rd.erase("auto_assign")
+		rd.erase("task_progress")
+		rd.erase("iris_pigment")
+		rd.erase("hair_pigment")
+		rd.erase("thermal_throttle")
 
 	var legacy_robots_v1_v4: Dictionary = legacy_robots_v5.duplicate(true)
 	for rid in (legacy_robots_v1_v4["robots"] as Dictionary).keys():

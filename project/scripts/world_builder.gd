@@ -946,14 +946,14 @@ func _build_robot_workshop() -> void:
 		)
 		_add_static_box(parent, "ChargerPillar_%d" % i, Vector3(5.4, 0.95, pz), Vector3(0.45, 1.9, 0.65), Color.html("#d4882a"), 0.46, 0.40, true)
 
-	# Modular Parts Rack along south wall
-	var parts_rack := _add_static_box(parent, "ModularPartsRack", Vector3(-1.5, 1.05, 5.4), Vector3(4.2, 2.1, 0.8), Color.html("#4a5868"), 0.50, 0.44, true)
+	# Modular Parts Rack along south wall (2 x storage_shelf: 1.82 x 2.10 x 0.56 m each)
+	var parts_rack := _add_static_box(parent, "ModularPartsRack", Vector3(-1.5, 1.05, 5.4), Vector3(4.0, 2.1, 0.62), Color.html("#4a5868"), 0.50, 0.44, true)
 	for sx in [-1.05, 1.05]:
 		_register_tier1_slot(
 			parts_rack,
 			"storage_shelf",
 			Vector3(sx, -1.05, 0.0),
-			Vector3(2.05, 2.1, 0.78),
+			Vector3(2.05, 2.1, 0.62),
 			[_mesh_of(parts_rack)],
 			PI
 		)
@@ -1526,21 +1526,21 @@ func _build_surface_parcel() -> void:
 	shed_node.name = "ClimbableUtilityShed"
 	shed_node.position = shed_pos
 	yard.add_child(shed_node)
-	# Shed body (4.5 x 3.2 x 3.8 m matching assets-manifest surface_shed_module) with flat climbable roof at y = 3.2!
-	var shed_body := _add_static_box(shed_node, "Shed_Body", Vector3(0.0, 1.55, 0.0), Vector3(4.5, 3.1, 3.8), shed_col, 0.78, 0.45, true)
-	var shed_flat_roof := _add_static_box(shed_node, "Shed_FlatRoof", Vector3(0.0, 3.15, 0.0), Vector3(4.8, 0.10, 4.1), Color.html("#525e50"), 0.72, 0.32, true)
+	# Shed body (aligned tightly to Tier-1 surface_shed_module 3.18 x 3.20 x 3.70 m) with flat climbable roof at y = 3.2!
+	var shed_body := _add_static_box(shed_node, "Shed_Body", Vector3(0.0, 1.55, 0.0), Vector3(3.2, 3.1, 3.7), shed_col, 0.78, 0.45, true)
+	var shed_flat_roof := _add_static_box(shed_node, "Shed_FlatRoof", Vector3(0.0, 3.15, 0.0), Vector3(3.4, 0.10, 3.9), Color.html("#525e50"), 0.72, 0.32, true)
 	# Rotate PI so framed front doorway faces the clear north (-Z) wall away from UtilityShedRoofLadder at +Z.
 	_register_tier1_slot(
 		shed_node,
 		"surface_shed_module",
 		Vector3.ZERO,
-		Vector3(4.5, 3.2, 3.8),
+		Vector3(3.2, 3.2, 3.7),
 		[_mesh_of(shed_body), _mesh_of(shed_flat_roof)],
 		PI
 	)
-	# Exterior Climbable Ladder mounted outside the south roof overhang (eave ends at local z = +2.05;
+	# Exterior Climbable Ladder mounted outside the south roof overhang (eave ends at local z = +1.95;
 	# rungs sit on standoffs at local z = +2.12, climber column at local z = +2.58 -> world (-7.5, y, -0.42),
-	# leaving 0.11 m clear margin between the 0.42 m capsule and the roof eave across the full climb!).
+	# leaving 0.21 m clear margin between the 0.42 m capsule and the roof eave across the full climb!).
 	_build_ladder_structure(
 		shed_node,
 		"UtilityShedRoofLadder",
@@ -1556,18 +1556,18 @@ func _build_surface_parcel() -> void:
 		0.46,
 		Vector2(0.86, 0.60)
 	)
-	# Mantleable supply crate & step ledge next to utility shed so players can also parkour/mantle onto roof!
-	_add_mantle_crate(shed_node, "Shed_MantleCrate_Low", Vector3(2.9, 0.0, 0.8), Vector3(1.3, 1.15, 1.3), Color.html("#7c6a52"), Vector3(2.9, 0.0, 2.3))
-	_add_mantle_crate(shed_node, "Shed_MantleLedge_Mid", Vector3(2.9, 0.0, -0.7), Vector3(1.3, 2.15, 1.3), Color.html("#6a5e4d"), Vector3(2.9, 1.15, 0.8))
+	# Mantleable supply crate & step ledge flush against the east wall (x = 1.60) so players can parkour/mantle onto roof!
+	_add_mantle_crate(shed_node, "Shed_MantleCrate_Low", Vector3(2.25, 0.0, 0.8), Vector3(1.3, 1.15, 1.3), Color.html("#7c6a52"), Vector3(2.25, 0.0, 2.3))
+	_add_mantle_crate(shed_node, "Shed_MantleLedge_Mid", Vector3(2.25, 0.0, -0.7), Vector3(1.3, 2.15, 1.3), Color.html("#6a5e4d"), Vector3(2.25, 1.15, 0.8))
 
 	# Surface Energy & Water Cluster at world (8..12, 0, -2..2) -> yard local (8..12, 0, -10..-6)
-	var surf_batt := _add_static_box(yard, "Surface_BatteryShelter", Vector3(8.5, 1.2, -10.0), Vector3(3.6, 2.4, 2.6), Color.html("#3c4f65"), 0.50, 0.40, true)
+	var surf_batt := _add_static_box(yard, "Surface_BatteryShelter", Vector3(8.5, 1.2, -10.0), Vector3(2.9, 2.4, 1.45), Color.html("#3c4f65"), 0.50, 0.40, true)
 	for bx in [-0.85, 0.85]:
 		_register_tier1_slot(
 			surf_batt,
 			"battery_cabinet_20kwh",
 			Vector3(bx, -1.2, 0.0),
-			Vector3(1.5, 2.4, 2.0),
+			Vector3(1.5, 2.4, 1.45),
 			[_mesh_of(surf_batt)],
 			0.0
 		)
@@ -1593,18 +1593,24 @@ func _build_surface_parcel() -> void:
 			solar_transforms.append(Transform3D(tilt, Vector3(sx, 0.72, row_z)))
 			solar_positions.append(Vector3(sx, 0.0, row_z))
 	var mm_solar := _add_multimesh_boxes(_surface_root, "MM_SurfaceSolarPanels", Vector3(4.6, 0.14, 2.1), Color.html("#1f334d"), 0.26, 0.34, solar_transforms, false)
-	for sp in solar_positions:
+	for idx in range(solar_positions.size()):
+		var sp: Vector3 = solar_positions[idx]
 		_register_tier1_slot(
 			_surface_root,
 			"solar_panel_row_5kw",
 			sp,
-			Vector3(4.8, 1.3, 2.2),
+			Vector3(4.8, 1.65, 2.2),
 			[mm_solar],
 			0.0
 		)
-	# Collision bounds for the 2 solar rows
-	_add_collision_only_box(_surface_root, "Col_SolarRow_N", Vector3(0.0, 0.65, -28.0), Vector3(32.0, 1.3, 2.2))
-	_add_collision_only_box(_surface_root, "Col_SolarRow_S", Vector3(0.0, 0.65, -24.0), Vector3(32.0, 1.3, 2.2))
+		# Per-bay collider matching the uniformly fitted 3.50 x 1.65 x 1.69 m 4-panel bay
+		# so the five 1.85 m service walkways between bays remain genuinely walkable.
+		_add_collision_only_box(
+			_surface_root,
+			"Col_SolarBay_%d" % idx,
+			sp + Vector3(0.0, 0.825, 0.0),
+			Vector3(3.55, 1.65, 1.75)
+		)
 
 	# Surface Specialized Zones (all aligned to RobotFleetSim.ZONE_WAYPOINTS)
 	_build_surface_animal_pen()
@@ -1627,27 +1633,35 @@ func _build_surface_animal_pen() -> void:
 	_add_static_box(parent, "AnimalPen_FenceW", Vector3(-5.5, 0.6, 0.0), Vector3(0.18, 1.2, 9.0), fence_col, 0.80, 0.36, true)
 	_add_static_box(parent, "AnimalPen_FenceS", Vector3(-1.5, 0.6, 4.5), Vector3(8.0, 1.2, 0.18), fence_col, 0.80, 0.36, true)
 
-	# Open lean-to AnimalPen_Shelter centered at world (-20.2, 0.0, -12.0) -> local (-2.2, 0.0, -2.0)
+	# Open-front AnimalPen_Shelter centered at world (-20.2, 0.0, -12.0) -> local (-2.2, 0.0, -2.0);
+	# open South (+Z) bay allows Rover-01, Clover-02, and the player to walk cleanly into the ground-level interior.
 	var shelter := Node3D.new()
 	shelter.name = "AnimalPen_Shelter"
 	shelter.position = Vector3(-2.2, 0.0, -2.0)
 	parent.add_child(shelter)
 	var shelter_tier0: Array[Node3D] = []
-	var sh_roof := _add_static_box(shelter, "Shelter_Roof", Vector3(0.0, 2.12, 0.0), Vector3(3.6, 0.16, 3.0), Color.html("#594734"), 0.74, 0.36, false)
-	var sh_wbn := _add_static_box(shelter, "Shelter_WindbreakN", Vector3(0.0, 1.05, -1.38), Vector3(3.2, 2.1, 0.14), shelter_col, 0.78, 0.40, true)
-	var sh_wbw := _add_static_box(shelter, "Shelter_WindbreakW", Vector3(-1.68, 1.05, 0.0), Vector3(0.14, 2.1, 2.6), shelter_col, 0.78, 0.40, true)
+	var sh_roof := _add_static_box(shelter, "Shelter_Roof", Vector3(0.0, 2.12, 0.0), Vector3(3.44, 0.16, 2.52), Color.html("#594734"), 0.74, 0.36, false)
+	var sh_wbn := _add_static_box(shelter, "Shelter_WindbreakN", Vector3(0.0, 1.05, -1.18), Vector3(3.40, 2.1, 0.16), shelter_col, 0.78, 0.40, true)
+	var sh_wbw := _add_static_box(shelter, "Shelter_WindbreakW", Vector3(-1.62, 1.05, 0.0), Vector3(0.18, 2.1, 2.36), shelter_col, 0.78, 0.40, true)
+	var sh_wbe := _add_static_box(shelter, "Shelter_WindbreakE", Vector3(1.62, 1.05, 0.0), Vector3(0.18, 2.1, 2.36), shelter_col, 0.78, 0.40, true)
+	# Slim South front-jamb wing walls matching the Tier-1 cedar framing while keeping central 2.14 m doorway wide open.
+	var sh_jamb_w := _add_static_box(shelter, "Shelter_FrontJambW", Vector3(-1.32, 1.05, 0.90), Vector3(0.60, 2.1, 0.16), shelter_col, 0.78, 0.40, true)
+	var sh_jamb_e := _add_static_box(shelter, "Shelter_FrontJambE", Vector3(1.37, 1.05, 0.90), Vector3(0.50, 2.1, 0.16), shelter_col, 0.78, 0.40, true)
 	shelter_tier0.append(_mesh_of(sh_roof))
 	shelter_tier0.append(_mesh_of(sh_wbn))
 	shelter_tier0.append(_mesh_of(sh_wbw))
-	for px in [-1.68, 1.68]:
-		for pz in [-1.38, 1.38]:
+	shelter_tier0.append(_mesh_of(sh_wbe))
+	shelter_tier0.append(_mesh_of(sh_jamb_w))
+	shelter_tier0.append(_mesh_of(sh_jamb_e))
+	for px in [-1.62, 1.62]:
+		for pz in [-1.18, 1.18]:
 			var sh_post := _add_static_box(shelter, "Shelter_Post_%.0f_%.0f" % [px * 10.0, pz * 10.0], Vector3(px, 1.05, pz), Vector3(0.18, 2.1, 0.18), fence_col, 0.78, 0.38, true)
 			shelter_tier0.append(_mesh_of(sh_post))
 	_register_tier1_slot(
 		shelter,
 		"animal_pen_shelter",
 		Vector3.ZERO,
-		Vector3(3.6, 2.2, 3.0),
+		Vector3(3.44, 2.2, 2.52),
 		shelter_tier0,
 		0.0
 	)

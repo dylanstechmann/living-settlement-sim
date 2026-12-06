@@ -864,8 +864,8 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     );
     const parsedBootSave = JSON.parse(cleanBootSaveJson);
     assert(
-      parsedBootSave && parsedBootSave.schema === 'living-settlement-sim/save/6',
-      `Pass C: initial clean boot exportSaveJson() expected schema "living-settlement-sim/save/6", got ${parsedBootSave && parsedBootSave.schema}`
+      parsedBootSave && parsedBootSave.schema === 'living-settlement-sim/save/7',
+      `Pass C: initial clean boot exportSaveJson() expected schema "living-settlement-sim/save/7", got ${parsedBootSave && parsedBootSave.schema}`
     );
     const anthroBootBridge = await page.evaluate(() => {
       const a = window.__LIVING_SETTLEMENT_ANTHRO__;
@@ -1793,8 +1793,8 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
-    // 11. Backward-Compatible save/1..save/5 -> save/6 Migration + Atomic save/6 Rollback
-    // Re-activate storm_3d_fl on Earth before exporting baseline Earth save/6 for v1..v5 derivation
+    // 11. Backward-Compatible save/1..save/6 -> save/7 Migration + Atomic save/7 Rollback
+    // Re-activate storm_3d_fl on Earth before exporting baseline Earth save/7 for v1..v6 derivation
     await page.evaluate(() => window.__LIVING_SETTLEMENT__.startWeatherSequence('storm_3d_fl'));
     const savedEarthJson = await page.evaluate(() => window.__LIVING_SETTLEMENT__.exportSaveJson());
     let parsedSave;
@@ -1805,7 +1805,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     }
     assert(
       parsedSave &&
-        parsedSave.schema === 'living-settlement-sim/save/6' &&
+        parsedSave.schema === 'living-settlement-sim/save/7' &&
         parsedSave.biome_id === 'earth_underground_fl' &&
         parsedSave.offworld_eclss &&
         typeof parsedSave.offworld_eclss === 'object' &&
@@ -1813,12 +1813,14 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         parsedSave.robots.covering_inventory &&
         typeof parsedSave.robots.covering_inventory === 'object' &&
         parsedSave.robots.fabricated_coverings_total &&
-        typeof parsedSave.robots.fabricated_coverings_total === 'object',
-      `Pass C: exportSaveJson() expected schema "living-settlement-sim/save/6" with biome_id, offworld_eclss & M8 covering inventory, got ${parsedSave && parsedSave.schema}`
+        typeof parsedSave.robots.fabricated_coverings_total === 'object' &&
+        Array.isArray(parsedSave.robots.experiment_runs) &&
+        Number(parsedSave.robots.next_experiment_seq) >= 1,
+      `Pass C: exportSaveJson() expected schema "living-settlement-sim/save/7" with biome_id, offworld_eclss, M8 covering inventory & M9 experiment_runs, got ${parsedSave && parsedSave.schema}`
     );
     const cashAtSave = await page.evaluate(() => window.__LIVING_SETTLEMENT__.cashUsd);
 
-    // Also export an off-world Martian save/6 payload to verify full M4/M7/M8 off-world persistence
+    // Also export an off-world Martian save/7 payload to verify full M4/M7/M8/M9 off-world persistence
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.setBiomeScenario('martian_lava_tube');
       window.__LIVING_SETTLEMENT__.setEclssArchitecture('sabatier_plus_ppa');
@@ -1831,12 +1833,30 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const parsedMarsSave = JSON.parse(savedMarsJson);
     assert(
       parsedMarsSave &&
-        parsedMarsSave.schema === 'living-settlement-sim/save/6' &&
+        parsedMarsSave.schema === 'living-settlement-sim/save/7' &&
         parsedMarsSave.biome_id === 'martian_lava_tube',
-      `Pass C: Martian save/6 export invalid: ${parsedMarsSave && parsedMarsSave.biome_id}`
+      `Pass C: Martian save/7 export invalid: ${parsedMarsSave && parsedMarsSave.biome_id}`
     );
 
+    const stripM9RobotFields = (payload) => {
+      if (!payload.robots || typeof payload.robots !== 'object') return;
+      delete payload.robots.experiment_runs;
+      delete payload.robots.next_experiment_seq;
+      if (payload.robots.robots && typeof payload.robots.robots === 'object') {
+        for (const rObj of Object.values(payload.robots.robots)) {
+          if (!rObj || typeof rObj !== 'object') continue;
+          delete rObj.assigned_task;
+          delete rObj.auto_assign;
+          delete rObj.task_progress;
+          delete rObj.iris_pigment;
+          delete rObj.hair_pigment;
+          delete rObj.thermal_throttle;
+        }
+      }
+    };
+
     const stripM8RobotFields = (payload, alsoStripCovering) => {
+      stripM9RobotFields(payload);
       if (!payload.robots || typeof payload.robots !== 'object') return;
       delete payload.robots.covering_inventory;
       delete payload.robots.fabricated_coverings_total;
@@ -1906,6 +1926,11 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     stripM8RobotFields(v5Payload, false);
     const v5Json = JSON.stringify(v5Payload);
 
+    const v6Payload = JSON.parse(savedEarthJson);
+    v6Payload.schema = 'living-settlement-sim/save/6';
+    stripM9RobotFields(v6Payload);
+    const v6Json = JSON.stringify(v6Payload);
+
     // Enable STT/TTS + switch to tier0 (while on Mars) before loading save/1 to prove legacy migration restores Earth + Keyboard-Only + tier1 defaults
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.setVoiceSettings(true, true, 1.2);
@@ -1921,7 +1946,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         stateAfterV1.voiceSettings.stt_enabled === false &&
         stateAfterV1.voiceSettings.tts_enabled === false &&
         stateAfterV1.visualAssetTier === 'tier1',
-      `Pass C: legacy save/1 -> save/6 load failed or did not restore Earth + Keyboard-Only + tier1 defaults: ${JSON.stringify({
+      `Pass C: legacy save/1 -> save/7 load failed or did not restore Earth + Keyboard-Only + tier1 defaults: ${JSON.stringify({
         v1Load,
         biomeId: stateAfterV1.biomeId,
         voiceSettings: stateAfterV1.voiceSettings,
@@ -1929,7 +1954,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
-    // Switch to Mars + tier0 before loading save/2 to prove save/2 -> save/6 migration preserves M2 state & defaults Earth + tier1
+    // Switch to Mars + tier0 before loading save/2 to prove save/2 -> save/7 migration preserves M2 state & defaults Earth + tier1
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.setBiomeScenario('martian_lava_tube');
       window.__LIVING_SETTLEMENT__.setVisualAssetTier('tier0');
@@ -1944,7 +1969,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         stateAfterV2.weatherSequence === 'storm_3d_fl' &&
         stateAfterV2.softContactState &&
         stateAfterV2.softContactState.benchId === 'bioprint_gripper_bench',
-      `Pass C: legacy save/2 -> save/6 load failed or did not migrate cleanly: ${JSON.stringify({
+      `Pass C: legacy save/2 -> save/7 load failed or did not migrate cleanly: ${JSON.stringify({
         v2Load,
         biomeId: stateAfterV2.biomeId,
         visualAssetTier: stateAfterV2.visualAssetTier,
@@ -1953,7 +1978,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
-    // Switch to Mars + tier0 before loading save/3 to prove save/3 -> save/6 migration preserves M3 state & defaults Earth biome
+    // Switch to Mars + tier0 before loading save/3 to prove save/3 -> save/7 migration preserves M3 state & defaults Earth biome
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.setBiomeScenario('martian_lava_tube');
       window.__LIVING_SETTLEMENT__.setVisualAssetTier('tier0');
@@ -1970,7 +1995,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         stateAfterV3.weatherSequence === 'storm_3d_fl' &&
         stateAfterV3.softContactState &&
         stateAfterV3.softContactState.benchId === 'bioprint_gripper_bench',
-      `Pass C: legacy save/3 -> save/6 load failed or did not migrate cleanly: ${JSON.stringify({
+      `Pass C: legacy save/3 -> save/7 load failed or did not migrate cleanly: ${JSON.stringify({
         v3Load,
         biomeId: stateAfterV3.biomeId,
         visualAssetTier: stateAfterV3.visualAssetTier,
@@ -1988,13 +2013,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         stateAfterV4.robotCoverings &&
         stateAfterV4.robotCoverings['atlas-01'] === 'none' &&
         stateAfterV4.robotCoverings['pocketpal-02'] === 'none',
-      `Pass C: legacy save/4 -> save/6 migration did not default missing coverings to "none": ${JSON.stringify({
+      `Pass C: legacy save/4 -> save/7 migration did not default missing coverings to "none": ${JSON.stringify({
         v4Load,
         robotCoverings: stateAfterV4.robotCoverings,
       })}`
     );
 
-    // Migrate save/5 -> save/6 cleanly and verify re-export produces save/6 with empty covering inventory
+    // Migrate save/5 -> save/7 cleanly and verify re-export produces save/7 with empty covering inventory
     const v5Load = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), v5Json);
     const stateAfterV5 = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
     const reexportedFromV5 = JSON.parse(
@@ -2012,13 +2037,46 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         stateAfterV5.coveringInventory &&
         Number(stateAfterV5.coveringInventory.printed_polymer) === 0 &&
         reexportedFromV5 &&
-        reexportedFromV5.schema === 'living-settlement-sim/save/6',
-      `Pass C: legacy save/5 -> save/6 migration failed: ${JSON.stringify({
+        reexportedFromV5.schema === 'living-settlement-sim/save/7',
+      `Pass C: legacy save/5 -> save/7 migration failed: ${JSON.stringify({
         v5Load,
         fleetSummary: stateAfterV5.fleetSummary,
         robotCoverings: stateAfterV5.robotCoverings,
         coveringInventory: stateAfterV5.coveringInventory,
         reexportedSchema: reexportedFromV5 && reexportedFromV5.schema,
+      })}`
+    );
+
+    // Migrate crafted save/6 -> save/7 cleanly and verify M9 defaults + save/7 re-export (evaluated atomically before next _process tick)
+    const v6Result = await page.evaluate((raw) => {
+      const load = window.__LIVING_SETTLEMENT__.loadSaveJson(raw);
+      const state = window.__LIVING_SETTLEMENT__.getState();
+      const reexported = JSON.parse(window.__LIVING_SETTLEMENT__.exportSaveJson());
+      return { load, state, reexportedSchema: reexported && reexported.schema };
+    }, v6Json);
+    const v6Load = v6Result.load;
+    const stateAfterV6 = v6Result.state;
+    assert(
+      v6Load &&
+        v6Load.ok === true &&
+        stateAfterV6.biomeId === 'earth_underground_fl' &&
+        stateAfterV6.robotTasks &&
+        stateAfterV6.robotTasks['atlas-01'] === 'idle' &&
+        stateAfterV6.robotAutoAssign &&
+        stateAfterV6.robotAutoAssign['atlas-01'] === true &&
+        stateAfterV6.robotPigments &&
+        stateAfterV6.robotPigments['atlas-01'] &&
+        stateAfterV6.robotPigments['atlas-01'].iris_pigment === 'cyan_sensor' &&
+        stateAfterV6.robotPigments['atlas-01'].hair_pigment === 'obsidian_black' &&
+        Number(stateAfterV6.experimentRunCount) === 0 &&
+        v6Result.reexportedSchema === 'living-settlement-sim/save/7',
+      `Pass C: legacy save/6 -> save/7 migration failed: ${JSON.stringify({
+        v6Load,
+        robotTasks: stateAfterV6.robotTasks,
+        robotAutoAssign: stateAfterV6.robotAutoAssign,
+        robotPigments: stateAfterV6.robotPigments,
+        experimentRunCount: stateAfterV6.experimentRunCount,
+        reexportedSchema: v6Result.reexportedSchema,
       })}`
     );
 
@@ -2053,7 +2111,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: corrupt save/4 load must return ok === false, got ${JSON.stringify(badV4Load)}`
     );
 
-    // Smuggled remote non-loopback endpoint URL inside save/6 must be rejected atomically
+    // Smuggled remote non-loopback endpoint URL inside save/7 must be rejected atomically
     const smuggledRemotePayload = JSON.parse(savedMarsJson);
     smuggledRemotePayload.voice_settings.local_endpoint_url = 'https://evil.example.com/v1';
     const smuggledRemoteLoad = await page.evaluate(
@@ -2062,10 +2120,10 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     );
     assert(
       smuggledRemoteLoad && smuggledRemoteLoad.ok === false,
-      `Pass C: save/6 with smuggled remote local_endpoint_url must be rejected, got ${JSON.stringify(smuggledRemoteLoad)}`
+      `Pass C: save/7 with smuggled remote local_endpoint_url must be rejected, got ${JSON.stringify(smuggledRemoteLoad)}`
     );
 
-    // Smuggled unfabricated covering inside save/6 must be rejected atomically without mutating live state
+    // Smuggled unfabricated covering inside save/7 must be rejected atomically without mutating live state
     const smuggledCoveringPayload = JSON.parse(savedEarthJson);
     smuggledCoveringPayload.robots.robots['atlas-01'].covering = 'printed_polymer';
     smuggledCoveringPayload.robots.covering_inventory.printed_polymer = 0;
@@ -2076,7 +2134,31 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     );
     assert(
       smuggledCoveringLoad && smuggledCoveringLoad.ok === false,
-      `Pass C: save/6 smuggling unfabricated printed_polymer must be rejected atomically, got ${JSON.stringify(smuggledCoveringLoad)}`
+      `Pass C: save/7 smuggling unfabricated printed_polymer must be rejected atomically, got ${JSON.stringify(smuggledCoveringLoad)}`
+    );
+
+    // Fail-closed save/7 bad assigned_task & bad iris/hair pigment payloads must reject atomically without mutating live state
+    const badV7TaskPayload = JSON.parse(savedEarthJson);
+    badV7TaskPayload.robots.robots['atlas-01'].assigned_task = 'teleport_to_pluto';
+    const badV7TaskLoad = await page.evaluate(
+      (raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw),
+      JSON.stringify(badV7TaskPayload)
+    );
+    assert(
+      badV7TaskLoad && badV7TaskLoad.ok === false,
+      `Pass C: save/7 with invalid assigned_task must be rejected atomically, got ${JSON.stringify(badV7TaskLoad)}`
+    );
+
+    const badV7PigmentPayload = JSON.parse(savedEarthJson);
+    badV7PigmentPayload.robots.robots['atlas-01'].iris_pigment = 'ultraviolet_laser';
+    badV7PigmentPayload.robots.robots['atlas-01'].hair_pigment = 'neon_plasma';
+    const badV7PigmentLoad = await page.evaluate(
+      (raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw),
+      JSON.stringify(badV7PigmentPayload)
+    );
+    assert(
+      badV7PigmentLoad && badV7PigmentLoad.ok === false,
+      `Pass C: save/7 with invalid iris/hair pigment must be rejected atomically, got ${JSON.stringify(badV7PigmentLoad)}`
     );
 
     const stateAfterBadLoads = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
@@ -2087,12 +2169,18 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         biomeAfterBadLoad === biomeBeforeBadLoad &&
         stateAfterBadLoads.robotCoverings &&
         stateAfterBadLoads.robotCoverings['atlas-01'] === 'none' &&
+        stateAfterBadLoads.robotTasks &&
+        stateAfterBadLoads.robotTasks['atlas-01'] !== 'teleport_to_pluto' &&
+        stateAfterBadLoads.robotPigments &&
+        stateAfterBadLoads.robotPigments['atlas-01'] &&
+        stateAfterBadLoads.robotPigments['atlas-01'].iris_pigment === 'cyan_sensor' &&
+        stateAfterBadLoads.robotPigments['atlas-01'].hair_pigment === 'obsidian_black' &&
         stateAfterBadLoads.fleetSummary &&
         Number(stateAfterBadLoads.fleetSummary.count) === 2,
-      `Pass C: corrupt/smuggled save altered live state (cash ${cashBeforeBadLoad} -> ${cashAfterBadLoad}, biome ${biomeBeforeBadLoad} -> ${biomeAfterBadLoad}, cov=${JSON.stringify(stateAfterBadLoads.robotCoverings)})`
+      `Pass C: corrupt/smuggled save altered live state (cash ${cashBeforeBadLoad} -> ${cashAfterBadLoad}, biome ${biomeBeforeBadLoad} -> ${biomeAfterBadLoad}, cov=${JSON.stringify(stateAfterBadLoads.robotCoverings)}, tasks=${JSON.stringify(stateAfterBadLoads.robotTasks)}, pigments=${JSON.stringify(stateAfterBadLoads.robotPigments)})`
     );
 
-    // Reload valid off-world Martian save/6 and verify exact M4 restoration
+    // Reload valid off-world Martian save/7 and verify exact M4 restoration
     const goodMarsLoad = await page.evaluate(
       (raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw),
       savedMarsJson
@@ -2107,7 +2195,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         Math.abs(Number(stateAfterMarsLoad.eclssState.effectiveO2RecoveryPct) - 77.5) < 0.25 &&
         stateAfterMarsLoad.biomeState &&
         stateAfterMarsLoad.biomeState.offworldRigVisible === true,
-      `Pass C: valid Martian save/6 restore drifted state: ${JSON.stringify({
+      `Pass C: valid Martian save/7 restore drifted state: ${JSON.stringify({
         goodMarsLoad,
         biomeId: stateAfterMarsLoad.biomeId,
         eclssState: stateAfterMarsLoad.eclssState,
@@ -2117,7 +2205,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     const goodLoad = await page.evaluate((raw) => window.__LIVING_SETTLEMENT__.loadSaveJson(raw), savedEarthJson);
     assert(
       goodLoad && goodLoad.ok === true,
-      `Pass C: valid Earth save/6 reload must return ok === true, got ${JSON.stringify(goodLoad)}`
+      `Pass C: valid Earth save/7 reload must return ok === true, got ${JSON.stringify(goodLoad)}`
     );
     const stateAfterGoodLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
     assert(
@@ -2125,7 +2213,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         stateAfterGoodLoad.biomeId === 'earth_underground_fl' &&
         stateAfterGoodLoad.weatherSequence === 'storm_3d_fl' &&
         stateAfterGoodLoad.visualAssetTier === 'tier1',
-      `Pass C: valid Earth save/6 restore drifted state (cash ${cashAtSave} -> ${stateAfterGoodLoad.cashUsd}, biome=${stateAfterGoodLoad.biomeId}, weatherSequence=${stateAfterGoodLoad.weatherSequence}, visualAssetTier=${stateAfterGoodLoad.visualAssetTier})`
+      `Pass C: valid Earth save/7 restore drifted state (cash ${cashAtSave} -> ${stateAfterGoodLoad.cashUsd}, biome=${stateAfterGoodLoad.biomeId}, weatherSequence=${stateAfterGoodLoad.weatherSequence}, visualAssetTier=${stateAfterGoodLoad.visualAssetTier})`
     );
 
     // 12. Milestone 7 Anthro-01 Exact Tendon Wrapping, Motor Lab 2.0s Twitch Benchmark,
@@ -2567,9 +2655,9 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         anthroWrapPoints: stateRestoredNone.anthroWrapPoints,
       })}`
     );
-    // 13. Milestone 8 E2E: Offline-Safe Lab Experiment Dispatch, Dynamic Multi-Humanoid Fleet,
-    //     Fabricable Coverings + Vascularized Bioprinted Skin + Hair Cutaway, and Wave-2 Lab Visuals
-    // 13a. Static GitHub Pages offline-safe live experiment dispatch check (zero network calls)
+    // 13. Milestone 8 & 9 E2E: Offline-Safe Hub Hooks, Dynamic Multi-Humanoid Fleet, Autonomous Scheduling,
+    //     Iris/Hair Pigments, Quantitative Experiments, Local 3-Slot Saves, and Wave-2/Wave-3 PBR Visuals
+    // 13a. Static GitHub Pages offline-safe live hub hooks (zero outbound network calls / zero errors)
     const offlineBioExpRes = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.dispatchLabExperiment('bioprinting')
     );
@@ -2587,6 +2675,24 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         offlineMlExpRes.ok === false &&
         (offlineMlExpRes.reason === 'hub_offline' || offlineMlExpRes.error === 'hub_offline'),
       `Pass C: offline dispatchLabExperiment("motor_lab") must return ok:false/hub_offline, got ${JSON.stringify(offlineMlExpRes)}`
+    );
+    const offlineArtifactRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.saveExperimentArtifact('workshop', 'test_run.json', '{}')
+    );
+    assert(
+      offlineArtifactRes &&
+        offlineArtifactRes.ok === false &&
+        (offlineArtifactRes.reason === 'hub_offline' || offlineArtifactRes.error === 'hub_offline'),
+      `Pass C: offline saveExperimentArtifact("workshop", ...) must return ok:false/hub_offline, got ${JSON.stringify(offlineArtifactRes)}`
+    );
+    const offlinePoliciesRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.refreshHubAnthroPolicies()
+    );
+    assert(
+      offlinePoliciesRes &&
+        offlinePoliciesRes.ok === false &&
+        (offlinePoliciesRes.reason === 'hub_offline' || offlinePoliciesRes.error === 'hub_offline'),
+      `Pass C: offline refreshHubAnthroPolicies() must return ok:false/hub_offline, got ${JSON.stringify(offlinePoliciesRes)}`
     );
 
     // 13b. Restore clean Earth boot state for M8 fleet fabrication, bioprinted skin growth, and Wave-2 PBR captures
@@ -2768,6 +2874,135 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       window.__LIVING_SETTLEMENT__.focusAnthroCamera('atlas-01', 'reset')
     );
 
+    // 13b-2. Milestone 9 Autonomous Fleet Scheduling, Iris/Hair Pigments, Quantitative Experiments & Workshop Visual
+    const m9TaskRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setRobotTask('anthro-03', 'tend_crops', true)
+    );
+    const m9AutoRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setRobotAutoAssign('anthro-03', false)
+    );
+    const m9PigmentRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setRobotPigments('atlas-01', 'emerald_green', 'auburn_copper')
+    );
+    const m9StateAfterAssign = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      m9TaskRes &&
+        m9TaskRes.ok === true &&
+        m9AutoRes &&
+        m9AutoRes.ok === true &&
+        m9StateAfterAssign.robotTasks &&
+        m9StateAfterAssign.robotTasks['anthro-03'] === 'tend_crops' &&
+        m9StateAfterAssign.robotAutoAssign &&
+        m9StateAfterAssign.robotAutoAssign['anthro-03'] === false,
+      `Pass C: M9 setRobotTask/setRobotAutoAssign failed: ${JSON.stringify({
+        m9TaskRes,
+        m9AutoRes,
+        robotTasks: m9StateAfterAssign.robotTasks,
+        robotAutoAssign: m9StateAfterAssign.robotAutoAssign,
+      })}`
+    );
+    assert(
+      m9PigmentRes &&
+        m9PigmentRes.ok === true &&
+        m9StateAfterAssign.robotPigments &&
+        m9StateAfterAssign.robotPigments['atlas-01'] &&
+        m9StateAfterAssign.robotPigments['atlas-01'].iris_pigment === 'emerald_green' &&
+        m9StateAfterAssign.robotPigments['atlas-01'].hair_pigment === 'auburn_copper',
+      `Pass C: M9 setRobotPigments("atlas-01", "emerald_green", "auburn_copper") failed: ${JSON.stringify({
+        m9PigmentRes,
+        robotPigments: m9StateAfterAssign.robotPigments,
+      })}`
+    );
+
+    const m9ExpLocoRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.runHumanoidExperiment('atlas-01', 'locomotion_benchmark')
+    );
+    const m9ExpSkinRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.runHumanoidExperiment('atlas-01', 'vascular_skin_flex')
+    );
+    const m9ExpRuns = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.getExperimentRuns('atlas-01')
+    );
+    const m9ExpJsonStr = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.exportExperimentRunsJson('atlas-01')
+    );
+    const m9ExpCsvStr = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.exportExperimentRunsCsv('atlas-01')
+    );
+    const m9ExpJsonParsed = JSON.parse(m9ExpJsonStr);
+    const m9ExpCsvLines = String(m9ExpCsvStr || '')
+      .trim()
+      .split(/\r?\n/)
+      .filter((line) => line.length > 0);
+    assert(
+      m9ExpLocoRes &&
+        m9ExpLocoRes.ok === true &&
+        m9ExpSkinRes &&
+        m9ExpSkinRes.ok === true &&
+        Array.isArray(m9ExpRuns) &&
+        m9ExpRuns.length >= 2 &&
+        m9ExpJsonParsed &&
+        m9ExpJsonParsed.schema === 'living-settlement-sim/experiment-runs/1' &&
+        m9ExpJsonParsed.simulation_only === true &&
+        Array.isArray(m9ExpJsonParsed.runs) &&
+        m9ExpJsonParsed.runs.length >= 2 &&
+        m9ExpCsvLines.length >= 3 &&
+        m9ExpCsvLines[0].includes('run_id,seq,robot_id') &&
+        m9ExpCsvStr.includes('locomotion_benchmark') &&
+        m9ExpCsvStr.includes('vascular_skin_flex'),
+      `Pass C: M9 humanoid experiments / JSON / CSV export verification failed: ${JSON.stringify({
+        m9ExpLocoRes,
+        m9ExpSkinRes,
+        runsCount: Array.isArray(m9ExpRuns) ? m9ExpRuns.length : -1,
+        jsonSchema: m9ExpJsonParsed && m9ExpJsonParsed.schema,
+        simulationOnly: m9ExpJsonParsed && m9ExpJsonParsed.simulation_only,
+        csvLinesCount: m9ExpCsvLines.length,
+      })}`
+    );
+
+    // Dock Atlas-01 inside the upgraded Robot Workshop wearing emerald-iris + auburn-hair translucent bioprinted skin
+    // beside the Wave-3 robot_charger_pad and storage_shelf for passC-20-m9-fleet-work-and-experiments.png
+    await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setRobotTask('atlas-01', 'recharge_dock', true)
+    );
+    const m9DockCmdRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.sendRobotCommand('atlas-01', 'dock at workshop')
+    );
+    assert(
+      m9DockCmdRes &&
+        m9DockCmdRes.ok === true &&
+        m9DockCmdRes.tool_called === 'dock_at_workshop' &&
+        m9DockCmdRes.tool_result &&
+        m9DockCmdRes.tool_result.task_type === 'dock_workshop',
+      `Pass C: dock at workshop command for M9 Workshop shot failed: ${JSON.stringify(m9DockCmdRes)}`
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.fastForward(0.1, false));
+    const m9WorkshopCamFp = await page.evaluate(() => window.__LIVING_SETTLEMENT__.toggleCamera());
+    assert(
+      m9WorkshopCamFp === 'first_person',
+      `Pass C: expected first_person for M9 Workshop capture, got ${m9WorkshopCamFp}`
+    );
+    const m9WorkshopPoseRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setPlayerPose(13.8, -7.9, -1.8, -146.0, -6.0)
+    );
+    assert(
+      m9WorkshopPoseRes && m9WorkshopPoseRes.ok === true,
+      `Pass C: setPlayerPose for M9 Robot Workshop capture failed: ${JSON.stringify(m9WorkshopPoseRes)}`
+    );
+    await waitFrames(page, 400);
+    const m9FleetWorkAndExperimentsShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-20-m9-fleet-work-and-experiments.png'
+    );
+    const m9WorkshopCamTp = await page.evaluate(() => window.__LIVING_SETTLEMENT__.toggleCamera());
+    assert(
+      m9WorkshopCamTp === 'third_person',
+      `Pass C: expected third_person restored after M9 Workshop capture, got ${m9WorkshopCamTp}`
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.setPlayerPose(0.0, -7.9, 2.0, 0.0, -8.0));
+    await waitFrames(page, 200);
+
     // Unequip bioprinted_skin back to none & decommission anthro-03 cleanly (stock conservation + zero orphan RobotVisual3D nodes)
     const unequipSkinRes = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.equipRobotCovering('atlas-01', 'none')
@@ -2796,6 +3031,100 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         unequipSkinRes,
         decomAnthro3Res,
         fleetAfterCleanup,
+      })}`
+    );
+
+    // 13b-3. Milestone 9 Client-Side 3-Slot Local Save Manager (localStorage) E2E
+    const localSlotSaveBundle = await page.evaluate(() => {
+      const saveRes = window.__LIVING_SETTLEMENT__.saveBrowserSlot('slot_1');
+      const state = window.__LIVING_SETTLEMENT__.getState();
+      const slots = window.__LIVING_SETTLEMENT__.listBrowserSlots();
+      return { saveRes, state, slots };
+    });
+    const stateBeforeLocalSlot = localSlotSaveBundle.state;
+    const saveSlot1Res = localSlotSaveBundle.saveRes;
+    const slotsAfterSave = localSlotSaveBundle.slots;
+    const slot1AfterSave = Array.isArray(slotsAfterSave)
+      ? slotsAfterSave.find((s) => s && s.slot_id === 'slot_1')
+      : null;
+    assert(
+      saveSlot1Res &&
+        saveSlot1Res.ok === true &&
+        slot1AfterSave &&
+        slot1AfterSave.occupied === true &&
+        slot1AfterSave.meta &&
+        slot1AfterSave.meta.schema === 'living-settlement-sim/save/7',
+      `Pass C: saveBrowserSlot("slot_1") or listBrowserSlots() failed: ${JSON.stringify({
+        saveSlot1Res,
+        slot1AfterSave,
+      })}`
+    );
+
+    // Mutate live state, then verify loadBrowserSlot("slot_1") restores previous state atomically
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.setBiomeScenario('lunar_south_pole');
+      window.__LIVING_SETTLEMENT__.setRobotPigments('atlas-01', 'sapphire_blue', 'silver_platinum');
+    });
+    const stateMutatedBeforeSlotLoad = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      stateMutatedBeforeSlotLoad.biomeId === 'lunar_south_pole' &&
+        stateMutatedBeforeSlotLoad.robotPigments &&
+        stateMutatedBeforeSlotLoad.robotPigments['atlas-01'] &&
+        stateMutatedBeforeSlotLoad.robotPigments['atlas-01'].iris_pigment === 'sapphire_blue',
+      `Pass C: failed to mutate live state before loadBrowserSlot("slot_1")`
+    );
+
+    const localSlotLoadBundle = await page.evaluate(() => {
+      const loadRes = window.__LIVING_SETTLEMENT__.loadBrowserSlot('slot_1');
+      const state = window.__LIVING_SETTLEMENT__.getState();
+      return { loadRes, state };
+    });
+    const loadSlot1Res = localSlotLoadBundle.loadRes;
+    const stateAfterSlot1Load = localSlotLoadBundle.state;
+    assert(
+      loadSlot1Res &&
+        loadSlot1Res.ok === true &&
+        stateAfterSlot1Load.biomeId === stateBeforeLocalSlot.biomeId &&
+        Math.abs(stateAfterSlot1Load.cashUsd - stateBeforeLocalSlot.cashUsd) < 0.01 &&
+        Number(stateAfterSlot1Load.experimentRunCount) === Number(stateBeforeLocalSlot.experimentRunCount) &&
+        stateAfterSlot1Load.robotPigments &&
+        stateAfterSlot1Load.robotPigments['atlas-01'] &&
+        stateAfterSlot1Load.robotPigments['atlas-01'].iris_pigment === 'emerald_green' &&
+        stateAfterSlot1Load.robotPigments['atlas-01'].hair_pigment === 'auburn_copper',
+      `Pass C: loadBrowserSlot("slot_1") did not restore state atomically: ${JSON.stringify({
+        loadSlot1Res,
+        beforeBiome: stateBeforeLocalSlot.biomeId,
+        afterBiome: stateAfterSlot1Load.biomeId,
+        beforeCash: stateBeforeLocalSlot.cashUsd,
+        afterCash: stateAfterSlot1Load.cashUsd,
+        afterPigments: stateAfterSlot1Load.robotPigments && stateAfterSlot1Load.robotPigments['atlas-01'],
+      })}`
+    );
+
+    const badSlotSaveRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.saveBrowserSlot('../bad')
+    );
+    assert(
+      badSlotSaveRes && badSlotSaveRes.ok === false,
+      `Pass C: saveBrowserSlot("../bad") must fail closed, got ${JSON.stringify(badSlotSaveRes)}`
+    );
+    const deleteSlot1Res = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.deleteBrowserSlot('slot_1')
+    );
+    const slotsAfterDelete = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.listBrowserSlots()
+    );
+    const slot1AfterDelete = Array.isArray(slotsAfterDelete)
+      ? slotsAfterDelete.find((s) => s && s.slot_id === 'slot_1')
+      : null;
+    assert(
+      deleteSlot1Res &&
+        deleteSlot1Res.ok === true &&
+        slot1AfterDelete &&
+        slot1AfterDelete.occupied === false,
+      `Pass C: deleteBrowserSlot("slot_1") failed to clear slot cleanly: ${JSON.stringify({
+        deleteSlot1Res,
+        slot1AfterDelete,
       })}`
     );
 
@@ -2852,6 +3181,26 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       'passC-19-upgraded-surface-hatch.png'
     );
 
+    // Wave-3 Surface Yard Panorama: clear daylight framing water_cistern_200l, battery_cabinet_20kwh,
+    // solar_panel_row_5kw, animal_pen_shelter, surface_shed_module, and surface_hatch_house
+    const m9SurfaceYardPoseRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setPlayerPose(-2.5, 0.05, 22.0, 2.0, -3.0)
+    );
+    assert(
+      m9SurfaceYardPoseRes && m9SurfaceYardPoseRes.ok === true,
+      `Pass C: setPlayerPose for M9 Upgraded Surface Yard failed: ${JSON.stringify(m9SurfaceYardPoseRes)}`
+    );
+    await waitFrames(page, 400);
+    const m9UpgradedSurfaceYardShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-21-m9-upgraded-surface-yard.png'
+    );
+    assert(
+      !upgradedSurfaceHatchShot.buf.equals(m9UpgradedSurfaceYardShot.buf),
+      'Pass C: M9 upgraded surface yard panorama must visually differ from surface hatch close-up'
+    );
+
     const m8CamTp = await page.evaluate(() => window.__LIVING_SETTLEMENT__.toggleCamera());
     assert(
       m8CamTp === 'third_person',
@@ -2891,6 +3240,8 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       upgradedBioWingStats: upgradedBioWingShot.stats,
       upgradedGrowRoomStats: upgradedGrowRoomShot.stats,
       upgradedSurfaceHatchStats: upgradedSurfaceHatchShot.stats,
+      m9FleetWorkAndExperimentsStats: m9FleetWorkAndExperimentsShot.stats,
+      m9UpgradedSurfaceYardStats: m9UpgradedSurfaceYardShot.stats,
       growHeatStress: {
         cropHealthPct: growState.cropHealthPct,
         activeHazardIds: growState.activeHazards.map((h) => h.id),
@@ -2980,13 +3331,16 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         v3LegacyMigrated: v3Load.ok === true,
         v4LegacyMigrated: v4Load.ok === true,
         v5LegacyMigrated: v5Load.ok === true,
+        v6LegacyMigrated: v6Load.ok === true,
         corruptJsonRejected: badLoad.ok === false,
         corruptV2Rejected: badV2Load.ok === false,
         corruptV3Rejected: badV3Load.ok === false,
         corruptV4Rejected: badV4Load.ok === false,
         smuggledRemoteUrlRejected: smuggledRemoteLoad.ok === false,
         smuggledCoveringRejected: smuggledCoveringLoad.ok === false,
-        marsV6Restored: goodMarsLoad.ok === true,
+        badV7TaskRejected: badV7TaskLoad.ok === false,
+        badV7PigmentRejected: badV7PigmentLoad.ok === false,
+        marsV7Restored: goodMarsLoad.ok === true,
         validRestored: goodLoad.ok === true,
         cashPreservedUsd: stateAfterGoodLoad.cashUsd,
       },
@@ -3025,6 +3379,20 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         postCleanupFleetCount: fleetAfterCleanup.count,
         postCleanupVisualCount: fleetAfterCleanup.robot_visual_ids.length,
         postCleanupCoveringInventory: fleetAfterCleanup.covering_inventory,
+      },
+      milestone9AutonomyExperimentsAndSlots: {
+        offlineSaveArtifactReason: offlineArtifactRes.reason || offlineArtifactRes.error,
+        offlineHubPoliciesReason: offlinePoliciesRes.reason || offlinePoliciesRes.error,
+        anthro03AssignedTask: m9StateAfterAssign.robotTasks['anthro-03'],
+        anthro03AutoAssign: m9StateAfterAssign.robotAutoAssign['anthro-03'],
+        atlas01Pigments: m9StateAfterAssign.robotPigments['atlas-01'],
+        experimentRunsCount: m9ExpRuns.length,
+        experimentExportSchema: m9ExpJsonParsed.schema,
+        experimentSimulationOnly: m9ExpJsonParsed.simulation_only,
+        experimentCsvLineCount: m9ExpCsvLines.length,
+        browserSlot1SavedAndRestored: true,
+        browserBadSlotRejected: badSlotSaveRes.ok === false,
+        browserSlot1DeletedCleanly: slot1AfterDelete.occupied === false,
       },
       errors: guards.counts(),
     };

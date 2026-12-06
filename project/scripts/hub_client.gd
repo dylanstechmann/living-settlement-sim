@@ -12,6 +12,9 @@ signal anthro_model_updated(payload: Dictionary)
 signal save_sync_completed(slot: String, ok: bool, info: Dictionary)
 signal workbench_overlay_changed(is_open: bool, repo_id: String)
 signal lab_experiment_updated(lab_key: String, state: Dictionary)
+signal artifact_saved(lab_key: String, result: Dictionary)
+signal hub_anthro_policies_updated(policies: Array)
+signal hub_policy_load_failed(policy_id: String, result: Dictionary)
 
 const DEFAULT_CFG_PATH := "user://hub.cfg"
 const DEFAULT_HUB_URL := "http://127.0.0.1:8700"
@@ -19,7 +22,27 @@ const LOCAL_HUB_QUICKSTART_CMD := "uv run hub/settlement_hub.py --workspace .. -
 const OFFLINE_WORKBENCH_HINT := "Run the local hub to open live workbenches"
 const OFFLINE_EXPERIMENT_HINT := "Local Settlement Hub offline -- run hub/start-hub.ps1 or uv run hub/settlement_hub.py"
 const OWNER_AUTH_EXPERIMENT_HINT := "Owner sign-in required for repo experiments"
+const OFFLINE_ARTIFACT_HINT := "Local Settlement Hub offline -- run hub/start-hub.ps1 or uv run hub/settlement_hub.py"
+const OWNER_AUTH_ARTIFACT_HINT := "Owner sign-in required to save live repo artifacts"
+const MAX_ARTIFACT_BYTES := 1048576
+const MAX_HUB_POLICY_BYTES := 16 * 1024 * 1024
 const LAB_PROXIMITY_RADIUS_M := 9.0
+
+const LAB_ARTIFACT_REPOS: Dictionary = {
+	"workshop": "humanoid-robotics",
+	"workshop_experiments": "humanoid-robotics",
+	"motor_lab": "humanoid-robotics",
+	"bioprinting": "bioprinting-workbench",
+	"regen": "regen-workbench",
+	"grow": "rural-florida-agriculture",
+}
+
+const REPO_CANONICAL_LAB_KEY: Dictionary = {
+	"humanoid-robotics": "workshop_experiments",
+	"bioprinting-workbench": "bioprinting",
+	"regen-workbench": "regen",
+	"rural-florida-agriculture": "grow",
+}
 
 ## Explicit allowlisted lab-to-hub experiment specs mirroring hub/registry.default.json.
 const LAB_EXPERIMENT_SPECS: Dictionary = {
@@ -207,12 +230,12 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"anchor_keys": [],
 	},
 	{
-		"id": "base-editing-evidence",
-		"title": "Base Editing Evidence",
+		"id": "base-editing-hub",
+		"title": "Base Editing Hub",
 		"zone_id": "bio_wing",
-		"description": "Evidence-scope audits, nucleotide-conversion classifiers, and cell-count denominator analysis.",
+		"description": "CRISPR, DNA/RNA base and prime editing workbench, GRCh38 locus analyzer, diploid mosaicism simulator, and primary-literature evidence catalog.",
 		"feed_adapter": "generic",
-		"ui_kind": "cli",
+		"ui_kind": "static",
 		"hub_port": 8715,
 		"anchor_keys": [],
 	},
@@ -242,6 +265,8 @@ var last_action_result: Dictionary = {}
 var last_merge_result: Dictionary = {}
 var last_save_sync_info: Dictionary = {}
 var lab_experiments: Dictionary = {}
+var last_artifact_saves: Dictionary = {}
+var hub_anthro_policies: Array[Dictionary] = []
 
 # Private token stored in memory only; never logged or serialized.
 var _auth_token: String = ""
@@ -252,6 +277,8 @@ var _js_wired: bool = false
 var _reconnect_countdown_sec: float = -1.0
 var _ws_peer: WebSocketPeer = null
 var _ws_connected_prev: bool = false
+var _hub_policy_load_epoch: int = 0
+var _last_artifact_emit_sig: String = ""
 
 
 func _ready() -> void:
@@ -269,6 +296,9 @@ func _exit_tree() -> void:
 			hub_js._onWorkbench = null
 			hub_js._onSaveSync = null
 			hub_js._onActionResult = null
+			hub_js._onArtifactResult = null
+			hub_js._onAnthroPolicies = null
+			hub_js._onAnthroPolicyPayload = null
 	_js_callbacks.clear()
 	_js_wired = false
 	_close_native_ws()
@@ -388,6 +418,74 @@ static func is_valid_slot_name(slot: String) -> bool:
 		if not ok:
 			return false
 	return true
+
+
+static func is_valid_artifact_filename(filename: String) -> bool:
+	if filename.is_empty():
+		return false
+	if filename.contains("/") or filename.contains("\\") or filename.contains(".."):
+		return false
+	var stem := ""
+	if filename.ends_with(".json"):
+		stem = filename.substr(0, filename.length() - 5)
+	elif filename.ends_with(".md"):
+		stem = filename.substr(0, filename.length() - 3)
+	else:
+		return false
+	if stem.is_empty() or stem.length() > 96:
+		return false
+	var c0 := stem.unicode_at(0)
+	var first_ok := (c0 >= 48 and c0 <= 57) or (c0 >= 65 and c0 <= 90) or (c0 >= 97 and c0 <= 122)
+	if not first_ok:
+		return false
+	for i in range(1, stem.length()):
+		var c := stem.unicode_at(i)
+		var ok := (
+			(c >= 48 and c <= 57)
+			or (c >= 65 and c <= 90)
+			or (c >= 97 and c <= 122)
+			or c == 45
+			or c == 46
+			or c == 95
+		)
+		if not ok:
+			return false
+	return true
+
+
+static func is_valid_anthro_policy_id(policy_id: String) -> bool:
+	var clean := policy_id.strip_edges()
+	if clean.is_empty() or clean.length() > 64:
+		return false
+	if clean.contains("..") or clean.contains("/") or clean.contains("\\"):
+		return false
+	var low := clean.to_lower()
+	if low == "__proto__" or low == "constructor" or low == "prototype":
+		return false
+	var c0 := clean.unicode_at(0)
+	var first_ok := (c0 >= 48 and c0 <= 57) or (c0 >= 65 and c0 <= 90) or (c0 >= 97 and c0 <= 122)
+	if not first_ok:
+		return false
+	for i in range(1, clean.length()):
+		var c := clean.unicode_at(i)
+		var ok := (
+			(c >= 48 and c <= 57)
+			or (c >= 65 and c <= 90)
+			or (c >= 97 and c <= 122)
+			or c == 45
+			or c == 46
+			or c == 95
+		)
+		if not ok:
+			return false
+	return true
+
+
+static func map_lab_key_to_repo_id(lab_key: String) -> String:
+	var clean := lab_key.strip_edges().to_lower()
+	if LAB_ARTIFACT_REPOS.has(clean):
+		return str(LAB_ARTIFACT_REPOS[clean])
+	return ""
 
 
 static func _is_ascii_digits(s: String) -> bool:
@@ -583,11 +681,13 @@ func _set_connection_state(next_state: String, next_role: String = "") -> void:
 	connection_state = clean_state
 	role = clean_role
 	if clean_state == "offline_static" or clean_state == "unauthenticated":
+		_hub_policy_load_epoch += 1
 		if live_overlay != null:
 			live_overlay.clear_overlays()
 		if anthro_bridge != null:
 			anthro_bridge.clear_live_anthro_metadata()
 		feeds_by_id.clear()
+		hub_anthro_policies.clear()
 		for lk in lab_experiments.keys():
 			if lab_experiments[lk] is Dictionary:
 				var entry := lab_experiments[lk] as Dictionary
@@ -805,6 +905,7 @@ func refresh_all() -> Dictionary:
 	if connection_state == "connected" and not hub_base_url.is_empty():
 		_native_fetch_json("GET", "/api/repos", null, _on_native_repos_response)
 		_native_fetch_json("GET", "/api/feeds", null, _on_native_feeds_response)
+		_native_fetch_json("GET", "/api/anthro/policies", null, _on_native_anthro_policies_response)
 		return {"ok": true, "async_pending": true}
 
 	return {"ok": false, "error": "not_connected"}
@@ -1276,6 +1377,415 @@ func stop_lab(repo_id: String) -> Dictionary:
 	return {"ok": false, "error": "not_connected"}
 
 
+func get_last_artifact_save(lab_key: String) -> Dictionary:
+	var clean := lab_key.strip_edges().to_lower()
+	if last_artifact_saves.has(clean) and last_artifact_saves[clean] is Dictionary:
+		return (last_artifact_saves[clean] as Dictionary).duplicate(true)
+	return {}
+
+
+func record_artifact_save_result(lab_key: String, result: Dictionary, from_ws: bool = false) -> Dictionary:
+	var clean_lab := lab_key.strip_edges().to_lower()
+	var copy := result.duplicate(true)
+	copy["lab_key"] = clean_lab
+	var repo_s := str(copy.get("repo_id", map_lab_key_to_repo_id(clean_lab)))
+	var rel_s := str(copy.get("relpath", copy.get("filename", "")))
+	var sha_s := str(copy.get("sha256", copy.get("commit_sha", "")))
+	var sig := "%s|%s|%s" % [repo_s, rel_s, sha_s]
+	var is_dup_ws := from_ws and not sha_s.is_empty() and sig == _last_artifact_emit_sig
+	copy["duplicate_ws"] = is_dup_ws
+	if not clean_lab.is_empty():
+		last_artifact_saves[clean_lab] = copy.duplicate(true)
+	if not is_dup_ws:
+		if not sha_s.is_empty():
+			_last_artifact_emit_sig = sig
+		artifact_saved.emit(clean_lab, copy.duplicate(true))
+	return copy
+
+
+func save_experiment_artifact(
+	lab_key: String,
+	filename: String,
+	content_text: String,
+	auto_commit: bool = true,
+	commit_message: String = ""
+) -> Dictionary:
+	_ensure_initialized()
+	var clean_lab := lab_key.strip_edges().to_lower()
+	var repo_id := map_lab_key_to_repo_id(clean_lab)
+	if repo_id.is_empty():
+		return {
+			"ok": false,
+			"reason": "unknown_lab",
+			"error": "unknown_lab",
+			"lab_key": clean_lab,
+		}
+
+	# Strictly zero outbound network or JS calls when offline.
+	if connection_state == "offline_static" or connection_state == "connecting" or connection_state == "reconnecting":
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"error": "hub_offline",
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"message": OFFLINE_ARTIFACT_HINT,
+		}
+
+	# Strictly zero outbound POSTs when unauthenticated or spectator role.
+	if not is_owner_authenticated():
+		return {
+			"ok": false,
+			"reason": "owner_auth_required",
+			"error": "owner_auth_required",
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"message": OWNER_AUTH_ARTIFACT_HINT,
+		}
+
+	var clean_file := filename.strip_edges()
+	if not is_valid_artifact_filename(clean_file):
+		return {
+			"ok": false,
+			"reason": "invalid_filename",
+			"error": "invalid_filename",
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"filename": clean_file,
+		}
+
+	var utf8_bytes := content_text.to_utf8_buffer()
+	if utf8_bytes.is_empty():
+		return {
+			"ok": false,
+			"reason": "empty_content",
+			"error": "empty_content",
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"filename": clean_file,
+		}
+	if utf8_bytes.size() > MAX_ARTIFACT_BYTES:
+		return {
+			"ok": false,
+			"reason": "payload_too_large",
+			"error": "payload_too_large",
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"filename": clean_file,
+		}
+
+	if clean_file.ends_with(".json"):
+		var parser := JSON.new()
+		if parser.parse(content_text) != OK:
+			return {
+				"ok": false,
+				"reason": "invalid_artifact_json",
+				"error": "invalid_artifact_json",
+				"lab_key": clean_lab,
+				"repo_id": repo_id,
+				"filename": clean_file,
+			}
+
+	var path := "/api/repos/%s/artifacts" % repo_id.uri_encode()
+	var body: Dictionary = {
+		"filename": clean_file,
+		"content": content_text,
+		"auto_commit": auto_commit,
+	}
+	if not commit_message.strip_edges().is_empty():
+		body["commit_message"] = commit_message.strip_edges()
+
+	if _transport != null:
+		var res := _transport_request("POST", path, body)
+		if bool(res.get("ok", false)) and res.get("data", null) is Dictionary:
+			var payload := (res["data"] as Dictionary).duplicate(true)
+			if payload.get("repo", null) is Dictionary:
+				_apply_single_repo(payload["repo"] as Dictionary)
+			payload["ok"] = true
+			payload["lab_key"] = clean_lab
+			payload["repo_id"] = str(payload.get("repo_id", repo_id))
+			payload["filename"] = str(payload.get("filename", clean_file))
+			return record_artifact_save_result(clean_lab, payload)
+		var fail := {
+			"ok": false,
+			"status": int(res.get("status", 0)),
+			"reason": str(res.get("error", "artifact_save_failed")),
+			"error": str(res.get("error", "artifact_save_failed")),
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"filename": clean_file,
+		}
+		return record_artifact_save_result(clean_lab, fail)
+
+	if OS.has_feature("web"):
+		var hub_js: Variant = _get_web_hub_bridge()
+		if hub_js != null and _is_web_hub_present():
+			hub_js.saveRepoArtifact(clean_lab, repo_id, clean_file, content_text, auto_commit, commit_message)
+			return {
+				"ok": true,
+				"async_pending": true,
+				"lab_key": clean_lab,
+				"repo_id": repo_id,
+				"filename": clean_file,
+			}
+		return {
+			"ok": false,
+			"reason": "hub_offline",
+			"error": "hub_offline",
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"filename": clean_file,
+		}
+
+	if connection_state == "connected" and not hub_base_url.is_empty():
+		_native_fetch_json("POST", path, body, func(ok: bool, status: int, data: Variant, err_msg: String) -> void:
+			if ok and data is Dictionary:
+				var payload := (data as Dictionary).duplicate(true)
+				if payload.get("repo", null) is Dictionary:
+					_apply_single_repo(payload["repo"] as Dictionary)
+				payload["ok"] = true
+				payload["lab_key"] = clean_lab
+				payload["repo_id"] = str(payload.get("repo_id", repo_id))
+				payload["filename"] = str(payload.get("filename", clean_file))
+				record_artifact_save_result(clean_lab, payload)
+			else:
+				record_artifact_save_result(clean_lab, {
+					"ok": false,
+					"status": status,
+					"reason": err_msg,
+					"error": err_msg,
+					"lab_key": clean_lab,
+					"repo_id": repo_id,
+					"filename": clean_file,
+				})
+		)
+		return {
+			"ok": true,
+			"async_pending": true,
+			"lab_key": clean_lab,
+			"repo_id": repo_id,
+			"filename": clean_file,
+		}
+
+	return {
+		"ok": false,
+		"reason": "not_connected",
+		"error": "not_connected",
+		"lab_key": clean_lab,
+		"repo_id": repo_id,
+		"filename": clean_file,
+	}
+
+
+func get_hub_anthro_policies() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for entry in hub_anthro_policies:
+		out.append(entry.duplicate(true))
+	return out
+
+
+func _apply_hub_anthro_policies(raw_policies: Array) -> void:
+	hub_anthro_policies.clear()
+	var seen: Dictionary = {}
+	for item in raw_policies:
+		if not (item is Dictionary):
+			continue
+		var d := item as Dictionary
+		var pid := str(d.get("policy_id", d.get("id", ""))).strip_edges()
+		if not is_valid_anthro_policy_id(pid) or seen.has(pid):
+			continue
+		seen[pid] = true
+		var clean_entry := {
+			"policy_id": pid,
+			"id": pid,
+			"filename": str(d.get("filename", "%s.json" % pid)),
+			"quality": str(d.get("quality", "hub_policy")),
+			"training_steps": maxi(0, int(d.get("training_steps", 0))),
+			"task": str(d.get("task", "stand_balance")),
+			"is_untrained": bool(d.get("is_untrained", false)),
+			"physics_xml_sha256": str(d.get("physics_xml_sha256", "")).strip_edges().to_lower(),
+			"source_relpath": str(d.get("source_relpath", "")),
+			"bytes": maxi(0, int(d.get("bytes", 0))),
+			"mtime_utc": str(d.get("mtime_utc", "")),
+			"source": "hub_repo",
+		}
+		hub_anthro_policies.append(clean_entry)
+	if anthro_bridge != null:
+		anthro_bridge.set_hub_discovered_policies(hub_anthro_policies)
+	hub_anthro_policies_updated.emit(get_hub_anthro_policies())
+
+
+func fetch_hub_anthro_policies() -> Dictionary:
+	_ensure_initialized()
+	if not is_hub_connected():
+		var code := "hub_offline" if connection_state == "offline_static" else "not_connected"
+		return {"ok": false, "reason": code, "error": code, "policies": []}
+
+	if _transport != null:
+		var res := _transport_request("GET", "/api/anthro/policies", null)
+		if bool(res.get("ok", false)) and res.get("data", null) is Dictionary:
+			var data_d := res["data"] as Dictionary
+			var arr: Variant = data_d.get("policies", [])
+			if arr is Array:
+				_apply_hub_anthro_policies(arr as Array)
+				return {"ok": true, "policies": get_hub_anthro_policies()}
+		return {
+			"ok": false,
+			"status": int(res.get("status", 0)),
+			"reason": str(res.get("error", "policies_fetch_failed")),
+			"error": str(res.get("error", "policies_fetch_failed")),
+			"policies": [],
+		}
+
+	if OS.has_feature("web"):
+		var hub_js: Variant = _get_web_hub_bridge()
+		if hub_js != null and _is_web_hub_present():
+			hub_js.fetchAnthroPolicies()
+			return {"ok": true, "async_pending": true, "policies": get_hub_anthro_policies()}
+		return {"ok": false, "reason": "hub_offline", "error": "hub_offline", "policies": []}
+
+	if not hub_base_url.is_empty():
+		_native_fetch_json("GET", "/api/anthro/policies", null, _on_native_anthro_policies_response)
+		return {"ok": true, "async_pending": true, "policies": get_hub_anthro_policies()}
+
+	return {"ok": false, "reason": "not_connected", "error": "not_connected", "policies": []}
+
+
+func cancel_pending_hub_policy_loads() -> int:
+	_hub_policy_load_epoch += 1
+	return _hub_policy_load_epoch
+
+
+func get_hub_policy_load_epoch() -> int:
+	return _hub_policy_load_epoch
+
+
+func handle_async_hub_policy_payload(payload: Dictionary) -> Dictionary:
+	var req_epoch := int(payload.get("load_epoch", 0))
+	var policy_id := str(payload.get("policy_id", "")).strip_edges()
+	if not is_hub_connected():
+		return {"ok": false, "ignored": true, "reason": "disconnected", "policy_id": policy_id}
+	if req_epoch > 0 and req_epoch != _hub_policy_load_epoch:
+		return {"ok": false, "ignored": true, "reason": "stale_policy_load", "policy_id": policy_id}
+
+	var ok := bool(payload.get("ok", false))
+	var json_text := str(payload.get("json_text", ""))
+	var auto_sel := bool(payload.get("auto_select", true))
+	if not ok or json_text.is_empty():
+		var err_code := str(payload.get("error", "policy_fetch_failed")).strip_edges()
+		if err_code.is_empty():
+			err_code = "empty_policy_json" if ok else "policy_fetch_failed"
+		var fail_res: Dictionary = {
+			"ok": false,
+			"policy_id": policy_id,
+			"status": int(payload.get("status", 0)),
+			"reason": err_code,
+			"error": err_code,
+			"source": "hub_repo",
+		}
+		if anthro_bridge != null:
+			anthro_bridge.record_policy_load_error(policy_id, err_code, err_code, "hub_repo")
+		hub_policy_load_failed.emit(policy_id, fail_res.duplicate(true))
+		return fail_res
+
+	if json_text.to_utf8_buffer().size() > MAX_HUB_POLICY_BYTES:
+		var big_res := {
+			"ok": false,
+			"policy_id": policy_id,
+			"reason": "policy_too_large",
+			"error": "Hub policy exceeds 16 MiB limit",
+			"source": "hub_repo",
+		}
+		if anthro_bridge != null:
+			anthro_bridge.record_policy_load_error(policy_id, "policy_too_large", "Hub policy exceeds 16 MiB limit", "hub_repo")
+		hub_policy_load_failed.emit(policy_id, big_res.duplicate(true))
+		return big_res
+
+	if anthro_bridge == null:
+		return {"ok": false, "reason": "anthro_bridge_unavailable", "error": "anthro_bridge_unavailable", "policy_id": policy_id}
+	var reg := anthro_bridge.register_uploaded_policy_json(policy_id, json_text, auto_sel, "hub_repo")
+	if not bool(reg.get("ok", false)):
+		hub_policy_load_failed.emit(policy_id, reg.duplicate(true))
+	return reg
+
+
+func load_hub_anthro_policy(policy_id: String, auto_select: bool = true) -> Dictionary:
+	_ensure_initialized()
+	var clean_id := policy_id.strip_edges()
+	var low_id := clean_id.to_lower()
+	if not is_valid_anthro_policy_id(clean_id) or low_id == "manual" or low_id == "smoke_untrained":
+		return {
+			"ok": false,
+			"reason": "invalid_policy_id",
+			"error": "invalid_policy_id",
+			"policy_id": clean_id,
+		}
+
+	if not is_hub_connected():
+		var code := "hub_offline" if connection_state == "offline_static" else "not_connected"
+		return {"ok": false, "reason": code, "error": code, "policy_id": clean_id}
+
+	_hub_policy_load_epoch += 1
+	var req_epoch := _hub_policy_load_epoch
+	var path := "/api/anthro/policies/%s" % clean_id.uri_encode()
+
+	if _transport != null:
+		var res := _transport_request("GET", path, null)
+		if not bool(res.get("ok", false)):
+			var err_code := str(res.get("error", "policy_fetch_failed"))
+			var fail := {
+				"ok": false,
+				"status": int(res.get("status", 0)),
+				"reason": err_code,
+				"error": err_code,
+				"policy_id": clean_id,
+				"source": "hub_repo",
+			}
+			if anthro_bridge != null:
+				anthro_bridge.record_policy_load_error(clean_id, err_code, err_code, "hub_repo")
+			hub_policy_load_failed.emit(clean_id, fail.duplicate(true))
+			return fail
+		var raw_json := ""
+		if res.get("raw_text", null) is String:
+			raw_json = str(res["raw_text"])
+		elif res.get("data", null) is String:
+			raw_json = str(res["data"])
+		elif res.get("data", null) is Dictionary:
+			raw_json = JSON.stringify(res["data"])
+		return handle_async_hub_policy_payload({
+			"ok": not raw_json.is_empty(),
+			"policy_id": clean_id,
+			"auto_select": auto_select,
+			"load_epoch": req_epoch,
+			"status": int(res.get("status", 200)),
+			"error": "" if not raw_json.is_empty() else "empty_policy_json",
+			"json_text": raw_json,
+		})
+
+	if OS.has_feature("web"):
+		var hub_js: Variant = _get_web_hub_bridge()
+		if hub_js != null and _is_web_hub_present():
+			hub_js.loadAnthroPolicy(clean_id, auto_select, req_epoch)
+			return {"ok": true, "async_pending": true, "policy_id": clean_id, "load_epoch": req_epoch}
+		return {"ok": false, "reason": "hub_offline", "error": "hub_offline", "policy_id": clean_id}
+
+	if not hub_base_url.is_empty():
+		_native_fetch_text("GET", path, func(ok: bool, status: int, raw_text: String, err_msg: String) -> void:
+			handle_async_hub_policy_payload({
+				"ok": ok,
+				"policy_id": clean_id,
+				"auto_select": auto_select,
+				"load_epoch": req_epoch,
+				"status": status,
+				"error": err_msg,
+				"json_text": raw_text,
+			})
+		)
+		return {"ok": true, "async_pending": true, "policy_id": clean_id, "load_epoch": req_epoch}
+
+	return {"ok": false, "reason": "not_connected", "error": "not_connected", "policy_id": clean_id}
+
+
 func save_slot_to_hub(slot: String, payload_dict: Variant) -> Dictionary:
 	var clean_slot := slot.strip_edges()
 	if not is_valid_slot_name(clean_slot):
@@ -1506,6 +2016,8 @@ func get_hub_snapshot() -> Dictionary:
 		"workbench_repo_id": workbench_repo_id,
 		"repos": repo_summaries,
 		"lab_experiments": _build_lab_experiments_snapshot(),
+		"last_artifact_saves": last_artifact_saves.duplicate(true),
+		"hub_anthro_policies": get_hub_anthro_policies(),
 	}
 
 
@@ -1588,6 +2100,21 @@ func _handle_ws_event(event_dict: Dictionary) -> void:
 				_sync_lab_experiments_from_action(repo_id, action_id, event_dict)
 				action_completed.emit(repo_id, event_dict.duplicate(true))
 
+		"repo.artifact_saved":
+			var art_repo_id := str(event_dict.get("repo_id", "")).strip_edges()
+			var matched_lab := str(REPO_CANONICAL_LAB_KEY.get(art_repo_id, ""))
+			if matched_lab.is_empty():
+				for lk in LAB_ARTIFACT_REPOS.keys():
+					if str(LAB_ARTIFACT_REPOS[lk]) == art_repo_id:
+						matched_lab = str(lk)
+						break
+			var art_payload := event_dict.duplicate(true)
+			art_payload["ok"] = true
+			if not matched_lab.is_empty():
+				record_artifact_save_result(matched_lab, art_payload, true)
+			else:
+				artifact_saved.emit(art_repo_id, art_payload)
+
 		"repo.merged":
 			var repo_id := str(event_dict.get("repo_id", ""))
 			last_merge_result = event_dict.duplicate(true)
@@ -1599,6 +2126,8 @@ func _handle_ws_event(event_dict: Dictionary) -> void:
 			if anthro_bridge != null:
 				anthro_bridge.apply_live_anthro_update(payload)
 			anthro_model_updated.emit(payload)
+			if _transport == null and not OS.has_feature("web") and is_hub_connected() and not hub_base_url.is_empty():
+				fetch_hub_anthro_policies()
 
 		"save.updated":
 			var slot := str(event_dict.get("slot", ""))
@@ -1729,6 +2258,9 @@ func _wire_web_hub_callbacks() -> void:
 	var cb_wb := JavaScriptBridge.create_callback(_on_js_workbench_state)
 	var cb_save := JavaScriptBridge.create_callback(_on_js_save_sync)
 	var cb_act := JavaScriptBridge.create_callback(_on_js_hub_action_result)
+	var cb_art := JavaScriptBridge.create_callback(_on_js_hub_artifact_result)
+	var cb_pols := JavaScriptBridge.create_callback(_on_js_hub_anthro_policies)
+	var cb_pol_payload := JavaScriptBridge.create_callback(_on_js_hub_anthro_policy_payload)
 
 	_js_callbacks.append(cb_state)
 	_js_callbacks.append(cb_repos)
@@ -1737,6 +2269,9 @@ func _wire_web_hub_callbacks() -> void:
 	_js_callbacks.append(cb_wb)
 	_js_callbacks.append(cb_save)
 	_js_callbacks.append(cb_act)
+	_js_callbacks.append(cb_art)
+	_js_callbacks.append(cb_pols)
+	_js_callbacks.append(cb_pol_payload)
 
 	hub_js._onState = cb_state
 	hub_js._onRepos = cb_repos
@@ -1745,6 +2280,9 @@ func _wire_web_hub_callbacks() -> void:
 	hub_js._onWorkbench = cb_wb
 	hub_js._onSaveSync = cb_save
 	hub_js._onActionResult = cb_act
+	hub_js._onArtifactResult = cb_art
+	hub_js._onAnthroPolicies = cb_pols
+	hub_js._onAnthroPolicyPayload = cb_pol_payload
 	_js_wired = true
 
 
@@ -1850,6 +2388,56 @@ func _on_js_hub_action_result(js_args: Array) -> void:
 			action_completed.emit(repo_id, fail)
 
 
+func _on_js_hub_artifact_result(js_args: Array) -> void:
+	if js_args.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(str(js_args[0]))
+	if not (parsed is Dictionary):
+		return
+	var d := parsed as Dictionary
+	var lab_key := str(d.get("lab_key", "")).strip_edges().to_lower()
+	var repo_id := str(d.get("repo_id", "")).strip_edges()
+	var ok := bool(d.get("ok", false))
+	if ok and d.get("data", null) is Dictionary:
+		var payload := (d["data"] as Dictionary).duplicate(true)
+		if payload.get("repo", null) is Dictionary:
+			_apply_single_repo(payload["repo"] as Dictionary)
+		payload["ok"] = true
+		payload["lab_key"] = lab_key
+		payload["repo_id"] = str(payload.get("repo_id", repo_id))
+		payload["filename"] = str(payload.get("filename", d.get("filename", "")))
+		record_artifact_save_result(lab_key, payload)
+	else:
+		record_artifact_save_result(lab_key, {
+			"ok": false,
+			"lab_key": lab_key,
+			"repo_id": repo_id,
+			"filename": str(d.get("filename", "")),
+			"status": int(d.get("status", 0)),
+			"reason": str(d.get("error", "artifact_save_failed")),
+			"error": str(d.get("error", "artifact_save_failed")),
+		})
+
+
+func _on_js_hub_anthro_policies(js_args: Array) -> void:
+	if js_args.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(str(js_args[0]))
+	if parsed is Dictionary and (parsed as Dictionary).get("policies", null) is Array:
+		_apply_hub_anthro_policies((parsed as Dictionary)["policies"] as Array)
+	elif parsed is Array:
+		_apply_hub_anthro_policies(parsed as Array)
+
+
+func _on_js_hub_anthro_policy_payload(js_args: Array) -> void:
+	if js_args.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(str(js_args[0]))
+	if not (parsed is Dictionary):
+		return
+	handle_async_hub_policy_payload(parsed as Dictionary)
+
+
 # ==============================================================================
 # Native Desktop HTTP / WebSocket Runtime (Lazy; Never Used When Offline Static)
 # ==============================================================================
@@ -1936,6 +2524,42 @@ func _on_native_repos_response(ok: bool, _status: int, data: Variant, _err: Stri
 func _on_native_feeds_response(ok: bool, _status: int, data: Variant, _err: String) -> void:
 	if ok and data is Dictionary:
 		_apply_feeds_payload(data as Dictionary)
+
+
+func _on_native_anthro_policies_response(ok: bool, _status: int, data: Variant, _err: String) -> void:
+	if ok and data is Dictionary and (data as Dictionary).get("policies", null) is Array:
+		_apply_hub_anthro_policies((data as Dictionary)["policies"] as Array)
+
+
+func _native_fetch_text(
+	method: String,
+	path: String,
+	callback: Callable,
+	timeout_sec: float = 20.0
+) -> void:
+	if hub_base_url.is_empty() or not is_inside_tree():
+		callback.call(false, 0, "", "hub_not_ready")
+		return
+	var req := HTTPRequest.new()
+	req.timeout = maxf(1.0, timeout_sec)
+	add_child(req)
+	var headers := PackedStringArray(["Accept: application/json", "Origin: %s" % hub_base_url])
+	if not _auth_token.is_empty():
+		headers.append("Authorization: Bearer %s" % _auth_token)
+	var http_method := HTTPClient.METHOD_GET if method.to_upper() == "GET" else HTTPClient.METHOD_POST
+	req.request_completed.connect(func(result: int, response_code: int, _resp_headers: PackedStringArray, resp_body: PackedByteArray) -> void:
+		req.queue_free()
+		if result != HTTPRequest.RESULT_SUCCESS:
+			callback.call(false, response_code, "", "http_transport_error_%d" % result)
+			return
+		var text := resp_body.get_string_from_utf8()
+		var is_ok := response_code >= 200 and response_code < 300
+		callback.call(is_ok, response_code, text if is_ok else "", "" if is_ok else ("http_%d" % response_code))
+	)
+	var err := req.request(hub_base_url + path, headers, http_method, "")
+	if err != OK:
+		req.queue_free()
+		callback.call(false, 0, "", "http_request_init_failed")
 
 
 func _native_fetch_json(

@@ -43,19 +43,20 @@
         "category": "buildable"
       },
       "tier1_glb": "res://assets/tier1/battery_cabinet_20kwh.glb",
-      "tier1_sha256": "1233182bcc4b1e02d952f33a1ce38bd07424e2b3c44419a08a10ca25e2320e77",
-      "tier1_bytes": 76588,
+      "tier1_sha256": "8d2a7d7bf3aca811e2313e63ce047d4da3c8f9db50949d0bb863c7eb10cddc1f",
+      "tier1_bytes": 408668,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 568,
-        "lod1": 240,
-        "lod2": 72
+        "lod0": 2743,
+        "lod1": 1174,
+        "lod2": 469
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "solar_panel_row_5kw": {
       "tier0_procedural": {
@@ -70,19 +71,20 @@
         "category": "buildable"
       },
       "tier1_glb": "res://assets/tier1/solar_panel_row_5kw.glb",
-      "tier1_sha256": "bcb057054d3de74a16f71552bf6b67313a626cdde7ce64f32ef740fc02076973",
-      "tier1_bytes": 77708,
+      "tier1_sha256": "b40ab9d7e23e06f39f2df0f697fcb48a1e0937968d2dae674b99f9ab78588ca5",
+      "tier1_bytes": 366432,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 516,
-        "lod1": 312,
-        "lod2": 156
+        "lod0": 2940,
+        "lod1": 1254,
+        "lod2": 508
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "water_cistern_200l": {
       "tier0_procedural": {
@@ -97,19 +99,20 @@
         "category": "buildable"
       },
       "tier1_glb": "res://assets/tier1/water_cistern_200l.glb",
-      "tier1_sha256": "10a48de65530b41863968456513235f28ad4a628c0af5b6a7243c952ba930e38",
-      "tier1_bytes": 70144,
+      "tier1_sha256": "d349378a1391ae726db53383d0255682aef91a497298c9448098624e81bf5a6c",
+      "tier1_bytes": 362116,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 616,
-        "lod1": 280,
-        "lod2": 104
+        "lod0": 2742,
+        "lod1": 1176,
+        "lod2": 470
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "drone_printer_r2": {
       "tier0_procedural": {
@@ -207,19 +210,20 @@
         "category": "buildable"
       },
       "tier1_glb": "res://assets/tier1/storage_shelf.glb",
-      "tier1_sha256": "e95bbe9aa7be83697e7a6e4a01c96abb70dd96631a4d70de2fb35ad208b98c12",
-      "tier1_bytes": 75652,
+      "tier1_sha256": "5ef73d05b54ffa1b48d275c6090e90df79c4cce0a3b2238038da2131f6fd607d",
+      "tier1_bytes": 442684,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 612,
-        "lod1": 168,
-        "lod2": 132
+        "lod0": 2941,
+        "lod1": 1275,
+        "lod2": 565
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "robot_charger_pad": {
       "tier0_procedural": {
@@ -234,19 +238,20 @@
         "category": "buildable"
       },
       "tier1_glb": "res://assets/tier1/robot_charger_pad.glb",
-      "tier1_sha256": "67ae674d9476434a0b6c7c15318228192264deacc45d79438601d02899a18afa",
-      "tier1_bytes": 32768,
+      "tier1_sha256": "c556f9ad59642b50496280528aefb125734c14700582a6cbfc3fe07162e75792",
+      "tier1_bytes": 270420,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 128,
-        "lod1": 96,
-        "lod2": 72
+        "lod0": 2548,
+        "lod1": 1096,
+        "lod2": 450
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "air_scrubber_unit": {
       "tier0_procedural": {
@@ -316,19 +321,20 @@
         "category": "buildable"
       },
       "tier1_glb": "res://assets/tier1/surface_shed_module.glb",
-      "tier1_sha256": "a1b1c8aa3fcd431d985d4e5ba17b5689dc79815209208d52622a74bac51ed93a",
-      "tier1_bytes": 64260,
+      "tier1_sha256": "f72d96503a128d664ca07cc11e869765e34e5e513ddda5f4cdf66e7f308b1618",
+      "tier1_bytes": 396804,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 492,
-        "lod1": 144,
-        "lod2": 120
+        "lod0": 2940,
+        "lod1": 1254,
+        "lod2": 508
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "chassis_humanoid_std": {
       "tier0_procedural": {
@@ -833,19 +839,20 @@
         "category": "activity_prop"
       },
       "tier1_glb": "res://assets/tier1/animal_pen_shelter.glb",
-      "tier1_sha256": "1de71d10375209aa6c7b70ff082f3381914c27b37cbfe17fc2ee02cf14fb076a",
-      "tier1_bytes": 63512,
+      "tier1_sha256": "9306933a84f05e3d4ffe2cda0c7e6d2319f2a1866f1f7c6396eebc2477b35d5c",
+      "tier1_bytes": 413648,
       "lod_distances_m": [
         0.0,
         14.0,
         28.0
       ],
       "lod_tris": {
-        "lod0": 516,
-        "lod1": 168,
-        "lod2": 108
+        "lod0": 2446,
+        "lod1": 1030,
+        "lod2": 428
       },
-      "source_provenance": "blender_bpy_pbr"
+      "source_provenance": "ai_ingested",
+      "source_kind": "ai_ingested"
     },
     "sports_court_ball": {
       "tier0_procedural": {
