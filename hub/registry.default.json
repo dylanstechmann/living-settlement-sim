@@ -515,29 +515,26 @@
       ]
     },
     {
-      "id": "base-editing-evidence",
-      "title": "Base Editing Evidence",
-      "rel_path": "base-editing-evidence",
+      "id": "base-editing-hub",
+      "title": "Base Editing Hub",
+      "rel_path": "base-editing-hub",
       "zone_id": "bio_wing",
-      "description": "Evidence-scope audits, nucleotide-conversion classifiers, and cell-count denominator analysis.",
+      "description": "CRISPR, DNA/RNA base and prime editing workbench, GRCh38 locus analyzer, diploid mosaicism simulator, and primary-literature evidence catalog.",
       "feed_adapter": "generic",
       "ui": {
-        "kind": "cli",
-        "hub_port": 8715
+        "kind": "static",
+        "hub_port": 8715,
+        "static_dir": "docs"
       },
       "actions": [
         {
-          "id": "run_tests",
-          "label": "Run Pytest Suite",
-          "description": "Run base-editing evidence verification tests.",
+          "id": "verify_hub",
+          "label": "Run Hub Verification Suite",
+          "description": "Verify receipts, GRCh38 loci, modality supplement, web bundle parity, and full unittest suite.",
           "argv": [
             "python3",
             "-B",
-            "-m",
-            "pytest",
-            "-p",
-            "no:cacheprovider",
-            "-q"
+            "scripts/verify_hub.py"
           ],
           "params": {},
           "timeout_sec": 120

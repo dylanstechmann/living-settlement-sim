@@ -4,7 +4,7 @@ The **Living Settlement Hub** (`hub/settlement_hub.py`) is a local, self-hosted 
 
 > **Project Framing & Provenance Notice**
 > - This hub is part of a **personal hobby and learning project** developed with **AI-assisted coding and verification**.
-> - Agent-run test runs, hub actions, and recorded worktree artifacts (`settlement-sim/runs/...`, `settlement-sim/sessions/...`) are distinct from work personally reviewed or merged by the repository owner.
+> - Agent-run test runs, hub actions, and recorded worktree artifacts (`settlement-sim/runs/...`, `settlement-sim/sessions/...`, `experiments/settlement_runs/...`) are distinct from work personally reviewed or merged by the repository owner.
 
 ## Quickstart
 
@@ -73,6 +73,20 @@ When the simulator is hosted through the Local Settlement Hub and signed in as o
 
 On static GitHub Pages (or before owner sign-in), these buttons fail closed offline (`hub_offline` or `owner_auth_required`) with zero outbound network requests and zero console or HTTP errors.
 
+## Two-Way Game-to-Repo Artifacts, Auto-Discovered RL Policies & Opt-In `/spectator` Gallery (Milestone 9)
+
+- **Owner-Only Two-Way Experiment Artifact Persistence (`POST /api/repos/<repo_id>/artifacts`):**
+  - Authenticated owner sessions (cookie + same-origin `Origin` header, or `Authorization: Bearer <owner.token>`) can save in-game experiment reports from the Workshop Experiments (`humanoid-robotics`), Bioprinting (`bioprinting-workbench`), and Grow Room (`rural-florida-agriculture`) consoles directly into the target repository's isolated `settlement-sim/live` worktree under `experiments/settlement_runs/<filename>`.
+  - Strict guardrails enforce `^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(json|md)$` (rejecting `/`, `\`, `..`, leading `.`, and Windows reserved device names), `<= 1 MiB` UTF-8 content, valid JSON for `.json` payloads, `O_NOFOLLOW` symlink rejection, single-file `--only` git commits on `settlement-sim/live`, and `repo.artifact_saved` WebSocket broadcasts. Your primary repository checkout is **never** modified automatically.
+  - On static GitHub Pages without a local hub, `"Save Run to Live Repo"` buttons stay cleanly disabled (`hub_offline`) with zero outbound network requests.
+- **Auto-Discovered Anthro-01 RL Policies (`GET /api/anthro/policies` & `GET /api/anthro/policies/<policy_id>`):**
+  - Scans `humanoid-robotics` (worktree + checkout, read-only, skipping symlinks) across `robots/anthro-01/policies/*.json` and `rl/runs/**/*.json` (depth `<= 3`, `<= 32` entries, `<= 16 MiB` per file), validating `humanoid-robotics/anthro-policy/1` schema/dimensions (`1515 -> 416`), rejecting prototype-pollution keys, caching metadata by `(path, mtime_ns, size)`, and disambiguating duplicate stems with multi-segment paths and deterministic hash suffixes.
+  - Served with `Cross-Origin-Resource-Policy: cross-origin` so the COOP/COEP Motor Lab can list `[Hub]` checkpoints (`Refresh Hub Policies`) alongside client-side `"Load Policy JSON..."`.
+- **Opt-In Read-Only `/spectator` Research Gallery (`GET /spectator`, `GET /api/spectator/summary`):**
+  - Strictly **disabled by default**: both `/spectator` and `/api/spectator/summary` return `HTTP 403` (`spectators_disabled`) unless the hub is explicitly launched with `--spectators`.
+  - When enabled (`uv run hub/settlement_hub.py --workspace .. --spectators`), serves a dark Bell Labs read-only dashboard (`hub/static/spectator.html` + `hub/static/spectator.js`) with strict `Content-Security-Policy`, `X-Frame-Options: DENY`, and `X-Content-Type-Options: nosniff`, displaying sanitized repository sync status, artifact counts, discovered RL policy summaries, and latest save metadata with zero write controls, zero terminal links, zero host paths, and zero tokens.
+  - **Exposure Note:** `--spectators` permits unauthenticated read-only access to `/spectator` and `/api/spectator/summary` on the bound interface; keep the hub on `127.0.0.1` unless you intentionally combine it with `--lan`.
+
 ## CLI Flags Reference
 
 | Flag | Default | Description |
@@ -81,7 +95,7 @@ On static GitHub Pages (or before owner sign-in), these buttons fail closed offl
 | `--host HOST` | `127.0.0.1` (`0.0.0.0` with `--lan`) | TCP bind address. Keep `127.0.0.1` unless LAN access is explicitly intended. |
 | `--port PORT` | `8700` | Main hub TCP port (`1..65535`). Lab reverse-proxy ports are configured per repo in the registry (`8701..8715` by default). |
 | `--lan` | `False` | Bind to `0.0.0.0` for LAN access and allow non-loopback `Host`/`Origin` headers (prints a security warning; off by default). |
-| `--spectators` | `False` | Enable read-only `spectator.token` authentication (off by default). |
+| `--spectators` | `False` | Enable read-only `spectator.token` authentication AND unauthenticated read-only `/spectator` gallery + `/api/spectator/summary` (off by default; HTTP `403` otherwise). |
 | `--push` | `False` | Permit guarded merge requests with `{"push": true}` to push to git remotes (off by default). |
 | `--open` | `False` | Open `http://127.0.0.1:<port>/` in the default web browser after startup. |
 | `--data-dir PATH` | OS external default | External hub data directory (overrides `SETTLEMENT_HUB_DATA_DIR` and OS defaults). |
@@ -124,7 +138,7 @@ Layout inside `<data_dir>`:
 - **Loopback default:** Binds strictly to `127.0.0.1:8700` unless `--lan` or a non-loopback `--host` is explicitly requested. `--lan`, `--spectators`, and `--push` are all **off by default**.
 - **Strict Host, Origin, and CSWSH guards:** API routes (`/api/*`), WebSockets (`/api/events`, `/term/<repo_id>/ws`), and per-lab proxy servers (`:8701..:8715`) validate `Host` (mitigating DNS rebinding), `Sec-Fetch-Site`, and `Origin`/`Referer`. Cookie-authenticated mutating requests and WebSocket upgrades require an exact same-origin `Origin` header.
 - **Cross-port iframe isolation (`:8700` vs `:8701..:8715`):** Each registered lab UI is served from its dedicated hub port (`8701+`) with `Cross-Origin-Resource-Policy: cross-origin`, `Cross-Origin-Embedder-Policy: credentialless`, and rewritten CSP3 `frame-ancestors` permitting only the hub origin so the COOP/COEP Godot app can embed lab panels safely while stripping hub cookies and auth headers before forwarding upstream.
-- **Read-only `--spectators` mode (off by default):** Spectators can view feeds, repo statuses, saves, and safe (`GET`/`HEAD`/`OPTIONS`) static lab views, but are forbidden (`403`) from running actions, committing sessions, merging, starting/stopping command labs, or accessing terminals. Spectator sessions can never evict owner sessions.
+- **Read-only `--spectators` mode (off by default):** Spectators can view feeds, repo statuses, saves, discovered RL policies, the read-only `/spectator` gallery, and safe (`GET`/`HEAD`/`OPTIONS`) static lab views, but are forbidden (`403`) from running actions, saving artifacts, committing sessions, merging, starting/stopping command labs, or accessing terminals. Spectator sessions can never evict owner sessions, and `/spectator` + `/api/spectator/summary` return `403 spectators_disabled` whenever `--spectators` is not passed.
 - **Allowlisted argv-only actions:** Repository actions are declared statically in `hub/registry.default.json` and executed via `asyncio.create_subprocess_exec` (`shell=False`) with typed/regex-validated parameters, a minimal environment allowlist, bounded output capture (`256 KiB` per stream), and process-group timeout termination.
 - **Confined read-only file viewer (`/files/<repo_id>/...`):** Strictly confined to the repository's `settlement-sim/live` worktree (rejecting `..`, backslashes, NUL bytes, and symlink escapes), rendering HTML-escaped source previews and sandboxed raw views (`?raw=1`).
 - **Owner-only browser terminal (`/term/<repo_id>`):** Uses vendored, SHA-256-verified `@xterm/xterm` (`6.0.0`) and `@xterm/addon-fit` (`0.11.0`) under `hub/static/vendor/xterm/` (zero external CDN requests) backed by an owner-authenticated POSIX PTY. On native Windows without POSIX `pty`, the hub falls back gracefully with a notice to run under WSL2, Linux/macOS, or the dev container while keeping the read-only file viewer available.
@@ -135,7 +149,7 @@ Layout inside `<data_dir>`:
 > When the hub initializes a registered repository, it creates a local branch named `settlement-sim/live` and registers an isolated git worktree under `<data_dir>/worktrees/<repo_id>` inside that repository's `.git/worktrees/` metadata.
 >
 > - The hub **never edits your working tree or checks out / modifies your active branches** automatically.
-> - All action outputs (`settlement-sim/runs/<run_id>/...`) and lab session logs (`settlement-sim/sessions/<session_id>.json`) are committed exclusively to `settlement-sim/live` inside the hub's isolated worktree.
+> - All action outputs (`settlement-sim/runs/<run_id>/...`), lab session logs (`settlement-sim/sessions/<session_id>.json`), and saved simulation experiment artifacts (`experiments/settlement_runs/<filename>`) are committed exclusively to `settlement-sim/live` inside the hub's isolated worktree.
 > - Every `--watch-interval` seconds (default `5.0 s`), the background watcher checks your active branch `HEAD` and cleanly fast-forwards or rebases `settlement-sim/live` when safe, or marks `sync_state: "needs_attention"` (emitting `repo.needs_attention` with `reason: "rebase_conflict"`) without touching your checkout.
 > - Merging `settlement-sim/live` back into your working branch happens **only** when the owner explicitly triggers guarded Merge (`POST /api/repos/<repo_id>/merge`) or merges manually with git. Guarded Merge refuses with HTTP `409` unless your user checkout is completely clean (no modified, staged, or untracked files) and merges conflict-free.
 
@@ -176,7 +190,7 @@ The hub is designed to run locally on a personal laptop or workstation with zero
 ## Running Hub Tests
 
 ```bash
-# Hub Python unit & integration tests (66 tests, including Windows launcher & flag parity checks)
+# Hub Python unit & integration tests (95 tests, including M9 artifacts, policies, spectator gallery & Windows launchers)
 uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
 # Playwright live hub + Godot web E2E test (isolated temporary git repos)
