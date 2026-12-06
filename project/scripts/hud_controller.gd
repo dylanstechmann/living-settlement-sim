@@ -460,11 +460,14 @@ var _lab_exp_buttons: Dictionary = {}
 var _lab_exp_status_labels: Dictionary = {}
 var _lab_artifact_buttons: Dictionary = {}
 
-# Client-side 3-slot local save controls in SettingsSavePanel
+# Client-side 3-slot + autosave local save controls in SettingsSavePanel
 var _local_slot_meta_labels: Dictionary = {}
 var _local_slot_load_buttons: Dictionary = {}
 var _local_slot_delete_buttons: Dictionary = {}
+var _local_slot_download_buttons: Dictionary = {}
 var _local_slot_status_label: Label = null
+var _last_requested_artifact_filename: String = ""
+var _last_artifact_dispatch_result: Dictionary = {}
 
 # Lab Workbench / Hub drawer controls (Offline static hint + Native desktop workbench)
 var _selected_workbench_repo_id: String = "humanoid-robotics"
@@ -2305,7 +2308,7 @@ func request_save_experiment_artifact(lab_key: String = "workshop_experiments") 
 		and hub_client.role == "owner"
 	)
 	if not is_owner:
-		var hint := "Connect Local Hub as owner to save runs to live repo (JSON/CSV export works offline)."
+		var hint := HubClient.OFFLINE_ARTIFACT_HINT if (hub_client == null or hub_client.connection_state != "connected") else HubClient.OWNER_AUTH_ARTIFACT_HINT
 		show_toast(hint, false)
 		if _ws_status_label != null and (lab_key == "workshop_experiments" or lab_key == "workshop"):
 			_ws_status_label.text = hint
@@ -2317,12 +2320,25 @@ func request_save_experiment_artifact(lab_key: String = "workshop_experiments") 
 			"filename": filename,
 			"payload_bytes": payload_json.length(),
 		}
+	_last_requested_artifact_filename = filename
+	_last_artifact_dispatch_result = {}
 	save_experiment_artifact_requested.emit(lab_key, payload_json)
-	var ok_msg := "Queued %s (%d bytes) for Local Hub." % [filename, payload_json.length()]
-	show_toast(ok_msg, false)
-	if _ws_status_label != null and (lab_key == "workshop_experiments" or lab_key == "workshop"):
-		_ws_status_label.text = ok_msg
-		_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+	var async_or_unhandled := _last_artifact_dispatch_result.is_empty() or bool(_last_artifact_dispatch_result.get("async_pending", false))
+	if async_or_unhandled:
+		var ok_msg := "Queued %s (%d bytes) for Local Hub." % [filename, payload_json.length()]
+		show_toast(ok_msg, false)
+		if _ws_status_label != null and (lab_key == "workshop_experiments" or lab_key == "workshop"):
+			_ws_status_label.text = ok_msg
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+	elif _ws_status_label != null and (lab_key == "workshop_experiments" or lab_key == "workshop"):
+		if bool(_last_artifact_dispatch_result.get("ok", false)):
+			var rel := str(_last_artifact_dispatch_result.get("relpath", filename))
+			_ws_status_label.text = "Saved %s to live repo." % rel
+			_ws_status_label.add_theme_color_override("font_color", COL_EMERALD)
+		else:
+			var err_s := str(_last_artifact_dispatch_result.get("error", _last_artifact_dispatch_result.get("reason", "artifact_save_failed")))
+			_ws_status_label.text = "Artifact save failed: %s" % err_s
+			_ws_status_label.add_theme_color_override("font_color", COL_RED)
 	return {
 		"ok": true,
 		"reason": "queued",
@@ -3035,6 +3051,7 @@ func _refresh_workshop_panel() -> void:
 				_ws_exp_log_label.text = next_log
 
 	if _ws_exp_save_repo_btn != null:
+		var conn_state := hub_client.connection_state if hub_client != null else "offline_static"
 		var is_hub_owner := (
 			hub_client != null
 			and hub_client.connection_state == "connected"
@@ -3042,11 +3059,12 @@ func _refresh_workshop_panel() -> void:
 			and hub_client.role == "owner"
 		)
 		_ws_exp_save_repo_btn.disabled = not is_hub_owner
-		_ws_exp_save_repo_btn.tooltip_text = (
-			"Save experiment runs artifact to Local Hub live repo worktree."
-			if is_hub_owner
-			else "Offline on GitHub Pages (owner-only with Local Hub). Use Copy JSON / CSV offline."
-		)
+		if is_hub_owner:
+			_ws_exp_save_repo_btn.tooltip_text = "Save experiment runs JSON to humanoid-robotics/experiments/settlement_runs/ on settlement-sim/live"
+		elif conn_state == "offline_static" or conn_state == "connecting" or conn_state == "reconnecting":
+			_ws_exp_save_repo_btn.tooltip_text = HubClient.OFFLINE_ARTIFACT_HINT
+		else:
+			_ws_exp_save_repo_btn.tooltip_text = HubClient.OWNER_AUTH_ARTIFACT_HINT
 
 	if _ws_anthro_mode_label != null:
 		if anthro_bridge != null and anthro_bridge.is_exact_wrap_active():
@@ -6033,6 +6051,7 @@ func _build_settings_save_modal() -> void:
 		["slot_1", "Slot 1"],
 		["slot_2", "Slot 2"],
 		["slot_3", "Slot 3"],
+		["autosave", "Autosave"],
 	]
 	for sdef in slot_defs:
 		var sid := str(sdef[0])
@@ -6079,9 +6098,11 @@ func _build_settings_save_modal() -> void:
 		var dl_b := Button.new()
 		dl_b.name = "LocalSlotDownloadBtn_%s" % sid
 		dl_b.text = ".json"
+		dl_b.disabled = true
 		_style_chip_button(dl_b, COL_BORDER, false)
 		dl_b.pressed.connect(_on_local_slot_download_pressed.bind(sid))
 		row.add_child(dl_b)
+		_local_slot_download_buttons[sid] = dl_b
 
 	_local_slot_status_label = Label.new()
 	_local_slot_status_label.name = "LocalSaveSlotsStatusLabel"
@@ -9056,6 +9077,8 @@ func _build_motor_lab_modal() -> void:
 				show_toast("Loaded Hub RL policy '%s'." % pol_id, false)
 			_refresh_motor_lab_panel()
 			return
+		if hub_client != null:
+			hub_client.cancel_pending_hub_policy_loads()
 		if main_ref != null and main_ref.has_method("set_anthro_policy"):
 			main_ref.call("set_anthro_policy", pol_id)
 		elif anthro_bridge != null:
@@ -9628,11 +9651,12 @@ func refresh_local_save_slots() -> void:
 		if item is Dictionary:
 			by_id[str((item as Dictionary).get("slot_id", ""))] = item as Dictionary
 
-	var title_map := {"slot_1": "Slot 1", "slot_2": "Slot 2", "slot_3": "Slot 3"}
-	for sid in ["slot_1", "slot_2", "slot_3"]:
+	var title_map := {"slot_1": "Slot 1", "slot_2": "Slot 2", "slot_3": "Slot 3", "autosave": "Autosave"}
+	for sid in ["slot_1", "slot_2", "slot_3", "autosave"]:
 		var lbl := _local_slot_meta_labels.get(sid, null) as Label
 		var load_b := _local_slot_load_buttons.get(sid, null) as Button
 		var del_b := _local_slot_delete_buttons.get(sid, null) as Button
+		var dl_b := _local_slot_download_buttons.get(sid, null) as Button
 		var rec: Dictionary = by_id.get(sid, {}) as Dictionary
 		var occupied := bool(rec.get("occupied", false))
 		if lbl != null:
@@ -9641,7 +9665,7 @@ func refresh_local_save_slots() -> void:
 				var day_n := int(meta.get("day", 1))
 				var cash_n := int(meta.get("cash_usd", 0))
 				var fleet_n := int(meta.get("fleet_count", 0))
-				var biome_s := str(meta.get("biome_id", "rural_florida"))
+				var biome_s := str(meta.get("biome_id", BiomeConfig.DEFAULT_BIOME_ID))
 				lbl.text = "%s: Day %d | $%d | %d robots | %s" % [title_map[sid], day_n, cash_n, fleet_n, biome_s]
 				lbl.add_theme_color_override("font_color", COL_TEXT)
 			else:
@@ -9651,6 +9675,8 @@ func refresh_local_save_slots() -> void:
 			load_b.disabled = not occupied
 		if del_b != null:
 			del_b.disabled = not occupied
+		if dl_b != null:
+			dl_b.disabled = not occupied
 
 
 func _on_local_slot_save_pressed(slot_id: String) -> void:
@@ -9721,10 +9747,44 @@ func _on_local_slot_download_pressed(slot_id: String) -> void:
 	if OS.has_feature("web"):
 		var win := JavaScriptBridge.get_interface("window")
 		if win != null and win.__LIVING_SETTLEMENT_SAVES__ != null:
-			win.__LIVING_SETTLEMENT_SAVES__.downloadSlotJson(slot_id)
-			show_toast("Downloaded %s JSON." % slot_id, false)
+			var ret_raw := str(win.__LIVING_SETTLEMENT_SAVES__.downloadSlotJsonStr(slot_id))
+			var parsed: Variant = JSON.parse_string(ret_raw)
+			if parsed is Dictionary and bool((parsed as Dictionary).get("ok", false)):
+				var msg := "Downloaded %s JSON (%d bytes)." % [slot_id, int((parsed as Dictionary).get("bytes", 0))]
+				show_toast(msg, false)
+				if _local_slot_status_label != null:
+					_local_slot_status_label.text = msg
+					_local_slot_status_label.add_theme_color_override("font_color", COL_EMERALD)
+			else:
+				var err_s := str((parsed as Dictionary).get("error", "download_failed")) if parsed is Dictionary else "download_failed"
+				var err_msg := "Download failed (%s): %s" % [slot_id, err_s]
+				show_toast(err_msg, true)
+				if _local_slot_status_label != null:
+					_local_slot_status_label.text = err_msg
+					_local_slot_status_label.add_theme_color_override("font_color", COL_RED)
 			return
-	export_save_json()
+	if main_ref != null and main_ref.has_method("get_local_slot_json"):
+		var raw_ret: Variant = main_ref.call("get_local_slot_json", slot_id)
+		if raw_ret is Dictionary and bool((raw_ret as Dictionary).get("ok", false)):
+			var slot_json := str((raw_ret as Dictionary).get("json_text", ""))
+			if _save_json_text != null:
+				_save_json_text.text = slot_json
+			if DisplayServer.get_name() != "headless" and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+				DisplayServer.clipboard_set(slot_json)
+			var ok_msg := "Exported stored %s JSON (%d bytes) without changing live state." % [slot_id, slot_json.length()]
+			show_toast(ok_msg, false)
+			if _local_slot_status_label != null:
+				_local_slot_status_label.text = ok_msg
+				_local_slot_status_label.add_theme_color_override("font_color", COL_EMERALD)
+			return
+		var err_s := str((raw_ret as Dictionary).get("error", "slot_empty")) if raw_ret is Dictionary else "slot_empty"
+		var err_msg := "Export failed (%s): %s" % [slot_id, err_s]
+		show_toast(err_msg, true)
+		if _local_slot_status_label != null:
+			_local_slot_status_label.text = err_msg
+			_local_slot_status_label.add_theme_color_override("font_color", COL_RED)
+		return
+	show_toast("Local slot export unavailable for %s." % slot_id, true)
 
 
 func _populate_motor_lab_policies() -> void:

@@ -1016,6 +1016,29 @@ func register_uploaded_policy_json(
 	return ok_res
 
 
+func record_policy_load_error(
+	policy_id: String,
+	reason: String,
+	error_msg: String = "",
+	source_override: String = "hub_repo"
+) -> Dictionary:
+	ensure_data_loaded()
+	var clean_id := policy_id.strip_edges()
+	var clean_reason := reason.strip_edges() if not reason.strip_edges().is_empty() else "policy_load_failed"
+	var clean_err := error_msg.strip_edges() if not error_msg.strip_edges().is_empty() else clean_reason
+	var err_res := {
+		"ok": false,
+		"policy_id": clean_id,
+		"source": "hub_repo" if source_override == "hub_repo" else "client_upload",
+		"reason": clean_reason,
+		"error": clean_err,
+	}
+	last_policy_upload_result = err_res.duplicate(true)
+	policy_upload_completed.emit(err_res.duplicate(true))
+	state_changed.emit(get_state())
+	return err_res
+
+
 func open_web_policy_file_picker() -> bool:
 	if not OS.has_feature("web"):
 		return false

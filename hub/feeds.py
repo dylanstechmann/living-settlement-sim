@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,10 @@ MAX_ANTHRO_POLICY_BYTES = 16 * 1024 * 1024  # 16 MiB
 MAX_DISCOVERED_ANTHRO_POLICIES = 32
 MAX_ANTHRO_SCAN_CANDIDATES = 256
 MAX_RL_RUNS_DEPTH = 3
+MAX_POLICY_META_CACHE_ENTRIES = 256
+
+_POLICY_META_CACHE_LOCK = threading.Lock()
+_POLICY_META_CACHE: dict[tuple[str, int, int], dict[str, Any] | None] = {}
 
 ANTHRO_POLICY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", re.ASCII)
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$", re.ASCII)
@@ -110,17 +115,53 @@ def _read_regular_file_bounded(path: Path, root_real: Path, max_bytes: int) -> t
     return raw, st
 
 
+def _has_forbidden_policy_key_recursive(root_obj: Any) -> bool:
+    """Iteratively inspect all nested dicts/lists for prototype-polluting keys."""
+    stack: list[Any] = [root_obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                if isinstance(k, str) and k.lower() in FORBIDDEN_POLICY_IDS:
+                    return True
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            for item in cur:
+                if isinstance(item, (dict, list)):
+                    stack.append(item)
+    return False
+
+
+def _get_cached_policy_meta(file_real: Path, st_mtime_ns: int, st_size: int) -> tuple[bool, dict[str, Any] | None]:
+    cache_key = (str(file_real), int(st_mtime_ns), int(st_size))
+    with _POLICY_META_CACHE_LOCK:
+        if cache_key in _POLICY_META_CACHE:
+            val = _POLICY_META_CACHE[cache_key]
+            return True, (dict(val) if val is not None else None)
+    return False, None
+
+
+def _put_cached_policy_meta(file_real: Path, st_mtime_ns: int, st_size: int, meta: dict[str, Any] | None) -> None:
+    cache_key = (str(file_real), int(st_mtime_ns), int(st_size))
+    with _POLICY_META_CACHE_LOCK:
+        if len(_POLICY_META_CACHE) >= MAX_POLICY_META_CACHE_ENTRIES and cache_key not in _POLICY_META_CACHE:
+            oldest_key = next(iter(_POLICY_META_CACHE))
+            _POLICY_META_CACHE.pop(oldest_key, None)
+        _POLICY_META_CACHE[cache_key] = dict(meta) if meta is not None else None
+
+
 def validate_anthro_policy_bytes(raw: bytes) -> dict[str, Any] | None:
     """Validate raw policy JSON bytes fail-closed; return normalized metadata dict or None."""
     if not raw or len(raw) > MAX_ANTHRO_POLICY_BYTES:
         return None
     try:
         doc = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(doc, dict):
         return None
-    if any(k in doc for k in FORBIDDEN_POLICY_IDS):
+    if _has_forbidden_policy_key_recursive(doc):
         return None
 
     if doc.get("schema") != ANTHRO_POLICY_SCHEMA:
@@ -207,7 +248,7 @@ def validate_anthro_policy_bytes(raw: bytes) -> dict[str, Any] | None:
 
 
 def _collect_json_candidates(root_real: Path) -> list[tuple[Path, str]]:
-    """Collect candidate policy JSON files from robots/anthro-01/policies/ and rl/runs/ (depth <= 3)."""
+    """Collect candidate policy JSON files strictly inside robots/anthro-01/policies/ and rl/runs/ (depth <= 3)."""
     candidates: list[tuple[Path, str]] = []
 
     # 1. robots/anthro-01/policies/*.json
@@ -217,13 +258,13 @@ def _collect_json_candidates(root_real: Path) -> list[tuple[Path, str]]:
             pdir_real = policies_dir.resolve(strict=True)
             if pdir_real.is_relative_to(root_real) and pdir_real.is_dir():
                 for child in sorted(pdir_real.iterdir(), key=lambda p: p.name):
-                    if child.suffix.lower() != ".json":
+                    if child.is_symlink() or child.suffix.lower() != ".json":
                         continue
                     try:
                         creal = child.resolve(strict=True)
                     except (RuntimeError, OSError):
                         continue
-                    if not creal.is_relative_to(root_real) or not creal.is_file():
+                    if not creal.is_relative_to(pdir_real) or not creal.is_relative_to(root_real) or not creal.is_file():
                         continue
                     rel = creal.relative_to(root_real).as_posix()
                     candidates.append((creal, rel))
@@ -258,13 +299,13 @@ def _collect_json_candidates(root_real: Path) -> list[tuple[Path, str]]:
                     for child in children:
                         if len(candidates) >= MAX_ANTHRO_SCAN_CANDIDATES:
                             return
-                        if child.name.lower() == ".git" or child.name.startswith("."):
+                        if child.is_symlink() or child.name.lower() == ".git" or child.name.startswith("."):
                             continue
                         try:
                             creal = child.resolve(strict=True)
                         except (RuntimeError, OSError):
                             continue
-                        if not creal.is_relative_to(root_real):
+                        if not creal.is_relative_to(runs_real) or not creal.is_relative_to(root_real):
                             continue
                         if creal.is_dir():
                             if depth < MAX_RL_RUNS_DEPTH:
@@ -280,8 +321,39 @@ def _collect_json_candidates(root_real: Path) -> list[tuple[Path, str]]:
     return candidates
 
 
+def _derive_unique_policy_id(relpath: str, file_real: Path, seen_policy_ids: set[str]) -> str:
+    """Derive a clean, deterministic policy_id including rl/runs path segments and hash disambiguation on collision."""
+    stem = file_real.stem
+    if relpath.startswith("rl/runs/"):
+        sub_rel = relpath[len("rl/runs/") :]
+        if sub_rel.lower().endswith(".json"):
+            sub_rel = sub_rel[:-5]
+        parts = [p for p in sub_rel.split("/") if p]
+        raw_token = "_".join(parts) if parts else stem
+        candidate_id = _sanitize_policy_id_token(raw_token)
+    else:
+        candidate_id = _sanitize_policy_id_token(stem)
+
+    if candidate_id and candidate_id not in seen_policy_ids:
+        return candidate_id
+
+    rel_hash = hashlib.sha256(relpath.encode("utf-8")).hexdigest()[:8]
+    base = candidate_id or _sanitize_policy_id_token(stem) or "policy"
+    suffix = f"_{rel_hash}"
+    disambig = _sanitize_policy_id_token(f"{base[: 64 - len(suffix)]}{suffix}")
+    if disambig and disambig not in seen_policy_ids:
+        return disambig
+
+    for seq in range(1, 100):
+        seq_suffix = f"_{rel_hash[:5]}_{seq}"
+        fallback = _sanitize_policy_id_token(f"{base[: 64 - len(seq_suffix)]}{seq_suffix}")
+        if fallback and fallback not in seen_policy_ids:
+            return fallback
+    return ""
+
+
 def discover_anthro_policies(roots: list[Path]) -> list[tuple[dict[str, Any], Path, Path]]:
-    """Scan ordered humanoid-robotics roots read-only and return (summary_dict, resolved_file, root_real)."""
+    """Scan ordered humanoid-robotics roots read-only with stat-keyed metadata caching."""
     discovered: list[tuple[dict[str, Any], Path, Path]] = []
     seen_relpaths: set[str] = set()
     seen_policy_ids: set[str] = set()
@@ -304,23 +376,28 @@ def discover_anthro_policies(roots: list[Path]) -> list[tuple[dict[str, Any], Pa
                 continue
             scanned += 1
 
-            read_res = _read_regular_file_bounded(file_real, root_real, MAX_ANTHRO_POLICY_BYTES)
-            if read_res is None:
+            try:
+                st = os.lstat(file_real)
+            except OSError:
                 continue
-            raw_bytes, st = read_res
-            meta = validate_anthro_policy_bytes(raw_bytes)
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > MAX_ANTHRO_POLICY_BYTES:
+                continue
+
+            cache_hit, meta = _get_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size)
+            byte_len = int(st.st_size)
+            if not cache_hit:
+                read_res = _read_regular_file_bounded(file_real, root_real, MAX_ANTHRO_POLICY_BYTES)
+                if read_res is None:
+                    continue
+                raw_bytes, st = read_res
+                byte_len = len(raw_bytes)
+                meta = validate_anthro_policy_bytes(raw_bytes)
+                _put_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size, meta)
+
             if meta is None:
                 continue
 
-            stem = file_real.stem
-            parent_name = file_real.parent.name
-            if relpath.startswith("rl/runs/") and stem.lower() in GENERIC_POLICY_STEMS and parent_name != "runs":
-                candidate_id = _sanitize_policy_id_token(f"{parent_name}_{stem}")
-            else:
-                candidate_id = _sanitize_policy_id_token(stem)
-                if candidate_id in seen_policy_ids and parent_name not in ("policies", "runs"):
-                    candidate_id = _sanitize_policy_id_token(f"{parent_name}_{stem}")
-
+            candidate_id = _derive_unique_policy_id(relpath, file_real, seen_policy_ids)
             if not candidate_id or candidate_id in seen_policy_ids:
                 continue
 
@@ -337,7 +414,7 @@ def discover_anthro_policies(roots: list[Path]) -> list[tuple[dict[str, Any], Pa
                 "is_untrained": meta["is_untrained"],
                 "physics_xml_sha256": meta["physics_xml_sha256"],
                 "source_relpath": relpath,
-                "bytes": len(raw_bytes),
+                "bytes": byte_len,
                 "mtime_utc": mtime_utc,
             }
             discovered.append((summary, file_real, root_real))

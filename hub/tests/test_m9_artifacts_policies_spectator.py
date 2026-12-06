@@ -519,8 +519,8 @@ async def test_anthro_policies_discovers_policies_and_rl_runs_up_to_depth_3(
     assert by_id["rtx3080_v2"]["training_steps"] == 500000
     assert by_id["rtx3080_v2"]["is_untrained"] is False
     assert by_id["rtx3080_v2"]["physics_xml_sha256"] == sha_hex
-    assert "exports_policy" in by_id
-    assert "gpu_walk" in by_id
+    assert "run_042_exports_policy" in by_id
+    assert "live_gpu_run_gpu_walk" in by_id
 
 
 @pytest.mark.asyncio
@@ -713,3 +713,241 @@ async def test_spectator_summary_exposes_read_only_data_with_zero_leaks(
     for leak in (str(tmp_path), str(data_dir_on), _owner_token(auth_on), _spectator_token(auth_on)):
         if leak:
             assert leak not in sum_text
+
+
+@pytest.mark.asyncio
+async def test_artifact_rejects_parent_dir_symlinks_400(tmp_path: Path, aiohttp_client: Any) -> None:
+    if os.name == "nt":
+        pytest.skip("POSIX symlink test")
+    cfg, _hr_repo, _bp_repo, _dd = _setup_m9_hub(tmp_path)
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    wt_mgr = app[APP_WORKTREES]
+    client = await aiohttp_client(app)
+
+    headers = {"Authorization": f"Bearer {_owner_token(auth)}", "Origin": _same_origin_for(client)}
+    outside_dir = tmp_path / "outside_exp_dir"
+    outside_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Symlink at experiments/
+    wt_hr = wt_mgr.get_worktree_path("humanoid-robotics")
+    (wt_hr / "experiments").symlink_to(outside_dir)
+    r_exp = await client.post(
+        "/api/repos/humanoid-robotics/artifacts",
+        headers=headers,
+        json={"filename": "escape1.json", "content": '{"ok": true}'},
+    )
+    assert r_exp.status == 400
+    body_exp = await r_exp.json()
+    assert body_exp["error"] == "symlink_rejected"
+    assert str(tmp_path) not in json.dumps(body_exp)
+
+    # 2. Symlink at experiments/settlement_runs/
+    wt_bp = wt_mgr.get_worktree_path("bioprinting-workbench")
+    (wt_bp / "experiments").mkdir(parents=True, exist_ok=True)
+    (wt_bp / "experiments" / "settlement_runs").symlink_to(outside_dir)
+    r_runs = await client.post(
+        "/api/repos/bioprinting-workbench/artifacts",
+        headers=headers,
+        json={"filename": "escape2.json", "content": '{"ok": true}'},
+    )
+    assert r_runs.status == 400
+    body_runs = await r_runs.json()
+    assert body_runs["error"] == "symlink_rejected"
+    assert str(tmp_path) not in json.dumps(body_runs)
+    assert list(outside_dir.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_artifact_single_file_commit_leaves_dirty_staged_and_unstaged_files_untouched(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    cfg, _hr_repo, _bp_repo, _dd = _setup_m9_hub(tmp_path)
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    wt_mgr = app[APP_WORKTREES]
+    client = await aiohttp_client(app)
+
+    wt_path = wt_mgr.get_worktree_path("humanoid-robotics")
+    (wt_path / "staged_other.txt").write_text("staged-only\n", encoding="utf-8")
+    git_run(wt_path, "add", "staged_other.txt")
+    (wt_path / "dirty_other.txt").write_text("unstaged-only\n", encoding="utf-8")
+
+    headers = {"Authorization": f"Bearer {_owner_token(auth)}", "Origin": _same_origin_for(client)}
+    resp = await client.post(
+        "/api/repos/humanoid-robotics/artifacts",
+        headers=headers,
+        json={"filename": "only_this.json", "content": '{"isolated": 1}', "auto_commit": True},
+    )
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["committed"] is True
+
+    committed_files = git_run(wt_path, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").stdout.splitlines()
+    assert committed_files == ["experiments/settlement_runs/only_this.json"]
+
+    # Unrelated staged & unstaged files MUST remain untouched in index & working tree!
+    st_lines = git_run(wt_path, "status", "--porcelain").stdout.splitlines()
+    assert any(ln == "A  staged_other.txt" for ln in st_lines), f"expected staged_other.txt staged, got {st_lines}"
+    assert any(ln == "?? dirty_other.txt" for ln in st_lines), f"expected dirty_other.txt untracked, got {st_lines}"
+
+
+@pytest.mark.asyncio
+async def test_artifact_rejects_windows_reserved_device_names_400(tmp_path: Path, aiohttp_client: Any) -> None:
+    cfg, _hr_repo, _bp_repo, _dd = _setup_m9_hub(tmp_path)
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    client = await aiohttp_client(app)
+
+    headers = {"Authorization": f"Bearer {_owner_token(auth)}", "Origin": _same_origin_for(client)}
+    for bad in ("CON.json", "NUL.md", "aux.json", "prn.md", "COM1.json", "lpt9.md"):
+        resp = await client.post(
+            "/api/repos/humanoid-robotics/artifacts",
+            headers=headers,
+            json={"filename": bad, "content": "{}"},
+        )
+        assert resp.status == 400, f"expected 400 for reserved name {bad!r}, got {resp.status}"
+
+
+@pytest.mark.asyncio
+async def test_artifact_rejects_deeply_nested_json_recursion_error_400(tmp_path: Path, aiohttp_client: Any) -> None:
+    cfg, _hr_repo, _bp_repo, _dd = _setup_m9_hub(tmp_path)
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    client = await aiohttp_client(app)
+
+    headers = {"Authorization": f"Bearer {_owner_token(auth)}", "Origin": _same_origin_for(client)}
+    deep_json = ("[" * 25000) + ("]" * 25000)
+
+    # 1. Deeply nested inner .json content -> 400 (never 500!)
+    r_inner = await client.post(
+        "/api/repos/humanoid-robotics/artifacts",
+        headers=headers,
+        json={"filename": "deep.json", "content": deep_json},
+    )
+    assert r_inner.status == 400
+
+    # 2. Deeply nested outer request JSON body -> 400 (never 500!)
+    r_outer = await client.post(
+        "/api/repos/humanoid-robotics/artifacts",
+        headers={**headers, "Content-Type": "application/json"},
+        data=deep_json.encode("utf-8"),
+    )
+    assert r_outer.status == 400
+
+
+@pytest.mark.asyncio
+async def test_anthro_policies_skips_oversized_over_16mib_and_nested_forbidden_keys(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    nested_proto_dict = json.loads(_make_valid_anthro_policy_json(quality="proto_bad", training_steps=300000))
+    nested_proto_dict["obs_rms"] = {"__proto__": {"polluted": True}}
+
+    cfg, hr_repo, _bp, _dd = _setup_m9_hub(
+        tmp_path,
+        extra_humanoid_files={
+            "robots/anthro-01/policies/nested_proto.json": json.dumps(nested_proto_dict),
+        },
+    )
+    # Write a > 16 MiB file inside robots/anthro-01/policies/ directly
+    big_path = hr_repo / "robots" / "anthro-01" / "policies" / "oversize_17mb.json"
+    with big_path.open("wb") as fh:
+        fh.write(b" " * (16 * 1024 * 1024 + 1024))
+
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    client = await aiohttp_client(app)
+
+    r_list = await client.get("/api/anthro/policies", headers={"Authorization": f"Bearer {_owner_token(auth)}"})
+    assert r_list.status == 200
+    ids = {p["policy_id"] for p in (await r_list.json())["policies"]}
+    assert "smoke_untrained" in ids
+    assert "nested_proto" not in ids
+    assert "oversize_17mb" not in ids
+
+
+@pytest.mark.asyncio
+async def test_anthro_policies_disambiguates_colliding_stems_without_dropping(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    p_a = _make_valid_anthro_policy_json(quality="pol_root_walk", training_steps=200000)
+    p_b = _make_valid_anthro_policy_json(quality="run_root_walk", training_steps=210000)
+    p_c = _make_valid_anthro_policy_json(quality="run_a_policy", training_steps=220000)
+    p_d = _make_valid_anthro_policy_json(quality="run_b_policy", training_steps=230000)
+
+    cfg, _hr, _bp, _dd = _setup_m9_hub(
+        tmp_path,
+        extra_humanoid_files={
+            "robots/anthro-01/policies/walk.json": p_a,
+            "rl/runs/walk.json": p_b,
+            "rl/runs/run_a/exports/policy.json": p_c,
+            "rl/runs/run_b/exports/policy.json": p_d,
+        },
+    )
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    client = await aiohttp_client(app)
+    headers = {"Authorization": f"Bearer {_owner_token(auth)}"}
+
+    r_list = await client.get("/api/anthro/policies", headers=headers)
+    assert r_list.status == 200
+    policies = (await r_list.json())["policies"]
+    qualities = {p["quality"] for p in policies}
+    # ALL 4 colliding policies MUST be discovered (zero silent drops!)
+    assert {"pol_root_walk", "run_root_walk", "run_a_policy", "run_b_policy"}.issubset(qualities)
+
+    # Every discovered policy_id must be unique and fetchable via GET /api/anthro/policies/<id>
+    ids = [p["policy_id"] for p in policies]
+    assert len(ids) == len(set(ids))
+    by_quality = {p["quality"]: p["policy_id"] for p in policies}
+    assert by_quality["run_a_policy"] == "run_a_exports_policy"
+    assert by_quality["run_b_policy"] == "run_b_exports_policy"
+    assert by_quality["pol_root_walk"] == "walk"
+    assert by_quality["run_root_walk"].startswith("walk_")
+
+    r_fetch_b = await client.get(f"/api/anthro/policies/{by_quality['run_root_walk']}", headers=headers)
+    assert r_fetch_b.status == 200
+    assert (await r_fetch_b.text()) == p_b
+
+
+@pytest.mark.asyncio
+async def test_anthro_policies_blocks_in_repo_rl_runs_symlink_escape(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    if os.name == "nt":
+        pytest.skip("POSIX symlink test")
+    hidden_pol = _make_valid_anthro_policy_json(quality="secret_outside_rl_runs", training_steps=500000)
+    cfg, hr_repo, _bp, _dd = _setup_m9_hub(
+        tmp_path,
+        extra_humanoid_files={"other_dir/hidden_policy.json": hidden_pol},
+    )
+    runs_dir = hr_repo / "rl" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    # Plant BOTH an in-repo directory symlink (rl/runs/loop -> ../..) and file symlink to other_dir
+    (runs_dir / "loop").symlink_to(hr_repo)
+    (runs_dir / "linked_hidden.json").symlink_to(hr_repo / "other_dir" / "hidden_policy.json")
+
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    client = await aiohttp_client(app)
+
+    r_list = await client.get("/api/anthro/policies", headers={"Authorization": f"Bearer {_owner_token(auth)}"})
+    assert r_list.status == 200
+    qualities = {p["quality"] for p in (await r_list.json())["policies"]}
+    assert "secret_outside_rl_runs" not in qualities
+
+
+@pytest.mark.asyncio
+async def test_spectator_rejects_bad_host_header_403(tmp_path: Path, aiohttp_client: Any) -> None:
+    cfg_on, _hr, _bp, _dd = _setup_m9_hub(tmp_path, spectators=True)
+    app_on = create_app(cfg_on)
+    client_on = await aiohttp_client(app_on)
+
+    r_page = await client_on.get("/spectator", headers={"Host": "evil.example:8700"})
+    assert r_page.status == 403
+
+    r_js = await client_on.get("/static/spectator.js", headers={"Host": "evil.example:8700"})
+    assert r_js.status == 403
+
+    r_sum = await client_on.get("/api/spectator/summary", headers={"Host": "evil.example:8700"})
+    assert r_sum.status == 403

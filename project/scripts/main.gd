@@ -657,6 +657,8 @@ func _connect_signals() -> void:
 			hub_client.artifact_saved.connect(_on_hub_artifact_saved)
 		if not hub_client.hub_anthro_policies_updated.is_connected(_on_hub_anthro_policies_updated):
 			hub_client.hub_anthro_policies_updated.connect(_on_hub_anthro_policies_updated)
+		if not hub_client.hub_policy_load_failed.is_connected(_on_hub_policy_load_failed):
+			hub_client.hub_policy_load_failed.connect(_on_hub_policy_load_failed)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1249,6 +1251,8 @@ func reset_motor_lab_stand() -> Dictionary:
 
 
 func set_anthro_policy(policy_id: String) -> Dictionary:
+	if hub_client != null:
+		hub_client.cancel_pending_hub_policy_loads()
 	if anthro_bridge == null:
 		return {"ok": false, "reason": "anthro_bridge_unavailable"}
 	var res := anthro_bridge.select_policy(policy_id)
@@ -1260,6 +1264,8 @@ func set_anthro_policy(policy_id: String) -> Dictionary:
 
 
 func load_uploaded_policy_json(policy_id: String, json_text: String) -> Dictionary:
+	if hub_client != null:
+		hub_client.cancel_pending_hub_policy_loads()
 	if anthro_bridge == null:
 		return {
 			"ok": false,
@@ -2191,6 +2197,56 @@ func save_local_slot(slot_id: String) -> Dictionary:
 	}
 
 
+func _read_native_local_slot_bounded(slot_id: String) -> Dictionary:
+	var slot_path := _local_slot_file_path(slot_id)
+	if not FileAccess.file_exists(slot_path):
+		return {"ok": false, "slot_id": slot_id, "reason": "slot_empty", "error": "slot_empty", "json_text": "", "bytes": 0}
+	var fh := FileAccess.open(slot_path, FileAccess.READ)
+	if fh == null:
+		return {"ok": false, "slot_id": slot_id, "reason": "storage_unavailable", "error": "Unable to read local slot", "json_text": "", "bytes": 0}
+	var file_len := fh.get_length()
+	if file_len <= 0:
+		fh.close()
+		return {"ok": false, "slot_id": slot_id, "reason": "slot_empty", "error": "slot_empty", "json_text": "", "bytes": 0}
+	if file_len > MAX_LOCAL_SAVE_SLOT_BYTES:
+		fh.close()
+		return {"ok": false, "slot_id": slot_id, "reason": "payload_too_large", "error": "payload_too_large", "json_text": "", "bytes": int(file_len)}
+	var text := fh.get_as_text()
+	fh.close()
+	return {"ok": true, "slot_id": slot_id, "reason": "", "error": "", "json_text": text, "bytes": int(file_len)}
+
+
+func get_local_slot_json(slot_id: String) -> Dictionary:
+	var clean_slot := slot_id.strip_edges()
+	if not is_valid_local_slot_id(clean_slot):
+		return {"ok": false, "slot_id": clean_slot, "reason": "invalid_slot", "error": "invalid_slot", "json_text": ""}
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win == null or win.__LIVING_SETTLEMENT_SAVES__ == null:
+			return {"ok": false, "slot_id": clean_slot, "reason": "storage_unavailable", "error": "storage_unavailable", "json_text": ""}
+		var ret_str := str(win.__LIVING_SETTLEMENT_SAVES__.loadSlotJson(clean_slot))
+		var parsed_ret: Variant = JSON.parse_string(ret_str)
+		if parsed_ret is Dictionary:
+			return parsed_ret as Dictionary
+		return {"ok": false, "slot_id": clean_slot, "reason": "storage_error", "error": "storage_error", "json_text": ""}
+	var read_res := _read_native_local_slot_bounded(clean_slot)
+	if not bool(read_res.get("ok", false)):
+		return read_res
+	var raw_text := str(read_res.get("json_text", ""))
+	var parser := JSON.new()
+	if parser.parse(raw_text) != OK or not (parser.data is Dictionary):
+		return {"ok": false, "slot_id": clean_slot, "reason": "corrupt_slot", "error": "corrupt_slot", "json_text": ""}
+	return {
+		"ok": true,
+		"slot_id": clean_slot,
+		"bytes": int(read_res.get("bytes", raw_text.to_utf8_buffer().size())),
+		"meta": _extract_local_save_meta(parser.data as Dictionary),
+		"json_text": raw_text,
+		"reason": "",
+		"error": "",
+	}
+
+
 func load_local_slot(slot_id: String) -> Dictionary:
 	var clean_slot := slot_id.strip_edges()
 	if not is_valid_local_slot_id(clean_slot):
@@ -2209,10 +2265,15 @@ func load_local_slot(slot_id: String) -> Dictionary:
 			return rd
 		raw_json = str(rd.get("json_text", ""))
 	else:
-		var slot_path := _local_slot_file_path(clean_slot)
-		if not FileAccess.file_exists(slot_path):
-			return {"ok": false, "slot_id": clean_slot, "reason": "slot_empty", "error": "slot_empty"}
-		raw_json = FileAccess.get_file_as_string(slot_path)
+		var read_res := _read_native_local_slot_bounded(clean_slot)
+		if not bool(read_res.get("ok", false)):
+			return {
+				"ok": false,
+				"slot_id": clean_slot,
+				"reason": str(read_res.get("reason", "slot_empty")),
+				"error": str(read_res.get("error", "slot_empty")),
+			}
+		raw_json = str(read_res.get("json_text", ""))
 
 	if raw_json.is_empty():
 		return {"ok": false, "slot_id": clean_slot, "reason": "slot_empty", "error": "slot_empty"}
@@ -2256,24 +2317,26 @@ func list_local_slots() -> Array[Dictionary]:
 
 	for sid in VALID_LOCAL_SAVE_SLOTS:
 		var slot_path := _local_slot_file_path(sid)
-		if not FileAccess.file_exists(slot_path):
+		var read_res := _read_native_local_slot_bounded(sid)
+		if not bool(read_res.get("ok", false)):
+			var err_code := str(read_res.get("reason", ""))
 			out.append({
 				"slot_id": sid,
 				"occupied": false,
 				"saved_at": "",
-				"bytes": 0,
+				"bytes": int(read_res.get("bytes", 0)),
 				"meta": null,
-				"error": "",
+				"error": "" if err_code == "slot_empty" else err_code,
 			})
 			continue
-		var raw_text := FileAccess.get_file_as_string(slot_path)
+		var raw_text := str(read_res.get("json_text", ""))
 		var parser := JSON.new()
 		if parser.parse(raw_text) != OK or not (parser.data is Dictionary):
 			out.append({
 				"slot_id": sid,
 				"occupied": false,
 				"saved_at": "",
-				"bytes": raw_text.to_utf8_buffer().size(),
+				"bytes": int(read_res.get("bytes", 0)),
 				"meta": null,
 				"error": "corrupt_slot",
 			})
@@ -2284,7 +2347,7 @@ func list_local_slots() -> Array[Dictionary]:
 			"slot_id": sid,
 			"occupied": true,
 			"saved_at": saved_at,
-			"bytes": raw_text.to_utf8_buffer().size(),
+			"bytes": int(read_res.get("bytes", 0)),
 			"meta": _extract_local_save_meta(parser.data as Dictionary),
 			"error": "",
 		})
@@ -2519,9 +2582,17 @@ func _on_hub_lab_experiment_updated(_lab_key: String, _exp_state: Dictionary) ->
 
 
 func _on_hud_save_experiment_artifact_requested(lab_key: String, payload_json: String) -> void:
-	var built: Dictionary = hud.build_lab_artifact_payload(lab_key) if hud != null else {}
-	var fname := str(built.get("filename", "settlement_run.json"))
-	save_experiment_artifact(lab_key, fname, payload_json, true)
+	var fname := ""
+	if hud != null:
+		fname = str(hud._last_requested_artifact_filename).strip_edges()
+		if fname.is_empty():
+			var built: Dictionary = hud.build_lab_artifact_payload(lab_key)
+			fname = str(built.get("filename", "settlement_run.json"))
+	else:
+		fname = "settlement_run.json"
+	var res := save_experiment_artifact(lab_key, fname, payload_json, true)
+	if hud != null:
+		hud._last_artifact_dispatch_result = res.duplicate(true)
 
 
 func _on_hub_artifact_saved(lab_key: String, result: Dictionary) -> void:
@@ -2543,6 +2614,16 @@ func _on_hub_artifact_saved(lab_key: String, result: Dictionary) -> void:
 func _on_hub_anthro_policies_updated(_policies: Array) -> void:
 	_hud_dirty = true
 	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_policy_load_failed(policy_id: String, result: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
+		var err_txt := str(result.get("error", result.get("reason", "policy_load_failed")))
+		hud.show_toast("Hub RL policy '%s' failed: %s" % [policy_id, err_txt], true)
 		hud.sync_motor_lab_controls_from_bridge()
 		hud.refresh_hud()
 	_push_js_bridge_state()

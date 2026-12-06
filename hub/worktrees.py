@@ -19,6 +19,8 @@ from typing import Any, Awaitable, Callable
 
 from hub.feeds import (
     MAX_ANTHRO_POLICY_BYTES,
+    _get_cached_policy_meta,
+    _put_cached_policy_meta,
     _read_regular_file_bounded,
     compute_repo_feed,
     count_repo_artifacts,
@@ -52,6 +54,9 @@ MAX_ARTIFACT_BYTES = 1024 * 1024  # 1 MiB UTF-8 content cap
 MAX_ARTIFACT_REQUEST_BYTES = 2 * 1024 * 1024  # 2 MiB JSON envelope cap
 ARTIFACT_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\.(json|md)$", re.ASCII)
 MAX_COMMIT_MESSAGE_LEN = 200
+WINDOWS_RESERVED_STEMS = frozenset(
+    {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+)
 
 EventEmitter = Callable[[str, dict[str, Any]], Awaitable[None]]
 
@@ -67,6 +72,9 @@ def _validate_artifact_filename(raw_filename: Any) -> str:
             "invalid_filename",
             "filename must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\\.(json|md)$",
         )
+    base_stem = raw_filename.split(".", 1)[0].upper()
+    if base_stem in WINDOWS_RESERVED_STEMS:
+        raise HubOperationError(400, "invalid_filename", "filename uses a reserved device name")
     return raw_filename
 
 
@@ -75,7 +83,8 @@ def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: byt
     try:
         wt_real = wt_path.resolve(strict=True)
     except (RuntimeError, OSError) as exc:
-        raise HubOperationError(409, "repo_unavailable", f"worktree path unavailable: {exc}") from exc
+        LOGGER.warning("Artifact write refused: worktree resolve failed (%s)", exc)
+        raise HubOperationError(409, "repo_unavailable", "worktree path unavailable") from exc
 
     exp_dir = wt_real / "experiments"
     if exp_dir.is_symlink():
@@ -94,7 +103,8 @@ def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: byt
     try:
         runs_real = runs_dir.resolve(strict=True)
     except (RuntimeError, OSError) as exc:
-        raise HubOperationError(409, "invalid_artifact_dir", f"artifact directory unavailable: {exc}") from exc
+        LOGGER.warning("Artifact write refused: artifact dir resolve failed (%s)", exc)
+        raise HubOperationError(409, "invalid_artifact_dir", "artifact directory unavailable") from exc
 
     expected_runs = wt_real / "experiments" / "settlement_runs"
     if not runs_real.is_relative_to(wt_real) or runs_real != expected_runs:
@@ -109,7 +119,8 @@ def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: byt
     try:
         target_resolved = target.resolve(strict=False)
     except (RuntimeError, OSError) as exc:
-        raise HubOperationError(400, "invalid_filename", f"invalid artifact target path: {exc}") from exc
+        LOGGER.warning("Artifact write refused: target resolve failed (%s)", exc)
+        raise HubOperationError(400, "invalid_filename", "invalid artifact target path") from exc
     if target_resolved.parent != runs_real or not target_resolved.is_relative_to(runs_real):
         raise HubOperationError(400, "symlink_rejected", "artifact target resolved outside experiments/settlement_runs")
 
@@ -133,7 +144,8 @@ def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: byt
     except HubOperationError:
         raise
     except OSError as exc:
-        raise HubOperationError(400, "symlink_rejected", f"unable to write artifact file safely: {exc}") from exc
+        LOGGER.warning("Artifact write refused safely (%s)", exc)
+        raise HubOperationError(400, "symlink_rejected", "unable to write artifact file safely") from exc
 
     relpath = f"experiments/settlement_runs/{filename}"
     return relpath, target
@@ -1460,8 +1472,8 @@ class WorktreeManager:
             raise HubOperationError(413, "payload_too_large", "artifact request exceeds maximum size")
         try:
             body = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_json_constant)
-        except (UnicodeDecodeError, ValueError) as exc:
-            raise HubOperationError(400, "invalid_json", f"invalid artifact request JSON: {exc}") from exc
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            raise HubOperationError(400, "invalid_json", "invalid artifact request JSON") from exc
         if not isinstance(body, dict):
             raise HubOperationError(400, "invalid_artifact", "artifact request body must be a JSON object")
 
@@ -1481,8 +1493,8 @@ class WorktreeManager:
         if filename.lower().endswith(".json"):
             try:
                 json.loads(content, parse_constant=_reject_json_constant)
-            except ValueError as exc:
-                raise HubOperationError(400, "invalid_artifact_json", f"artifact .json content is invalid: {exc}") from exc
+            except (ValueError, RecursionError) as exc:
+                raise HubOperationError(400, "invalid_artifact_json", "artifact .json content is invalid") from exc
 
         auto_commit = body.get("auto_commit", True)
         if not isinstance(auto_commit, bool):
@@ -1611,7 +1623,7 @@ class WorktreeManager:
         return [summary for summary, _file_path, _root in discover_anthro_policies(self._anthro_policy_roots())]
 
     def read_anthro_policy(self, policy_id: str) -> bytes:
-        """Read and re-validate a discovered Anthro-01 RL policy JSON by strict policy_id."""
+        """Read and verify a discovered Anthro-01 RL policy JSON by strict policy_id (stat-cached to avoid double parse)."""
         if not is_valid_anthro_policy_id(policy_id):
             raise HubOperationError(400, "invalid_policy_id", "policy_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
         for summary, file_real, root_real in discover_anthro_policies(self._anthro_policy_roots()):
@@ -1620,8 +1632,12 @@ class WorktreeManager:
             read_res = _read_regular_file_bounded(file_real, root_real, MAX_ANTHRO_POLICY_BYTES)
             if read_res is None:
                 raise HubOperationError(404, "policy_not_found", "policy file is unavailable")
-            raw_bytes, _st = read_res
-            if validate_anthro_policy_bytes(raw_bytes) is None:
+            raw_bytes, st = read_res
+            cache_hit, meta = _get_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size)
+            if not cache_hit:
+                meta = validate_anthro_policy_bytes(raw_bytes)
+                _put_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size, meta)
+            if meta is None:
                 raise HubOperationError(404, "policy_invalid", "policy file failed schema validation")
             return raw_bytes
         raise HubOperationError(404, "policy_not_found", f"unknown policy {policy_id!r}")

@@ -4,6 +4,7 @@
 
   var REFRESH_MS = 10000;
   var timerId = null;
+  var summaryInFlight = false;
 
   var statusLine = document.getElementById("statusLine");
   var refreshBtn = document.getElementById("refreshBtn");
@@ -160,6 +161,10 @@
   }
 
   function fetchSummary() {
+    if (summaryInFlight) {
+      return;
+    }
+    summaryInFlight = true;
     setStatus("Refreshing summary...", false);
     fetch("/api/spectator/summary", { credentials: "same-origin", cache: "no-store" })
       .then(function (resp) {
@@ -169,12 +174,14 @@
         return resp.json();
       })
       .then(function (data) {
+        summaryInFlight = false;
         renderSaveMeta(data.latest_save_meta || null);
         renderRepos(data.repos || []);
         renderPolicies(data.anthro_policies || []);
         setStatus("Updated at " + String(data.generated_at || "now") + " (read-only)", false);
       })
       .catch(function (err) {
+        summaryInFlight = false;
         setStatus("Unable to load spectator summary: " + String(err && err.message ? err.message : err), true);
       });
   }

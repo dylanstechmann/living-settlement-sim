@@ -2336,12 +2336,14 @@
           return { ok: false, error: res.error || 'policies_fetch_failed', policies: [] };
         },
 
-        async loadAnthroPolicy(policyId, autoSelect) {
+        async loadAnthroPolicy(policyId, autoSelect, loadEpoch) {
           const cleanId = String(policyId || '').trim();
           const wantSelect = autoSelect !== false;
+          const epochNum = Number.isFinite(Number(loadEpoch)) ? Math.floor(Number(loadEpoch)) : 0;
           const emitResult = (payload) => {
-            safeHubCallback(this._onAnthroPolicyPayload, JSON.stringify(payload));
-            return payload;
+            const enriched = Object.assign({ load_epoch: epochNum }, payload);
+            safeHubCallback(this._onAnthroPolicyPayload, JSON.stringify(enriched));
+            return enriched;
           };
           if (!this.enabled || !this.authenticated) {
             return emitResult({
@@ -3108,7 +3110,7 @@
 
       function extractLocalSaveMeta(parsedSave) {
         if (!parsedSave || typeof parsedSave !== 'object' || Array.isArray(parsedSave)) {
-          return { schema: '', day: 1, biome_id: 'rural_florida', cash_usd: 0, fleet_count: 0, experiment_count: 0 };
+          return { schema: '', day: 1, biome_id: 'earth_underground_fl', cash_usd: 0, fleet_count: 0, experiment_count: 0 };
         }
         const clockBlock = parsedSave.clock && typeof parsedSave.clock === 'object' ? parsedSave.clock : null;
         const rawHours = clockBlock && clockBlock.sim_hours != null ? clockBlock.sim_hours : parsedSave.sim_hours;
@@ -3131,7 +3133,10 @@
         return {
           schema: typeof parsedSave.schema === 'string' ? parsedSave.schema : '',
           day,
-          biome_id: typeof parsedSave.biome_id === 'string' && parsedSave.biome_id ? parsedSave.biome_id : 'rural_florida',
+          biome_id:
+            typeof parsedSave.biome_id === 'string' && parsedSave.biome_id
+              ? parsedSave.biome_id
+              : 'earth_underground_fl',
           cash_usd: Number.isFinite(cashVal) ? Math.round(cashVal) : 0,
           fleet_count: fleetCount,
           experiment_count: expCount,
@@ -3243,19 +3248,42 @@
           if (typeof stored !== 'string' || !stored.trim()) {
             return { ok: false, slot_id: cleanSlot, reason: 'slot_empty', error: 'slot_empty', json_text: '' };
           }
+          const storedBytes = utf8ByteLength(stored);
+          if (storedBytes > LOCAL_SAVE_MAX_BYTES) {
+            return { ok: false, slot_id: cleanSlot, reason: 'payload_too_large', error: 'payload_too_large', json_text: '' };
+          }
           let parsed = null;
           try {
             parsed = JSON.parse(stored);
           } catch (_) {
             return { ok: false, slot_id: cleanSlot, reason: 'corrupt_slot', error: 'corrupt_slot', json_text: '' };
           }
-          if (parsed && typeof parsed === 'object' && parsed._slot_envelope === 1 && typeof parsed.save_json === 'string') {
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return { ok: false, slot_id: cleanSlot, reason: 'corrupt_slot', error: 'corrupt_slot', json_text: '' };
+          }
+          if (parsed._slot_envelope === 1) {
+            if (typeof parsed.save_json !== 'string' || !parsed.save_json.trim()) {
+              return { ok: false, slot_id: cleanSlot, reason: 'corrupt_slot', error: 'corrupt_slot', json_text: '' };
+            }
+            const innerBytes = utf8ByteLength(parsed.save_json);
+            if (innerBytes > LOCAL_SAVE_MAX_BYTES) {
+              return { ok: false, slot_id: cleanSlot, reason: 'payload_too_large', error: 'payload_too_large', json_text: '' };
+            }
+            let innerParsed = null;
+            try {
+              innerParsed = JSON.parse(parsed.save_json);
+            } catch (_) {
+              return { ok: false, slot_id: cleanSlot, reason: 'corrupt_slot', error: 'corrupt_slot', json_text: '' };
+            }
+            if (!innerParsed || typeof innerParsed !== 'object' || Array.isArray(innerParsed)) {
+              return { ok: false, slot_id: cleanSlot, reason: 'corrupt_slot', error: 'corrupt_slot', json_text: '' };
+            }
             return {
               ok: true,
               slot_id: cleanSlot,
               saved_at: String(parsed.saved_at || ''),
-              bytes: Number(parsed.bytes || utf8ByteLength(parsed.save_json)),
-              meta: parsed.meta && typeof parsed.meta === 'object' ? parsed.meta : {},
+              bytes: innerBytes,
+              meta: extractLocalSaveMeta(innerParsed),
               json_text: parsed.save_json,
               reason: '',
               error: '',
@@ -3265,7 +3293,7 @@
             ok: true,
             slot_id: cleanSlot,
             saved_at: '',
-            bytes: utf8ByteLength(stored),
+            bytes: storedBytes,
             meta: extractLocalSaveMeta(parsed),
             json_text: stored,
             reason: '',
@@ -3355,6 +3383,10 @@
 
         deleteSlotJson(slotId) {
           return JSON.stringify(this.deleteSlot(slotId));
+        },
+
+        downloadSlotJsonStr(slotId) {
+          return JSON.stringify(this.downloadSlotJson(slotId));
         },
       };
       window.__LIVING_SETTLEMENT_SAVES__ = localSavesBridge;

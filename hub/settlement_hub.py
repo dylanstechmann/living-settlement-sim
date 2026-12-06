@@ -561,7 +561,7 @@ async def handle_list_anthro_policies(request: web.Request) -> web.Response:
         exc.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
         raise
     wt = request.app[APP_WORKTREES]
-    policies = wt.list_anthro_policies()
+    policies = await asyncio.to_thread(wt.list_anthro_policies)
     return _json_response({"ok": True, "policies": policies}, headers=ANTHRO_POLICY_HEADERS)
 
 
@@ -572,14 +572,14 @@ async def handle_get_anthro_policy(request: web.Request) -> web.Response:
         exc.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
         raise
 
-    raw_path_low = request.raw_path.lower()
+    raw_path_low = request.raw_path.split("?", 1)[0].lower()
     if any(tok in raw_path_low for tok in ("%2e%2e", "%2f", "%5c", "%00")):
         return _error_response(400, "invalid_policy_id", "forbidden encoded path segment", headers=ANTHRO_POLICY_HEADERS)
 
     policy_id = request.match_info["policy_id"]
     wt = request.app[APP_WORKTREES]
     try:
-        raw_bytes = wt.read_anthro_policy(policy_id)
+        raw_bytes = await asyncio.to_thread(wt.read_anthro_policy, policy_id)
     except HubOperationError as exc:
         return _error_response(exc.status, exc.reason, exc.detail, headers=ANTHRO_POLICY_HEADERS)
 
@@ -602,15 +602,20 @@ async def handle_spectator_summary(request: web.Request) -> web.Response:
         )
     wt = request.app[APP_WORKTREES]
     storage = request.app[APP_STORAGE]
+    repos, policies, latest_save_meta = await asyncio.gather(
+        asyncio.to_thread(wt.get_spectator_repo_summaries),
+        asyncio.to_thread(wt.list_anthro_policies),
+        asyncio.to_thread(storage.get_latest_save_meta),
+    )
     return _json_response(
         {
             "ok": True,
             "mode": "spectator_read_only",
             "generated_at": utc_now_iso(),
             "hub_version": HUB_VERSION,
-            "repos": wt.get_spectator_repo_summaries(),
-            "anthro_policies": wt.list_anthro_policies(),
-            "latest_save_meta": storage.get_latest_save_meta(),
+            "repos": repos,
+            "anthro_policies": policies,
+            "latest_save_meta": latest_save_meta,
         }
     )
 
@@ -1090,7 +1095,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--spectators",
         action="store_true",
-        help="Enable read-only spectator.token authentication (off by default).",
+        help=(
+            "Enable read-only spectator.token authentication AND unauthenticated read-only "
+            "access to /spectator and /api/spectator/summary (off by default; exposes the "
+            "read-only gallery on the LAN when combined with --lan)."
+        ),
     )
     parser.add_argument(
         "--push",
@@ -1242,12 +1251,19 @@ async def _serve(config: HubConfig) -> int:
     LOGGER.info("Owner token file: %s (mode 0600)", auth.owner_token_path)
     if auth.spectators_enabled:
         LOGGER.info("Spectator token file: %s (mode 0600)", auth.spectator_token_path)
+        LOGGER.info(
+            "Spectator mode enabled: unauthenticated read-only research gallery active at /spectator and /api/spectator/summary."
+        )
     if config.lan or config.host == "0.0.0.0":
         LOGGER.warning(
             "LAN binding enabled on %s:%d; ensure firewall rules restrict access and protect owner.token.",
             config.host,
             config.port,
         )
+        if auth.spectators_enabled:
+            LOGGER.warning(
+                "Both --lan and --spectators are enabled: /spectator and /api/spectator/summary are readable without a token from LAN peers."
+            )
 
     runner = web.AppRunner(app, access_log=None)
     try:

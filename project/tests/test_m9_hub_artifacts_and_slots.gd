@@ -141,16 +141,27 @@ func _test_hub_client_save_experiment_artifact(t: TestHarness) -> void:
 	t.assert_eq(emitted.size(), 1, "artifact_saved signal emitted once")
 	t.assert_eq(str(hub.get_last_artifact_save("workshop").get("commit_sha", "")), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "last_artifact_saves cached")
 
-	# 6. WS repo.artifact_saved event updates cache and emits signal
+	# 6. WS repo.artifact_saved event updates cache and emits signal, and dedupes duplicate HTTP+WS events
+	hub.inject_ws_event({
+		"type": "repo.artifact_saved",
+		"repo_id": "humanoid-robotics",
+		"filename": "exp-0001_atlas.json",
+		"relpath": "experiments/settlement_runs/exp-0001_atlas.json",
+		"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"committed": true,
+		"commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	})
+	t.assert_eq(emitted.size(), 1, "duplicate WS repo.artifact_saved for same sha256 does NOT double-emit")
 	hub.inject_ws_event({
 		"type": "repo.artifact_saved",
 		"repo_id": "bioprinting-workbench",
 		"filename": "bp_01.json",
 		"relpath": "experiments/settlement_runs/bp_01.json",
+		"sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 		"committed": true,
 		"commit_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 	})
-	t.assert_eq(emitted.size(), 2, "WS repo.artifact_saved emits artifact_saved")
+	t.assert_eq(emitted.size(), 2, "distinct WS repo.artifact_saved emits artifact_saved")
 	t.assert_eq(str(hub.get_last_artifact_save("bioprinting").get("filename", "")), "bp_01.json", "WS event updates bioprinting last artifact save")
 
 	_free_node(hub)
@@ -240,6 +251,10 @@ func _test_hub_client_anthro_policies_sync_and_validation(t: TestHarness) -> voi
 	t.assert_false(bridge.policy_is_untrained, "450k-step Hub policy clears untrained warning")
 
 	# 5. Loading corrupt Hub policy fails closed without changing active policy
+	var failed_pol_events: Array[Dictionary] = []
+	hub.hub_policy_load_failed.connect(func(pid: String, res: Dictionary) -> void:
+		failed_pol_events.append({"policy_id": pid, "result": res.duplicate(true)})
+	)
 	spy.set_response("GET", "/api/anthro/policies/corrupt_hub_pol", {
 		"ok": true,
 		"status": 200,
@@ -248,11 +263,57 @@ func _test_hub_client_anthro_policies_sync_and_validation(t: TestHarness) -> voi
 	var bad_load := hub.load_hub_anthro_policy("corrupt_hub_pol", true)
 	t.assert_false(bool(bad_load.get("ok", true)), "corrupt Hub policy rejected fail-closed")
 	t.assert_eq(bridge.anthro_policy, "rtx3080_stand_v2", "active policy untouched after corrupt Hub policy")
+	t.assert_eq(failed_pol_events.size(), 1, "corrupt Hub policy emits hub_policy_load_failed")
 
-	# 6. Disconnecting clears discovered Hub policies
+	# 5b. Async Hub policy fetch failure reports into AnthroBridge & emits hub_policy_load_failed
+	var cur_ep := hub.get_hub_policy_load_epoch()
+	var async_fail := hub.handle_async_hub_policy_payload({
+		"ok": false,
+		"policy_id": "missing_remote_pol",
+		"auto_select": true,
+		"load_epoch": cur_ep,
+		"status": 404,
+		"error": "http_404",
+		"json_text": "",
+	})
+	t.assert_false(bool(async_fail.get("ok", true)), "async 404 policy payload returns ok=false")
+	t.assert_eq(str(bridge.last_policy_upload_result.get("reason", "")), "http_404", "async failure recorded in AnthroBridge")
+	t.assert_eq(failed_pol_events.size(), 2, "async 404 failure emitted hub_policy_load_failed")
+
+	# 5c. Stale-epoch async response is silently ignored and does NOT overwrite active policy
+	var stale_ep := hub.get_hub_policy_load_epoch()
+	hub.cancel_pending_hub_policy_loads()
+	bridge.select_policy("manual")
+	var stale_res := hub.handle_async_hub_policy_payload({
+		"ok": true,
+		"policy_id": "late_rtx_policy",
+		"auto_select": true,
+		"load_epoch": stale_ep,
+		"status": 200,
+		"error": "",
+		"json_text": valid_json,
+	})
+	t.assert_true(bool(stale_res.get("ignored", false)), "stale-epoch async policy payload ignored")
+	t.assert_eq(str(stale_res.get("reason", "")), "stale_policy_load", "stale epoch reason recorded")
+	t.assert_eq(bridge.anthro_policy, "manual", "stale async policy does NOT overwrite manual selection")
+
+	# 6. Disconnecting clears discovered Hub policies & discards post-logout async responses
+	var pre_logout_ep := hub.get_hub_policy_load_epoch()
 	hub.logout()
 	t.assert_eq(hub.get_hub_anthro_policies().size(), 0, "logout clears hub_anthro_policies")
 	t.assert_eq(bridge.get_hub_discovered_policies().size(), 0, "logout clears AnthroBridge hub_discovered_policies")
+	var post_logout_res := hub.handle_async_hub_policy_payload({
+		"ok": true,
+		"policy_id": "post_logout_policy",
+		"auto_select": true,
+		"load_epoch": pre_logout_ep,
+		"status": 200,
+		"error": "",
+		"json_text": valid_json,
+	})
+	t.assert_true(bool(post_logout_res.get("ignored", false)), "post-logout async policy response discarded")
+	t.assert_eq(str(post_logout_res.get("reason", "")), "disconnected", "post-logout discard reason is disconnected")
+	t.assert_eq(bridge.anthro_policy, "manual", "post-logout response leaves active policy unchanged")
 
 	_free_node(hub)
 	_free_node(bridge)
@@ -363,9 +424,10 @@ func _test_hud_artifact_buttons_motor_lab_hub_policies_and_slots(t: TestHarness)
 	t.assert_eq(pol_opt.item_count, 3, "MotorLabPolicyOption now lists manual + smoke_untrained + [Hub] rtx3080_walk_v1")
 	t.assert_true(pol_opt.get_item_text(2).begins_with("[Hub] "), "Discovered Hub policy carries [Hub] tag in dropdown")
 
-	var loaded := main.load_hub_anthro_policy("rtx3080_walk_v1", true)
-	t.assert_true(bool(loaded.get("ok", false)), "load_hub_anthro_policy succeeds via Main")
-	t.assert_eq(main.anthro_bridge.anthro_policy, "rtx3080_walk_v1", "AnthroBridge selected Hub policy")
+	# Selecting the unloaded [Hub] item directly via MotorLabPolicyOption.item_selected triggers on-demand load!
+	pol_opt.select(2)
+	pol_opt.item_selected.emit(2)
+	t.assert_eq(main.anthro_bridge.anthro_policy, "rtx3080_walk_v1", "MotorLabPolicyOption.item_selected loads & selects Hub policy")
 
 	_free_node(main)
 
@@ -417,8 +479,23 @@ func _test_local_multi_slot_saves_and_js_bridge_hooks(t: TestHarness) -> void:
 
 	main.hud.open_panel("settings")
 	var meta_lbl_2 := main.hud.find_child("LocalSlotMetaLabel_slot_2", true, false) as Label
+	var dl_btn_1 := main.hud.find_child("LocalSlotDownloadBtn_slot_1", true, false) as Button
+	var dl_btn_3 := main.hud.find_child("LocalSlotDownloadBtn_slot_3", true, false) as Button
+	var auto_row := main.hud.find_child("LocalSlotRow_autosave", true, false)
 	t.assert_true(meta_lbl_2 != null, "LocalSlotMetaLabel_slot_2 exists")
 	t.assert_true(meta_lbl_2.text.contains("$42420"), "Settings HUD displays slot_2 cash metadata")
+	t.assert_true(dl_btn_1 != null and not dl_btn_1.disabled, "LocalSlotDownloadBtn_slot_1 enabled when occupied")
+	t.assert_true(dl_btn_3 != null and dl_btn_3.disabled, "LocalSlotDownloadBtn_slot_3 disabled when empty")
+	t.assert_true(auto_row != null, "Autosave row exists in LocalSaveSlotsCard")
+
+	# Export stored slot_1 JSON on desktop without mutating live mutated_day/cash state!
+	var export_s1 := main.get_local_slot_json("slot_1")
+	t.assert_true(bool(export_s1.get("ok", false)), "get_local_slot_json(slot_1) reads stored JSON")
+	t.assert_true(str(export_s1.get("json_text", "")).contains(SettlementSim.SAVE_SCHEMA), "stored slot_1 JSON is save/7")
+	t.assert_eq(main.sim.clock.day_index + 1, mutated_day, "get_local_slot_json does NOT mutate live sim day")
+	t.assert_near(main.sim.economy.cash_usd, 42420.0, 0.5, "get_local_slot_json does NOT mutate live sim cash")
+	var export_empty := main.get_local_slot_json("slot_3")
+	t.assert_false(bool(export_empty.get("ok", true)), "get_local_slot_json rejects empty slot_3")
 
 	# 5. Atomic load of slot_1 restores baseline day, cash, and 0 experiments
 	var l1 := main.load_local_slot("slot_1")
@@ -445,9 +522,10 @@ func _test_local_multi_slot_saves_and_js_bridge_hooks(t: TestHarness) -> void:
 	t.assert_eq(main.sim.clock.day_index + 1, mutated_day, "live day untouched after corrupt slot load")
 	t.assert_near(main.sim.economy.cash_usd, 42420.0, 0.5, "live cash untouched after corrupt slot load")
 
-	# 8. Delete slot_1 clears it cleanly + autosave works
+	# 8. Delete slot_1 clears it cleanly, disables download btn + autosave works
 	var d1 := main.delete_local_slot("slot_1")
 	t.assert_true(bool(d1.get("ok", false)), "delete_local_slot(slot_1) succeeds")
+	t.assert_true(dl_btn_1.disabled, "LocalSlotDownloadBtn_slot_1 disabled after deleting slot_1")
 	var l1_after := main.load_local_slot("slot_1")
 	t.assert_eq(str(l1_after.get("reason", "")), "slot_empty", "deleted slot_1 reports slot_empty")
 	var sa := main.save_local_slot("autosave")
