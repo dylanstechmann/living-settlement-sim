@@ -853,3 +853,111 @@ async def test_command_lab_cancellation_during_startup_cleans_up_unready_process
     assert labs._states["slow-cmd"].running is False
     with pytest.raises(ProcessLookupError):
         os.kill(spawned_pid, 0)
+
+
+@pytest.mark.asyncio
+async def test_static_lab_custom_static_index_and_missing_fallback(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    init_temp_repo(
+        ws,
+        "iris-lab",
+        {
+            "README.md": "# Iris Lab\n",
+            "docs/iris-research-explorer.html": "<!doctype html><html><body>IRIS_EXPLORER_OK</body></html>\n",
+            "docs/sub/index.html": "<!doctype html><html><body>IRIS_SUB_OK</body></html>\n",
+        },
+    )
+    init_temp_repo(
+        ws,
+        "missing-idx-lab",
+        {
+            "README.md": "# Missing Explorer\n",
+            "docs/notes.md": "# Notes only\n",
+        },
+    )
+    reg_path = write_registry_file(
+        tmp_path / "registry.json",
+        [
+            make_repo_spec(
+                "iris-lab",
+                zone_id="bio_wing",
+                ui={
+                    "kind": "static",
+                    "hub_port": 8714,
+                    "static_dir": "docs",
+                    "static_index": "iris-research-explorer.html",
+                },
+            ),
+            make_repo_spec(
+                "missing-idx-lab",
+                zone_id="bio_wing",
+                ui={
+                    "kind": "static",
+                    "hub_port": 8715,
+                    "static_dir": "docs",
+                    "static_index": "iris-research-explorer.html",
+                },
+            ),
+        ],
+    )
+    cfg = HubConfig(
+        workspace_dir=ws,
+        data_dir=tmp_path / "hub-data",
+        registry_path=reg_path,
+        web_dir=tmp_path / "dist-web",
+        watch_interval=60.0,
+        start_watcher=False,
+        bind_lab_ports=True,
+        ephemeral_lab_ports=True,
+    )
+    app = create_app(cfg)
+    owner_token = app[APP_AUTH].owner_token_path.read_text(encoding="ascii").strip()
+    client = await aiohttp_client(app)
+
+    r_iris = await client.get(
+        "/api/repos/iris-lab/lab",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert r_iris.status == 200
+    iris_port = (await r_iris.json())["hub_port"]
+
+    r_missing = await client.get(
+        "/api/repos/missing-idx-lab/lab",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert r_missing.status == 200
+    missing_port = (await r_missing.json())["hub_port"]
+
+    async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as raw_http:
+        # Root serves custom static_index with CORP/COEP/frame-ancestors
+        async with raw_http.get(
+            f"http://127.0.0.1:{iris_port}/",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ) as resp:
+            assert resp.status == 200
+            assert "IRIS_EXPLORER_OK" in await resp.text()
+            assert resp.headers["Cross-Origin-Resource-Policy"] == "cross-origin"
+            assert resp.headers["Cross-Origin-Embedder-Policy"] == "credentialless"
+            assert f"http://127.0.0.1:{client.port}" in resp.headers["Content-Security-Policy"]
+
+        # Subdirectory still resolves standard index.html
+        async with raw_http.get(
+            f"http://127.0.0.1:{iris_port}/sub/",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ) as resp:
+            assert resp.status == 200
+            assert "IRIS_SUB_OK" in await resp.text()
+
+        # Missing custom static_index falls back gracefully to built-in CLI workbench HTML
+        async with raw_http.get(
+            f"http://127.0.0.1:{missing_port}/",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        ) as resp:
+            assert resp.status == 200
+            text = await resp.text()
+            assert "missing-idx-lab" in text
+            assert resp.headers["Cross-Origin-Resource-Policy"] == "cross-origin"
+

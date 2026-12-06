@@ -481,11 +481,13 @@
       "title": "Reversible Iris Color Change",
       "rel_path": "reversible-iris-color-change",
       "zone_id": "bio_wing",
-      "description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (Waves 1-5 PK-optics, LHS/PRCC uncertainty, Gate G0b, and offline HTML explorer).",
+      "description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (Waves 1-5 coupled PK-optics, LHS/PRCC uncertainty, Gate G0b, and interactive offline HTML explorer).",
       "feed_adapter": "generic",
       "ui": {
-        "kind": "cli",
-        "hub_port": 8714
+        "kind": "static",
+        "hub_port": 8714,
+        "static_dir": "docs",
+        "static_index": "iris-research-explorer.html"
       },
       "actions": [
         {
