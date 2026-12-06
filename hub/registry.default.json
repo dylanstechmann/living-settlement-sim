@@ -481,7 +481,7 @@
       "title": "Reversible Iris Color Change",
       "rel_path": "reversible-iris-color-change",
       "zone_id": "bio_wing",
-      "description": "Theoretical analysis of reversible pharmacological modulation of iris melanin pigmentation.",
+      "description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (Waves 1-5 PK-optics, LHS/PRCC uncertainty, Gate G0b, and offline HTML explorer).",
       "feed_adapter": "generic",
       "ui": {
         "kind": "cli",
@@ -508,6 +508,19 @@
             "python3",
             "-B",
             "analysis/check_iris_targets.py"
+          ],
+          "params": {},
+          "timeout_sec": 90
+        },
+        {
+          "id": "verify_wave_receipts",
+          "label": "Verify Wave Receipts & Explorer",
+          "description": "Verify Wave 1-5 cryptographic receipts, tracked pins, and deterministic offline HTML explorer.",
+          "argv": [
+            "python3",
+            "-B",
+            "analysis/verify_wave_receipts.py",
+            "--check-explorer"
           ],
           "params": {},
           "timeout_sec": 90
