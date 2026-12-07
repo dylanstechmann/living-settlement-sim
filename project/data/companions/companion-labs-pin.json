@@ -28,11 +28,11 @@
       "zone_id": "regen_lab"
     },
     "base-editing-hub": {
-      "source_commit_sha": "420b507e43be7e05979394b01cb04b5c6bc752d2",
+      "source_commit_sha": "4e74ef6ac5e09f4a900bd1d0cf8004ae190bebf8",
       "source_files": {
         "docs/data/hub-bundle.json": {
-          "source_bytes": 172584,
-          "source_sha256": "fe536f8cdaa3ee576c068472bf28e8a4111b0e34ea37adf3241952e74f537b45"
+          "source_bytes": 198904,
+          "source_sha256": "aca805e5d83d278a7012f82e5a4c3d135500085d4fac54a92320ed564d9f8326"
         },
         "examples/settlement-007/perturbation-pack/manifest.json": {
           "source_bytes": 6025,
@@ -41,13 +41,13 @@
       },
       "source_ref": "origin/main",
       "source_repo": "base-editing-hub",
-      "summary_bytes": 1808,
+      "summary_bytes": 1813,
       "summary_relpath": "project/data/companions/base-editing-hub.summary.json",
-      "summary_sha256": "fcf6794fcd57f5118be2b7bf68d05c73f2c8e00c122b3cf84fb68e7f7090037d",
+      "summary_sha256": "942c41bb1e29f3f24c7991f2b86182aeea41773cdc6837b537aaf3db05f559f4",
       "verified_anchors": {
         "beh_ensembl_release": 116,
-        "beh_loci_count": 24,
-        "beh_modality_supplement_studies": 10,
+        "beh_loci_count": 26,
+        "beh_modality_supplement_studies": 13,
         "beh_observation_count": 54,
         "beh_perturbation_fixture_count": 4,
         "beh_recorded_denominators": 27,
@@ -96,7 +96,7 @@
       "zone_id": "regen_lab"
     },
     "reversible-iris-color-change": {
-      "source_commit_sha": "eb61db54f0b025344fb5bca2d72977decb0557f4",
+      "source_commit_sha": "8953e0d16484e75729bcaccfe4b7bbde192f2ab8",
       "source_files": {
         "analysis/coupled-pk-optics-run-2026-12-06/summary.json": {
           "source_bytes": 8283,
@@ -115,7 +115,7 @@
       "source_repo": "reversible-iris-color-change",
       "summary_bytes": 2246,
       "summary_relpath": "project/data/companions/reversible-iris-color-change.summary.json",
-      "summary_sha256": "a42db9512d495e292ea951beab3b7be1cea958988c938ea2ad8043655e38a6e5",
+      "summary_sha256": "bb9699b6d9661f00d71fd5f83d9a5c8ae5b689bf865f36034fc90cc305064ba9",
       "verified_anchors": {
         "iris_clear_shift_scenario_count": 10,
         "iris_coupled_scenario_count": 12,
