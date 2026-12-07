@@ -690,6 +690,8 @@ func _connect_signals() -> void:
 			hub_client.artifact_saved.connect(_on_hub_artifact_saved)
 		if not hub_client.contribution_promoted.is_connected(_on_hub_contribution_promoted):
 			hub_client.contribution_promoted.connect(_on_hub_contribution_promoted)
+		if not hub_client.sync_status_updated.is_connected(_on_hub_sync_status_updated):
+			hub_client.sync_status_updated.connect(_on_hub_sync_status_updated)
 		if not hub_client.hub_anthro_policies_updated.is_connected(_on_hub_anthro_policies_updated):
 			hub_client.hub_anthro_policies_updated.connect(_on_hub_anthro_policies_updated)
 		if not hub_client.hub_policy_load_failed.is_connected(_on_hub_policy_load_failed):
@@ -2124,10 +2126,21 @@ func build_promotion_bundle(
 		return hud.build_promotion_bundle(lab_key, author_handle, notes, direction, sim_sha, repo_sha)
 	if sim == null or sim.robots == null:
 		return {"ok": false, "reason": "sim_unavailable"}
+	var clean_lab := lab_key.strip_edges().to_lower()
+	var repo_id := HubClient.map_lab_key_to_repo_id(clean_lab)
+	if repo_id.is_empty():
+		var raw_target := lab_key.strip_edges()
+		repo_id = raw_target if RobotFleetSim.REPO_PROMOTION_DIRECTIONS.has(raw_target) else "humanoid-robotics"
+	var allowed_dirs := RobotFleetSim.get_allowed_promotion_directions(repo_id)
+	var default_dir := allowed_dirs[0] if not allowed_dirs.is_empty() else "benchmark_run"
+	var chosen_dir := direction.strip_edges().to_lower()
+	if not allowed_dirs.has(chosen_dir):
+		chosen_dir = default_dir
 	var sim_res := hub_client.resolve_sim_sha(sim_sha) if hub_client != null else {"sim_sha": sim_sha, "pinned": RobotFleetSim.is_valid_nonzero_hex_sha(sim_sha), "source": "explicit"}
-	var r_sha := hub_client.resolve_repo_sha(lab_key, repo_sha) if hub_client != null else RobotFleetSim._read_pinned_anthro_repo_sha()
+	var r_sha := hub_client.resolve_repo_sha(repo_id, repo_sha) if hub_client != null else RobotFleetSim.read_pinned_companion_repo_sha(repo_id)
 	var is_conn := (hub_client != null and hub_client.is_hub_connected())
 	var bundle := sim.robots.build_promotion_bundle_payload({
+		"repo_id": repo_id,
 		"day_count": int(sim.clock.day_index) + 1,
 		"sim_hours": float(sim.clock.sim_hours),
 		"biome_id": str(sim.biome_id),
@@ -2136,13 +2149,14 @@ func build_promotion_bundle(
 		"repo_sha": r_sha,
 		"author_handle": author_handle if not author_handle.strip_edges().is_empty() else ("local-owner" if is_conn else "external-contributor"),
 		"author_mode": "single_user" if is_conn else "external_contributor",
-		"direction": direction if not direction.strip_edges().is_empty() else "benchmark_run",
+		"direction": chosen_dir,
 		"notes": notes,
 	})
 	var json_text := JSON.stringify(bundle, "  ", true)
 	return {
 		"ok": true,
-		"lab_key": lab_key.strip_edges().to_lower(),
+		"lab_key": clean_lab,
+		"repo_id": repo_id,
 		"contribution_id": str(bundle.get("contribution_id", "")),
 		"filename": "%s.json" % str(bundle.get("contribution_id", "contrib-run")),
 		"bundle": bundle,
@@ -2728,6 +2742,13 @@ func _on_hud_promote_run_direction_requested(lab_key: String, bundle_json: Strin
 		res = hub_client.promote_contribution(clean_lab, bundle_json, true)
 	if hud != null:
 		hud._last_promotion_dispatch_result = res.duplicate(true)
+		hud.refresh_hud()
+	_push_js_bridge_state()
+
+
+func _on_hub_sync_status_updated(_status: Dictionary) -> void:
+	_hud_dirty = true
+	if hud != null:
 		hud.refresh_hud()
 	_push_js_bridge_state()
 

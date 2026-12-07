@@ -425,13 +425,51 @@ def discover_anthro_policies(roots: list[Path]) -> list[tuple[dict[str, Any], Pa
     return discovered
 
 
-def count_repo_artifacts(worktree_path: Path | None) -> int:
-    """Count regular .json/.md artifact files strictly inside <worktree>/experiments/settlement_runs/."""
+def _is_reserved_intake_filename(filename: str) -> bool:
+    low = filename.strip().lower()
+    if not low:
+        return True
+    if low == "readme.md" or low.startswith("schema.") or low.startswith("schema_") or low.startswith("example_"):
+        return True
+    return False
+
+
+def count_repo_promotions(worktree_path: Path | None) -> int:
+    """Count real promoted .json contributions strictly inside <worktree>/experiments/settlement_runs/."""
     if worktree_path is None or not worktree_path.is_dir():
         return 0
     try:
         wt_real = worktree_path.resolve(strict=True)
-        art_dir = wt_real / "experiments" / "settlement_runs"
+        runs_dir = wt_real / "experiments" / "settlement_runs"
+        if not runs_dir.exists() or runs_dir.is_symlink():
+            return 0
+        runs_real = runs_dir.resolve(strict=True)
+        if not runs_real.is_relative_to(wt_real) or not runs_real.is_dir():
+            return 0
+        count = 0
+        for child in runs_real.iterdir():
+            if child.is_symlink() or child.suffix.lower() != ".json":
+                continue
+            if _is_reserved_intake_filename(child.name):
+                continue
+            try:
+                creal = child.resolve(strict=True)
+            except (RuntimeError, OSError):
+                continue
+            if creal.is_relative_to(runs_real) and creal.is_file():
+                count += 1
+        return count
+    except (RuntimeError, OSError):
+        return 0
+
+
+def count_repo_telemetry_artifacts(worktree_path: Path | None) -> int:
+    """Count regular .json/.md telemetry files strictly inside <worktree>/experiments/settlement_artifacts/."""
+    if worktree_path is None or not worktree_path.is_dir():
+        return 0
+    try:
+        wt_real = worktree_path.resolve(strict=True)
+        art_dir = wt_real / "experiments" / "settlement_artifacts"
         if not art_dir.exists() or art_dir.is_symlink():
             return 0
         art_real = art_dir.resolve(strict=True)
@@ -452,6 +490,26 @@ def count_repo_artifacts(worktree_path: Path | None) -> int:
         return count
     except (RuntimeError, OSError):
         return 0
+
+
+def has_repo_intake_contract(worktree_path: Path | None) -> bool:
+    """Return True when experiments/settlement_runs/schema.contribution-v1.json exists strictly inside worktree."""
+    if worktree_path is None or not worktree_path.is_dir():
+        return False
+    try:
+        wt_real = worktree_path.resolve(strict=True)
+        schema_path = wt_real / "experiments" / "settlement_runs" / "schema.contribution-v1.json"
+        if schema_path.is_symlink() or not schema_path.exists():
+            return False
+        sreal = schema_path.resolve(strict=True)
+        return sreal.is_relative_to(wt_real) and sreal.is_file()
+    except (RuntimeError, OSError):
+        return False
+
+
+def count_repo_artifacts(worktree_path: Path | None) -> int:
+    """Count telemetry artifacts (settlement_artifacts/) plus real promoted contributions (settlement_runs/)."""
+    return count_repo_telemetry_artifacts(worktree_path) + count_repo_promotions(worktree_path)
 
 
 def _sha256_bytes(raw: bytes) -> str:
@@ -1007,6 +1065,182 @@ def _adapt_humanoid_robotics(worktree: Path) -> tuple[dict[str, Any], dict[str, 
     return {}, extra, sources, errors
 
 
+def _adapt_reversible_iris(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
+    coupled_rel = "analysis/coupled-pk-optics-run-2026-12-06/summary.json"
+    uncert_rel = "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json"
+    gates_rel = "analysis/gate_criteria.json"
+
+    sources: list[dict[str, str]] = []
+    errors: list[str] = []
+    anchors: dict[str, Any] = {}
+    extra: dict[str, Any] = {
+        "human_intervention_authorized": False,
+        "confirmatory_claim_allowed": False,
+        "pooled_across_scenarios": False,
+    }
+
+    coupled_doc, coupled_sha, coupled_err = _read_json_file(worktree, coupled_rel)
+    if coupled_doc is not None and coupled_sha is not None:
+        sources.append({"rel_path": coupled_rel, "sha256": coupled_sha})
+        try:
+            scenarios = coupled_doc["scenarios"]
+            if not isinstance(scenarios, list):
+                raise TypeError("scenarios must be a list")
+            peak_deltas = [
+                float(s["peak_delta_E00"])
+                for s in scenarios
+                if isinstance(s, dict)
+                and isinstance(s.get("peak_delta_E00"), (int, float))
+                and not isinstance(s.get("peak_delta_E00"), bool)
+            ]
+            clear_shift = sum(1 for s in scenarios if isinstance(s, dict) and s.get("crosses_clear_shift_de00_ge_5") is True)
+            anchors["iris_coupled_scenario_count"] = int(coupled_doc.get("scenario_count", len(scenarios)))
+            anchors["iris_clear_shift_scenario_count"] = clear_shift
+            anchors["iris_max_peak_delta_e00"] = round(max(peak_deltas), 4) if peak_deltas else 0.0
+            extra["coupled_schema"] = str(coupled_doc.get("schema") or "reversible-iris-color-change/coupled-pk-optics/1")
+            extra["scenario_ids"] = sorted(
+                {str(s["scenario_id"]) for s in scenarios if isinstance(s, dict) and s.get("scenario_id")}
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {coupled_rel}: {exc}")
+    else:
+        errors.append(coupled_err or f"missing {coupled_rel}")
+
+    uncert_doc, uncert_sha, uncert_err = _read_json_file(worktree, uncert_rel)
+    if uncert_doc is not None and uncert_sha is not None:
+        sources.append({"rel_path": uncert_rel, "sha256": uncert_sha})
+        try:
+            anchors["iris_lhs_samples_per_regimen"] = int(uncert_doc["sample_count_per_regimen"])
+            anchors["iris_ode_integrations"] = int(uncert_doc["ode_integration_count"])
+            anchors["iris_uncertainty_eval_rows"] = int(uncert_doc["evaluation_row_count"])
+            extra["uncertainty_schema"] = str(
+                uncert_doc.get("schema") or "reversible-iris-color-change/pk-optics-uncertainty/1"
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {uncert_rel}: {exc}")
+    else:
+        errors.append(uncert_err or f"missing {uncert_rel}")
+
+    gates_doc, gates_sha, gates_err = _read_json_file(worktree, gates_rel)
+    if gates_doc is not None and gates_sha is not None:
+        sources.append({"rel_path": gates_rel, "sha256": gates_sha})
+        try:
+            gates_obj = gates_doc.get("gates", {})
+            if not isinstance(gates_obj, dict):
+                raise TypeError("gates must be an object")
+            anchors["iris_gate_count"] = len(gates_obj)
+            extra["gate_ids"] = sorted(str(k) for k in gates_obj.keys())
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {gates_rel}: {exc}")
+    else:
+        errors.append(gates_err or f"missing {gates_rel}")
+
+    return anchors, extra, sources, errors
+
+
+def _adapt_base_editing_hub(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
+    bundle_rel = "docs/data/hub-bundle.json"
+    manifest_rel = "examples/settlement-007/perturbation-pack/manifest.json"
+    sources: list[dict[str, str]] = []
+    errors: list[str] = []
+    anchors: dict[str, Any] = {}
+    extra: dict[str, Any] = {
+        "guide_design_or_protocol_provided": False,
+        "personal_genome_accepted": False,
+        "clinical_or_therapeutic_authorized": False,
+    }
+
+    bundle_doc, bundle_sha, bundle_err = _read_json_file(worktree, bundle_rel)
+    if bundle_doc is not None and bundle_sha is not None:
+        sources.append({"rel_path": bundle_rel, "sha256": bundle_sha})
+        try:
+            counts = bundle_doc["counts"]
+            if not isinstance(counts, dict):
+                raise TypeError("counts must be an object")
+            anchors.update(
+                {
+                    "beh_loci_count": int(counts["loci"]),
+                    "beh_study_count": int(counts["studies"]),
+                    "beh_observation_count": int(counts["observations"]),
+                    "beh_modality_supplement_studies": int(counts["modality_supplement_studies"]),
+                    "beh_recorded_denominators": int(counts["recorded_denominators"]),
+                    "beh_undocumented_denominators": int(counts["undocumented_denominators"]),
+                    "beh_ensembl_release": int(bundle_doc["ensembl_release"]),
+                }
+            )
+            extra["schema_id"] = str(bundle_doc.get("schema_id") or "baseevidence-web-bundle/1")
+            extra["assembly"] = str(bundle_doc.get("assembly") or "GRCh38")
+            extra["in_silico_and_literature_only"] = bool(bundle_doc.get("in_silico_and_literature_only", True))
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {bundle_rel}: {exc}")
+    else:
+        errors.append(bundle_err or f"missing {bundle_rel}")
+
+    manifest_doc, manifest_sha, manifest_err = _read_json_file(worktree, manifest_rel)
+    if manifest_doc is not None and manifest_sha is not None:
+        sources.append({"rel_path": manifest_rel, "sha256": manifest_sha})
+        try:
+            fixtures = manifest_doc.get("fixtures", [])
+            if not isinstance(fixtures, list):
+                raise TypeError("fixtures must be a list")
+            anchors["beh_perturbation_fixture_count"] = len(fixtures)
+            extra["manifest_schema"] = str(manifest_doc.get("schema") or "baseevidence-perturbation-request-pack/1")
+            extra["evidence_tier"] = str(manifest_doc.get("evidence_tier") or "in_silico_or_synthetic_only")
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {manifest_rel}: {exc}")
+    elif manifest_err and not sources:
+        errors.append(manifest_err)
+
+    return anchors, extra, sources, errors
+
+
+def _adapt_anagen(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
+    vdphl_rel = "docs/data/vdphl01.json"
+    checklist_rel = "examples/settlement-007/owner-review-refresh-checklist.json"
+    sources: list[dict[str, str]] = []
+    errors: list[str] = []
+    anchors: dict[str, Any] = {}
+    extra: dict[str, Any] = {
+        "authorizing": False,
+        "human_owner_approval_required": True,
+    }
+
+    vdphl_doc, vdphl_sha, vdphl_err = _read_json_file(worktree, vdphl_rel)
+    if vdphl_doc is not None and vdphl_sha is not None:
+        sources.append({"rel_path": vdphl_rel, "sha256": vdphl_sha})
+        try:
+            reg_ids = vdphl_doc.get("registryIds", [])
+            review = vdphl_doc.get("review", {})
+            rev_sources = review.get("sources", []) if isinstance(review, dict) else []
+            anchors["anagen_vdphl01_registry_study_count"] = len(reg_ids) if isinstance(reg_ids, list) else 0
+            anchors["anagen_vdphl01_source_count"] = len(rev_sources) if isinstance(rev_sources, list) else 0
+            extra["vdphl01_id"] = str(vdphl_doc.get("id") or "vdphl01")
+            extra["vdphl01_status"] = str(vdphl_doc.get("status") or "")
+            extra["vdphl01_review_date"] = str(review.get("date") or "") if isinstance(review, dict) else ""
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {vdphl_rel}: {exc}")
+    else:
+        errors.append(vdphl_err or f"missing {vdphl_rel}")
+
+    chk_doc, chk_sha, _chk_err = _read_json_file(worktree, checklist_rel)
+    if chk_doc is not None and chk_sha is not None:
+        sources.append({"rel_path": checklist_rel, "sha256": chk_sha})
+        try:
+            summary = chk_doc["summary"]
+            if not isinstance(summary, dict):
+                raise TypeError("summary must be an object")
+            anchors["anagen_atlas_2026_09_28_entries"] = int(summary["atlas_2026_09_28_entry_count"])
+            anchors["anagen_atlas_2026_11_12_entries"] = int(summary["atlas_2026_11_12_entry_count"])
+            anchors["anagen_earliest_days_remaining"] = int(summary["earliest_days_remaining"])
+            anchors["anagen_imminent_deadlines_30d"] = int(summary["imminent_deadlines_within_30_days"])
+            extra["checklist_schema"] = str(chk_doc.get("schema") or "anagen-owner-review-refresh-checklist/1")
+            extra["as_of_date"] = str(chk_doc.get("as_of_date") or "")
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {checklist_rel}: {exc}")
+
+    return anchors, extra, sources, errors
+
+
 _ADAPTER_DISPATCH = {
     "rural_florida_agriculture": _adapt_rural_florida,
     "follow_me_drone_agent": _adapt_follow_me_drone,
@@ -1016,6 +1250,9 @@ _ADAPTER_DISPATCH = {
     "bioprinting_workbench": _adapt_bioprinting,
     "regen_workbench": _adapt_regen_workbench,
     "humanoid_robotics": _adapt_humanoid_robotics,
+    "reversible_iris_color_change": _adapt_reversible_iris,
+    "base_editing_hub": _adapt_base_editing_hub,
+    "anagen": _adapt_anagen,
 }
 
 

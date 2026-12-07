@@ -482,6 +482,137 @@
       border: 0;
       background: #0b111a;
     }
+
+    #hub-wb-sync-panel {
+      display: none;
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 14px 16px 24px;
+      gap: 14px;
+      flex-direction: column;
+      background: #0b111a;
+      color: var(--text-main);
+    }
+
+    .hub-sync-card {
+      background: #101925;
+      border: 1px solid #1e2d42;
+      border-radius: 8px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .hub-sync-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .hub-sync-card h3 {
+      margin: 0;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent-cyan);
+    }
+
+    .hub-sync-table-wrap {
+      overflow-x: auto;
+      border: 1px solid #1e2d42;
+      border-radius: 6px;
+    }
+
+    .hub-sync-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    .hub-sync-table th {
+      background: #142132;
+      color: var(--text-muted);
+      text-align: left;
+      padding: 7px 8px;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border-bottom: 1px solid #1e2d42;
+      white-space: nowrap;
+    }
+
+    .hub-sync-table td {
+      padding: 7px 8px;
+      border-bottom: 1px solid #182638;
+      vertical-align: middle;
+    }
+
+    .hub-sync-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    .hub-sync-mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+    }
+
+    .hub-sync-badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10px;
+      font-weight: 700;
+      border: 1px solid #2b3f5a;
+      background: #152233;
+      color: #cbd5e1;
+    }
+
+    .hub-sync-badge.ok {
+      color: #86efac;
+      border-color: rgba(34, 197, 94, 0.45);
+      background: rgba(20, 83, 45, 0.35);
+    }
+
+    .hub-sync-badge.warn {
+      color: #fde68a;
+      border-color: rgba(245, 158, 11, 0.45);
+      background: rgba(120, 53, 15, 0.35);
+    }
+
+    .hub-sync-badge.bad {
+      color: #fecaca;
+      border-color: rgba(239, 68, 68, 0.45);
+      background: rgba(127, 29, 29, 0.35);
+    }
+
+    .hub-promo-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 10px;
+    }
+
+    .hub-promo-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .hub-promo-field label {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .hub-promo-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
   </style>
 </head>
 <body>
@@ -527,6 +658,7 @@
       </div>
       <div id="hub-wb-tabs" class="hub-wb-cluster">
         <button type="button" class="hub-wb-btn active" data-tab="lab">Lab UI</button>
+        <button type="button" class="hub-wb-btn" data-tab="sync">Sync &amp; Promotion</button>
         <button type="button" class="hub-wb-btn" data-tab="terminal">Terminal</button>
         <button type="button" class="hub-wb-btn" data-tab="files">Files</button>
       </div>
@@ -580,6 +712,109 @@
           </form>
         </div>
         <iframe id="hub-workbench-iframe" title="Lab Workbench" src="about:blank"></iframe>
+        <div id="hub-wb-sync-panel" aria-label="Sync and Promotion Status">
+          <div class="hub-sync-card">
+            <div class="hub-sync-header">
+              <h3>Multi-Repo Sync &amp; Intake Status Matrix</h3>
+              <div class="hub-wb-cluster">
+                <span id="hub-sync-summary" class="hub-wb-pill">Loading...</span>
+                <button type="button" id="hub-sync-refresh-btn" class="hub-wb-btn">Refresh Sync &amp; Ledger</button>
+              </div>
+            </div>
+            <div class="hub-wb-note">
+              Outside-&gt;Inside pins read committed Git objects only (dirty sibling working trees are never touched). Inside-&gt;Outside promotions write strictly onto isolated <code>settlement-sim/live</code> branches under <code>experiments/settlement_runs/</code>.
+            </div>
+            <div class="hub-sync-table-wrap">
+              <table class="hub-sync-table">
+                <thead>
+                  <tr>
+                    <th>Repository</th>
+                    <th>Pinned SHA</th>
+                    <th>Live Branch / HEAD</th>
+                    <th>Drift</th>
+                    <th>Worktree</th>
+                    <th>Intake</th>
+                    <th>Promoted</th>
+                    <th>Audit</th>
+                  </tr>
+                </thead>
+                <tbody id="hub-sync-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="hub-sync-card" id="hub-promo-picker">
+            <div class="hub-sync-header">
+              <h3>Selective Save-Run / Lab-Direction Promotion Picker</h3>
+              <span class="hub-wb-pill">settlement-sim/contribution/1</span>
+            </div>
+            <div class="hub-wb-note">
+              Game saves stay decoupled in localStorage / Hub SQLite. Select a save source, run or lab direction, and provenance mode below to curate an explicit simulation-only contribution bundle (never raw save dumps).
+            </div>
+            <div class="hub-promo-grid">
+              <div class="hub-promo-field">
+                <label for="hub-promo-repo-select">Target Companion Repo</label>
+                <select id="hub-promo-repo-select" class="hub-wb-select"></select>
+              </div>
+              <div class="hub-promo-field">
+                <label for="hub-promo-save-select">Source Save (Local or Hub SQLite)</label>
+                <select id="hub-promo-save-select" class="hub-wb-select"></select>
+              </div>
+              <div class="hub-promo-field">
+                <label for="hub-promo-run-select">Selective Run / Bench Extract</label>
+                <select id="hub-promo-run-select" class="hub-wb-select"></select>
+              </div>
+              <div class="hub-promo-field">
+                <label for="hub-promo-direction-select">Direction Category</label>
+                <select id="hub-promo-direction-select" class="hub-wb-select"></select>
+              </div>
+              <div class="hub-promo-field">
+                <label for="hub-promo-mode-select">Provenance Mode</label>
+                <select id="hub-promo-mode-select" class="hub-wb-select">
+                  <option value="single_user">single_user (local owner)</option>
+                  <option value="external_contributor">external_contributor (opt-in PR)</option>
+                </select>
+              </div>
+              <div class="hub-promo-field">
+                <label for="hub-promo-handle-input">Author Handle</label>
+                <input id="hub-promo-handle-input" class="hub-wb-input" type="text" maxlength="128" value="local-owner" placeholder="local-owner">
+              </div>
+            </div>
+            <div class="hub-promo-field">
+              <label for="hub-promo-notes-input">Curated Notes (ASCII, no host paths)</label>
+              <textarea id="hub-promo-notes-input" class="hub-wb-textarea" maxlength="4096" placeholder="Describe the curated run or direction for human owner review..."></textarea>
+            </div>
+            <pre id="hub-promo-preview" class="hub-wb-pre"></pre>
+            <div class="hub-promo-actions">
+              <button type="button" id="hub-promo-submit-btn" class="hub-wb-btn primary">Promote to Live Worktree</button>
+              <button type="button" id="hub-promo-export-btn" class="hub-wb-btn">Export Bundle JSON</button>
+              <span id="hub-promo-status" class="hub-wb-note"></span>
+            </div>
+          </div>
+
+          <div class="hub-sync-card">
+            <div class="hub-sync-header">
+              <h3>Promotion History Ledger</h3>
+              <span id="hub-promo-ledger-count" class="hub-wb-pill">0 recorded</span>
+            </div>
+            <div class="hub-sync-table-wrap">
+              <table class="hub-sync-table">
+                <thead>
+                  <tr>
+                    <th>Contribution ID</th>
+                    <th>Target Repo</th>
+                    <th>Direction</th>
+                    <th>Provenance</th>
+                    <th>Save ID</th>
+                    <th>Commit</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="hub-promo-ledger-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       </main>
     </div>
   </div>
@@ -1967,6 +2202,23 @@
       const wbTokenInputEl = document.getElementById('hub-wb-token-input');
       const wbAuthErrorEl = document.getElementById('hub-wb-auth-error');
       const wbIframeEl = document.getElementById('hub-workbench-iframe');
+      const wbSyncPanelEl = document.getElementById('hub-wb-sync-panel');
+      const wbSyncSummaryEl = document.getElementById('hub-sync-summary');
+      const wbSyncRefreshBtn = document.getElementById('hub-sync-refresh-btn');
+      const wbSyncTableBodyEl = document.getElementById('hub-sync-table-body');
+      const wbPromoRepoSelectEl = document.getElementById('hub-promo-repo-select');
+      const wbPromoSaveSelectEl = document.getElementById('hub-promo-save-select');
+      const wbPromoRunSelectEl = document.getElementById('hub-promo-run-select');
+      const wbPromoDirSelectEl = document.getElementById('hub-promo-direction-select');
+      const wbPromoModeSelectEl = document.getElementById('hub-promo-mode-select');
+      const wbPromoHandleInputEl = document.getElementById('hub-promo-handle-input');
+      const wbPromoNotesInputEl = document.getElementById('hub-promo-notes-input');
+      const wbPromoPreviewEl = document.getElementById('hub-promo-preview');
+      const wbPromoSubmitBtn = document.getElementById('hub-promo-submit-btn');
+      const wbPromoExportBtn = document.getElementById('hub-promo-export-btn');
+      const wbPromoStatusEl = document.getElementById('hub-promo-status');
+      const wbPromoLedgerCountEl = document.getElementById('hub-promo-ledger-count');
+      const wbPromoLedgerBodyEl = document.getElementById('hub-promo-ledger-body');
 
       let hubWs = null;
       let hubReconnectTimer = null;
@@ -2012,10 +2264,21 @@
         humanoid: 'humanoid-robotics',
         bioprinting: 'bioprinting-workbench',
         regen: 'regen-workbench',
+        iris: 'reversible-iris-color-change',
+        base_editing: 'base-editing-hub',
+        anagen: 'anagen',
         grow: 'rural-florida-agriculture',
         drone: 'follow-me-drone-agent',
         surface: 'open-construction-equipment',
         utility: 'habitat-resource-sandbox',
+      };
+      const REPO_DEFAULT_DIRECTIONS = {
+        'humanoid-robotics': ['benchmark_run', 'covering_trade', 'policy_direction', 'fleet_dispatch'],
+        'reversible-iris-color-change': ['pk_optics_scenario', 'uncertainty_sweep', 'gate_readiness', 'pigment_model_note'],
+        'base-editing-hub': ['locus_analysis', 'editing_window_trade', 'mosaicism_scenario', 'perturbation_request'],
+        'bioprinting-workbench': ['extrusion_parameter_sweep', 'scaffold_hypothesis', 'vascular_skin_trade', 'virtual_cell_exchange'],
+        'anagen': ['follicle_atlas_note', 'trial_refresh_audit', 'virtual_cell_fixture', 'pigment_hair_density_trade'],
+        'regen-workbench': ['virtual_cell_dry_run', 'assay_incubation_sweep', 'progress_audit_note', 'cross_project_handoff'],
       };
 
       const hubBridge = {
@@ -2040,11 +2303,17 @@
         lastMergeResult: null,
         lastArtifactResult: null,
         lastPromotionResult: null,
+        syncStatusPayload: null,
+        promotionsList: [],
+        hubSaveSlots: [],
+        pickerLoadedSaveDoc: null,
+        pickerLoadedSaveMeta: null,
         anthroPolicies: [],
         recentEvents: [],
         _onState: null,
         _onRepos: null,
         _onFeeds: null,
+        _onSyncStatus: null,
         _onEvent: null,
         _onWorkbench: null,
         _onSaveSync: null,
@@ -2270,6 +2539,11 @@
 
         _clearAuthData() {
           this.feedsPayload = { repos: {}, verified_anchors: {} };
+          this.syncStatusPayload = null;
+          this.promotionsList = [];
+          this.hubSaveSlots = [];
+          this.pickerLoadedSaveDoc = null;
+          this.pickerLoadedSaveMeta = null;
           this.lastActionResult = null;
           this.lastMergeResult = null;
           this.lastArtifactResult = null;
@@ -2283,6 +2557,7 @@
           }
           if (wbCommitStatusEl) wbCommitStatusEl.textContent = '';
           if (wbMergeStatusEl) wbMergeStatusEl.textContent = '';
+          if (wbPromoStatusEl) wbPromoStatusEl.textContent = '';
         },
 
         async loginWithToken(rawToken) {
@@ -2340,10 +2615,13 @@
           if (!this.enabled || !this.authenticated) {
             return { ok: false, error: 'unauthenticated' };
           }
-          const [rRepos, rFeeds, rPolicies] = await Promise.all([
+          const [rRepos, rFeeds, rPolicies, rSync, rPromos, rSaves] = await Promise.all([
             this._apiFetch('/repos', { method: 'GET' }),
             this._apiFetch('/feeds', { method: 'GET' }),
             this._apiFetch('/anthro/policies', { method: 'GET' }),
+            this._apiFetch('/sync-status', { method: 'GET' }),
+            this._apiFetch('/promotions?limit=50', { method: 'GET' }),
+            this._apiFetch('/saves', { method: 'GET' }),
           ]);
           if (rRepos.ok && rRepos.data && Array.isArray(rRepos.data.repos)) {
             this._replaceReposList(rRepos.data.repos);
@@ -2356,7 +2634,61 @@
             this.anthroPolicies = rPolicies.data.policies;
             this._emitAnthroPolicies();
           }
+          if (rSync.ok && rSync.data && typeof rSync.data === 'object') {
+            this.syncStatusPayload = rSync.data;
+            safeHubCallback(this._onSyncStatus, JSON.stringify(rSync.data));
+          }
+          if (rPromos.ok && rPromos.data && Array.isArray(rPromos.data.promotions)) {
+            this.promotionsList = rPromos.data.promotions;
+          }
+          if (rSaves.ok && rSaves.data && Array.isArray(rSaves.data.slots)) {
+            this.hubSaveSlots = rSaves.data.slots;
+          }
+          if (this.workbenchOpen && this.activeTab === 'sync') {
+            this._renderSyncPanel();
+          }
           return { ok: rRepos.ok };
+        },
+
+        async fetchSyncStatus() {
+          if (!this.enabled || !this.authenticated) {
+            return { ok: false, error: this.enabled ? 'unauthenticated' : 'hub_offline' };
+          }
+          const [rSync, rPromos, rSaves] = await Promise.all([
+            this._apiFetch('/sync-status', { method: 'GET' }),
+            this._apiFetch('/promotions?limit=50', { method: 'GET' }),
+            this._apiFetch('/saves', { method: 'GET' }),
+          ]);
+          if (rSync.ok && rSync.data && typeof rSync.data === 'object') {
+            this.syncStatusPayload = rSync.data;
+            safeHubCallback(this._onSyncStatus, JSON.stringify(rSync.data));
+          }
+          if (rPromos.ok && rPromos.data && Array.isArray(rPromos.data.promotions)) {
+            this.promotionsList = rPromos.data.promotions;
+          }
+          if (rSaves.ok && rSaves.data && Array.isArray(rSaves.data.slots)) {
+            this.hubSaveSlots = rSaves.data.slots;
+          }
+          if (this.workbenchOpen && this.activeTab === 'sync') {
+            this._renderSyncPanel();
+          }
+          return rSync;
+        },
+
+        async fetchPromotions(repoId) {
+          if (!this.enabled || !this.authenticated) {
+            return { ok: false, error: this.enabled ? 'unauthenticated' : 'hub_offline', promotions: [] };
+          }
+          const qs = repoId ? '?limit=50&repo_id=' + encodeURIComponent(String(repoId)) : '?limit=50';
+          const res = await this._apiFetch('/promotions' + qs, { method: 'GET' });
+          if (res.ok && res.data && Array.isArray(res.data.promotions)) {
+            if (!repoId) this.promotionsList = res.data.promotions;
+            if (this.workbenchOpen && this.activeTab === 'sync') {
+              this._renderSyncPanel();
+            }
+            return { ok: true, promotions: res.data.promotions };
+          }
+          return { ok: false, error: res.error || 'promotions_fetch_failed', promotions: [] };
         },
 
         async fetchFeeds() {
@@ -2689,6 +3021,11 @@
                 this.lastArtifactResult = msg;
               } else if (evType === 'repo.contribution_promoted') {
                 this.lastPromotionResult = msg;
+                this.fetchSyncStatus();
+              } else if (evType === 'sync.status_updated') {
+                if (this.workbenchOpen && this.activeTab === 'sync') {
+                  this.fetchSyncStatus();
+                }
               } else if (evType === 'repo.merged') {
                 this.lastMergeResult = msg;
               } else if (evType === 'anthro.model_updated') {
@@ -3028,6 +3365,467 @@
           return this._validateWorkbenchUrl(candidate);
         },
 
+        _driftToneClass(driftState) {
+          if (driftState === 'pinned') return 'ok';
+          if (driftState === 'ahead' || driftState === 'behind' || driftState === 'dirty' || driftState === 'drifted') {
+            return 'warn';
+          }
+          if (driftState === 'missing') return 'bad';
+          return '';
+        },
+
+        _syncRepoRowById(repoId) {
+          const rows =
+            this.syncStatusPayload && Array.isArray(this.syncStatusPayload.repos)
+              ? this.syncStatusPayload.repos
+              : [];
+          for (let i = 0; i < rows.length; i += 1) {
+            if (rows[i] && rows[i].repo_id === repoId) return rows[i];
+          }
+          return null;
+        },
+
+        _buildPickerBundle() {
+          const targetRepo =
+            (wbPromoRepoSelectEl && wbPromoRepoSelectEl.value) ||
+            this.workbenchRepoId ||
+            'humanoid-robotics';
+          const allowedDirs =
+            (this._syncRepoRowById(targetRepo) && this._syncRepoRowById(targetRepo).allowed_directions) ||
+            REPO_DEFAULT_DIRECTIONS[targetRepo] ||
+            ['benchmark_run'];
+          const rawDir = (wbPromoDirSelectEl && wbPromoDirSelectEl.value) || allowedDirs[0] || 'benchmark_run';
+          const direction = allowedDirs.indexOf(rawDir) >= 0 ? rawDir : allowedDirs[0];
+          const rawMode = (wbPromoModeSelectEl && wbPromoModeSelectEl.value) || 'single_user';
+          const authorMode = rawMode === 'external_contributor' ? 'external_contributor' : 'single_user';
+          const rawHandle = String((wbPromoHandleInputEl && wbPromoHandleInputEl.value) || '').trim();
+          const handle = rawHandle.replace(/[^\x20-\x7e]/g, '').slice(0, 128) || (authorMode === 'single_user' ? 'local-owner' : 'external-contributor');
+          const notes = String((wbPromoNotesInputEl && wbPromoNotesInputEl.value) || '')
+            .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
+            .slice(0, 4096)
+            .trim();
+
+          const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+          const compactTs = nowIso.replace(/[-:]/g, '');
+          const saveMeta = this.pickerLoadedSaveMeta || { source: 'manual', slot: 'manual', version: null, day: 1, biome_id: 'earth_underground_fl' };
+          const saveId =
+            saveMeta.source === 'hub'
+              ? 'hub-' + String(saveMeta.slot || 'main') + '-v' + String(saveMeta.version || 1)
+              : saveMeta.source === 'local'
+                ? 'local-' + String(saveMeta.slot || 'slot_1') + '-day' + String(saveMeta.day || 1)
+                : 'workbench-manual-day' + String(saveMeta.day || 1);
+
+          const selectedRunKey = (wbPromoRunSelectEl && wbPromoRunSelectEl.value) || 'summary_only';
+          const saveDoc = this.pickerLoadedSaveDoc && typeof this.pickerLoadedSaveDoc === 'object' ? this.pickerLoadedSaveDoc : null;
+          const allExpRuns =
+            saveDoc && saveDoc.robots && Array.isArray(saveDoc.robots.experiment_runs)
+              ? saveDoc.robots.experiment_runs
+              : [];
+
+          let metrics = {
+            source_surface: 'hub_sync_status_picker',
+            save_source: saveMeta.source,
+            day_count: Number(saveMeta.day || 1),
+            biome_id: String(saveMeta.biome_id || 'earth_underground_fl'),
+            selected_extract: selectedRunKey,
+          };
+
+          if (targetRepo === 'humanoid-robotics') {
+            let chosenRuns = [];
+            if (selectedRunKey === 'all_runs') {
+              chosenRuns = allExpRuns.slice(-10);
+            } else if (selectedRunKey.startsWith('run:')) {
+              const rid = selectedRunKey.slice(4);
+              chosenRuns = allExpRuns.filter((r) => r && String(r.run_id) === rid);
+            }
+            metrics.run_count = chosenRuns.length;
+            if (chosenRuns.length > 0) {
+              metrics.runs = chosenRuns.map((r) => ({
+                run_id: String(r.run_id || 'exp-0001'),
+                experiment_id: String(r.experiment_id || 'locomotion_benchmark'),
+                covering: String(r.covering || 'none'),
+                archetype: String(r.archetype || 'standard_anthro'),
+                biome_id: String(r.biome_id || metrics.biome_id),
+                gravity_g: Number(r.gravity_g || 1.0),
+                thermal_throttle: Boolean(r.thermal_throttle),
+                metrics: r.metrics && typeof r.metrics === 'object' ? r.metrics : {},
+              }));
+            }
+          } else if (targetRepo === 'bioprinting-workbench') {
+            metrics.claimsTissueViability = false;
+            metrics.claimsPrintability = false;
+            metrics.biologicalMaterialPresent = false;
+            metrics.clinicalOrSurgicalRelease = false;
+            metrics.publicationReviewStatus = 'not-approved';
+            if (saveDoc && saveDoc.bio_labs && saveDoc.bio_labs.bioprinting) {
+              const bp = saveDoc.bio_labs.bioprinting;
+              metrics.nozzle_pressure_kpa = Number(bp.nozzle_pressure_kpa || 65.0);
+              metrics.printhead_temp_c = Number(bp.printhead_temp_c || 37.0);
+              metrics.uv_crosslink_mw_cm2 = Number(bp.uv_crosslink_mw_cm2 || 18.0);
+            }
+          } else if (targetRepo === 'regen-workbench') {
+            metrics.scientific_review = 'not_established_by_this_tool';
+            metrics.confirmatory_claim_allowed = false;
+            metrics.physical_or_clinical_authorization = false;
+            metrics.clinical_or_cosmetic_intervention_authorized = false;
+            if (saveDoc && saveDoc.bio_labs && saveDoc.bio_labs.regen) {
+              const rg = saveDoc.bio_labs.regen;
+              metrics.selected_adapter_id = String(rg.selected_adapter_id || 'cellgemma');
+              metrics.incubator_temp_c = Number(rg.incubator_temp_c || 37.0);
+              metrics.incubator_co2_pct = Number(rg.incubator_co2_pct || 5.0);
+            }
+          } else if (targetRepo === 'reversible-iris-color-change') {
+            metrics.human_intervention_authorized = false;
+            metrics.confirmatory_claim_allowed = false;
+            metrics.pooled_across_scenarios = false;
+            metrics.missing_strata_coerced_to_zero = false;
+          } else if (targetRepo === 'base-editing-hub') {
+            metrics.guide_design_or_protocol_provided = false;
+            metrics.personal_genome_accepted = false;
+            metrics.clinical_or_therapeutic_authorized = false;
+            metrics.confirmatory_claim_allowed = false;
+          } else if (targetRepo === 'anagen') {
+            metrics.authorizing = false;
+            metrics.human_owner_approval_required = true;
+          }
+
+          const syncRow = this._syncRepoRowById(targetRepo);
+          const repoObj = this.reposById[targetRepo] || null;
+          const resolvedRepoSha =
+            normalizeHexSha40((syncRow && (syncRow.sim_head || syncRow.user_head || syncRow.pinned_sha)) || (repoObj && (repoObj.sim_head || repoObj.user_head))) ||
+            'auto';
+          const resolvedSimSha = normalizeHexSha40(this.simSha) || 'auto';
+
+          const slugRepo = targetRepo.replace(/[^a-z0-9]+/gi, '-').slice(0, 20);
+          const slugDir = String(direction).replace(/[^a-z0-9]+/gi, '-').slice(0, 20);
+          const contribId = ('contrib-' + slugRepo + '-' + slugDir + '-' + compactTs.slice(0, 15)).replace(/[^A-Za-z0-9._-]/g, '-');
+
+          return {
+            repoId: targetRepo,
+            saveVersion: saveMeta.source === 'hub' && Number.isInteger(saveMeta.version) ? saveMeta.version : null,
+            bundle: {
+              schema: 'settlement-sim/contribution/1',
+              contribution_id: contribId,
+              created_at: nowIso,
+              save_id: saveId,
+              sim_sha: resolvedSimSha,
+              repo_sha: resolvedRepoSha,
+              author: {
+                handle,
+                mode: authorMode,
+              },
+              direction,
+              metrics,
+              notes: notes || ('Curated ' + direction + ' contribution from ' + saveId + ' for human review.'),
+              simulation_only: true,
+              physical_operation_authorized: false,
+              manufacturing_release: false,
+              human_review_required: true,
+            },
+          };
+        },
+
+        _updatePickerDirections(targetRepo) {
+          if (!wbPromoDirSelectEl) return;
+          const syncRow = this._syncRepoRowById(targetRepo);
+          const dirs =
+            (syncRow && Array.isArray(syncRow.allowed_directions) && syncRow.allowed_directions.length > 0
+              ? syncRow.allowed_directions
+              : REPO_DEFAULT_DIRECTIONS[targetRepo]) || ['benchmark_run'];
+          const prev = wbPromoDirSelectEl.value;
+          const sig = dirs.join(',');
+          if (wbPromoDirSelectEl.dataset.sig !== sig) {
+            wbPromoDirSelectEl.dataset.sig = sig;
+            wbPromoDirSelectEl.textContent = '';
+            for (let i = 0; i < dirs.length; i += 1) {
+              const opt = document.createElement('option');
+              opt.value = dirs[i];
+              opt.textContent = dirs[i];
+              wbPromoDirSelectEl.appendChild(opt);
+            }
+          }
+          if (dirs.indexOf(prev) >= 0) {
+            wbPromoDirSelectEl.value = prev;
+          }
+        },
+
+        _updatePickerRunOptions() {
+          if (!wbPromoRunSelectEl) return;
+          const prev = wbPromoRunSelectEl.value;
+          const doc = this.pickerLoadedSaveDoc;
+          const runs = doc && doc.robots && Array.isArray(doc.robots.experiment_runs) ? doc.robots.experiment_runs : [];
+          wbPromoRunSelectEl.textContent = '';
+
+          const sumOpt = document.createElement('option');
+          sumOpt.value = 'summary_only';
+          sumOpt.textContent = 'Lab Bench Snapshot / Direction Only (no raw save)';
+          wbPromoRunSelectEl.appendChild(sumOpt);
+
+          if (runs.length > 0) {
+            const allOpt = document.createElement('option');
+            allOpt.value = 'all_runs';
+            allOpt.textContent = 'All ' + String(runs.length) + ' Curated Experiment Run(s)';
+            wbPromoRunSelectEl.appendChild(allOpt);
+            for (let i = 0; i < runs.length; i += 1) {
+              const r = runs[i];
+              if (!r || !r.run_id) continue;
+              const opt = document.createElement('option');
+              opt.value = 'run:' + String(r.run_id);
+              opt.textContent = String(r.run_id) + ' - ' + String(r.experiment_id || 'experiment') + ' (' + String(r.covering || 'none') + ')';
+              wbPromoRunSelectEl.appendChild(opt);
+            }
+          }
+          if (prev && Array.from(wbPromoRunSelectEl.options).some((o) => o.value === prev)) {
+            wbPromoRunSelectEl.value = prev;
+          }
+        },
+
+        async _loadPickerSaveSource(sourceVal) {
+          const val = String(sourceVal || 'none');
+          if (val.startsWith('local:')) {
+            const slotId = val.slice(6);
+            const rec = localSavesBridge.loadSlot(slotId);
+            if (rec && rec.ok && rec.json_text) {
+              try {
+                this.pickerLoadedSaveDoc = JSON.parse(rec.json_text);
+                this.pickerLoadedSaveMeta = {
+                  source: 'local',
+                  slot: slotId,
+                  version: null,
+                  day: rec.meta ? rec.meta.day : 1,
+                  biome_id: rec.meta ? rec.meta.biome_id : 'earth_underground_fl',
+                };
+              } catch (_) {
+                this.pickerLoadedSaveDoc = null;
+                this.pickerLoadedSaveMeta = null;
+              }
+            }
+          } else if (val.startsWith('hub:')) {
+            const parts = val.slice(4).split(':v');
+            const slot = parts[0];
+            const ver = parts[1] ? Number(parts[1]) : -1;
+            const res = await this.loadSlot(slot, ver);
+            if (res && res.ok && res.data && res.data.data && typeof res.data.data === 'object') {
+              const meta = extractLocalSaveMeta(res.data.data);
+              this.pickerLoadedSaveDoc = res.data.data;
+              this.pickerLoadedSaveMeta = {
+                source: 'hub',
+                slot,
+                version: Number(res.data.version || ver || 1),
+                day: meta.day,
+                biome_id: meta.biome_id,
+              };
+            }
+          } else {
+            this.pickerLoadedSaveDoc = null;
+            this.pickerLoadedSaveMeta = { source: 'manual', slot: 'manual', version: null, day: 1, biome_id: 'earth_underground_fl' };
+          }
+          this._updatePickerRunOptions();
+          this._updatePickerPreview();
+        },
+
+        _updatePickerPreview() {
+          if (!wbPromoPreviewEl) return;
+          const built = this._buildPickerBundle();
+          wbPromoPreviewEl.textContent = JSON.stringify(built.bundle, null, 2);
+        },
+
+        _renderSyncPanel() {
+          if (!wbSyncPanelEl) return;
+          const isOwner = this.authenticated && this.role === 'owner';
+          const payload = this.syncStatusPayload;
+          const rows = payload && Array.isArray(payload.repos) ? payload.repos : [];
+          const summary = payload && payload.summary ? payload.summary : null;
+
+          if (wbSyncSummaryEl) {
+            if (summary) {
+              wbSyncSummaryEl.textContent =
+                String(summary.pinned_repos || 0) +
+                ' pinned labs | ' +
+                String(summary.intake_ready || 0) +
+                ' intake-ready | ' +
+                String(summary.total_promotions || 0) +
+                ' promoted';
+            } else {
+              wbSyncSummaryEl.textContent = 'Sync status loading...';
+            }
+          }
+
+          if (wbSyncTableBodyEl) {
+            wbSyncTableBodyEl.textContent = '';
+            const sortedRows = rows.slice().sort((a, b) => {
+              const ap = a.pinned ? 0 : 1;
+              const bp = b.pinned ? 0 : 1;
+              if (ap !== bp) return ap - bp;
+              return String(a.repo_id).localeCompare(String(b.repo_id));
+            });
+            for (let i = 0; i < sortedRows.length; i += 1) {
+              const r = sortedRows[i];
+              const tr = document.createElement('tr');
+
+              const tdRepo = document.createElement('td');
+              tdRepo.textContent = String(r.repo_id || '');
+              tdRepo.className = 'hub-sync-mono';
+              tr.appendChild(tdRepo);
+
+              const tdPin = document.createElement('td');
+              tdPin.className = 'hub-sync-mono';
+              tdPin.textContent = r.pinned_sha ? shortSha(r.pinned_sha) : 'unpinned';
+              tr.appendChild(tdPin);
+
+              const tdHead = document.createElement('td');
+              tdHead.className = 'hub-sync-mono';
+              tdHead.textContent = (r.user_branch || '-') + ' @ ' + shortSha(r.user_head);
+              tr.appendChild(tdHead);
+
+              const tdDrift = document.createElement('td');
+              const driftBadge = document.createElement('span');
+              driftBadge.className = 'hub-sync-badge ' + this._driftToneClass(r.drift_state);
+              driftBadge.textContent = String(r.drift_state || 'unknown');
+              tdDrift.appendChild(driftBadge);
+              tr.appendChild(tdDrift);
+
+              const tdWt = document.createElement('td');
+              tdWt.className = 'hub-sync-mono';
+              tdWt.textContent =
+                String(r.worktree_sync_state || 'missing') +
+                ' (+' +
+                String(r.ahead || 0) +
+                '/-' +
+                String(r.behind || 0) +
+                ')';
+              tr.appendChild(tdWt);
+
+              const tdIntake = document.createElement('td');
+              const intakeBadge = document.createElement('span');
+              intakeBadge.className = 'hub-sync-badge ' + (r.intake_ready ? 'ok' : '');
+              intakeBadge.textContent = r.intake_ready ? 'ready' : 'pending';
+              tdIntake.appendChild(intakeBadge);
+              tr.appendChild(tdIntake);
+
+              const tdProm = document.createElement('td');
+              tdProm.className = 'hub-sync-mono';
+              tdProm.textContent = String(Math.max(Number(r.promoted_count || 0), Number(r.ledger_promotion_count || 0)));
+              tr.appendChild(tdProm);
+
+              const tdAct = document.createElement('td');
+              if (r.intake_action_id) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'hub-wb-btn';
+                btn.textContent = 'Audit Intake';
+                btn.disabled = !isOwner || this.actionRunning;
+                btn.addEventListener('click', () => {
+                  this.triggerAction(r.repo_id, r.intake_action_id, {});
+                });
+                tdAct.appendChild(btn);
+              } else {
+                tdAct.textContent = '-';
+                tdAct.className = 'hub-sync-mono';
+              }
+              tr.appendChild(tdAct);
+              wbSyncTableBodyEl.appendChild(tr);
+            }
+          }
+
+          if (wbPromoRepoSelectEl) {
+            const targetIds = rows.length > 0 ? rows.map((r) => r.repo_id) : Object.keys(this.reposById).sort();
+            const sig = targetIds.join(',');
+            if (wbPromoRepoSelectEl.dataset.sig !== sig) {
+              wbPromoRepoSelectEl.dataset.sig = sig;
+              wbPromoRepoSelectEl.textContent = '';
+              for (let i = 0; i < targetIds.length; i += 1) {
+                const rid = targetIds[i];
+                const opt = document.createElement('option');
+                opt.value = rid;
+                opt.textContent = rid;
+                wbPromoRepoSelectEl.appendChild(opt);
+              }
+              if (targetIds.indexOf(this.workbenchRepoId) >= 0) {
+                wbPromoRepoSelectEl.value = this.workbenchRepoId;
+              }
+            }
+            this._updatePickerDirections(wbPromoRepoSelectEl.value || this.workbenchRepoId || 'humanoid-robotics');
+          }
+
+          if (wbPromoSaveSelectEl) {
+            const localSlots = localSavesBridge.listSlots().filter((s) => s.occupied);
+            const saveOptions = [{ value: 'none', label: 'Manual Bench Snapshot (no save required)' }];
+            for (let i = 0; i < localSlots.length; i += 1) {
+              const ls = localSlots[i];
+              saveOptions.push({
+                value: 'local:' + ls.slot_id,
+                label: 'Local ' + ls.slot_id + ' (Day ' + String(ls.meta ? ls.meta.day : 1) + ', ' + String(ls.meta ? ls.meta.experiment_count : 0) + ' runs)',
+              });
+            }
+            for (let i = 0; i < this.hubSaveSlots.length; i += 1) {
+              const hs = this.hubSaveSlots[i];
+              saveOptions.push({
+                value: 'hub:' + hs.slot + ':v' + String(hs.version),
+                label: 'Hub SQLite ' + hs.slot + ' v' + String(hs.version) + ' (Day ' + String(hs.day || 1) + ', ' + String(hs.experiment_count || 0) + ' runs)',
+              });
+            }
+            const sig = saveOptions.map((o) => o.value).join('|');
+            const prevVal = wbPromoSaveSelectEl.value;
+            if (wbPromoSaveSelectEl.dataset.sig !== sig) {
+              wbPromoSaveSelectEl.dataset.sig = sig;
+              wbPromoSaveSelectEl.textContent = '';
+              for (let i = 0; i < saveOptions.length; i += 1) {
+                const opt = document.createElement('option');
+                opt.value = saveOptions[i].value;
+                opt.textContent = saveOptions[i].label;
+                wbPromoSaveSelectEl.appendChild(opt);
+              }
+              if (prevVal && saveOptions.some((o) => o.value === prevVal)) {
+                wbPromoSaveSelectEl.value = prevVal;
+              }
+            }
+            this._updatePickerRunOptions();
+            this._updatePickerPreview();
+          }
+
+          if (wbPromoSubmitBtn) {
+            wbPromoSubmitBtn.disabled = !isOwner;
+          }
+
+          if (wbPromoLedgerCountEl) {
+            wbPromoLedgerCountEl.textContent = String(this.promotionsList.length) + ' recorded';
+          }
+          if (wbPromoLedgerBodyEl) {
+            wbPromoLedgerBodyEl.textContent = '';
+            if (this.promotionsList.length === 0) {
+              const tr = document.createElement('tr');
+              const td = document.createElement('td');
+              td.colSpan = 7;
+              td.className = 'hub-wb-note';
+              td.textContent = 'No promoted contributions recorded in Hub SQLite ledger yet.';
+              tr.appendChild(td);
+              wbPromoLedgerBodyEl.appendChild(tr);
+            } else {
+              for (let i = 0; i < this.promotionsList.length; i += 1) {
+                const p = this.promotionsList[i];
+                const tr = document.createElement('tr');
+                const cells = [
+                  p.contribution_id || '-',
+                  p.repo_id || '-',
+                  p.direction || '-',
+                  (p.author_mode || 'single_user') + ' (' + (p.author_handle || '-') + ')',
+                  p.save_id + (p.save_version ? ' [v' + String(p.save_version) + ']' : ''),
+                  shortSha(p.commit_sha),
+                  p.review_status || 'pending_owner_review',
+                ];
+                for (let j = 0; j < cells.length; j += 1) {
+                  const td = document.createElement('td');
+                  td.className = 'hub-sync-mono';
+                  td.textContent = String(cells[j]);
+                  tr.appendChild(td);
+                }
+                wbPromoLedgerBodyEl.appendChild(tr);
+              }
+            }
+          }
+        },
+
         _renderWorkbench(allowIframeUpdate) {
           if (!wbOverlayEl) return;
           const ids = Object.keys(this.reposById).sort();
@@ -3165,6 +3963,7 @@
 
           if (!this.authenticated) {
             if (wbAuthPanelEl) wbAuthPanelEl.style.display = 'block';
+            if (wbSyncPanelEl) wbSyncPanelEl.style.display = 'none';
             if (wbIframeEl) {
               wbIframeEl.style.display = 'none';
               if (hubActiveIframeUrl !== 'about:blank') {
@@ -3172,8 +3971,15 @@
                 wbIframeEl.src = 'about:blank';
               }
             }
+          } else if (this.activeTab === 'sync') {
+            if (wbAuthPanelEl) wbAuthPanelEl.style.display = 'none';
+            if (wbIframeEl) wbIframeEl.style.display = 'none';
+            if (wbSyncPanelEl) wbSyncPanelEl.style.display = 'flex';
+            if (wbPopoutBtn) wbPopoutBtn.disabled = true;
+            this._renderSyncPanel();
           } else {
             if (wbAuthPanelEl) wbAuthPanelEl.style.display = 'none';
+            if (wbSyncPanelEl) wbSyncPanelEl.style.display = 'none';
             if (wbIframeEl) {
               wbIframeEl.style.display = 'block';
               if (allowIframeUpdate || tabCoerced) {
@@ -3193,7 +3999,7 @@
           if (typeof repoId === 'string' && repoId.trim()) {
             this.workbenchRepoId = repoId.trim();
           }
-          if (tab === 'lab' || tab === 'terminal' || tab === 'files') {
+          if (tab === 'lab' || tab === 'sync' || tab === 'terminal' || tab === 'files') {
             const isOwner = this.authenticated && this.role === 'owner';
             this.activeTab = tab === 'terminal' && !isOwner ? 'lab' : tab;
           }
@@ -3210,6 +4016,9 @@
           this.workbenchOpen = true;
           wbOverlayEl.classList.add('open');
           this._renderWorkbench(true);
+          if (this.authenticated && this.activeTab === 'sync') {
+            this.fetchSyncStatus();
+          }
           if (!this.authenticated && wbTokenInputEl) {
             wbTokenInputEl.focus();
           } else {
@@ -3555,7 +4364,113 @@
           }
           hubBridge.activeTab = nextTab;
           hubBridge._renderWorkbench(true);
+          if (nextTab === 'sync' && hubBridge.authenticated) {
+            hubBridge.fetchSyncStatus();
+          }
           hubBridge._emitWorkbench();
+        });
+      }
+      if (wbSyncRefreshBtn) {
+        wbSyncRefreshBtn.addEventListener('click', () => {
+          hubBridge.fetchSyncStatus();
+        });
+      }
+      if (wbPromoRepoSelectEl) {
+        wbPromoRepoSelectEl.addEventListener('change', () => {
+          hubBridge._updatePickerDirections(wbPromoRepoSelectEl.value);
+          hubBridge._updatePickerPreview();
+        });
+      }
+      if (wbPromoSaveSelectEl) {
+        wbPromoSaveSelectEl.addEventListener('change', () => {
+          hubBridge._loadPickerSaveSource(wbPromoSaveSelectEl.value);
+        });
+      }
+      if (wbPromoRunSelectEl) {
+        wbPromoRunSelectEl.addEventListener('change', () => {
+          hubBridge._updatePickerPreview();
+        });
+      }
+      if (wbPromoDirSelectEl) {
+        wbPromoDirSelectEl.addEventListener('change', () => {
+          hubBridge._updatePickerPreview();
+        });
+      }
+      if (wbPromoModeSelectEl) {
+        wbPromoModeSelectEl.addEventListener('change', () => {
+          if (wbPromoHandleInputEl) {
+            const cur = wbPromoHandleInputEl.value.trim();
+            if (!cur || cur === 'local-owner' || cur === 'external-contributor') {
+              wbPromoHandleInputEl.value =
+                wbPromoModeSelectEl.value === 'external_contributor' ? 'external-contributor' : 'local-owner';
+            }
+          }
+          hubBridge._updatePickerPreview();
+        });
+      }
+      if (wbPromoHandleInputEl) {
+        wbPromoHandleInputEl.addEventListener('input', () => {
+          hubBridge._updatePickerPreview();
+        });
+      }
+      if (wbPromoNotesInputEl) {
+        wbPromoNotesInputEl.addEventListener('input', () => {
+          hubBridge._updatePickerPreview();
+        });
+      }
+      if (wbPromoExportBtn) {
+        wbPromoExportBtn.addEventListener('click', () => {
+          const built = hubBridge._buildPickerBundle();
+          const jsonText = JSON.stringify(built.bundle, null, 2) + '\n';
+          const fname = built.bundle.contribution_id + '.json';
+          const ok = hubBridge.downloadContributionBundle(fname, jsonText);
+          if (wbPromoStatusEl) {
+            wbPromoStatusEl.className = ok ? 'hub-wb-note ok' : 'hub-wb-note err';
+            wbPromoStatusEl.textContent = ok
+              ? 'Exported curated bundle ' + fname + ' (' + String(jsonText.length) + ' bytes).'
+              : 'Bundle export failed.';
+          }
+        });
+      }
+      if (wbPromoSubmitBtn) {
+        wbPromoSubmitBtn.addEventListener('click', async () => {
+          if (!hubBridge.authenticated || hubBridge.role !== 'owner') {
+            if (wbPromoStatusEl) {
+              wbPromoStatusEl.className = 'hub-wb-note err';
+              wbPromoStatusEl.textContent = 'Owner sign-in required to promote onto settlement-sim/live.';
+            }
+            return;
+          }
+          const built = hubBridge._buildPickerBundle();
+          const qs = built.saveVersion ? '?save_version=' + String(built.saveVersion) : '';
+          if (wbPromoStatusEl) {
+            wbPromoStatusEl.className = 'hub-wb-note';
+            wbPromoStatusEl.textContent = 'Promoting ' + built.bundle.contribution_id + ' to ' + built.repoId + '...';
+          }
+          const res = await hubBridge._apiFetch(
+            '/repos/' + encodeURIComponent(built.repoId) + '/promote' + qs,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify(built.bundle),
+            }
+          );
+          if (res.ok && res.data) {
+            if (res.data.repo) hubBridge._mergeSingleRepo(res.data.repo);
+            if (wbPromoStatusEl) {
+              wbPromoStatusEl.className = 'hub-wb-note ok';
+              wbPromoStatusEl.textContent =
+                'Promoted ' +
+                String(res.data.relpath || built.bundle.contribution_id) +
+                ' (' +
+                shortSha(res.data.commit_sha) +
+                ') on settlement-sim/live.';
+            }
+            await hubBridge.fetchSyncStatus();
+          } else if (wbPromoStatusEl) {
+            wbPromoStatusEl.className = 'hub-wb-note err';
+            wbPromoStatusEl.textContent = 'Promotion rejected (' + String(res.status) + '): ' + String(res.error);
+          }
         });
       }
       if (wbRepoSelectEl) {

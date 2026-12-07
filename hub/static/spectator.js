@@ -13,6 +13,8 @@
   var saveEmpty = document.getElementById("saveEmpty");
   var reposBody = document.getElementById("reposBody");
   var reposEmpty = document.getElementById("reposEmpty");
+  var promotionsBody = document.getElementById("promotionsBody");
+  var promotionsEmpty = document.getElementById("promotionsEmpty");
   var policiesBody = document.getElementById("policiesBody");
   var policiesEmpty = document.getElementById("policiesEmpty");
 
@@ -103,6 +105,16 @@
     }
   }
 
+  function driftTone(driftState) {
+    if (driftState === "pinned") {
+      return "badge-ok";
+    }
+    if (driftState === "ahead" || driftState === "behind" || driftState === "dirty" || driftState === "drifted") {
+      return "badge-warn";
+    }
+    return "";
+  }
+
   function renderRepos(repos) {
     clearNode(reposBody);
     if (!Array.isArray(repos) || repos.length === 0) {
@@ -118,17 +130,50 @@
       if (r.ahead || r.behind) {
         syncText += " (+" + String(r.ahead || 0) + "/-" + String(r.behind || 0) + ")";
       }
+      var driftLabel = String(r.drift_state || "unpinned");
+      if (r.pinned_sha) {
+        driftLabel = formatShortSha(r.pinned_sha) + " [" + driftLabel + "]";
+      }
       var actionText = "none";
       if (r.latest_action && r.latest_action.action_id) {
         actionText = r.latest_action.action_id + " [" + (r.latest_action.status || "unknown") + "]";
       }
+      var intakeText = r.intake_ready ? "ready" : "none";
+      var intakeTone = r.intake_ready ? "badge-ok" : "";
       tr.appendChild(makeCell("Repository", titleText, ""));
       tr.appendChild(makeCell("Zone", String(r.zone_id || "--"), "mono"));
       tr.appendChild(makeBadgeCell("Sync State", syncText, stateTone(r.sync_state)));
+      tr.appendChild(makeBadgeCell("Pinned / Drift", driftLabel, driftTone(r.drift_state)));
       tr.appendChild(makeCell("HEAD SHA", formatShortSha(r.head_sha), "mono"));
       tr.appendChild(makeCell("Latest Action", actionText, "mono"));
+      tr.appendChild(makeCell("Promotions", String(r.promotion_count || 0), "mono"));
+      tr.appendChild(makeBadgeCell("Intake", intakeText, intakeTone));
       tr.appendChild(makeCell("Artifacts", String(r.artifact_count || 0), "mono"));
       reposBody.appendChild(tr);
+    }
+  }
+
+  function renderPromotions(promotions) {
+    if (!promotionsBody || !promotionsEmpty) {
+      return;
+    }
+    clearNode(promotionsBody);
+    if (!Array.isArray(promotions) || promotions.length === 0) {
+      promotionsEmpty.hidden = false;
+      return;
+    }
+    promotionsEmpty.hidden = true;
+    for (var i = 0; i < promotions.length; i++) {
+      var p = promotions[i];
+      var tr = document.createElement("tr");
+      var modeTone = p.author_mode === "external_contributor" ? "badge-warn" : "badge-ok";
+      tr.appendChild(makeCell("Contribution ID", String(p.contribution_id || "--"), "mono"));
+      tr.appendChild(makeCell("Target Repo", String(p.repo_id || "--"), "mono"));
+      tr.appendChild(makeCell("Direction", String(p.direction || "--"), "mono"));
+      tr.appendChild(makeBadgeCell("Provenance", String(p.author_mode || "single_user"), modeTone));
+      tr.appendChild(makeCell("Review Status", String(p.review_status || "pending_owner_review"), "mono"));
+      tr.appendChild(makeCell("Created (UTC)", String(p.created_at || "--"), "mono"));
+      promotionsBody.appendChild(tr);
     }
   }
 
@@ -177,6 +222,7 @@
         summaryInFlight = false;
         renderSaveMeta(data.latest_save_meta || null);
         renderRepos(data.repos || []);
+        renderPromotions(data.recent_promotions || []);
         renderPolicies(data.anthro_policies || []);
         setStatus("Updated at " + String(data.generated_at || "now") + " (read-only)", false);
       })

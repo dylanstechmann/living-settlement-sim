@@ -1,0 +1,34 @@
+{
+  "domain_summary": {
+    "bundle_id": "settlement-007-virtual-cell-dry-run",
+    "hypothesis_ids": [
+      "vc-hyp-scaffold-stress-perturbation",
+      "vc-hyp-spatial-vascular-spacing"
+    ],
+    "publication_review_status": "not-approved",
+    "safety_boundaries": {
+      "biologicalMaterialPresent": false,
+      "claimsPrintability": false,
+      "claimsTissueViability": false,
+      "clinicalOrSurgicalRelease": false,
+      "publicationReviewStatus": "not-approved"
+    },
+    "schema": "bioprinting-workbench/research-exchange/1"
+  },
+  "schema": "living-settlement-sim/companion-lab-summary/1",
+  "source_commit_sha": "32cd136916e53e5060c38f96394fd707768dde2d",
+  "source_files": {
+    "examples/settlement-007/virtual-cell-exchange/bundle.json": {
+      "source_bytes": 14443,
+      "source_sha256": "3cff6b67dd222241d83042abe0577b2b644e0b4b9e0526278742db9d190d838e"
+    }
+  },
+  "source_ref": "origin/agy/settlement-007",
+  "source_repo": "bioprinting-workbench",
+  "verified_anchors": {
+    "bioprint_exchange_artifact_count": 4,
+    "bioprint_exchange_query_count": 2,
+    "bioprint_hypothesis_count": 2
+  },
+  "zone_id": "bioprinting_lab"
+}

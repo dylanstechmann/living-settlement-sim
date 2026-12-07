@@ -1,0 +1,132 @@
+{
+  "repos": {
+    "anagen": {
+      "source_commit_sha": "91220e5d4d88c2be6be6de26acc0dbb5f17e9fe6",
+      "source_files": {
+        "docs/data/vdphl01.json": {
+          "source_bytes": 4234,
+          "source_sha256": "db30b06c1aa7af4251974de2c77db6feac702519f855b815fbe4f970dd1f1583"
+        },
+        "examples/settlement-007/owner-review-refresh-checklist.json": {
+          "source_bytes": 20210,
+          "source_sha256": "1083275fab250860c5d0603bfc12268c7697914165799d279b2d0c130d66e110"
+        }
+      },
+      "source_ref": "origin/agy/settlement-007",
+      "source_repo": "anagen",
+      "summary_bytes": 1340,
+      "summary_relpath": "project/data/companions/anagen.summary.json",
+      "summary_sha256": "1d15f36fdef9251b69d73802766f94dd8e84ad4c435d7640e6dd812ea27295c1",
+      "verified_anchors": {
+        "anagen_atlas_2026_09_28_entries": 21,
+        "anagen_atlas_2026_11_12_entries": 18,
+        "anagen_earliest_days_remaining": 25,
+        "anagen_imminent_deadlines_30d": 2,
+        "anagen_vdphl01_registry_study_count": 2,
+        "anagen_vdphl01_source_count": 3
+      },
+      "zone_id": "regen_lab"
+    },
+    "base-editing-hub": {
+      "source_commit_sha": "420b507e43be7e05979394b01cb04b5c6bc752d2",
+      "source_files": {
+        "docs/data/hub-bundle.json": {
+          "source_bytes": 172584,
+          "source_sha256": "fe536f8cdaa3ee576c068472bf28e8a4111b0e34ea37adf3241952e74f537b45"
+        },
+        "examples/settlement-007/perturbation-pack/manifest.json": {
+          "source_bytes": 6025,
+          "source_sha256": "c33eca5218f2084ce2a5b9c3799721b506ae058fffaf584e567b02a68202d9ff"
+        }
+      },
+      "source_ref": "origin/main",
+      "source_repo": "base-editing-hub",
+      "summary_bytes": 1808,
+      "summary_relpath": "project/data/companions/base-editing-hub.summary.json",
+      "summary_sha256": "fcf6794fcd57f5118be2b7bf68d05c73f2c8e00c122b3cf84fb68e7f7090037d",
+      "verified_anchors": {
+        "beh_ensembl_release": 116,
+        "beh_loci_count": 24,
+        "beh_modality_supplement_studies": 10,
+        "beh_observation_count": 54,
+        "beh_perturbation_fixture_count": 4,
+        "beh_recorded_denominators": 27,
+        "beh_study_count": 23,
+        "beh_undocumented_denominators": 27
+      },
+      "zone_id": "bio_wing"
+    },
+    "bioprinting-workbench": {
+      "source_commit_sha": "32cd136916e53e5060c38f96394fd707768dde2d",
+      "source_files": {
+        "examples/settlement-007/virtual-cell-exchange/bundle.json": {
+          "source_bytes": 14443,
+          "source_sha256": "3cff6b67dd222241d83042abe0577b2b644e0b4b9e0526278742db9d190d838e"
+        }
+      },
+      "source_ref": "origin/agy/settlement-007",
+      "source_repo": "bioprinting-workbench",
+      "summary_bytes": 1159,
+      "summary_relpath": "project/data/companions/bioprinting-workbench.summary.json",
+      "summary_sha256": "e308c4b9f33302c744299c4d3b404a9aeb791afc8aa55a26ca6c933061265678",
+      "verified_anchors": {
+        "bioprint_exchange_artifact_count": 4,
+        "bioprint_exchange_query_count": 2,
+        "bioprint_hypothesis_count": 2
+      },
+      "zone_id": "bioprinting_lab"
+    },
+    "regen-workbench": {
+      "source_commit_sha": "18ae42adb51345035a620dfe2548ecb54d69c206",
+      "source_files": {
+        "config/virtual-cell-adapters.json": {
+          "source_bytes": 16135,
+          "source_sha256": "dfe708976c80548e7461a1fb339664057edce9e6729e2744d58c03ff7e8222bd"
+        }
+      },
+      "source_ref": "origin/agy/settlement-007",
+      "source_repo": "regen-workbench",
+      "summary_bytes": 1228,
+      "summary_relpath": "project/data/companions/regen-workbench.summary.json",
+      "summary_sha256": "97e200cf4cb46165b74924c11ac7aa0cc41bea90764f64db76bc0feb70aed372",
+      "verified_anchors": {
+        "regen_unique_adapter_ids": 10,
+        "regen_virtual_cell_adapter_count": 11
+      },
+      "zone_id": "regen_lab"
+    },
+    "reversible-iris-color-change": {
+      "source_commit_sha": "eb61db54f0b025344fb5bca2d72977decb0557f4",
+      "source_files": {
+        "analysis/coupled-pk-optics-run-2026-12-06/summary.json": {
+          "source_bytes": 8283,
+          "source_sha256": "223b7db04441879c38aa22d256da73aaa42ff6bf64760edb900334083f42d3cc"
+        },
+        "analysis/gate_criteria.json": {
+          "source_bytes": 4413,
+          "source_sha256": "ce3c52322065695cc926b78c3cc00901d7a078d1d63c809fb72cb410eb848f96"
+        },
+        "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": {
+          "source_bytes": 32685,
+          "source_sha256": "fc18958fceb28a19c9a3934a5856bc4d823ea7c8464fac18fb9d8efd1adb3360"
+        }
+      },
+      "source_ref": "origin/agy/settlement-007",
+      "source_repo": "reversible-iris-color-change",
+      "summary_bytes": 2246,
+      "summary_relpath": "project/data/companions/reversible-iris-color-change.summary.json",
+      "summary_sha256": "a42db9512d495e292ea951beab3b7be1cea958988c938ea2ad8043655e38a6e5",
+      "verified_anchors": {
+        "iris_clear_shift_scenario_count": 10,
+        "iris_coupled_scenario_count": 12,
+        "iris_gate_count": 3,
+        "iris_lhs_samples_per_regimen": 128,
+        "iris_max_peak_delta_e00": 18.88,
+        "iris_ode_integrations": 256,
+        "iris_uncertainty_eval_rows": 512
+      },
+      "zone_id": "bio_wing"
+    }
+  },
+  "schema": "living-settlement-sim/companion-labs-pin/1"
+}

@@ -1,0 +1,41 @@
+{
+  "domain_summary": {
+    "as_of_date": "2026-12-02",
+    "checklist_schema": "anagen-owner-review-refresh-checklist/1",
+    "registry_nct_ids": [
+      "NCT06724614",
+      "NCT06972264"
+    ],
+    "safety_boundaries": {
+      "authorizing": false,
+      "human_owner_approval_required": true,
+      "static_pages_untouched": true
+    },
+    "vdphl01_id": "vdphl01",
+    "vdphl01_review_date": "2026-10-03",
+    "vdphl01_status": "results-reported"
+  },
+  "schema": "living-settlement-sim/companion-lab-summary/1",
+  "source_commit_sha": "91220e5d4d88c2be6be6de26acc0dbb5f17e9fe6",
+  "source_files": {
+    "docs/data/vdphl01.json": {
+      "source_bytes": 4234,
+      "source_sha256": "db30b06c1aa7af4251974de2c77db6feac702519f855b815fbe4f970dd1f1583"
+    },
+    "examples/settlement-007/owner-review-refresh-checklist.json": {
+      "source_bytes": 20210,
+      "source_sha256": "1083275fab250860c5d0603bfc12268c7697914165799d279b2d0c130d66e110"
+    }
+  },
+  "source_ref": "origin/agy/settlement-007",
+  "source_repo": "anagen",
+  "verified_anchors": {
+    "anagen_atlas_2026_09_28_entries": 21,
+    "anagen_atlas_2026_11_12_entries": 18,
+    "anagen_earliest_days_remaining": 25,
+    "anagen_imminent_deadlines_30d": 2,
+    "anagen_vdphl01_registry_study_count": 2,
+    "anagen_vdphl01_source_count": 3
+  },
+  "zone_id": "regen_lab"
+}

@@ -14,6 +14,8 @@ signal workbench_overlay_changed(is_open: bool, repo_id: String)
 signal lab_experiment_updated(lab_key: String, state: Dictionary)
 signal artifact_saved(lab_key: String, result: Dictionary)
 signal contribution_promoted(lab_key: String, result: Dictionary)
+signal sync_status_updated(status: Dictionary)
+signal promotions_updated(promotions: Array)
 signal hub_anthro_policies_updated(policies: Array)
 signal hub_policy_load_failed(policy_id: String, result: Dictionary)
 
@@ -38,6 +40,9 @@ const LAB_ARTIFACT_REPOS: Dictionary = {
 	"bioprinting": "bioprinting-workbench",
 	"regen": "regen-workbench",
 	"grow": "rural-florida-agriculture",
+	"iris": "reversible-iris-color-change",
+	"base_editing": "base-editing-hub",
+	"anagen": "anagen",
 }
 
 const REPO_CANONICAL_LAB_KEY: Dictionary = {
@@ -45,6 +50,9 @@ const REPO_CANONICAL_LAB_KEY: Dictionary = {
 	"bioprinting-workbench": "bioprinting",
 	"regen-workbench": "regen",
 	"rural-florida-agriculture": "grow",
+	"reversible-iris-color-change": "iris",
+	"base-editing-hub": "base_editing",
+	"anagen": "anagen",
 }
 
 ## Explicit allowlisted lab-to-hub experiment specs mirroring hub/registry.default.json.
@@ -107,7 +115,7 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"title": "ANAGEN Follicle & Tooth Atlas",
 		"zone_id": "regen_lab",
 		"description": "Research atlas of hair follicle and tooth mini-organ reconstitution and trial records.",
-		"feed_adapter": "generic",
+		"feed_adapter": "anagen",
 		"ui_kind": "static",
 		"hub_port": 8702,
 		"anchor_keys": [],
@@ -226,8 +234,8 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"id": "reversible-iris-color-change",
 		"title": "Reversible Iris Color Change",
 		"zone_id": "bio_wing",
-		"description": "Reversible pharmacological modulation of iris melanin pigmentation with coupled PK-optics modeling and interactive research explorer.",
-		"feed_adapter": "generic",
+		"description": "Reversible pharmacological modulation of iris melanin pigmentation with coupled PK-optics modeling, interactive research explorer, and Wave 1-5 simulation artifacts.",
+		"feed_adapter": "reversible_iris_color_change",
 		"ui_kind": "static",
 		"hub_port": 8714,
 		"anchor_keys": [],
@@ -237,7 +245,7 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"title": "Base Editing Hub",
 		"zone_id": "bio_wing",
 		"description": "CRISPR, DNA/RNA base and prime editing workbench, GRCh38 locus analyzer, diploid mosaicism simulator, and primary-literature evidence catalog.",
-		"feed_adapter": "generic",
+		"feed_adapter": "base_editing_hub",
 		"ui_kind": "static",
 		"hub_port": 8715,
 		"anchor_keys": [],
@@ -270,6 +278,8 @@ var last_save_sync_info: Dictionary = {}
 var lab_experiments: Dictionary = {}
 var last_artifact_saves: Dictionary = {}
 var last_promotion_results: Dictionary = {}
+var sync_status_payload: Dictionary = {}
+var promotions_history: Array[Dictionary] = []
 var sim_sha: String = ""
 var hub_anthro_policies: Array[Dictionary] = []
 
@@ -304,6 +314,7 @@ func _exit_tree() -> void:
 			hub_js._onActionResult = null
 			hub_js._onArtifactResult = null
 			hub_js._onPromotionResult = null
+			hub_js._onSyncStatus = null
 			hub_js._onAnthroPolicies = null
 			hub_js._onAnthroPolicyPayload = null
 	_js_callbacks.clear()
@@ -694,6 +705,8 @@ func _set_connection_state(next_state: String, next_role: String = "") -> void:
 		if anthro_bridge != null:
 			anthro_bridge.clear_live_anthro_metadata()
 		feeds_by_id.clear()
+		sync_status_payload.clear()
+		promotions_history.clear()
 		hub_anthro_policies.clear()
 		for lk in lab_experiments.keys():
 			if lab_experiments[lk] is Dictionary:
@@ -916,6 +929,8 @@ func refresh_all() -> Dictionary:
 		_native_fetch_json("GET", "/api/repos", null, _on_native_repos_response)
 		_native_fetch_json("GET", "/api/feeds", null, _on_native_feeds_response)
 		_native_fetch_json("GET", "/api/anthro/policies", null, _on_native_anthro_policies_response)
+		_native_fetch_json("GET", "/api/sync-status", null, _on_native_sync_status_response)
+		_native_fetch_json("GET", "/api/promotions?limit=50", null, _on_native_promotions_response)
 		return {"ok": true, "async_pending": true}
 
 	return {"ok": false, "error": "not_connected"}
@@ -1619,6 +1634,10 @@ func resolve_repo_sha(lab_key: String = "workshop_experiments", explicit_sha: St
 	if RobotFleetSim.is_valid_nonzero_hex_sha(exp_clean):
 		return exp_clean
 	var repo_id := map_lab_key_to_repo_id(lab_key)
+	if repo_id.is_empty():
+		var direct := lab_key.strip_edges()
+		if repos_by_id.has(direct) or RobotFleetSim.REPO_PROMOTION_DIRECTIONS.has(direct):
+			repo_id = direct
 	if not repo_id.is_empty() and repos_by_id.has(repo_id) and repos_by_id[repo_id] is Dictionary:
 		var r := repos_by_id[repo_id] as Dictionary
 		var uh := str(r.get("user_head", "") if r.get("user_head", null) != null else "").strip_edges().to_lower()
@@ -1627,7 +1646,13 @@ func resolve_repo_sha(lab_key: String = "workshop_experiments", explicit_sha: St
 		var sh := str(r.get("sim_head", "") if r.get("sim_head", null) != null else "").strip_edges().to_lower()
 		if RobotFleetSim.is_valid_nonzero_hex_sha(sh):
 			return sh
-	return RobotFleetSim._read_pinned_anthro_repo_sha()
+	if not repo_id.is_empty():
+		var pinned_sha := RobotFleetSim.read_pinned_companion_repo_sha(repo_id)
+		if RobotFleetSim.is_valid_nonzero_hex_sha(pinned_sha):
+			return pinned_sha
+	if is_hub_connected():
+		return "auto"
+	return ""
 
 
 func get_last_promotion_result(lab_key: String) -> Dictionary:
@@ -1730,7 +1755,7 @@ func promote_contribution(
 	if utf8_bytes.size() > MAX_ARTIFACT_BYTES:
 		return {"ok": false, "reason": "payload_too_large", "error": "payload_too_large", "lab_key": clean_lab, "repo_id": repo_id}
 
-	var val := RobotFleetSim.validate_promotion_bundle_dict(bundle_dict)
+	var val := RobotFleetSim.validate_promotion_bundle_dict(bundle_dict, repo_id)
 	if not bool(val.get("ok", false)):
 		return {
 			"ok": false,
@@ -1822,6 +1847,105 @@ func promote_contribution(
 		"lab_key": clean_lab,
 		"repo_id": repo_id,
 	}
+
+
+func get_sync_status() -> Dictionary:
+	return sync_status_payload.duplicate(true)
+
+
+func get_promotions_history() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for item in promotions_history:
+		out.append(item.duplicate(true))
+	return out
+
+
+func _apply_sync_status_payload(payload: Dictionary) -> void:
+	sync_status_payload = payload.duplicate(true)
+	sync_status_updated.emit(get_sync_status())
+
+
+func _apply_promotions_payload(raw_list: Array) -> void:
+	promotions_history.clear()
+	for item in raw_list:
+		if item is Dictionary:
+			promotions_history.append((item as Dictionary).duplicate(true))
+	promotions_updated.emit(get_promotions_history())
+
+
+func fetch_sync_status() -> Dictionary:
+	_ensure_initialized()
+	if not is_hub_connected():
+		var code := "hub_offline" if connection_state == "offline_static" else "not_connected"
+		return {"ok": false, "reason": code, "error": code, "sync_status": {}}
+
+	if _transport != null:
+		var res := _transport_request("GET", "/api/sync-status", null)
+		if bool(res.get("ok", false)) and res.get("data", null) is Dictionary:
+			_apply_sync_status_payload(res["data"] as Dictionary)
+			return {"ok": true, "sync_status": get_sync_status()}
+		return {
+			"ok": false,
+			"status": int(res.get("status", 0)),
+			"reason": str(res.get("error", "sync_status_fetch_failed")),
+			"error": str(res.get("error", "sync_status_fetch_failed")),
+			"sync_status": {},
+		}
+
+	if OS.has_feature("web"):
+		var hub_js: Variant = _get_web_hub_bridge()
+		if hub_js != null and _is_web_hub_present():
+			hub_js.fetchSyncStatus()
+			return {"ok": true, "async_pending": true, "sync_status": get_sync_status()}
+		return {"ok": false, "reason": "hub_offline", "error": "hub_offline", "sync_status": {}}
+
+	if not hub_base_url.is_empty():
+		_native_fetch_json("GET", "/api/sync-status", null, _on_native_sync_status_response)
+		return {"ok": true, "async_pending": true, "sync_status": get_sync_status()}
+
+	return {"ok": false, "reason": "not_connected", "error": "not_connected", "sync_status": {}}
+
+
+func fetch_promotions(repo_id: String = "", limit: int = 50) -> Dictionary:
+	_ensure_initialized()
+	if not is_hub_connected():
+		var code := "hub_offline" if connection_state == "offline_static" else "not_connected"
+		return {"ok": false, "reason": code, "error": code, "promotions": []}
+
+	var clamped_limit := clampi(limit, 1, 200)
+	var clean_repo := repo_id.strip_edges()
+	var path := "/api/promotions?limit=%d" % clamped_limit
+	if not clean_repo.is_empty():
+		path += "&repo_id=%s" % clean_repo.uri_encode()
+
+	if _transport != null:
+		var res := _transport_request("GET", path, null)
+		if bool(res.get("ok", false)) and res.get("data", null) is Dictionary:
+			var arr: Variant = (res["data"] as Dictionary).get("promotions", [])
+			if arr is Array:
+				if clean_repo.is_empty():
+					_apply_promotions_payload(arr as Array)
+				return {"ok": true, "promotions": (arr as Array).duplicate(true)}
+		return {
+			"ok": false,
+			"status": int(res.get("status", 0)),
+			"reason": str(res.get("error", "promotions_fetch_failed")),
+			"error": str(res.get("error", "promotions_fetch_failed")),
+			"promotions": [],
+		}
+
+	if OS.has_feature("web"):
+		var hub_js: Variant = _get_web_hub_bridge()
+		if hub_js != null and _is_web_hub_present():
+			hub_js.fetchPromotions(clean_repo)
+			return {"ok": true, "async_pending": true, "promotions": get_promotions_history()}
+		return {"ok": false, "reason": "hub_offline", "error": "hub_offline", "promotions": []}
+
+	if not hub_base_url.is_empty():
+		_native_fetch_json("GET", path, null, _on_native_promotions_response)
+		return {"ok": true, "async_pending": true, "promotions": get_promotions_history()}
+
+	return {"ok": false, "reason": "not_connected", "error": "not_connected", "promotions": []}
 
 
 func get_hub_anthro_policies() -> Array[Dictionary]:
@@ -2193,12 +2317,16 @@ func get_nearest_lab_zone(player_pos: Vector3, max_distance_m: float = LAB_PROXI
 	}
 
 
-func open_web_workbench(repo_id: String) -> bool:
+func open_web_workbench(repo_id: String, tab: String = "") -> bool:
 	var clean := repo_id.strip_edges()
+	var clean_tab := tab.strip_edges().to_lower()
 	if OS.has_feature("web") and _is_web_hub_present():
 		var hub_js: Variant = _get_web_hub_bridge()
 		if hub_js != null:
-			hub_js.openWorkbench(clean)
+			if clean_tab.is_empty():
+				hub_js.openWorkbench(clean)
+			else:
+				hub_js.openWorkbench(clean, clean_tab)
 			workbench_open = true
 			workbench_repo_id = clean
 			workbench_overlay_changed.emit(true, clean)
@@ -2266,6 +2394,8 @@ func get_hub_snapshot() -> Dictionary:
 		"lab_experiments": _build_lab_experiments_snapshot(),
 		"last_artifact_saves": last_artifact_saves.duplicate(true),
 		"last_promotion_results": last_promotion_results.duplicate(true),
+		"sync_status_summary": sync_status_payload.get("summary", {}) if sync_status_payload is Dictionary else {},
+		"promotion_history_count": promotions_history.size(),
 		"hub_anthro_policies": get_hub_anthro_policies(),
 	}
 
@@ -2378,6 +2508,14 @@ func _handle_ws_event(event_dict: Dictionary) -> void:
 				record_contribution_promoted_result(matched_prom_lab, prom_payload, true)
 			else:
 				contribution_promoted.emit(prom_repo_id, prom_payload)
+
+		"sync.status_updated":
+			if event_dict.get("repos", null) is Array or event_dict.get("summary", null) is Dictionary:
+				_apply_sync_status_payload(event_dict)
+			elif _transport == null and not OS.has_feature("web") and is_hub_connected() and not hub_base_url.is_empty():
+				fetch_sync_status()
+			else:
+				sync_status_updated.emit(get_sync_status())
 
 		"repo.merged":
 			var repo_id := str(event_dict.get("repo_id", ""))
@@ -2524,6 +2662,7 @@ func _wire_web_hub_callbacks() -> void:
 	var cb_act := JavaScriptBridge.create_callback(_on_js_hub_action_result)
 	var cb_art := JavaScriptBridge.create_callback(_on_js_hub_artifact_result)
 	var cb_prom := JavaScriptBridge.create_callback(_on_js_hub_promotion_result)
+	var cb_sync := JavaScriptBridge.create_callback(_on_js_hub_sync_status)
 	var cb_pols := JavaScriptBridge.create_callback(_on_js_hub_anthro_policies)
 	var cb_pol_payload := JavaScriptBridge.create_callback(_on_js_hub_anthro_policy_payload)
 
@@ -2536,6 +2675,7 @@ func _wire_web_hub_callbacks() -> void:
 	_js_callbacks.append(cb_act)
 	_js_callbacks.append(cb_art)
 	_js_callbacks.append(cb_prom)
+	_js_callbacks.append(cb_sync)
 	_js_callbacks.append(cb_pols)
 	_js_callbacks.append(cb_pol_payload)
 
@@ -2548,6 +2688,7 @@ func _wire_web_hub_callbacks() -> void:
 	hub_js._onActionResult = cb_act
 	hub_js._onArtifactResult = cb_art
 	hub_js._onPromotionResult = cb_prom
+	hub_js._onSyncStatus = cb_sync
 	hub_js._onAnthroPolicies = cb_pols
 	hub_js._onAnthroPolicyPayload = cb_pol_payload
 	_js_wired = true
@@ -2720,6 +2861,14 @@ func _on_js_hub_promotion_result(js_args: Array) -> void:
 		})
 
 
+func _on_js_hub_sync_status(js_args: Array) -> void:
+	if js_args.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(str(js_args[0]))
+	if parsed is Dictionary:
+		_apply_sync_status_payload(parsed as Dictionary)
+
+
 func _on_js_hub_anthro_policies(js_args: Array) -> void:
 	if js_args.is_empty():
 		return
@@ -2833,6 +2982,16 @@ func _on_native_feeds_response(ok: bool, _status: int, data: Variant, _err: Stri
 func _on_native_anthro_policies_response(ok: bool, _status: int, data: Variant, _err: String) -> void:
 	if ok and data is Dictionary and (data as Dictionary).get("policies", null) is Array:
 		_apply_hub_anthro_policies((data as Dictionary)["policies"] as Array)
+
+
+func _on_native_sync_status_response(ok: bool, _status: int, data: Variant, _err: String) -> void:
+	if ok and data is Dictionary:
+		_apply_sync_status_payload(data as Dictionary)
+
+
+func _on_native_promotions_response(ok: bool, _status: int, data: Variant, _err: String) -> void:
+	if ok and data is Dictionary and (data as Dictionary).get("promotions", null) is Array:
+		_apply_promotions_payload((data as Dictionary)["promotions"] as Array)
 
 
 func _native_fetch_text(

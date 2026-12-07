@@ -32,6 +32,9 @@ VALID_FEED_ADAPTERS = frozenset(
         "artificial_womb_models",
         "bioprinting_workbench",
         "regen_workbench",
+        "reversible_iris_color_change",
+        "base_editing_hub",
+        "anagen",
     }
 )
 

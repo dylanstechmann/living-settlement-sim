@@ -26,7 +26,10 @@ from hub.feeds import (
     _read_regular_file_bounded,
     compute_repo_feed,
     count_repo_artifacts,
+    count_repo_promotions,
+    count_repo_telemetry_artifacts,
     discover_anthro_policies,
+    has_repo_intake_contract,
     is_valid_anthro_policy_id,
     validate_anthro_policy_bytes,
 )
@@ -67,6 +70,45 @@ VALID_AUTHOR_MODES = frozenset({"single_user", "external_contributor"})
 VALID_PROMOTION_DIRECTIONS = frozenset(
     {"benchmark_run", "covering_trade", "policy_direction", "fleet_dispatch"}
 )
+REPO_PROMOTION_DIRECTIONS: dict[str, frozenset[str]] = {
+    "humanoid-robotics": VALID_PROMOTION_DIRECTIONS,
+    "reversible-iris-color-change": frozenset(
+        {"pk_optics_scenario", "uncertainty_sweep", "gate_readiness", "pigment_model_note"}
+    ),
+    "base-editing-hub": frozenset(
+        {"locus_analysis", "editing_window_trade", "mosaicism_scenario", "perturbation_request"}
+    ),
+    "bioprinting-workbench": frozenset(
+        {"extrusion_parameter_sweep", "scaffold_hypothesis", "vascular_skin_trade", "virtual_cell_exchange"}
+    ),
+    "anagen": frozenset(
+        {"follicle_atlas_note", "trial_refresh_audit", "virtual_cell_fixture", "pigment_hair_density_trade"}
+    ),
+    "regen-workbench": frozenset(
+        {"virtual_cell_dry_run", "assay_incubation_sweep", "progress_audit_note", "cross_project_handoff"}
+    ),
+}
+ALL_VALID_PROMOTION_DIRECTIONS: frozenset[str] = frozenset().union(*REPO_PROMOTION_DIRECTIONS.values())
+SYNCED_COMPANION_REPO_IDS: tuple[str, ...] = (
+    "humanoid-robotics",
+    "reversible-iris-color-change",
+    "base-editing-hub",
+    "bioprinting-workbench",
+    "anagen",
+    "regen-workbench",
+)
+FORBIDDEN_ANAGEN_COUPLING_SLUG = "-".join(("geroscience", "compound", "atlas"))
+IRIS_FORBIDDEN_POOLING_KEYS = frozenset(
+    {
+        "pooled_wilson_ci",
+        "wilson_ci",
+        "wilson_interval",
+        "pooled_estimate",
+        "pooled_ci",
+        "pooled_p_value",
+        "pooled_scenarios",
+    }
+)
 REQUIRED_CONTRIBUTION_KEYS = frozenset(
     {
         "schema",
@@ -97,12 +139,19 @@ FORBIDDEN_TRUE_FLAGS = frozenset(
     {
         "biologicalMaterialPresent",
         "biological_material_present",
+        "claimsTissueViability",
+        "claims_tissue_viability",
+        "claimsPrintability",
+        "claims_printability",
         "robotActuationAuthorized",
         "robot_actuation_authorized",
         "human_intervention_authorized",
         "humanInterventionAuthorized",
         "clinicalOrSurgicalRelease",
         "clinical_or_surgical_release",
+        "clinical_or_therapeutic_authorized",
+        "clinical_or_cosmetic_intervention_authorized",
+        "physical_or_clinical_authorization",
         "biological_claim_allowed",
         "confirmatory_claim_allowed",
         "manufacturing_release",
@@ -111,11 +160,21 @@ FORBIDDEN_TRUE_FLAGS = frozenset(
         "resolves_human_gate",
         "guide_design_provided",
         "guide_design_or_protocol_provided",
+        "guide_rna_sequences_included",
         "personal_genome_accepted",
         "clinical_or_agronomic_efficacy_established",
         "human_benefit_or_rejuvenation_assessed",
+        "authorizing",
+        "trial_phase_upgraded",
+        "approval_upgraded",
+        "clinic_pricing_claim",
+        "missing_strata_coerced_to_zero",
+        "coerced_unknown_denominator_to_zero",
+        "pooled_across_scenarios",
     }
 )
+ARTIFACT_SUBDIR = "settlement_artifacts"
+PROMOTION_SUBDIR = "settlement_runs"
 RAW_SAVE_SCHEMA_PREFIX = "living-settlement-sim/save/"
 RAW_SAVE_BLOCK_KEYS = frozenset(
     {
@@ -166,8 +225,28 @@ def _validate_artifact_filename(raw_filename: Any) -> str:
     return raw_filename
 
 
-def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: bytes) -> tuple[str, Path]:
-    """Write artifact strictly inside <wt_path>/experiments/settlement_runs/<filename>, rejecting symlinks."""
+def _is_reserved_contribution_id(cid: str) -> bool:
+    low = cid.strip().lower()
+    if not low:
+        return True
+    if low in ("schema", "readme"):
+        return True
+    if low.startswith("schema.") or low.startswith("schema_") or low.startswith("example_"):
+        return True
+    return False
+
+
+def _write_experiment_subdir_file_strict(
+    wt_path: Path,
+    subdir_name: str,
+    filename: str,
+    content_bytes: bytes,
+    *,
+    forbid_overwrite_different: bool = False,
+) -> tuple[str, Path]:
+    """Write file strictly inside <wt_path>/experiments/<subdir_name>/<filename>, rejecting symlinks."""
+    if subdir_name not in (ARTIFACT_SUBDIR, PROMOTION_SUBDIR):
+        raise HubOperationError(400, "invalid_artifact_dir", "unsupported experiments subdirectory")
     try:
         wt_real = wt_path.resolve(strict=True)
     except (RuntimeError, OSError) as exc:
@@ -181,24 +260,24 @@ def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: byt
         raise HubOperationError(409, "invalid_artifact_dir", "experiments exists and is not a directory")
     exp_dir.mkdir(exist_ok=True)
 
-    runs_dir = exp_dir / "settlement_runs"
-    if runs_dir.is_symlink():
-        raise HubOperationError(400, "symlink_rejected", "experiments/settlement_runs must not be a symlink")
-    if runs_dir.exists() and not runs_dir.is_dir():
-        raise HubOperationError(409, "invalid_artifact_dir", "experiments/settlement_runs is not a directory")
-    runs_dir.mkdir(exist_ok=True)
+    sub_dir = exp_dir / subdir_name
+    if sub_dir.is_symlink():
+        raise HubOperationError(400, "symlink_rejected", f"experiments/{subdir_name} must not be a symlink")
+    if sub_dir.exists() and not sub_dir.is_dir():
+        raise HubOperationError(409, "invalid_artifact_dir", f"experiments/{subdir_name} is not a directory")
+    sub_dir.mkdir(exist_ok=True)
 
     try:
-        runs_real = runs_dir.resolve(strict=True)
+        sub_real = sub_dir.resolve(strict=True)
     except (RuntimeError, OSError) as exc:
         LOGGER.warning("Artifact write refused: artifact dir resolve failed (%s)", exc)
         raise HubOperationError(409, "invalid_artifact_dir", "artifact directory unavailable") from exc
 
-    expected_runs = wt_real / "experiments" / "settlement_runs"
-    if not runs_real.is_relative_to(wt_real) or runs_real != expected_runs:
+    expected_sub = wt_real / "experiments" / subdir_name
+    if not sub_real.is_relative_to(wt_real) or sub_real != expected_sub:
         raise HubOperationError(400, "symlink_rejected", "artifact directory resolved outside worktree")
 
-    target = runs_real / filename
+    target = sub_real / filename
     if target.is_symlink():
         raise HubOperationError(400, "symlink_rejected", "artifact target path must not be a symlink")
     if target.exists() and target.is_dir():
@@ -209,8 +288,21 @@ def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: byt
     except (RuntimeError, OSError) as exc:
         LOGGER.warning("Artifact write refused: target resolve failed (%s)", exc)
         raise HubOperationError(400, "invalid_filename", "invalid artifact target path") from exc
-    if target_resolved.parent != runs_real or not target_resolved.is_relative_to(runs_real):
-        raise HubOperationError(400, "symlink_rejected", "artifact target resolved outside experiments/settlement_runs")
+    if target_resolved.parent != sub_real or not target_resolved.is_relative_to(sub_real):
+        raise HubOperationError(400, "symlink_rejected", f"artifact target resolved outside experiments/{subdir_name}")
+
+    if forbid_overwrite_different and target.exists():
+        try:
+            existing_bytes = target.read_bytes()
+        except OSError as exc:
+            raise HubOperationError(409, "contribution_already_exists", "unable to verify existing contribution file") from exc
+        if existing_bytes != content_bytes:
+            raise HubOperationError(
+                409,
+                "contribution_already_exists",
+                f"experiments/{subdir_name}/{filename} already exists with different content; choose a new contribution_id",
+            )
+        return f"experiments/{subdir_name}/{filename}", target
 
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -235,8 +327,13 @@ def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: byt
         LOGGER.warning("Artifact write refused safely (%s)", exc)
         raise HubOperationError(400, "symlink_rejected", "unable to write artifact file safely") from exc
 
-    relpath = f"experiments/settlement_runs/{filename}"
+    relpath = f"experiments/{subdir_name}/{filename}"
     return relpath, target
+
+
+def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: bytes) -> tuple[str, Path]:
+    """Write legacy telemetry artifact strictly inside <wt_path>/experiments/settlement_artifacts/<filename>."""
+    return _write_experiment_subdir_file_strict(wt_path, ARTIFACT_SUBDIR, filename, content_bytes)
 
 
 def _reject_json_constant(token: str) -> Any:
@@ -372,8 +469,89 @@ def _validate_run_metrics_entry(entry: Any, index: int) -> None:
             raise HubOperationError(400, "invalid_metrics", f"metrics.runs[{index}].archetype is invalid")
 
 
-def validate_promotion_bundle(doc: Any) -> dict[str, Any]:
-    """Validate a settlement-sim/contribution/1 promotion bundle fail-closed."""
+def _validate_repo_specific_boundaries(doc: dict[str, Any], repo_id: str) -> None:
+    """Enforce domain-specific epistemic & safety boundaries for each target companion repo."""
+    stack: list[Any] = [doc]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k, v in cur.items():
+                k_low = k.lower() if isinstance(k, str) else ""
+                if repo_id == "reversible-iris-color-change":
+                    if (
+                        k_low in IRIS_FORBIDDEN_POOLING_KEYS
+                        or (k_low == "pooled" and v is True)
+                        or (k_low == "pooled_across_scenarios" and v is not False)
+                    ):
+                        raise HubOperationError(
+                            400,
+                            "domain_boundary_violation",
+                            f"reversible-iris-color-change forbids pooled cross-scenario statistic key {k!r}",
+                        )
+                    if isinstance(v, str) and ("wilson_ci" in v.lower() or "pooled_wilson" in v.lower()):
+                        raise HubOperationError(
+                            400,
+                            "domain_boundary_violation",
+                            "reversible-iris-color-change forbids pooled Wilson CI claims",
+                        )
+                elif repo_id == "bioprinting-workbench":
+                    if k == "publicationReviewStatus" and v != "not-approved":
+                        raise HubOperationError(
+                            400,
+                            "domain_boundary_violation",
+                            "bioprinting-workbench requires publicationReviewStatus == 'not-approved'",
+                        )
+                elif repo_id == "anagen":
+                    if FORBIDDEN_ANAGEN_COUPLING_SLUG in k_low:
+                        raise HubOperationError(
+                            400,
+                            "domain_boundary_violation",
+                            "anagen forbids cross-repo coupling to geroscience atlas slug",
+                        )
+                    if k == "human_owner_approval_required" and v is not True:
+                        raise HubOperationError(
+                            400,
+                            "domain_boundary_violation",
+                            "anagen requires human_owner_approval_required == true",
+                        )
+                    if isinstance(v, str) and FORBIDDEN_ANAGEN_COUPLING_SLUG in v.lower():
+                        raise HubOperationError(
+                            400,
+                            "domain_boundary_violation",
+                            "anagen forbids references to geroscience atlas slug",
+                        )
+                elif repo_id == "regen-workbench":
+                    if k == "scientific_review" and v != "not_established_by_this_tool":
+                        raise HubOperationError(
+                            400,
+                            "domain_boundary_violation",
+                            "regen-workbench requires scientific_review == 'not_established_by_this_tool'",
+                        )
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            for item in cur:
+                if isinstance(item, (dict, list)):
+                    stack.append(item)
+                elif isinstance(item, str):
+                    if repo_id == "anagen" and FORBIDDEN_ANAGEN_COUPLING_SLUG in item.lower():
+                        raise HubOperationError(
+                            400,
+                            "domain_boundary_violation",
+                            "anagen forbids references to geroscience atlas slug",
+                        )
+                    if repo_id == "reversible-iris-color-change" and (
+                        "wilson_ci" in item.lower() or "pooled_wilson" in item.lower()
+                    ):
+                        raise HubOperationError(
+                            400,
+                            "domain_boundary_violation",
+                            "reversible-iris-color-change forbids pooled Wilson CI claims",
+                        )
+
+
+def validate_promotion_bundle(doc: Any, *, repo_id: str | None = None) -> dict[str, Any]:
+    """Validate a settlement-sim/contribution/1 promotion bundle fail-closed (repo-aware)."""
     if not isinstance(doc, dict):
         raise HubOperationError(400, "invalid_bundle", "promotion bundle must be a JSON object")
 
@@ -423,8 +601,12 @@ def validate_promotion_bundle(doc: Any) -> dict[str, Any]:
             "invalid_contribution_id",
             "contribution_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{2,95}$ without '..'",
         )
-    if cid.lower() in FORBIDDEN_PROTOTYPE_KEYS or cid.split(".", 1)[0].upper() in WINDOWS_RESERVED_STEMS:
-        raise HubOperationError(400, "invalid_contribution_id", "contribution_id uses a forbidden name")
+    if (
+        cid.lower() in FORBIDDEN_PROTOTYPE_KEYS
+        or cid.split(".", 1)[0].upper() in WINDOWS_RESERVED_STEMS
+        or _is_reserved_contribution_id(cid)
+    ):
+        raise HubOperationError(400, "invalid_contribution_id", "contribution_id uses a forbidden or reserved stem")
 
     created_at = doc.get("created_at")
     if not isinstance(created_at, str) or UTC_ISO8601_RE.fullmatch(created_at) is None:
@@ -486,13 +668,15 @@ def validate_promotion_bundle(doc: Any) -> dict[str, Any]:
             "author.mode must be 'single_user' or 'external_contributor'",
         )
 
+    effective_repo = repo_id if repo_id is not None else "humanoid-robotics"
+    allowed_dirs = REPO_PROMOTION_DIRECTIONS.get(effective_repo, ALL_VALID_PROMOTION_DIRECTIONS)
     direction = doc.get("direction")
     if isinstance(direction, str):
-        if direction not in VALID_PROMOTION_DIRECTIONS:
+        if direction not in allowed_dirs:
             raise HubOperationError(
                 400,
                 "invalid_direction",
-                f"direction string must be one of {sorted(VALID_PROMOTION_DIRECTIONS)!r}",
+                f"direction string for {effective_repo} must be one of {sorted(allowed_dirs)!r}",
             )
     elif isinstance(direction, dict):
         if len(direction) == 0:
@@ -503,23 +687,26 @@ def validate_promotion_bundle(doc: Any) -> dict[str, Any]:
     metrics = doc.get("metrics")
     if not isinstance(metrics, dict) or len(metrics) == 0:
         raise HubOperationError(400, "invalid_metrics", "metrics must be a non-empty JSON object")
-    for id_key in ("experiment_id", "benchmark_id"):
-        if id_key in metrics and metrics[id_key] is not None:
-            val = metrics[id_key]
-            if not isinstance(val, str) or val not in VALID_EXPERIMENT_IDS:
-                raise HubOperationError(400, "invalid_metrics", f"metrics.{id_key} is invalid")
-    if "covering" in metrics and metrics["covering"] is not None:
-        if not isinstance(metrics["covering"], str) or metrics["covering"] not in VALID_COVERINGS:
-            raise HubOperationError(400, "invalid_metrics", "metrics.covering is invalid")
-    if "archetype" in metrics and metrics["archetype"] is not None:
-        if not isinstance(metrics["archetype"], str) or metrics["archetype"] not in VALID_ARCHETYPES:
-            raise HubOperationError(400, "invalid_metrics", "metrics.archetype is invalid")
-    if "runs" in metrics and metrics["runs"] is not None:
-        runs = metrics["runs"]
-        if not isinstance(runs, list):
-            raise HubOperationError(400, "invalid_metrics", "metrics.runs must be an array")
-        for idx, run_item in enumerate(runs):
-            _validate_run_metrics_entry(run_item, idx)
+    if effective_repo == "humanoid-robotics":
+        for id_key in ("experiment_id", "benchmark_id"):
+            if id_key in metrics and metrics[id_key] is not None:
+                val = metrics[id_key]
+                if not isinstance(val, str) or val not in VALID_EXPERIMENT_IDS:
+                    raise HubOperationError(400, "invalid_metrics", f"metrics.{id_key} is invalid")
+        if "covering" in metrics and metrics["covering"] is not None:
+            if not isinstance(metrics["covering"], str) or metrics["covering"] not in VALID_COVERINGS:
+                raise HubOperationError(400, "invalid_metrics", "metrics.covering is invalid")
+        if "archetype" in metrics and metrics["archetype"] is not None:
+            if not isinstance(metrics["archetype"], str) or metrics["archetype"] not in VALID_ARCHETYPES:
+                raise HubOperationError(400, "invalid_metrics", "metrics.archetype is invalid")
+        if "runs" in metrics and metrics["runs"] is not None:
+            runs = metrics["runs"]
+            if not isinstance(runs, list):
+                raise HubOperationError(400, "invalid_metrics", "metrics.runs must be an array")
+            for idx, run_item in enumerate(runs):
+                _validate_run_metrics_entry(run_item, idx)
+    elif "runs" in metrics and metrics["runs"] is not None and not isinstance(metrics["runs"], list):
+        raise HubOperationError(400, "invalid_metrics", "metrics.runs must be an array")
 
     notes = doc.get("notes")
     if (
@@ -541,6 +728,8 @@ def validate_promotion_bundle(doc: Any) -> dict[str, Any]:
         raise HubOperationError(400, "safety_boundary_violation", "manufacturing_release must be boolean false")
     if doc.get("human_review_required") is not True:
         raise HubOperationError(400, "safety_boundary_violation", "human_review_required must be boolean true")
+
+    _validate_repo_specific_boundaries(doc, effective_repo)
 
     return doc
 
@@ -1352,6 +1541,18 @@ class WorktreeManager:
                     )
                 if attention_reason is not None or state.snapshot_key() != prev_key:
                     pending_events.append(("repo.updated", {"repo_id": entry.id, "repo": status_dict}))
+                    pending_events.append(
+                        (
+                            "sync.status_updated",
+                            {
+                                "repo_id": entry.id,
+                                "sync_state": state.sync_state,
+                                "user_head": state.user_head,
+                                "user_dirty": state.user_dirty,
+                                "sim_head": state.sim_head,
+                            },
+                        )
+                    )
 
         # Always emit events after releasing per-repo lock so stalled WS clients never hold locks.
         await self._flush_events(pending_events)
@@ -1872,7 +2073,7 @@ class WorktreeManager:
         return result
 
     async def save_artifact(self, repo_id: str, raw_body: bytes) -> dict[str, Any]:
-        """Write a validated .json/.md artifact into <worktree>/experiments/settlement_runs/ and optionally commit."""
+        """Write a validated .json/.md telemetry artifact into <worktree>/experiments/settlement_artifacts/ and optionally commit."""
         entry = self._get_entry(repo_id)
         if len(raw_body) > MAX_ARTIFACT_REQUEST_BYTES:
             raise HubOperationError(413, "payload_too_large", "artifact request exceeds maximum size")
@@ -1890,6 +2091,8 @@ class WorktreeManager:
             raise HubOperationError(400, "invalid_content", "content must be a UTF-8 string")
         if "\x00" in content:
             raise HubOperationError(400, "invalid_content", "content must not contain NUL bytes")
+        if _has_host_path_leak(content):
+            raise HubOperationError(400, "host_path_leak", "absolute host paths are forbidden in artifact content")
         content_bytes = content.encode("utf-8")
         if len(content_bytes) == 0:
             raise HubOperationError(400, "empty_content", "content must not be empty")
@@ -1909,7 +2112,24 @@ class WorktreeManager:
                 raise HubOperationError(
                     400,
                     "raw_save_rejected",
-                    "uncurated living-settlement-sim/save payloads cannot be written to experiments/settlement_runs",
+                    "uncurated living-settlement-sim/save payloads cannot be written to companion repos",
+                )
+            _scan_promotion_tree(parsed_content)
+        else:
+            # Markdown telemetry hygiene: forbid raw control chars outside LF/TAB and reject raw save schema markers
+            for ch in content:
+                if ch in ("\n", "\t"):
+                    continue
+                code = ord(ch)
+                if code < 32 or code == 127 or (0x80 <= code <= 0x9F) or unicodedata.category(ch).startswith("C"):
+                    raise HubOperationError(
+                        400, "control_char_rejected", "disallowed control characters are forbidden in markdown artifacts"
+                    )
+            if RAW_SAVE_SCHEMA_PREFIX in content:
+                raise HubOperationError(
+                    400,
+                    "raw_save_rejected",
+                    "uncurated living-settlement-sim/save payloads cannot be written to companion repos",
                 )
 
         auto_commit = body.get("auto_commit", True)
@@ -1949,7 +2169,7 @@ class WorktreeManager:
                     state.last_error or f"repository {repo_id!r} worktree is unavailable",
                 )
 
-            relpath, _target = _write_artifact_file_strict(wt_path, filename, content_bytes)
+            relpath, _target = _write_experiment_subdir_file_strict(wt_path, ARTIFACT_SUBDIR, filename, content_bytes)
 
             committed = False
             commit_sha: str | None = None
@@ -2014,7 +2234,14 @@ class WorktreeManager:
             "repo": status_dict,
         }
 
-    async def promote_contribution(self, repo_id: str, raw_body: bytes, *, auto_commit: bool = True) -> dict[str, Any]:
+    async def promote_contribution(
+        self,
+        repo_id: str,
+        raw_body: bytes,
+        *,
+        auto_commit: bool = True,
+        save_version: int | None = None,
+    ) -> dict[str, Any]:
         """Validate a settlement-sim/contribution/1 bundle, resolve auto SHAs, and write/commit onto settlement-sim/live."""
         if not isinstance(auto_commit, bool):
             raise HubOperationError(400, "invalid_auto_commit", "auto_commit must be a boolean")
@@ -2078,7 +2305,7 @@ class WorktreeManager:
                     )
                 bundle["repo_sha"] = resolved_repo_sha
 
-            validate_promotion_bundle(bundle)
+            validate_promotion_bundle(bundle, repo_id=entry.id)
 
             contribution_id = bundle["contribution_id"]
             filename = f"{contribution_id}.json"
@@ -2098,7 +2325,13 @@ class WorktreeManager:
                     f"repository {repo_id!r} worktree is not on isolated {SIM_BRANCH} branch",
                 )
 
-            relpath, _target = _write_artifact_file_strict(wt_path, filename, canonical_bytes)
+            relpath, _target = _write_experiment_subdir_file_strict(
+                wt_path,
+                PROMOTION_SUBDIR,
+                filename,
+                canonical_bytes,
+                forbid_overwrite_different=True,
+            )
 
             committed = False
             commit_sha = ""
@@ -2136,6 +2369,33 @@ class WorktreeManager:
                 head_res = await _run_git(wt_path, ["rev-parse", "HEAD"])
                 commit_sha = head_res.stdout_text.strip() if head_res.returncode == 0 else ""
 
+            direction_val = bundle["direction"]
+            if isinstance(direction_val, str):
+                direction_label = direction_val
+            elif isinstance(direction_val, dict):
+                direction_label = str(direction_val.get("kind") or direction_val.get("type") or "custom_object")[:64]
+            else:
+                direction_label = "custom_object"
+
+            ledger_row = self.storage.record_promotion(
+                {
+                    "contribution_id": contribution_id,
+                    "repo_id": entry.id,
+                    "save_id": bundle["save_id"],
+                    "save_version": save_version,
+                    "sim_sha": bundle["sim_sha"],
+                    "repo_sha": bundle["repo_sha"],
+                    "direction": direction_label,
+                    "author_mode": bundle["author"]["mode"],
+                    "author_handle": bundle["author"]["handle"],
+                    "relpath": relpath,
+                    "sha256": sha256,
+                    "commit_sha": commit_sha,
+                    "created_at": bundle["created_at"],
+                    "review_status": "committed_on_sim_live" if (committed or commit_sha) else "staged_uncommitted",
+                }
+            )
+
             await self._inspect_unlocked(entry, state, wt_path)
             pending_events.extend(self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
             status_dict = state.to_status_dict(entry)
@@ -2150,13 +2410,26 @@ class WorktreeManager:
                 "commit_sha": commit_sha,
                 "branch": SIM_BRANCH,
                 "save_id": bundle["save_id"],
+                "save_version": save_version,
                 "sim_sha": bundle["sim_sha"],
                 "repo_sha": bundle["repo_sha"],
                 "direction": bundle["direction"],
                 "author": bundle["author"],
+                "review_status": ledger_row["review_status"],
             }
             pending_events.append(("repo.contribution_promoted", promo_event))
             pending_events.append(("repo.updated", {"repo_id": entry.id, "repo": status_dict}))
+            pending_events.append(
+                (
+                    "sync.status_updated",
+                    {
+                        "repo_id": entry.id,
+                        "contribution_id": contribution_id,
+                        "commit_sha": commit_sha,
+                        "sync_state": state.sync_state,
+                    },
+                )
+            )
 
         await self._flush_events(pending_events)
         return {
@@ -2171,6 +2444,7 @@ class WorktreeManager:
             "branch": SIM_BRANCH,
             "sim_sha": bundle["sim_sha"],
             "repo_sha": bundle["repo_sha"],
+            "promotion": ledger_row,
             "repo": status_dict,
         }
 
@@ -2218,13 +2492,194 @@ class WorktreeManager:
             return raw_bytes
         raise HubOperationError(404, "policy_not_found", f"unknown policy {policy_id!r}")
 
-    def get_spectator_repo_summaries(self) -> list[dict[str, Any]]:
+    def load_pinned_companion_refs(self) -> dict[str, dict[str, Any]]:
+        """Read Outside->Inside pinned SHAs from anthro-model-pin.json and companion-labs-pin.json."""
+        pins: dict[str, dict[str, Any]] = {}
+        sim_root = self.sim_repo_dir
+
+        anthro_pin_path = sim_root / "project" / "data" / "anthro" / "anthro-model-pin.json"
+        if anthro_pin_path.is_file():
+            try:
+                doc = json.loads(anthro_pin_path.read_text(encoding="utf-8"))
+                sha = str(doc.get("source_commit_sha") or "").strip().lower()
+                if GIT_SHA40_RE.fullmatch(sha) and sha != ZERO_GIT_SHA:
+                    files_obj = doc.get("files")
+                    pins["humanoid-robotics"] = {
+                        "pinned_sha": sha,
+                        "pinned_ref": str(doc.get("source_ref") or "main"),
+                        "pinned_file_count": len(files_obj) if isinstance(files_obj, dict) else 0,
+                        "pin_source": "project/data/anthro/anthro-model-pin.json",
+                    }
+            except (OSError, ValueError):
+                pass
+
+        comp_pin_path = sim_root / "project" / "data" / "companions" / "companion-labs-pin.json"
+        if comp_pin_path.is_file():
+            try:
+                doc = json.loads(comp_pin_path.read_text(encoding="utf-8"))
+                repos_obj = doc.get("repos")
+                if isinstance(repos_obj, dict):
+                    for rid, rinfo in repos_obj.items():
+                        if not isinstance(rinfo, dict):
+                            continue
+                        sha = str(rinfo.get("source_commit_sha") or "").strip().lower()
+                        if GIT_SHA40_RE.fullmatch(sha) and sha != ZERO_GIT_SHA:
+                            sfiles = rinfo.get("source_files")
+                            pins[str(rid)] = {
+                                "pinned_sha": sha,
+                                "pinned_ref": str(rinfo.get("source_ref") or ""),
+                                "pinned_file_count": len(sfiles) if isinstance(sfiles, dict) else 0,
+                                "pin_source": "project/data/companions/companion-labs-pin.json",
+                            }
+            except (OSError, ValueError):
+                pass
+
+        return pins
+
+    async def _classify_pin_relation(self, user_repo: Path | None, pinned_sha: str | None, user_head: str | None) -> str:
+        if user_repo is None or not user_head:
+            return "missing"
+        if not pinned_sha:
+            return "unpinned"
+        if user_head.lower() == pinned_sha.lower():
+            return "pinned"
+        cat_res = await _run_git(user_repo, ["cat-file", "-e", f"{pinned_sha}^{{commit}}"])
+        if cat_res.returncode != 0:
+            return "drifted"
+        anc_pin_to_head = await _run_git(user_repo, ["merge-base", "--is-ancestor", pinned_sha, user_head])
+        if anc_pin_to_head.returncode == 0:
+            return "ahead"
+        anc_head_to_pin = await _run_git(user_repo, ["merge-base", "--is-ancestor", user_head, pinned_sha])
+        if anc_head_to_pin.returncode == 0:
+            return "behind"
+        return "drifted"
+
+    async def get_sync_status(self) -> dict[str, Any]:
+        """Build unified Outside->Inside & Inside->Outside sync and promotion status matrix (zero host paths)."""
+        pins = self.load_pinned_companion_refs()
+        ledger_counts = self.storage.get_promotion_counts_by_repo()
+        recent_promos = self.storage.list_promotions(limit=100)
+        latest_promo_by_repo: dict[str, dict[str, Any]] = {}
+        for p in recent_promos:
+            rid = p["repo_id"]
+            if rid not in latest_promo_by_repo:
+                latest_promo_by_repo[rid] = p
+
+        repos_out: list[dict[str, Any]] = []
+        summary_counts = {
+            "total": 0,
+            "pinned_repos": 0,
+            "pinned": 0,
+            "dirty": 0,
+            "ahead": 0,
+            "behind": 0,
+            "drifted": 0,
+            "missing": 0,
+            "intake_ready": 0,
+            "total_promotions": sum(ledger_counts.values()),
+        }
+
+        for entry in self.registry.repos:
+            state = self._states[entry.id]
+            user_repo = self._resolve_user_repo(entry)
+            wt_path = (self.worktrees_root / entry.id).resolve() if state.worktree_ready else None
+            pin_info = pins.get(entry.id)
+            pinned_sha = pin_info["pinned_sha"] if pin_info else None
+            committed_rel = await self._classify_pin_relation(user_repo, pinned_sha, state.user_head)
+
+            if user_repo is None or state.user_head is None:
+                drift_state = "missing"
+            elif pinned_sha is None:
+                drift_state = "dirty" if state.user_dirty else "unpinned"
+            elif state.user_dirty:
+                drift_state = "dirty"
+            else:
+                drift_state = committed_rel
+
+            promoted_files_count = count_repo_promotions(wt_path)
+            telemetry_count = count_repo_telemetry_artifacts(wt_path)
+            intake_ready = has_repo_intake_contract(wt_path)
+            intake_action_id = "audit_settlement_run" if "audit_settlement_run" in entry.actions else None
+            feed = state.last_feed or {}
+            anchors = feed.get("verified_anchors") if isinstance(feed, dict) else {}
+            live_anchor_count = len(anchors) if isinstance(anchors, dict) else 0
+            allowed_dirs = sorted(REPO_PROMOTION_DIRECTIONS.get(entry.id, ALL_VALID_PROMOTION_DIRECTIONS))
+
+            summary_counts["total"] += 1
+            if pin_info is not None:
+                summary_counts["pinned_repos"] += 1
+            if drift_state in summary_counts:
+                summary_counts[drift_state] += 1
+            if intake_ready:
+                summary_counts["intake_ready"] += 1
+
+            repos_out.append(
+                {
+                    "repo_id": entry.id,
+                    "title": entry.title,
+                    "zone_id": entry.zone_id,
+                    "feed_adapter": entry.feed_adapter,
+                    "pinned": pin_info is not None,
+                    "pinned_sha": pinned_sha,
+                    "pinned_ref": pin_info["pinned_ref"] if pin_info else None,
+                    "pinned_file_count": pin_info["pinned_file_count"] if pin_info else 0,
+                    "user_head": state.user_head,
+                    "user_branch": state.user_branch,
+                    "user_dirty": state.user_dirty,
+                    "sim_head": state.sim_head,
+                    "ahead": state.ahead,
+                    "behind": state.behind,
+                    "worktree_ready": state.worktree_ready,
+                    "worktree_sync_state": state.sync_state,
+                    "drift_state": drift_state,
+                    "committed_relation": committed_rel,
+                    "promoted_count": promoted_files_count,
+                    "ledger_promotion_count": ledger_counts.get(entry.id, 0),
+                    "telemetry_artifact_count": telemetry_count,
+                    "intake_ready": intake_ready,
+                    "intake_action_id": intake_action_id,
+                    "latest_promotion": latest_promo_by_repo.get(entry.id),
+                    "live_anchor_count": live_anchor_count,
+                    "allowed_directions": allowed_dirs,
+                }
+            )
+
+        return {
+            "ok": True,
+            "generated_at": utc_now_iso(),
+            "sim_sha": (await self.resolve_sim_sha()) or "",
+            "synced_companion_ids": list(SYNCED_COMPANION_REPO_IDS),
+            "summary": summary_counts,
+            "repos": repos_out,
+        }
+
+    def get_spectator_repo_summaries(
+        self,
+        *,
+        sync_rows_by_id: dict[str, dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
         """Return sanitized read-only repo metadata for the opt-in spectator gallery (zero host paths or tokens)."""
+        pins = self.load_pinned_companion_refs()
+        ledger_counts = self.storage.get_promotion_counts_by_repo()
         summaries: list[dict[str, Any]] = []
         for entry in self.registry.repos:
             state = self._states[entry.id]
             wt_path = (self.worktrees_root / entry.id).resolve() if state.worktree_ready else None
             artifact_count = count_repo_artifacts(wt_path)
+            promoted_count = max(count_repo_promotions(wt_path), ledger_counts.get(entry.id, 0))
+            intake_ready = has_repo_intake_contract(wt_path)
+            sync_row = sync_rows_by_id.get(entry.id) if sync_rows_by_id else None
+            pin_info = pins.get(entry.id)
+            pinned_sha = (
+                sync_row.get("pinned_sha")
+                if sync_row is not None
+                else (pin_info["pinned_sha"] if pin_info else None)
+            )
+            drift_state = (
+                sync_row.get("drift_state")
+                if sync_row is not None
+                else ("missing" if state.user_head is None else ("dirty" if state.user_dirty else ("pinned" if pinned_sha and state.user_head == pinned_sha else ("drifted" if pinned_sha else "unpinned"))))
+            )
             latest_action: dict[str, Any] | None = None
             if isinstance(state.last_run, dict):
                 latest_action = {
@@ -2242,12 +2697,16 @@ class WorktreeManager:
                     "description": entry.description,
                     "sync_state": state.sync_state,
                     "head_sha": state.sim_head or state.user_head,
+                    "pinned_sha": pinned_sha,
+                    "drift_state": drift_state,
                     "user_branch": state.user_branch,
                     "ahead": state.ahead,
                     "behind": state.behind,
                     "worktree_ready": state.worktree_ready,
                     "latest_action": latest_action,
                     "artifact_count": artifact_count,
+                    "promotion_count": promoted_count,
+                    "intake_ready": intake_ready,
                 }
             )
         return summaries
