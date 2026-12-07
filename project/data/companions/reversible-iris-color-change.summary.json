@@ -34,7 +34,7 @@
     "uncertainty_schema": "reversible-iris-color-change/pk-optics-uncertainty/1"
   },
   "schema": "living-settlement-sim/companion-lab-summary/1",
-  "source_commit_sha": "eb61db54f0b025344fb5bca2d72977decb0557f4",
+  "source_commit_sha": "8953e0d16484e75729bcaccfe4b7bbde192f2ab8",
   "source_files": {
     "analysis/coupled-pk-optics-run-2026-12-06/summary.json": {
       "source_bytes": 8283,

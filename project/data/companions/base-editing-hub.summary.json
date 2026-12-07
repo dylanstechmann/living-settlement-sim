@@ -17,6 +17,7 @@
       "APOC3",
       "AR",
       "B2M",
+      "CCR5",
       "CFTR",
       "CIITA",
       "COL7A1",
@@ -34,17 +35,16 @@
       "OsSD1",
       "PAH",
       "PCSK9",
-      "SRD5A2",
-      "TRAC",
-      "TYR"
+      "PPP1R12C",
+      "SRD5A2"
     ]
   },
   "schema": "living-settlement-sim/companion-lab-summary/1",
-  "source_commit_sha": "420b507e43be7e05979394b01cb04b5c6bc752d2",
+  "source_commit_sha": "4e74ef6ac5e09f4a900bd1d0cf8004ae190bebf8",
   "source_files": {
     "docs/data/hub-bundle.json": {
-      "source_bytes": 172584,
-      "source_sha256": "fe536f8cdaa3ee576c068472bf28e8a4111b0e34ea37adf3241952e74f537b45"
+      "source_bytes": 198904,
+      "source_sha256": "aca805e5d83d278a7012f82e5a4c3d135500085d4fac54a92320ed564d9f8326"
     },
     "examples/settlement-007/perturbation-pack/manifest.json": {
       "source_bytes": 6025,
@@ -55,8 +55,8 @@
   "source_repo": "base-editing-hub",
   "verified_anchors": {
     "beh_ensembl_release": 116,
-    "beh_loci_count": 24,
-    "beh_modality_supplement_studies": 10,
+    "beh_loci_count": 26,
+    "beh_modality_supplement_studies": 13,
     "beh_observation_count": 54,
     "beh_perturbation_fixture_count": 4,
     "beh_recorded_denominators": 27,
