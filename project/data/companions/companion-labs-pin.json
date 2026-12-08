@@ -43,7 +43,7 @@
       "source_repo": "base-editing-hub",
       "summary_bytes": 1813,
       "summary_relpath": "project/data/companions/base-editing-hub.summary.json",
-      "summary_sha256": "942c41bb1e29f3f24c7991f2b86182aeea41773cdc6837b537aaf3db05f559f4",
+      "summary_sha256": "ae7368e4220431225049b7a36c17caa572c4649a51a3e9ea96e40d24c616edd6",
       "verified_anchors": {
         "beh_ensembl_release": 116,
         "beh_loci_count": 26,
@@ -96,7 +96,7 @@
       "zone_id": "regen_lab"
     },
     "reversible-iris-color-change": {
-      "source_commit_sha": "8953e0d16484e75729bcaccfe4b7bbde192f2ab8",
+      "source_commit_sha": "0a9daa2d7b85d3ebb3b2c937e0e809670e4fd6a0",
       "source_files": {
         "analysis/coupled-pk-optics-run-2026-12-06/summary.json": {
           "source_bytes": 8283,
@@ -109,13 +109,17 @@
         "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": {
           "source_bytes": 32685,
           "source_sha256": "fc18958fceb28a19c9a3934a5856bc4d823ea7c8464fac18fb9d8efd1adb3360"
+        },
+        "analysis/structural-regimen-stress-run-2026-12-07/summary.json": {
+          "source_bytes": 110031,
+          "source_sha256": "65327029568a5105db138c3ff303f35e0bc7e4896a54250b83fe2c56a903df38"
         }
       },
-      "source_ref": "origin/agy/settlement-007",
+      "source_ref": "origin/main",
       "source_repo": "reversible-iris-color-change",
-      "summary_bytes": 2246,
+      "summary_bytes": 2626,
       "summary_relpath": "project/data/companions/reversible-iris-color-change.summary.json",
-      "summary_sha256": "bb9699b6d9661f00d71fd5f83d9a5c8ae5b689bf865f36034fc90cc305064ba9",
+      "summary_sha256": "5541cbae981efbc64566f9bf6d1ff522323ee9bc40abf59c2e814b272391af4d",
       "verified_anchors": {
         "iris_clear_shift_scenario_count": 10,
         "iris_coupled_scenario_count": 12,
@@ -123,6 +127,9 @@
         "iris_lhs_samples_per_regimen": 128,
         "iris_max_peak_delta_e00": 18.88,
         "iris_ode_integrations": 256,
+        "iris_stress_optical_rows": 36,
+        "iris_stress_pulsed_rows": 40,
+        "iris_stress_recycling_rows": 40,
         "iris_uncertainty_eval_rows": 512
       },
       "zone_id": "bio_wing"
