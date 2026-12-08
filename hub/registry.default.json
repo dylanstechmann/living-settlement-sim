@@ -381,7 +381,7 @@
       "title": "Artificial Womb Models",
       "rel_path": "artificial-womb-models",
       "zone_id": "bio_wing",
-      "description": "Evidence mapping and dimensionless transient-bus failover and hysteresis software fixtures.",
+      "description": "Evidence mapping, primary-source forensic audits, ovine partial-support twins, and pure-stdlib verification fixtures.",
       "feed_adapter": "artificial_womb_models",
       "ui": {
         "kind": "cli",
@@ -390,19 +390,29 @@
       "actions": [
         {
           "id": "run_tests",
-          "label": "Run Pytest Suite",
-          "description": "Run dimensionless fixture verification suite.",
+          "label": "Run Unittest Suite",
+          "description": "Run pure-stdlib unittest verification suite across source audits, dimensionless fixtures, and ovine partial-support twins.",
           "argv": [
             "python3",
             "-B",
-            "-m",
-            "pytest",
-            "-p",
-            "no:cacheprovider",
-            "-q"
+            "-c",
+            "import sys, unittest; sys.path.insert(0, 'src'); r = unittest.TextTestRunner(verbosity=1).run(unittest.defaultTestLoader.discover('tests')); raise SystemExit(0 if r.wasSuccessful() else 1)"
           ],
           "params": {},
-          "timeout_sec": 120
+          "timeout_sec": 600
+        },
+        {
+          "id": "audit_inventory",
+          "label": "Audit Evidence Inventory",
+          "description": "Run read-only tracked evidence, roadmap SHA-256 pin, and schema parity audit.",
+          "argv": [
+            "python3",
+            "-B",
+            "-c",
+            "import sys; sys.path.insert(0, 'src'); from wombmodels.cli import main; raise SystemExit(main(['audit-inventory']))"
+          ],
+          "params": {},
+          "timeout_sec": 60
         }
       ]
     },

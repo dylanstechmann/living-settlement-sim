@@ -2,12 +2,14 @@
 """Read-only committed-ref sync & verification tool for companion research labs.
 
 Reads committed domain artifacts strictly from Git object storage
-(`git show <sha>:<path>`) across five priority companion repositories -- never
-reading uncommitted working-tree files -- and emits compact canonical ASCII
-summary extracts plus an exact SHA-256/byte-size pin manifest in
+(`git show <sha>:<path>`) across five priority companion repositories -- either
+from isolated temporary bare fetches (`--remote`, touching zero sibling
+workspace directories) or local committed refs -- and emits compact canonical
+ASCII summary extracts plus an exact SHA-256/byte-size pin manifest in
 `project/data/companions/companion-labs-pin.json` with zero host path leaks.
 
 Usage:
+  python3 -B tools/sync_companion_labs.py --remote [--remote-base URL_OR_PATH] [--require-green-ci] [--keep-pin-on-skip]
   python3 -B tools/sync_companion_labs.py [--workspace PATH] [--repo ID] [--ref ID=REF]
   python3 -B tools/sync_companion_labs.py --check [--workspace PATH] [--repo ID] [--ref ID=REF]
   python3 -B tools/sync_companion_labs.py --check --offline
@@ -22,11 +24,13 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WORKSPACE_DIR = REPO_ROOT.parent
+DEFAULT_REMOTE_BASE = "https://github.com/dylanstechmann"
 
 COMPANIONS_DIR_REL = "/".join(("project", "data", "companions"))
 COMPANION_PIN_REL = f"{COMPANIONS_DIR_REL}/companion-labs-pin.json"
@@ -42,6 +46,11 @@ FORBIDDEN_HOST_TOKENS: tuple[str, ...] = (
 )
 WINDOWS_HOST_DRIVE_RE = re.compile(r"(?:^|[^A-Za-z0-9_])[A-Za-z]:\\")
 FORBIDDEN_ATLAS_SLUG = "-".join(("geroscience", "compound", "atlas"))
+GITHUB_OWNER_BASE_RE = re.compile(
+    r"^(?:https?://github\.com/|ssh://git@github\.com/|git@github\.com:)([A-Za-z0-9_.-]+)/?$"
+)
+
+CiCheckerFn = Callable[[str, str], tuple[bool, str]]
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -131,6 +140,178 @@ def validate_git_ref(ref: str) -> str:
     return cleaned
 
 
+def normalize_remote_fetch_ref(ref: str) -> str:
+    validated = validate_git_ref(ref)
+    if validated.startswith("refs/remotes/origin/"):
+        normalized = validated[len("refs/remotes/origin/") :]
+    elif validated.startswith("origin/"):
+        normalized = validated[len("origin/") :]
+    else:
+        normalized = validated
+    return validate_git_ref(normalized)
+
+
+def validate_remote_target(target: str) -> str:
+    if not isinstance(target, str):
+        raise ValueError("Invalid remote target")
+    cleaned = target.strip()
+    if not cleaned or cleaned != target:
+        raise ValueError(f"Invalid remote target: {target!r}")
+    if cleaned.startswith("-") or "\x00" in cleaned or "\r" in cleaned or "\n" in cleaned:
+        raise ValueError(f"Invalid remote target: {target!r}")
+    return cleaned
+
+
+def resolve_repo_remote_url(remote_base: str, repo_id: str) -> str:
+    base = validate_remote_target(remote_base)
+    if base.startswith(("https://", "http://", "ssh://", "git://", "git@")):
+        base_clean = base.rstrip("/")
+        return f"{base_clean}/{repo_id}.git"
+    if base.startswith("file://"):
+        raw_dir = base[len("file://") :].rstrip("/")
+        p_git = Path(raw_dir) / f"{repo_id}.git"
+        p_plain = Path(raw_dir) / repo_id
+        if p_git.exists():
+            return f"file://{p_git.resolve().as_posix()}"
+        if p_plain.exists():
+            return f"file://{p_plain.resolve().as_posix()}"
+        return f"file://{raw_dir}/{repo_id}.git"
+    base_dir = Path(base)
+    p_git = base_dir / f"{repo_id}.git"
+    p_plain = base_dir / repo_id
+    if p_git.exists():
+        return str(p_git.resolve())
+    if p_plain.exists():
+        return str(p_plain.resolve())
+    return str(p_git)
+
+
+def parse_github_owner_from_base(remote_base: str) -> str | None:
+    cleaned = remote_base.strip()
+    m = GITHUB_OWNER_BASE_RE.fullmatch(cleaned)
+    if m is None:
+        return None
+    return m.group(1)
+
+
+def check_github_commit_ci(owner: str, repo: str, commit_sha: str) -> tuple[bool, str]:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+", repo):
+        return False, f"invalid GitHub owner/repo identifier: {owner}/{repo}"
+    if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
+        return False, f"invalid 40-hex commit SHA for CI check: {commit_sha!r}"
+
+    all_runs: list[dict[str, Any]] = []
+    page = 1
+    while page <= 5:
+        endpoint = f"repos/{owner}/{repo}/commits/{commit_sha}/check-runs?per_page=100&page={page}"
+        try:
+            proc = subprocess.run(
+                ["gh", "api", endpoint],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"gh api check-runs invocation failed for {owner}/{repo}@{commit_sha[:12]}: {exc}"
+        if proc.returncode != 0:
+            return (
+                False,
+                f"gh api check-runs error for {owner}/{repo}@{commit_sha[:12]}: {proc.stderr.strip() or 'exit ' + str(proc.returncode)}",
+            )
+        try:
+            payload = json.loads(proc.stdout)
+        except ValueError as exc:
+            return False, f"invalid JSON from gh api check-runs for {owner}/{repo}@{commit_sha[:12]}: {exc}"
+        if not isinstance(payload, dict) or not isinstance(payload.get("check_runs"), list):
+            return False, f"unexpected check-runs payload shape for {owner}/{repo}@{commit_sha[:12]}"
+        batch = [r for r in payload["check_runs"] if isinstance(r, dict)]
+        all_runs.extend(batch)
+        total_count = payload.get("total_count")
+        if not isinstance(total_count, int) or len(all_runs) >= total_count or not batch:
+            break
+        page += 1
+
+    pending: list[str] = []
+    failed: list[str] = []
+    bad_conclusions = {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"}
+    allowed_conclusions = {"success", "neutral", "skipped"}
+
+    for run in all_runs:
+        name = str(run.get("name") or "unnamed")
+        status = str(run.get("status") or "").strip().lower()
+        conclusion = str(run.get("conclusion") or "").strip().lower()
+        if status in {"queued", "in_progress", "waiting", "pending", "requested"} or status != "completed":
+            pending.append(f"{name} ({status or 'unknown'})")
+        elif conclusion in bad_conclusions or conclusion not in allowed_conclusions:
+            failed.append(f"{name} ({conclusion or 'none'})")
+
+    if pending:
+        return (
+            False,
+            f"CI check-runs pending/in_progress on {commit_sha[:12]}: {', '.join(sorted(set(pending))[:6])}",
+        )
+    if failed:
+        return (
+            False,
+            f"CI check-runs not green on {commit_sha[:12]}: {', '.join(sorted(set(failed))[:6])}",
+        )
+    return True, f"green ({len(all_runs)} check-runs)"
+
+
+def fetch_remote_commit_into_bare(bare_dir: Path, remote_url: str, ref: str, label: str) -> str:
+    validated_url = validate_remote_target(remote_url)
+    normalized_ref = normalize_remote_fetch_ref(ref)
+    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+
+    init_proc = subprocess.run(
+        ["git", "-C", str(bare_dir), "init", "--bare", "--quiet"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=git_env,
+    )
+    if init_proc.returncode != 0:
+        raise RuntimeError(f"Failed to initialize temporary bare git cache for {label}: {init_proc.stderr.strip()}")
+
+    fetch_proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(bare_dir),
+            "-c",
+            "protocol.version=2",
+            "fetch",
+            "--depth=1",
+            "--no-tags",
+            validated_url,
+            normalized_ref,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=git_env,
+    )
+    if fetch_proc.returncode != 0:
+        raise RuntimeError(
+            f"Failed to fetch remote ref {normalized_ref!r} for {label}: {fetch_proc.stderr.strip()}"
+        )
+
+    rev_proc = subprocess.run(
+        ["git", "-C", str(bare_dir), "rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=git_env,
+    )
+    if rev_proc.returncode != 0:
+        raise RuntimeError(f"Failed to resolve FETCH_HEAD commit for {label}: {rev_proc.stderr.strip()}")
+    sha = rev_proc.stdout.strip().lower()
+    if not is_hex(sha, 40) or sha == ZERO_GIT_SHA:
+        raise RuntimeError(f"Unexpected fetched commit SHA for {label}: {sha!r}")
+    return sha
+
+
 def is_git_repo(source_dir: Path) -> bool:
     if not source_dir.is_dir():
         return False
@@ -188,6 +369,20 @@ def commit_exists_in_repo(source_dir: Path, commit_sha: str) -> bool:
     return proc.returncode == 0
 
 
+def git_blob_exists(source_dir: Path, commit_sha: str, repo_rel: str) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(source_dir), "ls-tree", "--name-only", commit_sha, "--", repo_rel],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Failed to inspect git tree {commit_sha[:12]}:{repo_rel} in {source_dir.name}: {proc.stderr.strip()}"
+        )
+    return repo_rel in proc.stdout.splitlines()
+
+
 def read_git_blob(source_dir: Path, commit_sha: str, repo_rel: str) -> bytes:
     proc = subprocess.run(
         ["git", "-C", str(source_dir), "show", f"{commit_sha}:{repo_rel}"],
@@ -209,6 +404,10 @@ def _ascii_safe(text: Any, max_len: int = 240) -> str:
 # ==============================================================================
 # Per-Repo Deterministic Summary Extractors (Pure ASCII Output)
 # ==============================================================================
+
+IRIS_STRESS_SUMMARY_REL = "/".join(
+    ("analysis", "structural-regimen-stress-run-2026-12-07", "summary.json")
+)
 
 
 def _extract_iris(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -262,6 +461,17 @@ def _extract_iris(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict
             "simulation_only": True,
         },
     }
+
+    if IRIS_STRESS_SUMMARY_REL in docs:
+        stress = docs[IRIS_STRESS_SUMMARY_REL]
+        stress_schema = _ascii_safe(stress.get("schema", ""))
+        if not stress_schema:
+            raise ValueError("Iris stress summary requires non-empty schema")
+        anchors["iris_stress_pulsed_rows"] = int(stress["pulsed_dosing_row_count"])
+        anchors["iris_stress_recycling_rows"] = int(stress["recycling_q_row_count"])
+        anchors["iris_stress_optical_rows"] = int(stress["optical_pathway_row_count"])
+        domain_summary["iris_stress_schema"] = stress_schema
+
     return anchors, domain_summary
 
 
@@ -279,9 +489,12 @@ def _extract_base_editing_hub(docs: dict[str, dict[str, Any]]) -> tuple[dict[str
     fixture_count = len(fixtures) if isinstance(fixtures, list) else 0
     loci_list = bundle.get("loci", [])
     sample_loci = sorted(
-        _ascii_safe(item.get("gene") or item.get("id") or "", 48)
-        for item in (loci_list if isinstance(loci_list, list) else [])
-        if isinstance(item, dict) and (item.get("gene") or item.get("id"))
+        {
+            _ascii_safe(item.get("gene") or item.get("id") or "", 48)
+            for item in (loci_list if isinstance(loci_list, list) else [])
+            if isinstance(item, dict) and (item.get("gene") or item.get("id"))
+        }
+        - {""}
     )[:24]
 
     anchors: dict[str, Any] = {
@@ -422,12 +635,15 @@ ExtractorFn = Callable[[dict[str, dict[str, Any]]], tuple[dict[str, Any], dict[s
 
 COMPANION_SPECS: dict[str, dict[str, Any]] = {
     "reversible-iris-color-change": {
-        "default_ref": "origin/agy/settlement-007",
+        "default_ref": "origin/main",
         "zone_id": "bio_wing",
         "sources": (
             "analysis/coupled-pk-optics-run-2026-12-06/summary.json",
             "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json",
             "analysis/gate_criteria.json",
+        ),
+        "optional_sources": (
+            IRIS_STRESS_SUMMARY_REL,
         ),
         "extractor": _extract_iris,
     },
@@ -472,6 +688,67 @@ def summary_relpath_for(repo_id: str) -> str:
     return f"{COMPANIONS_DIR_REL}/{repo_id}.summary.json"
 
 
+def _source_files_keys_valid(repo_id: str, src_files: Any) -> bool:
+    if not isinstance(src_files, dict):
+        return False
+    spec = COMPANION_SPECS[repo_id]
+    required = set(spec["sources"])
+    optional = set(spec.get("optional_sources", ()))
+    keys = set(src_files.keys())
+    return required.issubset(keys) and keys.issubset(required | optional)
+
+
+def _validate_existing_repo_pin(dest: Path, repo_id: str, entry: Any) -> tuple[bool, str]:
+    if not isinstance(entry, dict):
+        return False, ""
+    if entry.get("source_repo") != repo_id:
+        return False, ""
+    old_sha = entry.get("source_commit_sha")
+    if not is_hex(old_sha, 40) or old_sha == ZERO_GIT_SHA:
+        return False, ""
+    source_ref = entry.get("source_ref")
+    if not isinstance(source_ref, str) or not source_ref.strip():
+        return False, ""
+    expected_rel = summary_relpath_for(repo_id)
+    if entry.get("summary_relpath") != expected_rel:
+        return False, ""
+    pinned_sbytes = entry.get("summary_bytes")
+    pinned_ssha = entry.get("summary_sha256")
+    if isinstance(pinned_sbytes, bool) or not isinstance(pinned_sbytes, int) or pinned_sbytes <= 0:
+        return False, ""
+    if not is_hex(pinned_ssha, 64):
+        return False, ""
+    src_files = entry.get("source_files")
+    if not _source_files_keys_valid(repo_id, src_files):
+        return False, ""
+    for smeta in src_files.values():
+        if not isinstance(smeta, dict):
+            return False, ""
+        sb = smeta.get("source_bytes")
+        sh = smeta.get("source_sha256")
+        if isinstance(sb, bool) or not isinstance(sb, int) or sb <= 0 or not is_hex(sh, 64):
+            return False, ""
+    summary_path = dest / expected_rel
+    if not summary_path.is_file():
+        return False, ""
+    try:
+        summary_raw = summary_path.read_bytes()
+        summary_doc = validate_ascii_json_bytes(expected_rel, summary_raw)
+    except Exception:
+        return False, ""
+    if summary_doc.get("schema") != COMPANION_SUMMARY_SCHEMA:
+        return False, ""
+    if summary_doc.get("source_commit_sha") != old_sha:
+        return False, ""
+    if summary_doc.get("source_files") != src_files:
+        return False, ""
+    if summary_raw != render_json(summary_doc).encode("ascii"):
+        return False, ""
+    if len(summary_raw) != pinned_sbytes or sha256_bytes(summary_raw) != pinned_ssha:
+        return False, ""
+    return True, str(old_sha)
+
+
 def _build_repo_extract(
     repo_id: str,
     source_dir: Path,
@@ -490,6 +767,16 @@ def _build_repo_extract(
             "source_bytes": len(raw),
             "source_sha256": sha256_bytes(raw),
         }
+
+    for opt_rel in sorted(spec.get("optional_sources", ())):
+        if git_blob_exists(source_dir, commit_sha, opt_rel):
+            raw = read_git_blob(source_dir, commit_sha, opt_rel)
+            parsed = parse_upstream_json(f"{repo_id}:{opt_rel}", raw)
+            parsed_docs[opt_rel] = parsed
+            sources_meta[opt_rel] = {
+                "source_bytes": len(raw),
+                "source_sha256": sha256_bytes(raw),
+            }
 
     extractor: ExtractorFn = spec["extractor"]
     verified_anchors, domain_summary = extractor(parsed_docs)
@@ -521,43 +808,121 @@ def _build_repo_extract(
     return summary_payload, summary_bytes, pin_entry
 
 
-def run_sync(
+def run_sync_detailed(
     workspace_dir: Path,
     *,
     repo_filter: list[str] | None = None,
     ref_overrides: dict[str, str] | None = None,
     dest_root: Path | None = None,
-) -> int:
+    remote: bool = False,
+    remote_base: str = DEFAULT_REMOTE_BASE,
+    require_green_ci: bool = False,
+    keep_pin_on_skip: bool = False,
+    ci_checker: CiCheckerFn | None = None,
+) -> tuple[int, dict[str, dict[str, Any]]]:
     dest = REPO_ROOT if dest_root is None else dest_root
     pin_path = dest / COMPANION_PIN_REL
     selected = sorted(repo_filter) if repo_filter else sorted(COMPANION_SPECS.keys())
     overrides = ref_overrides or {}
 
-    existing_repos: dict[str, Any] = {}
-    if repo_filter and pin_path.is_file():
+    prior_repos: dict[str, Any] = {}
+    if pin_path.is_file():
         try:
             existing_pin = validate_ascii_json_bytes(COMPANION_PIN_REL, pin_path.read_bytes())
             if isinstance(existing_pin.get("repos"), dict):
-                existing_repos = dict(existing_pin["repos"])
+                prior_repos = dict(existing_pin["repos"])
         except Exception as exc:
-            print(f"ERROR: cannot load existing {COMPANION_PIN_REL}: {exc}", file=sys.stderr)
-            return 1
+            if repo_filter or keep_pin_on_skip:
+                print(f"ERROR: cannot load existing {COMPANION_PIN_REL}: {exc}", file=sys.stderr)
+                return 1, {}
 
     staged_summaries: list[tuple[str, bytes]] = []
-    repos_pin: dict[str, Any] = dict(existing_repos)
+    repos_pin: dict[str, Any] = dict(prior_repos) if (repo_filter or keep_pin_on_skip) else {}
+    outcomes: dict[str, dict[str, Any]] = {}
+    gh_owner = parse_github_owner_from_base(remote_base)
 
     for repo_id in selected:
         spec = COMPANION_SPECS[repo_id]
-        source_dir = workspace_dir / repo_id
         ref = overrides.get(repo_id, spec["default_ref"])
+        old_entry = prior_repos.get(repo_id) if isinstance(prior_repos.get(repo_id), dict) else None
+        old_sha = str(old_entry.get("source_commit_sha") or "") if old_entry else ""
+        old_summary_sha = str(old_entry.get("summary_sha256") or "") if old_entry else ""
+
         try:
-            commit_sha = resolve_source_commit_sha(source_dir, ref)
-            _summary_doc, summary_bytes, pin_entry = _build_repo_extract(repo_id, source_dir, commit_sha, ref)
+            if remote:
+                remote_url = resolve_repo_remote_url(remote_base, repo_id)
+                with tempfile.TemporaryDirectory(prefix=f"companion-sync-{repo_id}-") as tmp_bare:
+                    bare_dir = Path(tmp_bare)
+                    commit_sha = fetch_remote_commit_into_bare(bare_dir, remote_url, ref, repo_id)
+                    if require_green_ci:
+                        if ci_checker is not None:
+                            ci_ok, ci_detail = ci_checker(repo_id, commit_sha)
+                        elif gh_owner is not None:
+                            ci_ok, ci_detail = check_github_commit_ci(gh_owner, repo_id, commit_sha)
+                        else:
+                            ci_ok, ci_detail = (
+                                False,
+                                "cannot resolve GitHub owner from --remote-base for --require-green-ci",
+                            )
+                        if not ci_ok:
+                            raise RuntimeError(f"upstream CI check failed: {ci_detail}")
+                    _summary_doc, summary_bytes, pin_entry = _build_repo_extract(repo_id, bare_dir, commit_sha, ref)
+            else:
+                source_dir = workspace_dir / repo_id
+                commit_sha = resolve_source_commit_sha(source_dir, ref)
+                if require_green_ci:
+                    if ci_checker is not None:
+                        ci_ok, ci_detail = ci_checker(repo_id, commit_sha)
+                    elif gh_owner is not None:
+                        ci_ok, ci_detail = check_github_commit_ci(gh_owner, repo_id, commit_sha)
+                    else:
+                        ci_ok, ci_detail = (
+                            False,
+                            "cannot resolve GitHub owner for --require-green-ci",
+                        )
+                    if not ci_ok:
+                        raise RuntimeError(f"upstream CI check failed: {ci_detail}")
+                _summary_doc, summary_bytes, pin_entry = _build_repo_extract(repo_id, source_dir, commit_sha, ref)
         except Exception as exc:
-            print(f"ERROR ({repo_id}): {exc}", file=sys.stderr)
-            return 1
+            reason = str(exc)
+            if keep_pin_on_skip:
+                valid_old, verified_old_sha = _validate_existing_repo_pin(dest, repo_id, old_entry)
+                if valid_old and old_entry is not None:
+                    repos_pin[repo_id] = old_entry
+                    outcomes[repo_id] = {
+                        "current_commit_sha": verified_old_sha,
+                        "previous_commit_sha": verified_old_sha,
+                        "reason": reason,
+                        "ref": str(old_entry.get("source_ref") or ref),
+                        "status": "skipped",
+                    }
+                    print(f"SKIPPED ({repo_id}): {reason} (kept existing pin {verified_old_sha[:12]})")
+                    continue
+            outcomes[repo_id] = {
+                "current_commit_sha": None,
+                "previous_commit_sha": old_sha or None,
+                "reason": reason,
+                "ref": ref,
+                "status": "failed",
+            }
+            print(f"ERROR ({repo_id}): {reason}", file=sys.stderr)
+            return 1, outcomes
+
         staged_summaries.append((summary_relpath_for(repo_id), summary_bytes))
         repos_pin[repo_id] = pin_entry
+        new_summary_sha = pin_entry["summary_sha256"]
+        status = (
+            "unchanged"
+            if (old_sha == commit_sha and old_summary_sha == new_summary_sha)
+            else "advanced"
+        )
+        outcomes[repo_id] = {
+            "current_commit_sha": commit_sha,
+            "previous_commit_sha": old_sha or None,
+            "ref": ref,
+            "status": status,
+            "summary_updated": old_summary_sha != new_summary_sha,
+        }
 
     pin_payload: dict[str, Any] = {
         "repos": {rid: repos_pin[rid] for rid in sorted(repos_pin.keys())},
@@ -568,18 +933,46 @@ def run_sync(
         validate_ascii_json_bytes(COMPANION_PIN_REL, pin_bytes)
     except Exception as exc:
         print(f"ERROR: invalid generated pin: {exc}", file=sys.stderr)
-        return 1
+        return 1, outcomes
 
     for rel, raw in staged_summaries:
         write_bytes_atomic(dest / rel, raw)
     write_bytes_atomic(pin_path, pin_bytes)
 
     total_bytes = sum(len(raw) for _rel, raw in staged_summaries)
+    skipped_count = sum(1 for o in outcomes.values() if o.get("status") == "skipped")
+    skip_suffix = f", {skipped_count} skipped (kept existing pins)" if skipped_count else ""
     print(
         f"SYNCED ({len(selected)} companion labs): {len(staged_summaries)} ASCII summary extracts "
-        f"({total_bytes} bytes) + {COMPANION_PIN_REL}"
+        f"({total_bytes} bytes){skip_suffix} + {COMPANION_PIN_REL}"
     )
-    return 0
+    return 0, outcomes
+
+
+def run_sync(
+    workspace_dir: Path,
+    *,
+    repo_filter: list[str] | None = None,
+    ref_overrides: dict[str, str] | None = None,
+    dest_root: Path | None = None,
+    remote: bool = False,
+    remote_base: str = DEFAULT_REMOTE_BASE,
+    require_green_ci: bool = False,
+    keep_pin_on_skip: bool = False,
+    ci_checker: CiCheckerFn | None = None,
+) -> int:
+    rc, _outcomes = run_sync_detailed(
+        workspace_dir,
+        repo_filter=repo_filter,
+        ref_overrides=ref_overrides,
+        dest_root=dest_root,
+        remote=remote,
+        remote_base=remote_base,
+        require_green_ci=require_green_ci,
+        keep_pin_on_skip=keep_pin_on_skip,
+        ci_checker=ci_checker,
+    )
+    return rc
 
 
 def run_check(
@@ -656,9 +1049,13 @@ def run_check(
 
         src_files = entry.get("source_files")
         expected_src_keys = sorted(spec["sources"])
-        if not isinstance(src_files, dict) or sorted(src_files.keys()) != expected_src_keys:
-            errors.append(f"{repo_id}: source_files mismatch (expected {expected_src_keys})")
+        optional_src_keys = sorted(spec.get("optional_sources", ()))
+        if not _source_files_keys_valid(repo_id, src_files):
+            errors.append(
+                f"{repo_id}: source_files mismatch (required {expected_src_keys}, optional {optional_src_keys})"
+            )
         else:
+            assert isinstance(src_files, dict)
             for srel, smeta in src_files.items():
                 if not isinstance(smeta, dict):
                     errors.append(f"{repo_id}:{srel}: source metadata must be a dict")
@@ -685,6 +1082,8 @@ def run_check(
             errors.append(f"{expected_rel}: invalid schema={summary_doc.get('schema')!r}")
         if summary_doc.get("source_commit_sha") != commit_sha:
             errors.append(f"{expected_rel}: source_commit_sha differs from pin")
+        if isinstance(src_files, dict) and summary_doc.get("source_files") != src_files:
+            errors.append(f"{expected_rel}: source_files differs from pin")
         if summary_raw != render_json(summary_doc).encode("ascii"):
             errors.append(f"{expected_rel}: formatting differs from canonical sorted ASCII JSON")
         if len(summary_raw) != pinned_sbytes:
@@ -783,7 +1182,28 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--workspace",
         type=Path,
         default=None,
-        help="Optional parent workspace directory containing sibling companion repos (default: ..).",
+        help="Optional parent workspace directory containing sibling companion repos (default: ..; ignored with --remote).",
+    )
+    parser.add_argument(
+        "--remote",
+        action="store_true",
+        help="Zero-touch remote mode: fetch committed objects into an isolated temporary bare repo without accessing sibling workspace directories.",
+    )
+    parser.add_argument(
+        "--remote-base",
+        type=str,
+        default=DEFAULT_REMOTE_BASE,
+        help=f"Remote base URL or bare-repo parent directory for --remote (default: {DEFAULT_REMOTE_BASE}).",
+    )
+    parser.add_argument(
+        "--require-green-ci",
+        action="store_true",
+        help="Require upstream GitHub commit check-runs to be completed and green before updating a repo pin.",
+    )
+    parser.add_argument(
+        "--keep-pin-on-skip",
+        action="store_true",
+        help="Preserve an existing valid pin entry and summary file when a repo fails CI or ref/schema validation.",
     )
     parser.add_argument(
         "--repo",
@@ -813,7 +1233,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("--offline can only be used together with --check")
     if args.offline and args.ref:
         parser.error("--offline cannot be used together with --ref")
+    if args.check and (args.remote or args.require_green_ci or args.keep_pin_on_skip):
+        parser.error("--remote, --require-green-ci, and --keep-pin-on-skip cannot be used with --check")
     try:
+        validate_remote_target(args.remote_base)
         args.ref_overrides = _parse_ref_overrides(args.ref)
     except ValueError as exc:
         parser.error(str(exc))
@@ -823,7 +1246,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     explicit_workspace = args.workspace is not None
-    workspace_dir = args.workspace.resolve() if explicit_workspace else DEFAULT_WORKSPACE_DIR
+    workspace_dir = (
+        DEFAULT_WORKSPACE_DIR
+        if args.remote
+        else (args.workspace.resolve() if explicit_workspace else DEFAULT_WORKSPACE_DIR)
+    )
     if args.check:
         return run_check(
             workspace_dir,
@@ -836,6 +1263,10 @@ def main(argv: list[str]) -> int:
         workspace_dir,
         repo_filter=args.repo,
         ref_overrides=args.ref_overrides,
+        remote=args.remote,
+        remote_base=args.remote_base,
+        require_green_ci=args.require_green_ci,
+        keep_pin_on_skip=args.keep_pin_on_skip,
     )
 
 

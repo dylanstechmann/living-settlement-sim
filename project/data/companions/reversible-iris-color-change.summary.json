@@ -8,6 +8,7 @@
       "gate_3_ampyrone_solubility"
     ],
     "generated_date": "2026-12-06",
+    "iris_stress_schema": "reversible-iris-color-change/structural-regimen-stress/1",
     "parameter_order": [
       "corneal_uptake_fraction",
       "hydrolysis_to_aqueous_ratio",
@@ -34,7 +35,7 @@
     "uncertainty_schema": "reversible-iris-color-change/pk-optics-uncertainty/1"
   },
   "schema": "living-settlement-sim/companion-lab-summary/1",
-  "source_commit_sha": "8953e0d16484e75729bcaccfe4b7bbde192f2ab8",
+  "source_commit_sha": "0a9daa2d7b85d3ebb3b2c937e0e809670e4fd6a0",
   "source_files": {
     "analysis/coupled-pk-optics-run-2026-12-06/summary.json": {
       "source_bytes": 8283,
@@ -47,9 +48,13 @@
     "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": {
       "source_bytes": 32685,
       "source_sha256": "fc18958fceb28a19c9a3934a5856bc4d823ea7c8464fac18fb9d8efd1adb3360"
+    },
+    "analysis/structural-regimen-stress-run-2026-12-07/summary.json": {
+      "source_bytes": 110031,
+      "source_sha256": "65327029568a5105db138c3ff303f35e0bc7e4896a54250b83fe2c56a903df38"
     }
   },
-  "source_ref": "origin/agy/settlement-007",
+  "source_ref": "origin/main",
   "source_repo": "reversible-iris-color-change",
   "verified_anchors": {
     "iris_clear_shift_scenario_count": 10,
@@ -58,6 +63,9 @@
     "iris_lhs_samples_per_regimen": 128,
     "iris_max_peak_delta_e00": 18.88,
     "iris_ode_integrations": 256,
+    "iris_stress_optical_rows": 36,
+    "iris_stress_pulsed_rows": 40,
+    "iris_stress_recycling_rows": 40,
     "iris_uncertainty_eval_rows": 512
   },
   "zone_id": "bio_wing"

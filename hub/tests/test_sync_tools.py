@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from hub.registry import DEFAULT_REGISTRY_PATH, load_registry
 from hub.tests.conftest import commit_file, git_run, init_temp_repo
-from tools import sync_humanoid_model, sync_portfolio_data
+from tools import integration_pulse, sync_companion_labs, sync_humanoid_model, sync_portfolio_data
 
 
 def _sha256(data: bytes) -> str:
@@ -459,3 +461,601 @@ def test_sync_portfolio_data_refuses_ref_on_static_dir_and_enforces_digests(
     # --offline with --ref is rejected by argparse.
     with pytest.raises(SystemExit):
         sync_portfolio_data.main(["--check", "--offline", "--ref", "main"])
+
+
+def _create_bare_companion_remotes(tmp_path: Path, *, include_iris_stress: bool = False) -> tuple[Path, dict[str, Path]]:
+    """Create work repos + bare `<repo>.git` remotes matching COMPANION_SPECS default branches."""
+    work_root = tmp_path / "work-origins"
+    work_root.mkdir()
+    remotes_dir = tmp_path / "bare-remotes"
+    remotes_dir.mkdir()
+    work_repos: dict[str, Path] = {}
+
+    iris_files: dict[str, str] = {
+        "analysis/coupled-pk-optics-run-2026-12-06/summary.json": json.dumps(
+            {
+                "schema": "reversible-iris-color-change/coupled-pk-optics/1",
+                "generated_date": "2026-12-06",
+                "scenario_count": 2,
+                "scenarios": [
+                    {
+                        "scenario_id": "sc_low_dose",
+                        "peak_delta_E00": 3.4,
+                        "crosses_clear_shift_de00_ge_5": False,
+                    },
+                    {
+                        "scenario_id": "sc_mid_dose",
+                        "peak_delta_E00": 6.125,
+                        "crosses_clear_shift_de00_ge_5": True,
+                    },
+                ],
+            },
+            indent=2,
+        )
+        + "\n",
+        "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": json.dumps(
+            {
+                "schema": "reversible-iris-color-change/pk-optics-uncertainty/1",
+                "sample_count_per_regimen": 64,
+                "ode_integration_count": 128,
+                "evaluation_row_count": 256,
+                "parameter_order": ["k_abs", "melanin_decay"],
+            },
+            indent=2,
+        )
+        + "\n",
+        "analysis/gate_criteria.json": json.dumps(
+            {
+                "schema_version": "1.1",
+                "gates": {"G1_safety": {}, "G2_reversibility": {}},
+            },
+            indent=2,
+        )
+        + "\n",
+    }
+    if include_iris_stress:
+        iris_files[sync_companion_labs.IRIS_STRESS_SUMMARY_REL] = (
+            json.dumps(
+                {
+                    "schema": "reversible-iris-color-change/structural-regimen-stress/1",
+                    "pulsed_dosing_row_count": 40,
+                    "recycling_q_row_count": 40,
+                    "optical_pathway_row_count": 36,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+    work_repos["reversible-iris-color-change"] = init_temp_repo(
+        work_root, "reversible-iris-color-change", iris_files, branch="main"
+    )
+
+    work_repos["base-editing-hub"] = init_temp_repo(
+        work_root,
+        "base-editing-hub",
+        {
+            "docs/data/hub-bundle.json": json.dumps(
+                {
+                    "schema_id": "baseevidence-web-bundle/1",
+                    "assembly": "GRCh38 + IRGSP-1.0",
+                    "ensembl_release": 116,
+                    "in_silico_and_literature_only": True,
+                    "counts": {
+                        "loci": 26,
+                        "studies": 23,
+                        "observations": 54,
+                        "modality_supplement_studies": 13,
+                        "recorded_denominators": 27,
+                        "undocumented_denominators": 27,
+                    },
+                    "loci": [
+                        {"gene": "PCSK9"},
+                        {"gene": "OCA2"},
+                        {"gene": "OCA2"},
+                        {"gene": "OsALS"},
+                        {"gene": "BCL11A"},
+                    ],
+                },
+                indent=2,
+            )
+            + "\n",
+            "examples/settlement-007/perturbation-pack/manifest.json": json.dumps(
+                {
+                    "schema": "baseevidence-perturbation-request-pack/1",
+                    "evidence_tier": "in_silico_or_synthetic_only",
+                    "fixtures": [{"id": "f1"}, {"id": "f2"}],
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+        branch="main",
+    )
+
+    work_repos["bioprinting-workbench"] = init_temp_repo(
+        work_root,
+        "bioprinting-workbench",
+        {
+            "examples/settlement-007/virtual-cell-exchange/bundle.json": json.dumps(
+                {
+                    "schema": "bioprinting-workbench/research-exchange/1",
+                    "bundleId": "settlement-007-bp-01",
+                    "publicationReviewStatus": "not-approved",
+                    "hypotheses": [{"id": "bp_h1"}, {"id": "bp_h2"}],
+                    "artifacts": [{"id": "a1"}],
+                    "queries": [{"id": "q1"}],
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+        branch="agy/settlement-007",
+    )
+
+    work_repos["anagen"] = init_temp_repo(
+        work_root,
+        "anagen",
+        {
+            "docs/data/vdphl01.json": json.dumps(
+                {
+                    "id": "VDPHL01",
+                    "status": "active_phase2_3",
+                    "registryIds": [{"id": "NCT06724614"}],
+                    "review": {"date": "2026-11-12", "sources": [{"label": "Registry"}]},
+                },
+                indent=2,
+            )
+            + "\n",
+            "examples/settlement-007/owner-review-refresh-checklist.json": json.dumps(
+                {
+                    "schema": "anagen/owner-review-refresh-checklist/1",
+                    "as_of_date": "2026-12-06",
+                    "static_pages_untouched": True,
+                    "summary": {
+                        "atlas_2026_09_28_entry_count": 21,
+                        "atlas_2026_11_12_entry_count": 18,
+                        "earliest_days_remaining": 25,
+                        "imminent_deadlines_within_30_days": 2,
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+        branch="agy/settlement-007",
+    )
+
+    work_repos["regen-workbench"] = init_temp_repo(
+        work_root,
+        "regen-workbench",
+        {
+            "config/virtual-cell-adapters.json": json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "evidence_tier_ceiling": "in_silico",
+                    "updated_on": "2026-12-06",
+                    "remote_execution_via_desk_allowed": False,
+                    "scientific_review": "not_established_by_this_tool",
+                    "adapters": [{"adapter_id": "cellgemma"}, {"adapter_id": "tahoe-x1"}],
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+        branch="agy/settlement-007",
+    )
+
+    for rid, wpath in work_repos.items():
+        bare_path = remotes_dir / f"{rid}.git"
+        subprocess.run(["git", "clone", "--bare", str(wpath), str(bare_path)], check=True, capture_output=True)
+        git_run(wpath, "remote", "add", "origin", str(bare_path))
+
+    return remotes_dir, work_repos
+
+
+def test_sync_companion_labs_remote_zero_touch_oca2_dedup_and_optional_iris_stress(tmp_path: Path) -> None:
+    remotes_dir, work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=False)
+    absent_ws = tmp_path / "nonexistent-sibling-workspace"
+    dest = tmp_path / "sim-dest"
+    dest.mkdir()
+
+    # Step 1: Remote sync when iris optional Wave 6 stress file is absent (3-file backwards compatibility).
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    assert not absent_ws.exists(), "--remote must never create or access workspace_dir"
+    assert sync_companion_labs.run_check(absent_ws, explicit_workspace=False, offline=True, dest_root=dest) == 0
+
+    beh_sum = json.loads((dest / "project/data/companions/base-editing-hub.summary.json").read_text(encoding="ascii"))
+    assert beh_sum["domain_summary"]["sample_loci"].count("OCA2") == 1
+    assert beh_sum["domain_summary"]["sample_loci"] == ["BCL11A", "OCA2", "OsALS", "PCSK9"]
+
+    iris_sum_v1 = json.loads(
+        (dest / "project/data/companions/reversible-iris-color-change.summary.json").read_text(encoding="ascii")
+    )
+    assert len(iris_sum_v1["source_files"]) == 3
+    assert "iris_stress_pulsed_rows" not in iris_sum_v1["verified_anchors"]
+    assert "iris_stress_schema" not in iris_sum_v1["domain_summary"]
+
+    # Step 2: Commit optional Wave 6 stress summary + annotated tag to iris work repo and push to bare remote.
+    iris_work = work_repos["reversible-iris-color-change"]
+    stress_sha = commit_file(
+        iris_work,
+        sync_companion_labs.IRIS_STRESS_SUMMARY_REL,
+        json.dumps(
+            {
+                "schema": "reversible-iris-color-change/structural-regimen-stress/1",
+                "pulsed_dosing_row_count": 40,
+                "recycling_q_row_count": 40,
+                "optical_pathway_row_count": 36,
+            },
+            indent=2,
+        )
+        + "\n",
+        "add wave 6 stress summary",
+    )
+    git_run(iris_work, "tag", "-a", "checkpoint/wave6-test", "-m", "wave6 checkpoint")
+    git_run(iris_work, "push", "origin", "main", "--tags")
+
+    # Sync via tag ref override and verify 4-file extraction + offline check.
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            repo_filter=["reversible-iris-color-change"],
+            ref_overrides={"reversible-iris-color-change": "checkpoint/wave6-test"},
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    assert sync_companion_labs.run_check(absent_ws, explicit_workspace=False, offline=True, dest_root=dest) == 0
+
+    iris_sum_v2 = json.loads(
+        (dest / "project/data/companions/reversible-iris-color-change.summary.json").read_text(encoding="ascii")
+    )
+    assert iris_sum_v2["source_commit_sha"] == stress_sha
+    assert len(iris_sum_v2["source_files"]) == 4
+    assert sync_companion_labs.IRIS_STRESS_SUMMARY_REL in iris_sum_v2["source_files"]
+    assert iris_sum_v2["verified_anchors"]["iris_stress_pulsed_rows"] == 40
+    assert iris_sum_v2["verified_anchors"]["iris_stress_recycling_rows"] == 40
+    assert iris_sum_v2["verified_anchors"]["iris_stress_optical_rows"] == 36
+    assert (
+        iris_sum_v2["domain_summary"]["iris_stress_schema"]
+        == "reversible-iris-color-change/structural-regimen-stress/1"
+    )
+
+    # Also verify syncing directly by 40-hex commit SHA over --remote.
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            repo_filter=["reversible-iris-color-change"],
+            ref_overrides={"reversible-iris-color-change": stress_sha},
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+
+    # Step 3: Corrupt optional stress file (empty schema) must fail closed rather than silently dropping optional file.
+    commit_file(
+        iris_work,
+        sync_companion_labs.IRIS_STRESS_SUMMARY_REL,
+        json.dumps({"schema": "", "pulsed_dosing_row_count": 1}) + "\n",
+        "corrupt stress summary",
+    )
+    git_run(iris_work, "push", "origin", "main")
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            repo_filter=["reversible-iris-color-change"],
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 1
+    )
+
+
+def test_sync_companion_labs_ci_gate_keep_pin_on_skip_and_integration_pulse(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remotes_dir, work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=True)
+    absent_ws = tmp_path / "empty-ws"
+    dest = tmp_path / "sim-dest"
+    dest.mkdir()
+
+    # On an uninitialized dest with no existing pins, --keep-pin-on-skip MUST fail closed when CI is red.
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+            require_green_ci=True,
+            keep_pin_on_skip=True,
+            ci_checker=lambda repo, _sha: (repo != "regen-workbench", "simulated red CI"),
+        )
+        == 1
+    )
+    assert not (dest / sync_companion_labs.COMPANION_PIN_REL).exists()
+
+    # Initial sync with all-green CI succeeds.
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+            require_green_ci=True,
+            ci_checker=lambda _repo, _sha: (True, "all green"),
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    pin_v1 = json.loads((dest / sync_companion_labs.COMPANION_PIN_REL).read_text(encoding="ascii"))
+    old_regen_sha = pin_v1["repos"]["regen-workbench"]["source_commit_sha"]
+    old_regen_summary_bytes = (dest / "project/data/companions/regen-workbench.summary.json").read_bytes()
+    old_beh_sha = pin_v1["repos"]["base-editing-hub"]["source_commit_sha"]
+
+    # Advance both base-editing-hub and regen-workbench on their bare remotes.
+    beh_work = work_repos["base-editing-hub"]
+    new_beh_sha = commit_file(
+        beh_work,
+        "examples/settlement-007/perturbation-pack/manifest.json",
+        json.dumps(
+            {
+                "schema": "baseevidence-perturbation-request-pack/1",
+                "evidence_tier": "in_silico_or_synthetic_only",
+                "fixtures": [{"id": "f1"}, {"id": "f2"}, {"id": "f3"}],
+            },
+            indent=2,
+        )
+        + "\n",
+        "add third perturbation fixture",
+    )
+    git_run(beh_work, "push", "origin", "main")
+
+    regen_work = work_repos["regen-workbench"]
+    new_regen_sha = commit_file(
+        regen_work,
+        "config/virtual-cell-adapters.json",
+        json.dumps(
+            {
+                "schema_version": "1.1",
+                "evidence_tier_ceiling": "in_silico",
+                "updated_on": "2026-12-08",
+                "remote_execution_via_desk_allowed": False,
+                "scientific_review": "not_established_by_this_tool",
+                "adapters": [{"adapter_id": "cellgemma"}, {"adapter_id": "tahoe-x1"}, {"adapter_id": "arc-state"}],
+            },
+            indent=2,
+        )
+        + "\n",
+        "mid-refactor adapter bump",
+    )
+    git_run(regen_work, "push", "origin", "agy/settlement-007")
+    assert new_beh_sha != old_beh_sha and new_regen_sha != old_regen_sha
+
+    # Without --keep-pin-on-skip, red CI on regen-workbench fails closed without mutating base-editing-hub.
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+            require_green_ci=True,
+            keep_pin_on_skip=False,
+            ci_checker=lambda repo, _sha: (repo != "regen-workbench", "pending/failed CI"),
+        )
+        == 1
+    )
+    pin_still_v1 = json.loads((dest / sync_companion_labs.COMPANION_PIN_REL).read_text(encoding="ascii"))
+    assert pin_still_v1["repos"]["base-editing-hub"]["source_commit_sha"] == old_beh_sha
+    capsys.readouterr()
+
+    # Run integration_pulse with regen-workbench red CI: base-editing-hub advances, regen-workbench keeps old pin, 3 unchanged.
+    rc, report = integration_pulse.run_pulse(
+        remote_base=str(remotes_dir),
+        dest_root=dest,
+        ci_checker=lambda repo, _sha: (repo != "regen-workbench", "check-run failure on mid-refactor branch"),
+    )
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert f"SKIPPED (regen-workbench):" in out
+    assert f"(kept existing pin {old_regen_sha[:12]})" in out
+    assert report["ok"] is True
+    assert report["offline_check_verified"] is True
+    assert report["include_humanoid"] is False
+    assert report["groups"]["advanced"] == ["base-editing-hub"]
+    assert report["groups"]["skipped"] == ["regen-workbench"]
+    assert sorted(report["groups"]["unchanged"]) == [
+        "anagen",
+        "bioprinting-workbench",
+        "reversible-iris-color-change",
+    ]
+
+    pin_v2 = json.loads((dest / sync_companion_labs.COMPANION_PIN_REL).read_text(encoding="ascii"))
+    assert pin_v2["repos"]["base-editing-hub"]["source_commit_sha"] == new_beh_sha
+    assert pin_v2["repos"]["regen-workbench"]["source_commit_sha"] == old_regen_sha
+    assert (dest / "project/data/companions/regen-workbench.summary.json").read_bytes() == old_regen_summary_bytes
+
+    # Once regen-workbench CI turns green, integration_pulse advances it cleanly; --json CLI outputs pure JSON.
+    monkeypatch.setattr(integration_pulse, "REPO_ROOT", dest)
+    monkeypatch.setattr(sync_companion_labs, "REPO_ROOT", dest)
+    capsys.readouterr()
+    assert integration_pulse.main(["--remote-base", str(remotes_dir), "--no-require-green-ci", "--json"]) == 0
+    cli_stdout = capsys.readouterr().out
+    cli_report = json.loads(cli_stdout)
+    assert cli_report["schema"] == integration_pulse.PULSE_REPORT_SCHEMA
+    assert cli_report["groups"]["advanced"] == ["regen-workbench"]
+    assert cli_report["repos"]["regen-workbench"]["current_commit_sha"] == new_regen_sha
+
+
+def test_sync_humanoid_model_remote_ci_gate_and_keep_pin_on_skip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    work_repo = init_temp_repo(tmp_path, "humanoid-work", files=_make_humanoid_repo_files("v1"), branch="main")
+    sha_v1 = git_run(work_repo, "rev-parse", "HEAD").stdout.strip()
+    bare_repo = tmp_path / "humanoid-robotics.git"
+    subprocess.run(["git", "clone", "--bare", str(work_repo), str(bare_repo)], check=True, capture_output=True)
+    git_run(work_repo, "remote", "add", "origin", str(bare_repo))
+
+    dest_root = tmp_path / "dest-sim"
+    dest_root.mkdir()
+    absent_default_source = tmp_path / "do-not-touch-humanoid-robotics"
+    monkeypatch.setattr(sync_humanoid_model, "REPO_ROOT", dest_root)
+    monkeypatch.setattr(sync_humanoid_model, "DEFAULT_SOURCE_DIR", absent_default_source)
+
+    # Empty dest + red CI with --keep-pin-on-skip must fail closed.
+    assert (
+        sync_humanoid_model.run_sync(
+            absent_default_source,
+            ref="origin/main",
+            dest_root=dest_root,
+            remote=True,
+            remote_url=str(bare_repo),
+            require_green_ci=True,
+            keep_pin_on_skip=True,
+            ci_checker=lambda _repo, _sha: (False, "queued"),
+        )
+        == 1
+    )
+    assert not absent_default_source.exists()
+
+    # Green CI populates all 6 vendored Anthro-01 files from the isolated bare repo.
+    assert (
+        sync_humanoid_model.run_sync(
+            absent_default_source,
+            ref="origin/main",
+            dest_root=dest_root,
+            remote=True,
+            remote_url=str(bare_repo),
+            require_green_ci=True,
+            ci_checker=lambda _repo, _sha: (True, "green"),
+        )
+        == 0
+    )
+    assert not absent_default_source.exists()
+    assert sync_humanoid_model.main(["--check", "--offline"]) == 0
+
+    # Push v2 to bare remote; red CI with --keep-pin-on-skip preserves v1 pin & files.
+    v2_files = _make_humanoid_repo_files("v2")
+    sha_v2 = commit_file(work_repo, "robots/anthro-01/profile.json", v2_files["robots/anthro-01/profile.json"], "v2")
+    sha_v2 = commit_file(
+        work_repo,
+        "robots/anthro-01/model/anthro01_physics.xml",
+        v2_files["robots/anthro-01/model/anthro01_physics.xml"],
+        "v2 xml",
+    )
+    git_run(work_repo, "push", "origin", "main")
+    capsys.readouterr()
+
+    assert (
+        sync_humanoid_model.run_sync(
+            absent_default_source,
+            ref="origin/main",
+            dest_root=dest_root,
+            remote=True,
+            remote_url=str(bare_repo),
+            require_green_ci=True,
+            keep_pin_on_skip=True,
+            ci_checker=lambda _repo, _sha: (False, "in_progress"),
+        )
+        == 0
+    )
+    skip_out = capsys.readouterr().out
+    assert f"SKIPPED (humanoid-robotics):" in skip_out
+    assert f"(kept existing pin {sha_v1[:12]})" in skip_out
+    pin_after_skip = json.loads((dest_root / sync_humanoid_model.MODEL_MANIFEST_REL).read_text(encoding="ascii"))
+    assert pin_after_skip["source_commit_sha"] == sha_v1
+
+    # Flipping CI to green advances to sha_v2.
+    assert (
+        sync_humanoid_model.run_sync(
+            absent_default_source,
+            ref="origin/main",
+            dest_root=dest_root,
+            remote=True,
+            remote_url=str(bare_repo),
+            require_green_ci=True,
+            keep_pin_on_skip=True,
+            ci_checker=lambda _repo, _sha: (True, "green"),
+        )
+        == 0
+    )
+    pin_after_green = json.loads((dest_root / sync_humanoid_model.MODEL_MANIFEST_REL).read_text(encoding="ascii"))
+    assert pin_after_green["source_commit_sha"] == sha_v2
+    assert not absent_default_source.exists()
+
+
+def test_check_github_commit_ci_evaluates_check_run_states(monkeypatch: pytest.MonkeyPatch) -> None:
+    sha = "a" * 40
+
+    def _mock_gh(runs: list[dict[str, Any]], returncode: int = 0) -> None:
+        payload = json.dumps({"total_count": len(runs), "check_runs": runs})
+
+        def _fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(
+                args=["gh", "api"], returncode=returncode, stdout=payload, stderr="api err" if returncode else ""
+            )
+
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    _mock_gh([])
+    assert sync_companion_labs.check_github_commit_ci("dylanstechmann", "anagen", sha)[0] is True
+
+    _mock_gh(
+        [
+            {"name": "test", "status": "completed", "conclusion": "success"},
+            {"name": "deploy", "status": "completed", "conclusion": "skipped"},
+            {"name": "lint", "status": "completed", "conclusion": "neutral"},
+        ]
+    )
+    assert sync_companion_labs.check_github_commit_ci("dylanstechmann", "reversible-iris-color-change", sha)[0] is True
+
+    for pending_state in ("queued", "in_progress"):
+        _mock_gh([{"name": "verify", "status": pending_state, "conclusion": None}])
+        ok, msg = sync_companion_labs.check_github_commit_ci("dylanstechmann", "base-editing-hub", sha)
+        assert ok is False and "pending" in msg
+
+    for bad_conc in ("failure", "cancelled", "timed_out", "action_required"):
+        _mock_gh([{"name": "verify", "status": "completed", "conclusion": bad_conc}])
+        ok, msg = sync_companion_labs.check_github_commit_ci("dylanstechmann", "regen-workbench", sha)
+        assert ok is False and "not green" in msg
+
+    _mock_gh([], returncode=1)
+    assert sync_companion_labs.check_github_commit_ci("dylanstechmann", "regen-workbench", sha)[0] is False
+
+
+def test_registry_artificial_womb_models_stdlib_unittest_and_audit_inventory() -> None:
+    reg = load_registry(DEFAULT_REGISTRY_PATH)
+    awm = reg.by_id["artificial-womb-models"]
+    assert (
+        awm.description
+        == "Evidence mapping, primary-source forensic audits, ovine partial-support twins, and pure-stdlib verification fixtures."
+    )
+    assert set(awm.actions.keys()) == {"run_tests", "audit_inventory"}
+    run_tests = awm.actions["run_tests"]
+    assert run_tests.label == "Run Unittest Suite"
+    assert run_tests.timeout_sec == 600
+    assert run_tests.argv[:3] == ("python3", "-B", "-c")
+    assert "unittest" in run_tests.argv[3]
+
+    audit_inv = awm.actions["audit_inventory"]
+    assert audit_inv.label == "Audit Evidence Inventory"
+    assert audit_inv.timeout_sec == 60
+    assert audit_inv.argv == (
+        "python3",
+        "-B",
+        "-c",
+        "import sys; sys.path.insert(0, 'src'); from wombmodels.cli import main; raise SystemExit(main(['audit-inventory']))",
+    )

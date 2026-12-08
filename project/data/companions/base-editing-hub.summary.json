@@ -30,13 +30,13 @@
       "KCNJ13",
       "LMNA",
       "OCA2",
-      "OCA2",
       "OsALS",
       "OsSD1",
       "PAH",
       "PCSK9",
       "PPP1R12C",
-      "SRD5A2"
+      "SRD5A2",
+      "TRAC"
     ]
   },
   "schema": "living-settlement-sim/companion-lab-summary/1",
