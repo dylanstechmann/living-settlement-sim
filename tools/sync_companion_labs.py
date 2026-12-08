@@ -194,6 +194,24 @@ def parse_github_owner_from_base(remote_base: str) -> str | None:
     return m.group(1)
 
 
+def _resolve_latest_suite_check_runs(all_runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_suite_and_name: dict[tuple[Any, str], dict[str, Any]] = {}
+    passthrough: list[dict[str, Any]] = []
+    for run in all_runs:
+        name = str(run.get("name") or "unnamed")
+        run_id = run.get("id")
+        if isinstance(run_id, int) and not isinstance(run_id, bool):
+            suite = run.get("check_suite")
+            suite_id = suite.get("id") if isinstance(suite, dict) else None
+            key = (suite_id, name)
+            prev = by_suite_and_name.get(key)
+            if prev is None or run_id > int(prev["id"]):
+                by_suite_and_name[key] = run
+        else:
+            passthrough.append(run)
+    return list(by_suite_and_name.values()) + passthrough
+
+
 def check_github_commit_ci(owner: str, repo: str, commit_sha: str) -> tuple[bool, str]:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+", repo):
         return False, f"invalid GitHub owner/repo identifier: {owner}/{repo}"
@@ -201,9 +219,11 @@ def check_github_commit_ci(owner: str, repo: str, commit_sha: str) -> tuple[bool
         return False, f"invalid 40-hex commit SHA for CI check: {commit_sha!r}"
 
     all_runs: list[dict[str, Any]] = []
+    last_total_count: int | None = None
+    max_pages = 10
     page = 1
-    while page <= 5:
-        endpoint = f"repos/{owner}/{repo}/commits/{commit_sha}/check-runs?per_page=100&page={page}"
+    while page <= max_pages:
+        endpoint = f"repos/{owner}/{repo}/commits/{commit_sha}/check-runs?filter=all&per_page=100&page={page}"
         try:
             proc = subprocess.run(
                 ["gh", "api", endpoint],
@@ -228,16 +248,25 @@ def check_github_commit_ci(owner: str, repo: str, commit_sha: str) -> tuple[bool
         batch = [r for r in payload["check_runs"] if isinstance(r, dict)]
         all_runs.extend(batch)
         total_count = payload.get("total_count")
-        if not isinstance(total_count, int) or len(all_runs) >= total_count or not batch:
+        if isinstance(total_count, int) and not isinstance(total_count, bool):
+            last_total_count = total_count
+        if last_total_count is None or len(all_runs) >= last_total_count or not batch:
             break
         page += 1
 
+    if last_total_count is not None and len(all_runs) < last_total_count:
+        return (
+            False,
+            f"CI check-runs truncated ({len(all_runs)}/{last_total_count}) on {commit_sha[:12]}",
+        )
+
+    effective_runs = _resolve_latest_suite_check_runs(all_runs)
     pending: list[str] = []
     failed: list[str] = []
     bad_conclusions = {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"}
     allowed_conclusions = {"success", "neutral", "skipped"}
 
-    for run in all_runs:
+    for run in effective_runs:
         name = str(run.get("name") or "unnamed")
         status = str(run.get("status") or "").strip().lower()
         conclusion = str(run.get("conclusion") or "").strip().lower()
@@ -256,7 +285,7 @@ def check_github_commit_ci(owner: str, repo: str, commit_sha: str) -> tuple[bool
             False,
             f"CI check-runs not green on {commit_sha[:12]}: {', '.join(sorted(set(failed))[:6])}",
         )
-    return True, f"green ({len(all_runs)} check-runs)"
+    return True, f"green ({len(effective_runs)} check-runs)"
 
 
 def fetch_remote_commit_into_bare(bare_dir: Path, remote_url: str, ref: str, label: str) -> str:
@@ -830,7 +859,9 @@ def run_sync_detailed(
         try:
             existing_pin = validate_ascii_json_bytes(COMPANION_PIN_REL, pin_path.read_bytes())
             if isinstance(existing_pin.get("repos"), dict):
-                prior_repos = dict(existing_pin["repos"])
+                prior_repos = {
+                    k: v for k, v in existing_pin["repos"].items() if k in COMPANION_SPECS
+                }
         except Exception as exc:
             if repo_filter or keep_pin_on_skip:
                 print(f"ERROR: cannot load existing {COMPANION_PIN_REL}: {exc}", file=sys.stderr)
@@ -923,6 +954,25 @@ def run_sync_detailed(
             "status": status,
             "summary_updated": old_summary_sha != new_summary_sha,
         }
+
+    expected_all = sorted(COMPANION_SPECS.keys())
+    if sorted(repos_pin.keys()) != expected_all:
+        print(
+            f"ERROR: incomplete companion pin set {sorted(repos_pin.keys())} (expected all {expected_all})",
+            file=sys.stderr,
+        )
+        return 1, outcomes
+
+    selected_set = set(selected)
+    for rid in expected_all:
+        if rid not in selected_set:
+            valid_retained, _ = _validate_existing_repo_pin(dest, rid, repos_pin.get(rid))
+            if not valid_retained:
+                print(
+                    f"ERROR: unselected companion pin/summary for {rid!r} is missing or invalid in {dest}",
+                    file=sys.stderr,
+                )
+                return 1, outcomes
 
     pin_payload: dict[str, Any] = {
         "repos": {rid: repos_pin[rid] for rid in sorted(repos_pin.keys())},

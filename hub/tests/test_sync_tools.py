@@ -1035,8 +1035,117 @@ def test_check_github_commit_ci_evaluates_check_run_states(monkeypatch: pytest.M
     _mock_gh([], returncode=1)
     assert sync_companion_labs.check_github_commit_ci("dylanstechmann", "regen-workbench", sha)[0] is False
 
+    # Cross-workflow same job name must NOT mask a failing workflow suite.
+    _mock_gh(
+        [
+            {"id": 101, "name": "test", "status": "completed", "conclusion": "failure", "check_suite": {"id": 1}},
+            {"id": 202, "name": "test", "status": "completed", "conclusion": "success", "check_suite": {"id": 2}},
+        ]
+    )
+    ok, msg = sync_companion_labs.check_github_commit_ci("dylanstechmann", "regen-workbench", sha)
+    assert ok is False and "not green" in msg
+    ok_hr, _ = sync_humanoid_model.check_github_commit_ci("dylanstechmann", "humanoid-robotics", sha)
+    assert ok_hr is False
 
-def test_registry_artificial_womb_models_stdlib_unittest_and_audit_inventory() -> None:
+    # Within the same check_suite, an in-progress rerun supersedes a prior failure and blocks as pending;
+    # once the higher-id rerun completes with success, the suite passes.
+    _mock_gh(
+        [
+            {"id": 101, "name": "portable", "status": "completed", "conclusion": "failure", "check_suite": {"id": 9}},
+            {"id": 150, "name": "portable", "status": "in_progress", "conclusion": None, "check_suite": {"id": 9}},
+        ]
+    )
+    ok, msg = sync_companion_labs.check_github_commit_ci("dylanstechmann", "regen-workbench", sha)
+    assert ok is False and "pending" in msg
+
+    _mock_gh(
+        [
+            {"id": 101, "name": "portable", "status": "completed", "conclusion": "failure", "check_suite": {"id": 9}},
+            {"id": 150, "name": "portable", "status": "completed", "conclusion": "success", "check_suite": {"id": 9}},
+        ]
+    )
+    assert sync_companion_labs.check_github_commit_ci("dylanstechmann", "regen-workbench", sha)[0] is True
+    assert sync_humanoid_model.check_github_commit_ci("dylanstechmann", "humanoid-robotics", sha)[0] is True
+
+    # Fail-closed pagination guard: if total_count exceeds the max_pages window, never fail open.
+    def _truncated_gh(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        runs = [{"id": i, "name": f"j{i}", "status": "completed", "conclusion": "success"} for i in range(100)]
+        return subprocess.CompletedProcess(
+            args=["gh", "api"], returncode=0, stdout=json.dumps({"total_count": 1005, "check_runs": runs}), stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", _truncated_gh)
+    ok_trunc, msg_trunc = sync_companion_labs.check_github_commit_ci("dylanstechmann", "regen-workbench", sha)
+    assert ok_trunc is False and "truncated" in msg_trunc
+    ok_hr_trunc, _ = sync_humanoid_model.check_github_commit_ci("dylanstechmann", "humanoid-robotics", sha)
+    assert ok_hr_trunc is False
+
+
+def test_partial_repo_sync_completeness_stale_key_pruning_and_include_humanoid_pulse(tmp_path: Path) -> None:
+    remotes_dir, _work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=True)
+    hr_work = init_temp_repo(tmp_path, "hr-work", files=_make_humanoid_repo_files("pulse_v1"), branch="main")
+    hr_bare = remotes_dir / "humanoid-robotics.git"
+    subprocess.run(["git", "clone", "--bare", str(hr_work), str(hr_bare)], check=True, capture_output=True)
+
+    # 1. Partial --repo sync into an empty dest must fail closed without writing an invalid 1-repo manifest.
+    empty_dest = tmp_path / "empty-dest"
+    empty_dest.mkdir()
+    assert (
+        sync_companion_labs.run_sync(
+            tmp_path / "absent-ws",
+            repo_filter=["reversible-iris-color-change"],
+            dest_root=empty_dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 1
+    )
+    assert not (empty_dest / sync_companion_labs.COMPANION_PIN_REL).exists()
+
+    # 2. Full pulse with --include-humanoid against local bare remotes populates all 5 companions + Anthro-01.
+    dest = tmp_path / "full-dest"
+    dest.mkdir()
+    rc, report = integration_pulse.run_pulse(
+        remote_base=str(remotes_dir),
+        include_humanoid=True,
+        dest_root=dest,
+        ci_checker=lambda _repo, _sha: (True, "green"),
+    )
+    assert rc == 0 and report["ok"] is True
+    assert report["include_humanoid"] is True
+    assert report["counts"]["total"] == 6
+    assert "humanoid-robotics" in report["groups"]["advanced"]
+
+    # 3. Stale/retired repo keys in companion-labs-pin.json are pruned during pulse rather than breaking --check.
+    pin_path = dest / sync_companion_labs.COMPANION_PIN_REL
+    pin_doc = json.loads(pin_path.read_text(encoding="ascii"))
+    pin_doc["repos"]["retired-legacy-lab"] = {"source_repo": "retired-legacy-lab"}
+    pin_path.write_text(sync_companion_labs.render_json(pin_doc), encoding="ascii")
+
+    rc2, report2 = integration_pulse.run_pulse(
+        remote_base=str(remotes_dir),
+        dest_root=dest,
+        ci_checker=lambda _repo, _sha: (True, "green"),
+    )
+    assert rc2 == 0 and report2["offline_check_verified"] is True
+    cleaned_pin = json.loads(pin_path.read_text(encoding="ascii"))
+    assert "retired-legacy-lab" not in cleaned_pin["repos"]
+
+    # 4. Partial --repo sync fails closed if an unselected repo's summary file on disk is missing/corrupt.
+    (dest / "project/data/companions/anagen.summary.json").write_text("{corrupt\n", encoding="ascii")
+    assert (
+        sync_companion_labs.run_sync(
+            tmp_path / "absent-ws",
+            repo_filter=["reversible-iris-color-change"],
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 1
+    )
+
+
+def test_registry_artificial_womb_models_stdlib_unittest_and_audit_inventory(tmp_path: Path) -> None:
     reg = load_registry(DEFAULT_REGISTRY_PATH)
     awm = reg.by_id["artificial-womb-models"]
     assert (
@@ -1053,9 +1162,47 @@ def test_registry_artificial_womb_models_stdlib_unittest_and_audit_inventory() -
     audit_inv = awm.actions["audit_inventory"]
     assert audit_inv.label == "Audit Evidence Inventory"
     assert audit_inv.timeout_sec == 60
-    assert audit_inv.argv == (
-        "python3",
-        "-B",
-        "-c",
-        "import sys; sys.path.insert(0, 'src'); from wombmodels.cli import main; raise SystemExit(main(['audit-inventory']))",
+    assert audit_inv.argv[:3] == ("python3", "-B", "-c")
+    assert "--out" in audit_inv.argv[3]
+
+    # Execute audit_inventory and run_tests argv subprocesses against a synthetic wombmodels tree
+    # matching wombmodels.cli's required `--out` signature, verifying exit 0 and zero leftover files.
+    fake_awm = tmp_path / "fake-awm"
+    (fake_awm / "src" / "wombmodels").mkdir(parents=True)
+    (fake_awm / "tests").mkdir(parents=True)
+    (fake_awm / "src" / "wombmodels" / "__init__.py").write_text("", encoding="ascii")
+    (fake_awm / "src" / "wombmodels" / "cli.py").write_text(
+        "import argparse, json\n"
+        "from pathlib import Path\n"
+        "def main(argv=None):\n"
+        "    p = argparse.ArgumentParser()\n"
+        "    sub = p.add_subparsers(dest='command', required=True)\n"
+        "    inv = sub.add_parser('audit-inventory')\n"
+        "    inv.add_argument('--root', type=Path, default=Path('.'))\n"
+        "    inv.add_argument('--out', type=Path, required=True)\n"
+        "    args = p.parse_args(argv)\n"
+        "    args.out.mkdir(parents=True, exist_ok=False)\n"
+        "    (args.out / 'receipt.json').write_text('{}', encoding='utf-8')\n"
+        "    print(json.dumps({'output': str(args.out), 'bundle_kind': 'evidence_inventory_audit'}))\n"
+        "    return 0\n",
+        encoding="ascii",
     )
+    (fake_awm / "tests" / "test_smoke.py").write_text(
+        "import unittest\n"
+        "from wombmodels.cli import main\n"
+        "class Smoke(unittest.TestCase):\n"
+        "    def test_import(self):\n"
+        "        self.assertTrue(callable(main))\n",
+        encoding="ascii",
+    )
+    before_entries = sorted(p.relative_to(fake_awm).as_posix() for p in fake_awm.rglob("*"))
+
+    proc_audit = subprocess.run(list(audit_inv.argv), cwd=fake_awm, capture_output=True, text=True, check=False)
+    assert proc_audit.returncode == 0, proc_audit.stderr
+    assert json.loads(proc_audit.stdout)["bundle_kind"] == "evidence_inventory_audit"
+
+    proc_tests = subprocess.run(list(run_tests.argv), cwd=fake_awm, capture_output=True, text=True, check=False)
+    assert proc_tests.returncode == 0, proc_tests.stderr
+
+    after_entries = sorted(p.relative_to(fake_awm).as_posix() for p in fake_awm.rglob("*"))
+    assert after_entries == before_entries

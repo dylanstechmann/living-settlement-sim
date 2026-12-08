@@ -409,7 +409,7 @@
             "python3",
             "-B",
             "-c",
-            "import sys; sys.path.insert(0, 'src'); from wombmodels.cli import main; raise SystemExit(main(['audit-inventory']))"
+            "import atexit, os, sys, tempfile; sys.path.insert(0, 'src'); from wombmodels.cli import main; td = tempfile.TemporaryDirectory(); atexit.register(td.cleanup); raise SystemExit(main(['audit-inventory', '--out', os.path.join(td.name, 'inventory-audit')]))"
           ],
           "params": {},
           "timeout_sec": 60

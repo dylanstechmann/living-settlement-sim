@@ -84,12 +84,12 @@ esac
 DIST_ROOT="$(python3 -B -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "${DIST_ROOT}")"
 CACHE_BASE="$(python3 -B -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "${CACHE_BASE}")"
 
-echo "[export_all] Checking synced portfolio data..."
-python3 -B "${SCRIPT_DIR}/sync_portfolio_data.py" --check
-echo "[export_all] Checking vendored Anthro-01 humanoid model artifacts..."
-python3 -B "${SCRIPT_DIR}/sync_humanoid_model.py" --check
-echo "[export_all] Checking pinned companion lab extracts..."
-python3 -B "${SCRIPT_DIR}/sync_companion_labs.py" --check
+echo "[export_all] Checking synced portfolio data (pinned-offline)..."
+python3 -B "${SCRIPT_DIR}/sync_portfolio_data.py" --check --offline
+echo "[export_all] Checking vendored Anthro-01 humanoid model artifacts (pinned-offline)..."
+python3 -B "${SCRIPT_DIR}/sync_humanoid_model.py" --check --offline
+echo "[export_all] Checking pinned companion lab extracts (pinned-offline)..."
+python3 -B "${SCRIPT_DIR}/sync_companion_labs.py" --check --offline
 
 echo "[export_all] Verifying pinned Godot 4.7.2-stable binary and export templates..."
 GODOT_BIN="${GODOT_BIN:-$("${SCRIPT_DIR}/install_godot.sh" --check --cache-dir "${CACHE_BASE}")}"
