@@ -468,6 +468,14 @@ var _ml_reset_btn: Button = null
 var _ml_telemetry_label: Label = null
 var _ml_joints_label: Label = null
 var _ml_status_label: Label = null
+var _ml_showcase_clip_opt: OptionButton = null
+var _ml_showcase_clip_ids: Array[String] = []
+var _ml_showcase_play_btn: Button = null
+var _ml_showcase_stop_btn: Button = null
+var _ml_showcase_scrub_slider: HSlider = null
+var _ml_showcase_time_label: Label = null
+var _ml_showcase_meta_label: Label = null
+var _last_ml_showcase_sig: String = ""
 
 # In-game live repo experiment strips across Bioprinting, Regen, Grow Room, and Motor Lab
 var _lab_exp_buttons: Dictionary = {}
@@ -9647,6 +9655,109 @@ func _build_motor_lab_modal() -> void:
 	_ml_policy_warning_label.add_theme_color_override("font_color", COL_AMBER)
 	_ml_policy_warning_panel.add_child(_ml_policy_warning_label)
 
+	# 1b. Showcase Clip Replay card (vendored floating-base humanoid-robotics motion clips)
+	var sc_card := PanelContainer.new()
+	sc_card.name = "MotorLabShowcaseCard"
+	sc_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
+	body.add_child(sc_card)
+
+	var sc_vb := VBoxContainer.new()
+	sc_vb.add_theme_constant_override("separation", 6)
+	sc_card.add_child(sc_vb)
+
+	var sc_hdr := Label.new()
+	sc_hdr.text = "SHOWCASE CLIP REPLAY (SIMULATION ONLY)"
+	sc_hdr.add_theme_font_size_override("font_size", 11)
+	sc_hdr.add_theme_color_override("font_color", COL_EMERALD)
+	sc_vb.add_child(sc_hdr)
+
+	_ml_showcase_clip_opt = OptionButton.new()
+	_ml_showcase_clip_opt.name = "MotorLabShowcaseClipOption"
+	_ml_showcase_clip_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ml_showcase_clip_opt.fit_to_longest_item = false
+	_ml_showcase_clip_opt.clip_text = true
+	_ml_showcase_clip_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_ml_showcase_clip_opt.item_selected.connect(func(idx: int) -> void:
+		if _syncing_ui or idx < 0 or idx >= _ml_showcase_clip_ids.size() or anthro_bridge == null:
+			return
+		var cid := _ml_showcase_clip_ids[idx]
+		if anthro_bridge.showcase_playing:
+			anthro_bridge.play_showcase_clip(cid, true)
+		else:
+			anthro_bridge.select_showcase_clip(cid, true)
+		_refresh_motor_lab_panel()
+	)
+	sc_vb.add_child(_ml_showcase_clip_opt)
+
+	var sc_btn_row := HBoxContainer.new()
+	sc_btn_row.add_theme_constant_override("separation", 6)
+	sc_vb.add_child(sc_btn_row)
+
+	_ml_showcase_play_btn = Button.new()
+	_ml_showcase_play_btn.name = "MotorLabShowcasePlayButton"
+	_ml_showcase_play_btn.text = "Play Clip"
+	_ml_showcase_play_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_chip_button(_ml_showcase_play_btn, COL_EMERALD, true)
+	_ml_showcase_play_btn.pressed.connect(func() -> void:
+		if anthro_bridge == null:
+			return
+		if anthro_bridge.showcase_playing:
+			anthro_bridge.pause_showcase_clip()
+		else:
+			var sel_cid := ""
+			if _ml_showcase_clip_opt != null and _ml_showcase_clip_opt.selected >= 0 and _ml_showcase_clip_opt.selected < _ml_showcase_clip_ids.size():
+				sel_cid = _ml_showcase_clip_ids[_ml_showcase_clip_opt.selected]
+			anthro_bridge.play_showcase_clip(sel_cid, true)
+		_refresh_motor_lab_panel()
+	)
+	sc_btn_row.add_child(_ml_showcase_play_btn)
+
+	_ml_showcase_stop_btn = Button.new()
+	_ml_showcase_stop_btn.name = "MotorLabShowcaseStopButton"
+	_ml_showcase_stop_btn.text = "Stop"
+	_style_chip_button(_ml_showcase_stop_btn, COL_AMBER, false)
+	_ml_showcase_stop_btn.pressed.connect(func() -> void:
+		if anthro_bridge != null:
+			anthro_bridge.stop_showcase_clip(true)
+		_refresh_motor_lab_panel()
+	)
+	sc_btn_row.add_child(_ml_showcase_stop_btn)
+
+	var sc_scrub_row := HBoxContainer.new()
+	sc_scrub_row.add_theme_constant_override("separation", 8)
+	sc_vb.add_child(sc_scrub_row)
+
+	_ml_showcase_scrub_slider = HSlider.new()
+	_ml_showcase_scrub_slider.name = "MotorLabShowcaseScrubSlider"
+	_ml_showcase_scrub_slider.min_value = 0.0
+	_ml_showcase_scrub_slider.max_value = 1.0
+	_ml_showcase_scrub_slider.step = 0.005
+	_ml_showcase_scrub_slider.value = 0.0
+	_ml_showcase_scrub_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ml_showcase_scrub_slider.value_changed.connect(func(v: float) -> void:
+		if _syncing_ui or anthro_bridge == null or anthro_bridge.showcase_duration_s <= 0.0:
+			return
+		anthro_bridge.seek_showcase_clip(v * anthro_bridge.showcase_duration_s)
+		_refresh_motor_lab_panel()
+	)
+	sc_scrub_row.add_child(_ml_showcase_scrub_slider)
+
+	_ml_showcase_time_label = Label.new()
+	_ml_showcase_time_label.name = "MotorLabShowcaseTimeLabel"
+	_ml_showcase_time_label.text = "0.00s / 0.00s"
+	_ml_showcase_time_label.custom_minimum_size = Vector2(92.0, 0.0)
+	_ml_showcase_time_label.add_theme_font_size_override("font_size", 11)
+	_ml_showcase_time_label.add_theme_color_override("font_color", COL_CYAN)
+	sc_scrub_row.add_child(_ml_showcase_time_label)
+
+	_ml_showcase_meta_label = Label.new()
+	_ml_showcase_meta_label.name = "MotorLabShowcaseMetaLabel"
+	_ml_showcase_meta_label.text = "SIMULATION ONLY (physical_operation_authorized: false)"
+	_ml_showcase_meta_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ml_showcase_meta_label.add_theme_font_size_override("font_size", 11)
+	_ml_showcase_meta_label.add_theme_color_override("font_color", COL_MUTED)
+	sc_vb.add_child(_ml_showcase_meta_label)
+
 	# 2. Muscle Group & Excitation Test Stand card
 	var exc_card := PanelContainer.new()
 	exc_card.name = "MotorLabExcitationCard"
@@ -9836,6 +9947,7 @@ func _build_motor_lab_modal() -> void:
 
 	_populate_motor_lab_muscle_groups()
 	_populate_motor_lab_policies()
+	_populate_motor_lab_showcase_clips()
 	_refresh_all_lab_experiment_strips()
 
 
@@ -10381,10 +10493,50 @@ func _populate_motor_lab_muscle_groups() -> void:
 	_syncing_ui = prev_sync
 
 
+func _populate_motor_lab_showcase_clips() -> void:
+	if _ml_showcase_clip_opt == null:
+		return
+	var clips: Array[Dictionary] = []
+	if anthro_bridge != null:
+		clips = anthro_bridge.get_showcase_clips()
+	var ids: Array[String] = []
+	var labels: Array[String] = []
+	var sig_parts: PackedStringArray = []
+	for item in clips:
+		var cid := str(item.get("clip_id", "")).strip_edges()
+		if cid.is_empty():
+			continue
+		var title := str(item.get("title", cid))
+		var venue := str(item.get("venue_tag", ""))
+		var ctype := str(item.get("controller_type", ""))
+		var lbl := "%s [%s | %s]" % [title, venue, ctype]
+		ids.append(cid)
+		labels.append(lbl)
+		sig_parts.append(cid)
+	var sig := "|".join(sig_parts)
+	if sig == _last_ml_showcase_sig and _ml_showcase_clip_opt.item_count == ids.size():
+		return
+	var prev_sync := _syncing_ui
+	_syncing_ui = true
+	_ml_showcase_clip_opt.clear()
+	_ml_showcase_clip_ids = ids
+	for lbl in labels:
+		_ml_showcase_clip_opt.add_item(lbl)
+	_last_ml_showcase_sig = sig
+	var cur_cid := anthro_bridge.showcase_clip_id if anthro_bridge != null else ""
+	var sel_idx := _ml_showcase_clip_ids.find(cur_cid)
+	if sel_idx < 0 and not _ml_showcase_clip_ids.is_empty():
+		sel_idx = 0
+	if sel_idx >= 0 and sel_idx < _ml_showcase_clip_opt.item_count:
+		_ml_showcase_clip_opt.select(sel_idx)
+	_syncing_ui = prev_sync
+
+
 func sync_motor_lab_controls_from_bridge() -> void:
 	_ensure_ui_built()
 	_populate_motor_lab_muscle_groups()
 	_populate_motor_lab_policies()
+	_populate_motor_lab_showcase_clips()
 	if anthro_bridge == null:
 		return
 	var prev_sync := _syncing_ui
@@ -10410,6 +10562,7 @@ func sync_motor_lab_controls_from_bridge() -> void:
 func _refresh_motor_lab_panel() -> void:
 	_populate_motor_lab_muscle_groups()
 	_populate_motor_lab_policies()
+	_populate_motor_lab_showcase_clips()
 	var st: Dictionary = anthro_bridge.get_state() if anthro_bridge != null else {
 		"backend_label": "kinematic_preview",
 		"anthro_mode": "kinematic_preview",
@@ -10503,6 +10656,54 @@ func _refresh_motor_lab_panel() -> void:
 			int(st.get("twitch_steps_done", 0)),
 			int(st.get("twitch_steps_target", 1000)),
 		] if running else "Twitch Test (2.0s)"
+
+	var sc_st: Dictionary = st.get("showcase", {}) as Dictionary if st.get("showcase", null) is Dictionary else {}
+	var sc_loaded := bool(sc_st.get("loaded", false))
+	var sc_playing := bool(sc_st.get("playing", false))
+	var sc_active := bool(sc_st.get("active", false))
+	var sc_cid := str(sc_st.get("clip_id", ""))
+	var sc_t := float(sc_st.get("time_s", 0.0))
+	var sc_dur := float(sc_st.get("duration_s", 0.0))
+	var sc_prog := float(sc_st.get("progress", 0.0))
+	if _ml_showcase_clip_opt != null:
+		_ml_showcase_clip_opt.disabled = not sc_loaded
+		var sc_idx := _ml_showcase_clip_ids.find(sc_cid)
+		if sc_idx >= 0 and sc_idx < _ml_showcase_clip_opt.item_count and _ml_showcase_clip_opt.selected != sc_idx:
+			var prev_s := _syncing_ui
+			_syncing_ui = true
+			_ml_showcase_clip_opt.select(sc_idx)
+			_syncing_ui = prev_s
+	if _ml_showcase_play_btn != null:
+		_ml_showcase_play_btn.disabled = not sc_loaded
+		_ml_showcase_play_btn.text = "Pause Clip" if sc_playing else "Play Clip"
+	if _ml_showcase_stop_btn != null:
+		_ml_showcase_stop_btn.disabled = not (sc_loaded and (sc_active or sc_playing))
+	if _ml_showcase_scrub_slider != null:
+		_ml_showcase_scrub_slider.editable = sc_loaded and sc_dur > 0.0
+		var prev_s := _syncing_ui
+		_syncing_ui = true
+		_ml_showcase_scrub_slider.value = clampf(sc_prog, 0.0, 1.0)
+		_syncing_ui = prev_s
+	if _ml_showcase_time_label != null:
+		_ml_showcase_time_label.text = "%.2fs / %.2fs" % [sc_t, sc_dur]
+	if _ml_showcase_meta_label != null:
+		if sc_loaded:
+			var cmeta: Dictionary = sc_st.get("active_clip_meta", {}) as Dictionary if sc_st.get("active_clip_meta", null) is Dictionary else {}
+			var pnames: Array = cmeta.get("prop_names", []) as Array if cmeta.get("prop_names", null) is Array else []
+			_ml_showcase_meta_label.text = (
+				"Venue: %s | Controller: %s | Gravity: %.2fg | Covering: %s | Props: %d\n"
+				+ "SIMULATION ONLY (physical_operation_authorized: false, wood_used: false)"
+			) % [
+				str(cmeta.get("venue_tag", "-")),
+				str(cmeta.get("controller_type", "-")),
+				float(cmeta.get("gravity_g", 1.0)),
+				str(cmeta.get("covering", "none")),
+				pnames.size(),
+			]
+			_ml_showcase_meta_label.add_theme_color_override("font_color", COL_EMERALD if sc_active else COL_MUTED)
+		else:
+			_ml_showcase_meta_label.text = "No vendored showcase-clips.json found (run tools/sync_anthro_showcase.py --remote)."
+			_ml_showcase_meta_label.add_theme_color_override("font_color", COL_MUTED)
 
 	if _ml_telemetry_label != null:
 		var mode_str := str(st.get("anthro_mode", "kinematic_preview"))

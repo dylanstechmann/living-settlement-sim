@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from tools import sync_companion_labs, sync_humanoid_model  # noqa: E402
+from tools import sync_anthro_showcase, sync_companion_labs, sync_humanoid_model  # noqa: E402
 
 PULSE_REPORT_SCHEMA = "living-settlement-sim/integration-pulse-report/1"
 CiCheckerFn = Callable[[str, str], tuple[bool, str]]
@@ -42,6 +42,9 @@ def run_pulse(
     include_humanoid: bool = False,
     humanoid_remote_url: str | None = None,
     humanoid_ref: str = "main",
+    include_humanoid_showcase: bool = False,
+    humanoid_showcase_remote_url: str | None = None,
+    humanoid_showcase_ref: str = "main",
     dest_root: Path | None = None,
     ci_checker: CiCheckerFn | None = None,
 ) -> tuple[int, dict[str, Any]]:
@@ -64,6 +67,7 @@ def run_pulse(
 
         all_outcomes: dict[str, dict[str, Any]] = dict(comp_outcomes)
         humanoid_rc = 0
+        showcase_rc = 0
         if include_humanoid:
             resolved_hr_url = (
                 humanoid_remote_url
@@ -84,8 +88,32 @@ def run_pulse(
             )
             all_outcomes[sync_humanoid_model.SOURCE_REPO_NAME] = hr_outcome
 
+        if include_humanoid_showcase:
+            resolved_sc_url = (
+                humanoid_showcase_remote_url
+                if humanoid_showcase_remote_url is not None
+                else (
+                    humanoid_remote_url
+                    if humanoid_remote_url is not None
+                    else sync_companion_labs.resolve_repo_remote_url(
+                        remote_base, sync_anthro_showcase.SOURCE_REPO_NAME
+                    )
+                )
+            )
+            showcase_rc, sc_outcome = sync_anthro_showcase.run_sync_detailed(
+                empty_ws / sync_anthro_showcase.SOURCE_REPO_NAME,
+                ref=humanoid_showcase_ref,
+                dest_root=dest,
+                remote=True,
+                remote_url=resolved_sc_url,
+                require_green_ci=require_green_ci,
+                keep_pin_on_skip=keep_pin_on_skip,
+                ci_checker=ci_checker,
+            )
+            all_outcomes[f"{sync_anthro_showcase.SOURCE_REPO_NAME}-showcase"] = sc_outcome
+
         offline_check_ok = False
-        if comp_rc == 0 and humanoid_rc == 0:
+        if comp_rc == 0 and humanoid_rc == 0 and showcase_rc == 0:
             chk_comp = sync_companion_labs.run_check(
                 empty_ws,
                 explicit_workspace=False,
@@ -101,14 +129,26 @@ def run_pulse(
                     offline=True,
                     dest_root=dest,
                 )
-            offline_check_ok = chk_comp == 0 and chk_hr == 0
+            chk_sc = 0
+            if include_humanoid_showcase:
+                chk_sc = sync_anthro_showcase.run_check(
+                    empty_ws / sync_anthro_showcase.SOURCE_REPO_NAME,
+                    explicit_source=False,
+                    offline=True,
+                    dest_root=dest,
+                )
+            offline_check_ok = chk_comp == 0 and chk_hr == 0 and chk_sc == 0
 
     advanced = sorted(rid for rid, info in all_outcomes.items() if info.get("status") == "advanced")
     unchanged = sorted(rid for rid, info in all_outcomes.items() if info.get("status") == "unchanged")
     skipped = sorted(rid for rid, info in all_outcomes.items() if info.get("status") == "skipped")
     failed = sorted(rid for rid, info in all_outcomes.items() if info.get("status") == "failed")
 
-    overall_rc = 0 if (comp_rc == 0 and humanoid_rc == 0 and offline_check_ok and not failed) else 1
+    overall_rc = (
+        0
+        if (comp_rc == 0 and humanoid_rc == 0 and showcase_rc == 0 and offline_check_ok and not failed)
+        else 1
+    )
     report: dict[str, Any] = {
         "counts": {
             "advanced": len(advanced),
@@ -124,6 +164,7 @@ def run_pulse(
             "unchanged": unchanged,
         },
         "include_humanoid": include_humanoid,
+        "include_humanoid_showcase": include_humanoid_showcase,
         "keep_pin_on_skip": keep_pin_on_skip,
         "offline_check_verified": offline_check_ok,
         "ok": overall_rc == 0,
@@ -203,6 +244,24 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Git ref for humanoid-robotics when --include-humanoid is set (default: main).",
     )
     parser.add_argument(
+        "--include-humanoid-showcase",
+        action="store_true",
+        default=False,
+        help="Opt-in: also pull humanoid-robotics showcase motion-clips bundle additively.",
+    )
+    parser.add_argument(
+        "--humanoid-showcase-remote-url",
+        type=str,
+        default=None,
+        help="Optional explicit remote URL/path for humanoid-robotics showcase bundle.",
+    )
+    parser.add_argument(
+        "--humanoid-showcase-ref",
+        type=str,
+        default="main",
+        help="Git ref/tag for humanoid-robotics showcase bundle when --include-humanoid-showcase is set.",
+    )
+    parser.add_argument(
         "--no-require-green-ci",
         dest="require_green_ci",
         action="store_false",
@@ -228,6 +287,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         if args.humanoid_remote_url is not None:
             sync_humanoid_model.validate_remote_url(args.humanoid_remote_url)
         sync_humanoid_model.validate_git_ref(args.humanoid_ref)
+        if args.humanoid_showcase_remote_url is not None:
+            sync_humanoid_model.validate_remote_url(args.humanoid_showcase_remote_url)
+        sync_humanoid_model.validate_git_ref(args.humanoid_showcase_ref)
     except ValueError as exc:
         parser.error(str(exc))
     return args
@@ -246,6 +308,9 @@ def main(argv: list[str]) -> int:
             include_humanoid=args.include_humanoid,
             humanoid_remote_url=args.humanoid_remote_url,
             humanoid_ref=args.humanoid_ref,
+            include_humanoid_showcase=args.include_humanoid_showcase,
+            humanoid_showcase_remote_url=args.humanoid_showcase_remote_url,
+            humanoid_showcase_ref=args.humanoid_showcase_ref,
         )
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True, ensure_ascii=True), end="\n")

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import struct
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -12,7 +14,13 @@ import pytest
 
 from hub.registry import DEFAULT_REGISTRY_PATH, load_registry
 from hub.tests.conftest import commit_file, git_run, init_temp_repo
-from tools import integration_pulse, sync_companion_labs, sync_humanoid_model, sync_portfolio_data
+from tools import (
+    integration_pulse,
+    sync_anthro_showcase,
+    sync_companion_labs,
+    sync_humanoid_model,
+    sync_portfolio_data,
+)
 
 
 def _sha256(data: bytes) -> str:
@@ -1206,3 +1214,159 @@ def test_registry_artificial_womb_models_stdlib_unittest_and_audit_inventory(tmp
 
     after_entries = sorted(p.relative_to(fake_awm).as_posix() for p in fake_awm.rglob("*"))
     assert after_entries == before_entries
+
+
+def _make_showcase_bundle_json(
+    *,
+    simulation_only: bool = True,
+    wood_used: bool = False,
+    clip_id: str = "bipedal_step_gru",
+    pad_bytes: int = 0,
+) -> str:
+    n_frames = 3
+    nq = 129
+    q_vals = [0] * (n_frames * nq)
+    for f in range(n_frames):
+        q_vals[f * nq + 3] = 32760  # unit pelvis quat w=1
+    q_b64 = base64.b64encode(struct.pack(f"<{len(q_vals)}h", *q_vals)).decode("ascii")
+    p_vals = [0, 0, 1000] * n_frames
+    qt_vals = [32760, 0, 0, 0] * n_frames
+    p_b64 = base64.b64encode(struct.pack(f"<{len(p_vals)}h", *p_vals)).decode("ascii")
+    qt_b64 = base64.b64encode(struct.pack(f"<{len(qt_vals)}h", *qt_vals)).decode("ascii")
+    payload: dict[str, Any] = {
+        "schema": "humanoid-robotics/anthro-showcase-clips/1",
+        "simulation_only": simulation_only,
+        "physical_operation_authorized": False,
+        "manufacturing_release": False,
+        "protective_functions_qualified": False,
+        "wood_used": wood_used,
+        "bioprinted_skin_used": False,
+        "qpos_dim": 129,
+        "clips": [
+            {
+                "clip_id": clip_id,
+                "title": "Test Showcase Clip",
+                "milestone": "M28",
+                "task_family": "sports",
+                "venue_tag": "sports_court",
+                "controller_type": "neural_gru_zero_qp",
+                "policy_relpath": None,
+                "covering": "elastomer_rubber",
+                "gravity_g": 1.0,
+                "pelvis_weld_stand": False,
+                "num_frames": n_frames,
+                "duration_s": 1.5,
+                "fps": 2.0,
+                "qpos_dim": 129,
+                "qpos_scale": 1.0 / 32760.0,
+                "max_qpos_quant_err": 1.0e-5,
+                "qpos_i16_b64": q_b64,
+                "prop_names": ["tennis_ball"],
+                "prop_pos_scale": 1.0 / 1000.0,
+                "prop_quat_scale": 1.0 / 32760.0,
+                "prop_pos_i16_b64": p_b64,
+                "prop_quat_i16_b64": qt_b64,
+                "metrics": {"passed": True},
+            }
+        ],
+    }
+    if pad_bytes > 0:
+        payload["padding"] = "x" * pad_bytes
+    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+
+
+def test_sync_anthro_showcase_remote_pin_and_fail_closed_gates(tmp_path: Path) -> None:
+    work_repo = init_temp_repo(
+        tmp_path,
+        "hr-showcase-work",
+        files={sync_anthro_showcase.SHOWCASE_SRC_REL: _make_showcase_bundle_json()},
+        branch="main",
+    )
+    bare_remote = tmp_path / "humanoid-robotics.git"
+    subprocess.run(["git", "clone", "--bare", "--quiet", str(work_repo), str(bare_remote)], check=True)
+    commit_sha = git_run(work_repo, "rev-parse", "HEAD").stdout.strip()
+
+    dest = tmp_path / "dest-repo"
+    rc, outcome = sync_anthro_showcase.run_sync_detailed(
+        tmp_path / "missing-sibling",
+        ref="main",
+        dest_root=dest,
+        remote=True,
+        remote_url=str(bare_remote),
+        require_green_ci=True,
+        keep_pin_on_skip=True,
+        ci_checker=lambda _repo, _sha: (True, "green"),
+    )
+    assert rc == 0
+    assert outcome["status"] == "advanced"
+    assert outcome["current_commit_sha"] == commit_sha
+    assert (dest / sync_anthro_showcase.SHOWCASE_DEST_REL).is_file()
+    assert (dest / sync_anthro_showcase.SHOWCASE_PIN_REL).is_file()
+    assert sync_anthro_showcase.run_check(tmp_path / "missing-sibling", False, offline=True, dest_root=dest) == 0
+
+    # 2. Failed upstream CI with keep_pin_on_skip retains existing verified pin cleanly.
+    commit_file(
+        work_repo,
+        sync_anthro_showcase.SHOWCASE_SRC_REL,
+        _make_showcase_bundle_json(clip_id="tennis_rally_gru"),
+        "update clip",
+    )
+    git_run(work_repo, "push", "--quiet", str(bare_remote), "main")
+    rc_skip, skip_out = sync_anthro_showcase.run_sync_detailed(
+        tmp_path / "missing-sibling",
+        ref="main",
+        dest_root=dest,
+        remote=True,
+        remote_url=str(bare_remote),
+        require_green_ci=True,
+        keep_pin_on_skip=True,
+        ci_checker=lambda _repo, _sha: (False, "ci failing"),
+    )
+    assert rc_skip == 0
+    assert skip_out["status"] == "skipped"
+    assert skip_out["current_commit_sha"] == commit_sha
+
+    # 3. Fail-closed on simulation_only=false, wood_used=true, or >256,000 byte budget.
+    for bad_payload in (
+        _make_showcase_bundle_json(simulation_only=False),
+        _make_showcase_bundle_json(wood_used=True),
+        _make_showcase_bundle_json(pad_bytes=260_000),
+    ):
+        with pytest.raises(ValueError):
+            sync_anthro_showcase.validate_showcase_bundle_bytes(bad_payload.encode("ascii"))
+
+    # 4. Tampering with vendored bundle causes offline check to fail closed.
+    (dest / sync_anthro_showcase.SHOWCASE_DEST_REL).write_text("{}\n", encoding="ascii")
+    assert sync_anthro_showcase.run_check(tmp_path / "missing-sibling", False, offline=True, dest_root=dest) == 1
+
+
+def test_integration_pulse_include_humanoid_showcase_opt_in(tmp_path: Path) -> None:
+    remotes_dir, _work_repos = _create_bare_companion_remotes(tmp_path)
+    hr_work = init_temp_repo(
+        tmp_path,
+        "hr-pulse-work",
+        files={sync_anthro_showcase.SHOWCASE_SRC_REL: _make_showcase_bundle_json()},
+        branch="main",
+    )
+    hr_bare = remotes_dir / "humanoid-robotics.git"
+    subprocess.run(["git", "clone", "--bare", "--quiet", str(hr_work), str(hr_bare)], check=True)
+
+    dest = tmp_path / "pulse-dest"
+    rc, report = integration_pulse.run_pulse(
+        remote_base=str(remotes_dir),
+        require_green_ci=True,
+        keep_pin_on_skip=True,
+        include_humanoid_showcase=True,
+        humanoid_showcase_remote_url=str(hr_bare),
+        humanoid_showcase_ref="main",
+        dest_root=dest,
+        ci_checker=lambda _repo, _sha: (True, "green"),
+    )
+    assert rc == 0
+    assert report["include_humanoid_showcase"] is True
+    assert report["offline_check_verified"] is True
+    assert "humanoid-robotics-showcase" in report["repos"]
+    assert report["repos"]["humanoid-robotics-showcase"]["status"] == "advanced"
+    assert (dest / sync_anthro_showcase.SHOWCASE_DEST_REL).is_file()
+    assert (dest / sync_anthro_showcase.SHOWCASE_PIN_REL).is_file()
+

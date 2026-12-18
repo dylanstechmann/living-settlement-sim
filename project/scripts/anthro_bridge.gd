@@ -92,6 +92,15 @@ var available_policies: Array[Dictionary] = []
 var hub_discovered_policies: Array[Dictionary] = []
 var last_policy_upload_result: Dictionary = {}
 
+var showcase_player: AnthroShowcasePlayer = AnthroShowcasePlayer.new()
+var showcase_loaded: bool = false
+var showcase_active: bool = false
+var showcase_playing: bool = false
+var showcase_loop: bool = true
+var showcase_clip_id: String = ""
+var showcase_time_s: float = 0.0
+var showcase_duration_s: float = 0.0
+
 var _data_loaded: bool = false
 var _muscle_groups_ordered: Array[String] = []
 var _muscle_group_names_map: Dictionary = {}
@@ -264,9 +273,195 @@ func ensure_data_loaded() -> bool:
 			}
 
 	_seed_default_available_policies()
+	_load_bundled_showcase_clips()
 	last_joint_angles = _extract_key_joint_angles_from_qpos(_standing_qpos)
 	_data_loaded = true
 	return true
+
+
+func _load_bundled_showcase_clips() -> void:
+	showcase_loaded = false
+	var res := showcase_player.load_from_file(AnthroShowcasePlayer.SHOWCASE_CLIPS_PATH)
+	if bool(res.get("ok", false)):
+		showcase_loaded = true
+		var clips := showcase_player.get_clip_list()
+		if not clips.is_empty():
+			if showcase_clip_id.is_empty() or not showcase_player.has_clip(showcase_clip_id):
+				showcase_clip_id = str(clips[0].get("clip_id", ""))
+			var meta := showcase_player.get_clip_meta(showcase_clip_id)
+			showcase_duration_s = float(meta.get("duration_s", 0.0))
+
+
+func get_showcase_clips() -> Array[Dictionary]:
+	ensure_data_loaded()
+	return showcase_player.get_clip_list()
+
+
+func get_showcase_state() -> Dictionary:
+	ensure_data_loaded()
+	var meta := showcase_player.get_clip_meta(showcase_clip_id) if showcase_loaded and not showcase_clip_id.is_empty() else {}
+	var prog := clampf(showcase_time_s / maxf(1e-6, showcase_duration_s), 0.0, 1.0) if showcase_duration_s > 0.0 else 0.0
+	return {
+		"loaded": showcase_loaded,
+		"active": showcase_active,
+		"playing": showcase_playing,
+		"loop": showcase_loop,
+		"clip_id": showcase_clip_id,
+		"time_s": snappedf(showcase_time_s, 0.001),
+		"duration_s": snappedf(showcase_duration_s, 0.001),
+		"progress": snappedf(prog, 0.001),
+		"clip_count": showcase_player.get_clip_list().size() if showcase_loaded else 0,
+		"active_clip_meta": meta,
+		"simulation_only": true,
+		"physical_operation_authorized": false,
+	}
+
+
+func select_showcase_clip(clip_id: String, apply_frame: bool = true) -> Dictionary:
+	ensure_data_loaded()
+	if not showcase_loaded:
+		return {"ok": false, "reason": "showcase_not_loaded", "error": showcase_player.last_error}
+	var clean_id := clip_id.strip_edges()
+	if not showcase_player.has_clip(clean_id):
+		return {"ok": false, "reason": "unknown_showcase_clip", "error": "Unknown clip: %s" % clean_id}
+	showcase_clip_id = clean_id
+	var meta := showcase_player.get_clip_meta(clean_id)
+	showcase_duration_s = float(meta.get("duration_s", 0.0))
+	showcase_time_s = 0.0
+	if apply_frame:
+		showcase_active = true
+		anthro_mode = "showcase_clip_replay"
+		status_message = "Showcase Clip: %s (SIMULATION ONLY)" % str(meta.get("title", clean_id))
+		_apply_current_showcase_frame(0.0)
+	var state := get_state()
+	state["ok"] = true
+	state_changed.emit(state)
+	return state
+
+
+func play_showcase_clip(clip_id: String = "", loop: bool = true) -> Dictionary:
+	ensure_data_loaded()
+	if not showcase_loaded:
+		return {"ok": false, "reason": "showcase_not_loaded", "error": showcase_player.last_error}
+	var target_id := clip_id.strip_edges() if not clip_id.strip_edges().is_empty() else showcase_clip_id
+	if target_id.is_empty():
+		var clips := showcase_player.get_clip_list()
+		if clips.is_empty():
+			return {"ok": false, "reason": "showcase_empty", "error": "No showcase clips available"}
+		target_id = str(clips[0].get("clip_id", ""))
+	if not showcase_player.has_clip(target_id):
+		return {"ok": false, "reason": "unknown_showcase_clip", "error": "Unknown clip: %s" % target_id}
+	if not motor_lab_open:
+		open_motor_lab(motor_lab_robot_id)
+	if twitch_running:
+		twitch_running = false
+		_pending_twitch_after_load = false
+		_physics_inflight = false
+	var switched := (target_id != showcase_clip_id)
+	showcase_clip_id = target_id
+	var meta := showcase_player.get_clip_meta(target_id)
+	showcase_duration_s = float(meta.get("duration_s", 0.0))
+	if switched or showcase_time_s >= showcase_duration_s:
+		showcase_time_s = 0.0
+	showcase_loop = loop
+	showcase_active = true
+	showcase_playing = true
+	anthro_mode = "showcase_clip_replay"
+	status_message = "Replaying %s (SIMULATION ONLY)" % str(meta.get("title", target_id))
+	_apply_current_showcase_frame(0.0)
+	var state := get_state()
+	state["ok"] = true
+	state_changed.emit(state)
+	return state
+
+
+func pause_showcase_clip() -> Dictionary:
+	ensure_data_loaded()
+	showcase_playing = false
+	if showcase_active:
+		var meta := showcase_player.get_clip_meta(showcase_clip_id)
+		status_message = "Paused %s @ %.2fs (SIMULATION ONLY)" % [str(meta.get("title", showcase_clip_id)), showcase_time_s]
+	var state := get_state()
+	state["ok"] = true
+	state_changed.emit(state)
+	return state
+
+
+func seek_showcase_clip(time_s: float) -> Dictionary:
+	ensure_data_loaded()
+	if not showcase_loaded or showcase_clip_id.is_empty():
+		return {"ok": false, "reason": "showcase_not_loaded", "error": "Showcase clip not loaded"}
+	if not motor_lab_open:
+		open_motor_lab(motor_lab_robot_id)
+	var safe_t := clampf(time_s if is_finite(time_s) else 0.0, 0.0, maxf(0.0, showcase_duration_s))
+	showcase_time_s = safe_t
+	showcase_active = true
+	anthro_mode = "showcase_clip_replay"
+	_apply_current_showcase_frame(0.0)
+	var state := get_state()
+	state["ok"] = true
+	state_changed.emit(state)
+	return state
+
+
+func stop_showcase_clip(restore_stand: bool = true) -> Dictionary:
+	ensure_data_loaded()
+	showcase_playing = false
+	showcase_active = false
+	showcase_time_s = 0.0
+	var rv := _get_robot_visual(motor_lab_robot_id)
+	if rv != null:
+		var rig := rv.get_anthro_rig()
+		if rig != null:
+			showcase_player.clear_props(rig)
+			if restore_stand:
+				rig.apply_qpos(_standing_qpos, false, 0.0, false)
+				rig.set_muscle_activations(null, false)
+				rig.refresh_muscles_now()
+				rv.sync_anthro_sternum_led()
+	if motor_lab_open:
+		anthro_mode = "motor_lab_wasm" if (OS.has_feature("web") and _web_available and not _web_worker_failed) else "motor_lab_kinematic_fallback"
+		status_message = "Showcase Stopped (Motor Lab Ready)"
+	var state := get_state()
+	state["ok"] = true
+	state_changed.emit(state)
+	return state
+
+
+func step_showcase_playback(delta: float) -> void:
+	if not (showcase_loaded and showcase_active and showcase_playing and motor_lab_open):
+		return
+	if showcase_clip_id.is_empty() or showcase_duration_s <= 0.0:
+		return
+	var dt := clampf(delta if is_finite(delta) else 0.0, 0.0, 0.1)
+	if dt <= 0.0:
+		return
+	showcase_time_s += dt
+	if showcase_time_s >= showcase_duration_s:
+		if showcase_loop:
+			showcase_time_s = fposmod(showcase_time_s, showcase_duration_s)
+		else:
+			showcase_time_s = showcase_duration_s
+			showcase_playing = false
+	_apply_current_showcase_frame(dt)
+
+
+func _apply_current_showcase_frame(dt: float) -> void:
+	if not showcase_loaded or showcase_clip_id.is_empty():
+		return
+	var rv := _get_robot_visual(motor_lab_robot_id)
+	var rig := rv.get_anthro_rig() if rv != null else null
+	if rig != null:
+		var sample := showcase_player.apply_to_rig(rig, showcase_clip_id, showcase_time_s, dt)
+		if bool(sample.get("ok", false)):
+			var qpos: PackedFloat64Array = sample["qpos"] as PackedFloat64Array
+			last_joint_angles = _extract_key_joint_angles_from_qpos(qpos)
+			rv.sync_anthro_sternum_led()
+	else:
+		var sample := showcase_player.sample_frame(showcase_clip_id, showcase_time_s)
+		if bool(sample.get("ok", false)):
+			var qpos: PackedFloat64Array = sample["qpos"] as PackedFloat64Array
+			last_joint_angles = _extract_key_joint_angles_from_qpos(qpos)
 
 
 func _seed_default_available_policies() -> void:
@@ -1221,6 +1416,7 @@ func step_exact_tendon_sync(
 		_kinematics_inflight = false
 
 	if motor_lab_open:
+		step_showcase_playback(delta)
 		return
 
 	var best_rid := ""
@@ -1546,6 +1742,8 @@ func open_motor_lab(robot_id: String = "atlas-01") -> Dictionary:
 	if switching_robot:
 		_motor_lab_epoch += 1
 		twitch_running = false
+		showcase_playing = false
+		showcase_active = false
 		_pending_twitch_after_load = false
 		_pending_twitch_steps = 0
 		_physics_inflight = false
@@ -1597,6 +1795,9 @@ func close_motor_lab() -> Dictionary:
 	_kinematics_epoch += 1
 	motor_lab_open = false
 	twitch_running = false
+	showcase_playing = false
+	showcase_active = false
+	showcase_time_s = 0.0
 	_pending_twitch_after_load = false
 	_pending_twitch_steps = 0
 	_physics_inflight = false
@@ -1765,6 +1966,8 @@ func run_twitch_test(
 
 	if not motor_lab_open:
 		open_motor_lab(motor_lab_robot_id)
+	if showcase_active or showcase_playing:
+		stop_showcase_clip(false)
 
 	_motor_lab_epoch += 1
 
@@ -1810,6 +2013,9 @@ func reset_stand() -> Dictionary:
 	ensure_data_loaded()
 	_motor_lab_epoch += 1
 	twitch_running = false
+	showcase_playing = false
+	showcase_active = false
+	showcase_time_s = 0.0
 	twitch_steps_done = 0
 	twitch_steps_target = 0
 	twitch_elapsed_ms = 0.0
@@ -1826,6 +2032,7 @@ func reset_stand() -> Dictionary:
 	if rv != null:
 		var rig := rv.get_anthro_rig()
 		if rig != null:
+			showcase_player.clear_props(rig)
 			rig.apply_qpos(_standing_qpos, false, 0.0, false)
 			rig.set_muscle_activations(null, false)
 			rig.set_exact_tendon_wrap_points(null, false)
@@ -2044,6 +2251,7 @@ func get_state() -> Dictionary:
 		"hub_discovered_policies": get_hub_discovered_policies(),
 		"active_policy_info": get_active_policy_info(),
 		"last_policy_upload_result": last_policy_upload_result.duplicate(true),
+		"showcase": get_showcase_state(),
 		"sidecar_url": sidecar_url,
 		"status_message": status_message,
 	}
@@ -2262,6 +2470,7 @@ func _clear_rig_motor_lab_overrides(rid: String) -> void:
 	rv.set_motor_lab_override(false)
 	var rig := rv.get_anthro_rig()
 	if rig != null:
+		showcase_player.clear_props(rig)
 		rig.set_muscle_activations(null, false)
 		rig.set_exact_tendon_wrap_points(null, false)
 		rig.refresh_muscles_now()
