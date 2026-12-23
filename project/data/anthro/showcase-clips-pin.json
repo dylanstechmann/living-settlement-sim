@@ -1,7 +1,7 @@
 {
   "bioprinted_skin_used": false,
   "bundle_schema": "humanoid-robotics/anthro-showcase-clips/1",
-  "clip_count": 13,
+  "clip_count": 15,
   "clip_ids": [
     "bipedal_step_gru",
     "bipedal_step_mars_gru",
@@ -10,7 +10,9 @@
     "tennis_rally_return",
     "tennis_rally_gru",
     "fruit_juicing_press",
+    "fruit_juicing_gru",
     "pancake_cooking_flip",
+    "pancake_cooking_gru",
     "laundry_handling_fold",
     "laundry_handling_gru",
     "modular_plastic_assembly",
@@ -19,8 +21,8 @@
   ],
   "files": {
     "project/data/anthro/showcase-clips.json": {
-      "bytes": 234095,
-      "sha256": "cf01d0395c7d76be27a4228166f87a48eb9bca62a00f08d31c47316fe5e39177"
+      "bytes": 237663,
+      "sha256": "0ccadad5b72277af957d5941209f07dbef0eccf4e5857a46705c4e35ddfd3ece"
     }
   },
   "manufacturing_release": false,
@@ -28,9 +30,9 @@
   "protective_functions_qualified": false,
   "schema": "living-settlement-sim/anthro-showcase-pin/1",
   "simulation_only": true,
-  "source_commit_sha": "240d24c9bf3a28d25bc978a033c61e82e025baa8",
+  "source_commit_sha": "af9d527e0d9f14ee03d28d38711a0eaf82111570",
   "source_path": "robots/anthro-01/showcase/motion-clips.json",
-  "source_ref": "checkpoint/milestone-28-2026-12-18",
+  "source_ref": "checkpoint/milestone-33-2026-12-23",
   "source_repo": "humanoid-robotics",
   "wood_used": false
 }

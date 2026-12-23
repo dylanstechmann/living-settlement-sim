@@ -10493,6 +10493,23 @@ func _populate_motor_lab_muscle_groups() -> void:
 	_syncing_ui = prev_sync
 
 
+static func _format_showcase_controller_label(ctype: String) -> String:
+	var clean := ctype.strip_edges()
+	match clean:
+		"neural_hierarchical_gru":
+			return "Neural Hier GRU"
+		"neural_decoupled_gru":
+			return "Neural GRU"
+		"neural_mlp":
+			return "Neural MLP"
+		"qp_reference":
+			return "QP Ref"
+		"":
+			return "-"
+		_:
+			return clean
+
+
 func _populate_motor_lab_showcase_clips() -> void:
 	if _ml_showcase_clip_opt == null:
 		return
@@ -10508,8 +10525,8 @@ func _populate_motor_lab_showcase_clips() -> void:
 			continue
 		var title := str(item.get("title", cid))
 		var venue := str(item.get("venue_tag", ""))
-		var ctype := str(item.get("controller_type", ""))
-		var lbl := "%s [%s | %s]" % [title, venue, ctype]
+		var ctype_lbl := _format_showcase_controller_label(str(item.get("controller_type", "")))
+		var lbl := "%s [%s | %s]" % [title, venue, ctype_lbl]
 		ids.append(cid)
 		labels.append(lbl)
 		sig_parts.append(cid)
@@ -10695,7 +10712,7 @@ func _refresh_motor_lab_panel() -> void:
 				+ "SIMULATION ONLY (physical_operation_authorized: false, wood_used: false)"
 			) % [
 				str(cmeta.get("venue_tag", "-")),
-				str(cmeta.get("controller_type", "-")),
+				_format_showcase_controller_label(str(cmeta.get("controller_type", ""))),
 				float(cmeta.get("gravity_g", 1.0)),
 				str(cmeta.get("covering", "none")),
 				pnames.size(),

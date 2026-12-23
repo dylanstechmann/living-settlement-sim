@@ -1370,3 +1370,23 @@ def test_integration_pulse_include_humanoid_showcase_opt_in(tmp_path: Path) -> N
     assert (dest / sync_anthro_showcase.SHOWCASE_DEST_REL).is_file()
     assert (dest / sync_anthro_showcase.SHOWCASE_PIN_REL).is_file()
 
+
+def test_checked_in_15clip_anthro_showcase_pin_and_hierarchical_controller(tmp_path: Path) -> None:
+    """Verify vendored 15-clip showcase pin offline and hierarchical GRU schema acceptance."""
+    assert sync_anthro_showcase.run_check(tmp_path / "missing-sibling", False, offline=True) == 0
+    pin = json.loads(
+        (sync_anthro_showcase.REPO_ROOT / sync_anthro_showcase.SHOWCASE_PIN_REL).read_text(encoding="ascii")
+    )
+    assert pin["clip_count"] == 15
+    assert "pancake_cooking_gru" in pin["clip_ids"]
+    assert "fruit_juicing_gru" in pin["clip_ids"]
+    assert "sapling_planting_tamp" in pin["clip_ids"]
+    bundle = json.loads(
+        (sync_anthro_showcase.REPO_ROOT / sync_anthro_showcase.SHOWCASE_DEST_REL).read_text(encoding="ascii")
+    )
+    by_id = {c["clip_id"]: c for c in bundle["clips"]}
+    assert by_id["fruit_juicing_gru"]["controller_type"] == "neural_hierarchical_gru"
+    assert by_id["pancake_cooking_gru"]["controller_type"] == "neural_decoupled_gru"
+    assert by_id["sapling_planting_tamp"]["controller_type"] == "qp_reference"
+
+

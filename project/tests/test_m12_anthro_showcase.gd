@@ -76,8 +76,27 @@ func run(t: TestHarness) -> void:
 	var load_res := player.load_from_file(SHOWCASE_CLIPS_PATH)
 	t.assert_true(bool(load_res.get("ok", false)), "AnthroShowcasePlayer loads vendored showcase-clips.json")
 	var clip_list := player.get_clip_list()
-	t.assert_true(clip_list.size() >= 13, "showcase bundle has at least 13 clips (including tennis_rally_gru)")
+	t.assert_eq(clip_list.size(), 15, "showcase bundle has exactly 15 clips (including pancake_cooking_gru & fruit_juicing_gru)")
 	t.assert_eq(clip_list.size(), int(pin.get("clip_count", -1)), "clip_count matches pin")
+	for req_id in [
+		"bipedal_step_gru",
+		"bipedal_step_mars_gru",
+		"bipedal_step_moon_gru",
+		"tennis_rally_gru",
+		"laundry_handling_gru",
+		"modular_plastic_assembly_gru",
+		"pancake_cooking_gru",
+		"fruit_juicing_gru",
+		"sapling_planting_tamp",
+	]:
+		t.assert_true(player.has_clip(req_id), "showcase bundle includes required clip: " + req_id)
+	var fj_meta := player.get_clip_meta("fruit_juicing_gru")
+	t.assert_eq(str(fj_meta.get("controller_type", "")), "neural_hierarchical_gru", "fruit_juicing_gru uses neural_hierarchical_gru")
+	t.assert_eq(str(fj_meta.get("venue_tag", "")), "habitat_kitchen", "fruit_juicing_gru venue is habitat_kitchen")
+	var pc_meta := player.get_clip_meta("pancake_cooking_gru")
+	t.assert_eq(str(pc_meta.get("controller_type", "")), "neural_decoupled_gru", "pancake_cooking_gru uses neural_decoupled_gru")
+	var sp_meta := player.get_clip_meta("sapling_planting_tamp")
+	t.assert_eq(str(sp_meta.get("controller_type", "")), "qp_reference", "sapling_planting_tamp honestly remains qp_reference")
 
 	var prop_clip_id := ""
 	var zero_prop_clip_id := ""
@@ -115,18 +134,30 @@ func run(t: TestHarness) -> void:
 	)
 	t.assert_false(bool(bad_res.get("ok", true)), "AnthroShowcasePlayer rejects simulation_only=false")
 
-	# 5. Live headless AnthroRig replay + prop proxy spawn/update/clear verification
+	# 5. Live headless AnthroRig replay + distinct prop proxy mesh verification
 	var rig := AnthroRig.new()
 	rig.setup("low", "all")
-	var prop_meta := player.get_clip_meta(prop_clip_id)
-	var prop_names: Array = prop_meta.get("prop_names", []) as Array
-	var apply_res := player.apply_to_rig(rig, prop_clip_id, 0.5 * float(prop_meta.get("duration_s", 1.0)), 0.033)
-	t.assert_true(bool(apply_res.get("ok", false)), "applied multi-prop showcase clip to AnthroRig")
+	var fj_apply := player.apply_to_rig(rig, "fruit_juicing_gru", 13.0, 0.033)
+	t.assert_true(bool(fj_apply.get("ok", false)), "applied hierarchical fruit_juicing_gru clip to AnthroRig")
 	var axis_root := rig.get_node_or_null("AnthroAxisRoot")
 	var props_root := axis_root.get_node_or_null(AnthroShowcasePlayer.PROPS_ROOT_NAME) if axis_root != null else rig.get_node_or_null(AnthroShowcasePlayer.PROPS_ROOT_NAME)
 	t.assert_true(props_root != null, "ShowcasePropsRoot spawned on AnthroRig")
 	if props_root != null:
-		t.assert_eq(props_root.get_child_count(), prop_names.size(), "ShowcasePropsRoot has exact prop proxy count")
+		t.assert_eq(props_root.get_child_count(), 3, "fruit_juicing_gru spawns exact 3 prop proxies")
+		var lever_node := props_root.get_node_or_null("juicer_lever") as MeshInstance3D
+		var plunger_node := props_root.get_node_or_null("juicer_plunger_body") as MeshInstance3D
+		t.assert_true(lever_node != null and lever_node.mesh is BoxMesh, "juicer_lever uses distinct BoxMesh lever bar")
+		t.assert_true(plunger_node != null and plunger_node.mesh is CylinderMesh, "juicer_plunger_body uses distinct CylinderMesh piston")
+
+	# Verify laundry_handling_gru folding-board wing proxy geometry
+	var ld_apply := player.apply_to_rig(rig, "laundry_handling_gru", 5.0, 0.033)
+	t.assert_true(bool(ld_apply.get("ok", false)), "applied laundry_handling_gru clip to AnthroRig")
+	var ld_props := axis_root.get_node_or_null(AnthroShowcasePlayer.PROPS_ROOT_NAME) if axis_root != null else rig.get_node_or_null(AnthroShowcasePlayer.PROPS_ROOT_NAME)
+	if ld_props != null:
+		var wing_node := ld_props.get_node_or_null("board_left_wing") as MeshInstance3D
+		t.assert_true(wing_node != null and wing_node.mesh is BoxMesh, "board_left_wing uses flat BoxMesh panel")
+		if wing_node != null and wing_node.mesh is BoxMesh:
+			t.assert_true((wing_node.mesh as BoxMesh).size.y < 0.03, "board_left_wing proxy is thin folding-board leaf")
 
 	# Switching to a zero-prop clip removes ShowcasePropsRoot cleanly
 	var apply_zero := player.apply_to_rig(rig, zero_prop_clip_id, 0.25, 0.033)
@@ -136,19 +167,19 @@ func run(t: TestHarness) -> void:
 	player.clear_props(rig)
 	rig.free()
 
-	# 6. AnthroBridge showcase lifecycle (select -> play -> step -> seek -> pause -> stop -> close)
+	# 6. AnthroBridge showcase lifecycle across hierarchical Stage-1 -> Stage-2 handoff
 	var bridge := AnthroBridge.new()
 	bridge.ensure_data_loaded()
 	t.assert_true(bridge.showcase_loaded, "AnthroBridge loaded bundled showcase clips")
 	bridge.open_motor_lab("atlas-01")
-	var play_res := bridge.play_showcase_clip(prop_clip_id, true)
-	t.assert_true(bool(play_res.get("ok", false)), "AnthroBridge.play_showcase_clip succeeded")
+	var play_res := bridge.play_showcase_clip("fruit_juicing_gru", true)
+	t.assert_true(bool(play_res.get("ok", false)), "AnthroBridge.play_showcase_clip(fruit_juicing_gru) succeeded")
 	t.assert_eq(bridge.anthro_mode, "showcase_clip_replay", "anthro_mode switched to showcase_clip_replay")
 	bridge.step_showcase_playback(0.10)
 	t.assert_gt(bridge.showcase_time_s, 0.05, "step_showcase_playback advanced time")
-	var seek_res := bridge.seek_showcase_clip(0.5)
-	t.assert_true(bool(seek_res.get("ok", false)), "seek_showcase_clip succeeded")
-	t.assert_true(absf(bridge.showcase_time_s - 0.5) < 0.01, "seek_showcase_clip moved time to 0.5s")
+	var seek_res := bridge.seek_showcase_clip(12.5)
+	t.assert_true(bool(seek_res.get("ok", false)), "seek_showcase_clip past 10.70s handoff succeeded")
+	t.assert_true(absf(bridge.showcase_time_s - 12.5) < 0.01, "seek_showcase_clip moved time to 12.5s")
 	bridge.pause_showcase_clip()
 	t.assert_false(bridge.showcase_playing, "pause_showcase_clip paused playback")
 	bridge.stop_showcase_clip(true)

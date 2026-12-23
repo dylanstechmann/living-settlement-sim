@@ -411,6 +411,20 @@ static func _create_prop_proxy_mesh(prop_name: String) -> MeshInstance3D:
 		c.height = 0.13
 		mi.mesh = c
 		mat.albedo_color = Color(0.96, 0.56, 0.12, 1.0)
+	elif low.contains("juicer_lever"):
+		var b := BoxMesh.new()
+		b.size = Vector3(0.030, 0.240, 0.030)
+		mi.mesh = b
+		mat.albedo_color = Color(0.74, 0.79, 0.85, 1.0)
+		mat.metallic = 0.55
+	elif low.contains("juicer_plunger"):
+		var c := CylinderMesh.new()
+		c.top_radius = 0.036
+		c.bottom_radius = 0.036
+		c.height = 0.100
+		mi.mesh = c
+		mat.albedo_color = Color(0.66, 0.72, 0.78, 1.0)
+		mat.metallic = 0.45
 	elif low.contains("juicer"):
 		var b := BoxMesh.new()
 		b.size = Vector3(0.14, 0.18, 0.14)
@@ -430,6 +444,18 @@ static func _create_prop_proxy_mesh(prop_name: String) -> MeshInstance3D:
 		mi.mesh = b
 		mat.albedo_color = Color(0.72, 0.76, 0.82, 1.0)
 		mat.metallic = 0.5
+	elif low.contains("board") or low.contains("wing"):
+		var b := BoxMesh.new()
+		b.size = Vector3(0.220, 0.014, 0.340)
+		mi.mesh = b
+		mat.albedo_color = Color(0.78, 0.81, 0.85, 1.0)
+		mat.roughness = 0.65
+	elif low.contains("cloth_"):
+		var b := BoxMesh.new()
+		b.size = Vector3(0.040, 0.010, 0.040)
+		mi.mesh = b
+		mat.albedo_color = Color(0.36, 0.62, 0.88, 1.0)
+		mat.roughness = 0.85
 	elif low.contains("garment") or low.contains("laundry"):
 		var b := BoxMesh.new()
 		b.size = Vector3(0.16, 0.016, 0.14)
