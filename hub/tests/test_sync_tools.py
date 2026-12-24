@@ -597,7 +597,7 @@ def _create_bare_companion_remotes(tmp_path: Path, *, include_iris_stress: bool 
             )
             + "\n",
         },
-        branch="agy/settlement-007",
+        branch="main",
     )
 
     work_repos["anagen"] = init_temp_repo(
@@ -1388,5 +1388,13 @@ def test_checked_in_15clip_anthro_showcase_pin_and_hierarchical_controller(tmp_p
     assert by_id["fruit_juicing_gru"]["controller_type"] == "neural_hierarchical_gru"
     assert by_id["pancake_cooking_gru"]["controller_type"] == "neural_decoupled_gru"
     assert by_id["sapling_planting_tamp"]["controller_type"] == "qp_reference"
+
+
+def test_companion_specs_default_refs_track_main_for_merged_labs() -> None:
+    assert sync_companion_labs.COMPANION_SPECS["reversible-iris-color-change"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["base-editing-hub"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["bioprinting-workbench"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["regen-workbench"]["default_ref"] == "origin/agy/settlement-007"
+    assert sync_companion_labs.COMPANION_SPECS["anagen"]["default_ref"] == "origin/agy/settlement-007"
 
 

@@ -16,14 +16,14 @@
     "schema": "bioprinting-workbench/research-exchange/1"
   },
   "schema": "living-settlement-sim/companion-lab-summary/1",
-  "source_commit_sha": "32cd136916e53e5060c38f96394fd707768dde2d",
+  "source_commit_sha": "e0868a5fb59716db6402ed48d7c44381ed7742f5",
   "source_files": {
     "examples/settlement-007/virtual-cell-exchange/bundle.json": {
       "source_bytes": 14443,
       "source_sha256": "3cff6b67dd222241d83042abe0577b2b644e0b4b9e0526278742db9d190d838e"
     }
   },
-  "source_ref": "origin/agy/settlement-007",
+  "source_ref": "origin/main",
   "source_repo": "bioprinting-workbench",
   "verified_anchors": {
     "bioprint_exchange_artifact_count": 4,
