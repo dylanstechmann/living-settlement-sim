@@ -29,11 +29,11 @@ def _base_registry(*repos: dict) -> dict:
     }
 
 
-def test_default_registry_loads_all_15_repos_cleanly() -> None:
+def test_default_registry_loads_all_16_repos_cleanly() -> None:
     raw = DEFAULT_REGISTRY_PATH.read_bytes()
     assert all(b < 128 for b in raw), "registry.default.json must be pure ASCII"
     reg = load_registry(DEFAULT_REGISTRY_PATH)
-    assert len(reg.repos) == 15
+    assert len(reg.repos) == 16
 
     expected_ids = {
         "humanoid-robotics",
@@ -51,12 +51,18 @@ def test_default_registry_loads_all_15_repos_cleanly() -> None:
         "open-construction-equipment",
         "reversible-iris-color-change",
         "base-editing-hub",
+        "dog-walk-potty-machines",
     }
     assert {r.id for r in reg.repos} == expected_ids
 
     ports = [r.ui.hub_port for r in reg.repos]
-    assert len(set(ports)) == 15
-    assert set(ports) == set(range(8701, 8716))
+    assert len(set(ports)) == 16
+    assert set(ports) == set(range(8701, 8717))
+    dwpm = reg.by_id["dog-walk-potty-machines"]
+    assert dwpm.zone_id == "animal_pen"
+    assert dwpm.feed_adapter == "dog_walk_potty_machines"
+    assert dwpm.ui.hub_port == 8716
+    assert "run_tests" in dwpm.actions
 
     for repo in reg.repos:
         assert repo.zone_id in KNOWN_ZONE_IDS, f"unknown zone_id {repo.zone_id} on {repo.id}"

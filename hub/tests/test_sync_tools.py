@@ -653,6 +653,115 @@ def _create_bare_companion_remotes(tmp_path: Path, *, include_iris_stress: bool 
         branch="agy/settlement-007",
     )
 
+    work_repos["artificial-womb-models"] = init_temp_repo(
+        work_root,
+        "artificial-womb-models",
+        {
+            "config/evidence.json": json.dumps(
+                {
+                    "schema_version": 1,
+                    "reviewed_on": "2026-12-08",
+                    "review_tier": "owner_reviewed_external_pending",
+                    "scope": "Bounded 54-source gestation coverage ledger; non-clinical.",
+                    "stages": [{"id": f"s{i}"} for i in range(7)],
+                    "transitions": [{"id": f"t{i}"} for i in range(5)],
+                    "sources": [{"id": f"src{i}"} for i in range(54)],
+                    "claims": [{"id": f"c{i}"} for i in range(13)],
+                    "requirements": [{"id": f"r{i}"} for i in range(4)],
+                },
+                indent=2,
+            )
+            + "\n",
+            "examples/settlement-007/transient-bus-failover-hysteresis-audit.json": json.dumps(
+                {
+                    "schema": "dimensionless-transient-bus-failover-hysteresis-audit/1",
+                    "evaluators": {
+                        "habitat_interface": {
+                            "aggregate": {
+                                "mean_service_fraction": 0.97384277,
+                                "min_service_fraction": 0.75,
+                                "max_shortfall_ratio": 0.25,
+                            }
+                        }
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+        branch="main",
+    )
+
+    work_repos["dog-walk-potty-machines"] = init_temp_repo(
+        work_root,
+        "dog-walk-potty-machines",
+        {
+            "machines/home-fit-summary.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/home-fit/1",
+                    "schema_version": 1,
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": False,
+                    },
+                    "tier_summary": {
+                        "Tier A": ["D01", "D02", "D03", "D05"],
+                        "Tier B": ["D04"],
+                        "Tier C": ["D06"],
+                    },
+                    "machines": [{"id": f"d0{i}"} for i in range(1, 7)],
+                },
+                indent=2,
+            )
+            + "\n",
+            "machines/safety-hil-report.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/safety-hil/1",
+                    "schema_version": 1,
+                    "tick_resolution_ms": 1,
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": False,
+                    },
+                    "hardware_status": "unmeasured",
+                    "bench_measurements": [],
+                    "scenario_count": 17,
+                    "passed_count": 17,
+                    "overall_simulation_verdict": "ALL_17_SIMULATED_PASS",
+                },
+                indent=2,
+            )
+            + "\n",
+            "machines/ctp-test-rig-summary.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/ctp-test-rig/1",
+                    "schema_version": 1,
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": False,
+                    },
+                    "simulation_rehearsal_only": True,
+                    "hardware_status": "unmeasured",
+                    "bench_measurements": [],
+                    "fixtures": [{"id": f"fx{i}"} for i in range(6)],
+                    "ctp_protocol_matrix": [{"id": f"ctp0{i}"} for i in range(1, 7)],
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+        branch="main",
+    )
+
     for rid, wpath in work_repos.items():
         bare_path = remotes_dir / f"{rid}.git"
         subprocess.run(["git", "clone", "--bare", str(wpath), str(bare_path)], check=True, capture_output=True)
@@ -887,7 +996,9 @@ def test_sync_companion_labs_ci_gate_keep_pin_on_skip_and_integration_pulse(
     assert report["groups"]["skipped"] == ["regen-workbench"]
     assert sorted(report["groups"]["unchanged"]) == [
         "anagen",
+        "artificial-womb-models",
         "bioprinting-workbench",
+        "dog-walk-potty-machines",
         "reversible-iris-color-change",
     ]
 
@@ -1121,7 +1232,7 @@ def test_partial_repo_sync_completeness_stale_key_pruning_and_include_humanoid_p
     )
     assert rc == 0 and report["ok"] is True
     assert report["include_humanoid"] is True
-    assert report["counts"]["total"] == 6
+    assert report["counts"]["total"] == 8
     assert "humanoid-robotics" in report["groups"]["advanced"]
 
     # 3. Stale/retired repo keys in companion-labs-pin.json are pruned during pulse rather than breaking --check.
@@ -1158,7 +1269,7 @@ def test_registry_artificial_womb_models_stdlib_unittest_and_audit_inventory(tmp
     awm = reg.by_id["artificial-womb-models"]
     assert (
         awm.description
-        == "Evidence mapping, primary-source forensic audits, ovine partial-support twins, and pure-stdlib verification fixtures."
+        == "Evidence mapping, D29 54-source Gestation Coverage Atlas, primary-source forensic audits, ovine partial-support twins, Benchmark 2A placental transport, Module 1B niche mechanics, and pure-stdlib verification fixtures."
     )
     assert set(awm.actions.keys()) == {"run_tests", "audit_inventory"}
     run_tests = awm.actions["run_tests"]
@@ -1394,8 +1505,325 @@ def test_companion_specs_default_refs_track_main_for_merged_labs() -> None:
     assert sync_companion_labs.COMPANION_SPECS["reversible-iris-color-change"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["base-editing-hub"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["bioprinting-workbench"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["artificial-womb-models"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["dog-walk-potty-machines"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["regen-workbench"]["default_ref"] == "origin/agy/settlement-007"
     assert sync_companion_labs.COMPANION_SPECS["anagen"]["default_ref"] == "origin/agy/settlement-007"
+
+
+def test_sync_companion_labs_artificial_womb_d29_and_dog_walk_potty_machines_fail_closed(tmp_path: Path) -> None:
+    remotes_dir, work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=True)
+    absent_ws = tmp_path / "absent-ws"
+    dest = tmp_path / "sim-dest"
+    dest.mkdir()
+
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    assert sync_companion_labs.run_check(absent_ws, explicit_workspace=False, offline=True, dest_root=dest) == 0
+
+    awm_sum = json.loads(
+        (dest / "project/data/companions/artificial-womb-models.summary.json").read_text(encoding="ascii")
+    )
+    assert awm_sum["zone_id"] == "bio_wing"
+    assert awm_sum["verified_anchors"]["awm_source_count"] == 54
+    assert awm_sum["verified_anchors"]["awm_stage_count"] == 7
+    assert awm_sum["verified_anchors"]["awm_transition_count"] == 5
+    assert awm_sum["verified_anchors"]["awm_claim_count"] == 13
+    assert awm_sum["verified_anchors"]["awm_requirement_count"] == 4
+    assert awm_sum["verified_anchors"]["womb_mean_service_fraction"] == 0.973843
+    assert awm_sum["domain_summary"]["safety_boundaries"]["clinical_or_therapeutic_authorized"] is False
+    assert awm_sum["domain_summary"]["safety_boundaries"]["complete_human_ectogenesis_established"] is False
+    assert awm_sum["domain_summary"]["safety_boundaries"]["simulation_only"] is True
+
+    dwpm_sum = json.loads(
+        (dest / "project/data/companions/dog-walk-potty-machines.summary.json").read_text(encoding="ascii")
+    )
+    assert dwpm_sum["zone_id"] == "animal_pen"
+    assert dwpm_sum["verified_anchors"]["dwpm_machine_count"] == 6
+    assert dwpm_sum["verified_anchors"]["dwpm_tier_a_count"] == 4
+    assert dwpm_sum["verified_anchors"]["dwpm_tier_b_count"] == 1
+    assert dwpm_sum["verified_anchors"]["dwpm_tier_c_count"] == 1
+    assert dwpm_sum["verified_anchors"]["dwpm_hil_scenario_count"] == 17
+    assert dwpm_sum["verified_anchors"]["dwpm_hil_passed_count"] == 17
+    assert dwpm_sum["verified_anchors"]["dwpm_hil_tick_resolution_ms"] == 1
+    assert dwpm_sum["verified_anchors"]["dwpm_ctp_fixture_count"] == 6
+    assert dwpm_sum["verified_anchors"]["dwpm_ctp_protocol_count"] == 6
+    assert dwpm_sum["verified_anchors"]["dwpm_bench_measurement_count"] == 0
+    sb = dwpm_sum["domain_summary"]["safety_boundaries"]
+    assert sb["simulation_only"] is True
+    assert sb["physical_operation_authorized"] is False
+    assert sb["manufacturing_release"] is False
+    assert sb["human_review_required"] is True
+    assert sb["veterinary_or_animal_tested"] is False
+    assert sb["hardware_status"] == "unmeasured"
+    assert sb["simulation_rehearsal_only"] is True
+
+    # Fail closed on every DWPM safety/type invariant and AWM malformed/non-finite inputs.
+    dwpm_work = work_repos["dog-walk-potty-machines"]
+    orig_hil = (dwpm_work / "machines/safety-hil-report.json").read_text(encoding="utf-8")
+    orig_ctp = (dwpm_work / "machines/ctp-test-rig-summary.json").read_text(encoding="utf-8")
+
+    dwpm_bad_cases: list[tuple[str, dict[str, Any]]] = []
+    c1 = json.loads(orig_hil)
+    c1["status_boundary"]["veterinary_or_animal_tested"] = True
+    dwpm_bad_cases.append(("machines/safety-hil-report.json", c1))
+
+    c2 = json.loads(orig_hil)
+    c2["hardware_status"] = "measured"
+    dwpm_bad_cases.append(("machines/safety-hil-report.json", c2))
+
+    c3 = json.loads(orig_hil)
+    c3["bench_measurements"] = [{"id": "bench-1"}]
+    dwpm_bad_cases.append(("machines/safety-hil-report.json", c3))
+
+    c4 = json.loads(orig_hil)
+    c4["passed_count"] = True
+    dwpm_bad_cases.append(("machines/safety-hil-report.json", c4))
+
+    c5 = json.loads(orig_hil)
+    c5["passed_count"] = 18
+    dwpm_bad_cases.append(("machines/safety-hil-report.json", c5))
+
+    c6 = json.loads(orig_ctp)
+    c6["simulation_rehearsal_only"] = False
+    dwpm_bad_cases.append(("machines/ctp-test-rig-summary.json", c6))
+
+    for idx, (rel, bad_obj) in enumerate(dwpm_bad_cases):
+        (dwpm_work / "machines/safety-hil-report.json").write_text(orig_hil, encoding="utf-8")
+        (dwpm_work / "machines/ctp-test-rig-summary.json").write_text(orig_ctp, encoding="utf-8")
+        (dwpm_work / rel).write_text(json.dumps(bad_obj, indent=2) + "\n", encoding="utf-8")
+        git_run(dwpm_work, "add", "machines/safety-hil-report.json", "machines/ctp-test-rig-summary.json")
+        git_run(dwpm_work, "commit", "-m", f"bad dwpm case {idx}")
+        git_run(dwpm_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["dog-walk-potty-machines"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        ), f"Expected fail-closed exit 1 for DWPM mutation on {rel}: {bad_obj}"
+
+    awm_work = work_repos["artificial-womb-models"]
+    awm_rel = "examples/settlement-007/transient-bus-failover-hysteresis-audit.json"
+    orig_awm = (awm_work / awm_rel).read_text(encoding="utf-8")
+    awm_bad_cases = [
+        {"schema": "dimensionless-transient-bus-failover-hysteresis-audit/1", "evaluators": None},
+        {
+            "schema": "dimensionless-transient-bus-failover-hysteresis-audit/1",
+            "evaluators": {
+                "habitat_interface": {
+                    "aggregate": {
+                        "mean_service_fraction": "nan",
+                        "min_service_fraction": 0.75,
+                        "max_shortfall_ratio": 0.25,
+                    }
+                }
+            },
+        },
+        {
+            "schema": "dimensionless-transient-bus-failover-hysteresis-audit/1",
+            "evaluators": {
+                "habitat_interface": {
+                    "aggregate": {
+                        "mean_service_fraction": True,
+                        "min_service_fraction": 0.75,
+                        "max_shortfall_ratio": 0.25,
+                    }
+                }
+            },
+        },
+    ]
+    for bad_awm in awm_bad_cases:
+        commit_file(awm_work, awm_rel, json.dumps(bad_awm, indent=2) + "\n", "bad awm")
+        git_run(awm_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["artificial-womb-models"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        ), f"Expected fail-closed exit 1 for AWM mutation: {bad_awm}"
+    commit_file(awm_work, awm_rel, orig_awm, "restore awm")
+    git_run(awm_work, "push", "origin", "main")
+
+
+def test_sync_companion_labs_iris_optional_wave7_24_receipts_and_fail_closed(tmp_path: Path) -> None:
+    remotes_dir, work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=True)
+    absent_ws = tmp_path / "absent-ws"
+    dest = tmp_path / "sim-dest"
+    dest.mkdir()
+
+    iris_work = work_repos["reversible-iris-color-change"]
+    commit_file(
+        iris_work,
+        sync_companion_labs.IRIS_MST_SUMMARY_REL,
+        json.dumps(
+            {
+                "status": "Cross-source transcription benchmark",
+                "counts": {"probes": 9, "table_2_rows": 10, "table_3_rows": 9, "shared_pairs": 5},
+            },
+            indent=2,
+        )
+        + "\n",
+        "add wave mst summary",
+    )
+    commit_file(
+        iris_work,
+        sync_companion_labs.IRIS_WASHOUT_RECEIPT_REL,
+        json.dumps(
+            {
+                "schema": "reversible-iris-color-change/washout-identifiability-sweep-receipt/1",
+                "date": "2026-12-15",
+                "wet_lab_work": False,
+                "ocular_or_clinical_claims": False,
+                "biological_or_clinical_validation": False,
+            },
+            indent=2,
+        )
+        + "\n",
+        "add washout identifiability receipt",
+    )
+    commit_file(
+        iris_work,
+        sync_companion_labs.IRIS_BACE_TRIAGE_RECEIPT_REL,
+        json.dumps(
+            {
+                "schema": "reversible-iris-color-change/bace-compound-triage-receipt/1",
+                "wave": 22,
+                "status": "BACE_COMPOUND_TRIAGE_DIAGNOSTIC_AFTER_FAILED_PROXY_CONTROL",
+                "candidate_promotion_allowed": False,
+                "decision_grade": False,
+                "counts": {
+                    "candidate_library_rows": 93,
+                    "docking_eligible_structures": 72,
+                    "docking_excluded_structures": 21,
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        "add wave 22 triage receipt",
+    )
+    commit_file(
+        iris_work,
+        sync_companion_labs.IRIS_BACE_ASSAY_RECEIPT_REL,
+        json.dumps(
+            {
+                "schema": "reversible-iris-color-change/bace-assay-readiness-receipt/1",
+                "wave": 23,
+                "activity_status": "designed_not_executed",
+                "assay_executed": False,
+                "wet_lab_executed": False,
+                "animal_ready": False,
+                "candidate_promotion_allowed": False,
+                "measured_ic50_count": 0,
+                "counts": {"compound_sourcing_rows": 11},
+            },
+            indent=2,
+        )
+        + "\n",
+        "add wave 23 assay readiness receipt",
+    )
+    git_run(iris_work, "push", "origin", "main")
+
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    assert sync_companion_labs.run_check(absent_ws, explicit_workspace=False, offline=True, dest_root=dest) == 0
+
+    iris_sum = json.loads(
+        (dest / "project/data/companions/reversible-iris-color-change.summary.json").read_text(encoding="ascii")
+    )
+    assert len(iris_sum["source_files"]) == 8
+    va = iris_sum["verified_anchors"]
+    assert va["iris_mst_probe_count"] == 9
+    assert va["iris_mst_table2_rows"] == 10
+    assert va["iris_mst_table3_rows"] == 9
+    assert va["iris_bace_triage_library_rows"] == 93
+    assert va["iris_bace_triage_docking_eligible"] == 72
+    assert va["iris_bace_triage_docking_excluded"] == 21
+    assert va["iris_bace_assay_sourcing_rows"] == 11
+    ds = iris_sum["domain_summary"]
+    assert ds["iris_washout_sweep_schema"] == "reversible-iris-color-change/washout-identifiability-sweep-receipt/1"
+    assert ds["iris_bace_triage_schema"] == "reversible-iris-color-change/bace-compound-triage-receipt/1"
+    assert ds["iris_bace_assay_schema"] == "reversible-iris-color-change/bace-assay-readiness-receipt/1"
+    assert ds["iris_bace_assay_status"] == "designed_not_executed"
+    assert ds["safety_boundaries"]["candidate_promotion_allowed"] is False
+    assert ds["safety_boundaries"]["assay_executed"] is False
+    assert ds["safety_boundaries"]["animal_ready"] is False
+
+    # Fail closed on every Wave 7-24 safety boundary and strict-int invariant.
+    orig_mst = (iris_work / sync_companion_labs.IRIS_MST_SUMMARY_REL).read_text(encoding="utf-8")
+    orig_wash = (iris_work / sync_companion_labs.IRIS_WASHOUT_RECEIPT_REL).read_text(encoding="utf-8")
+    orig_triage = (iris_work / sync_companion_labs.IRIS_BACE_TRIAGE_RECEIPT_REL).read_text(encoding="utf-8")
+    orig_assay = (iris_work / sync_companion_labs.IRIS_BACE_ASSAY_RECEIPT_REL).read_text(encoding="utf-8")
+
+    iris_bad_cases: list[tuple[str, dict[str, Any]]] = []
+    b1 = json.loads(orig_triage)
+    b1["candidate_promotion_allowed"] = True
+    iris_bad_cases.append((sync_companion_labs.IRIS_BACE_TRIAGE_RECEIPT_REL, b1))
+
+    b2 = json.loads(orig_assay)
+    b2["assay_executed"] = True
+    iris_bad_cases.append((sync_companion_labs.IRIS_BACE_ASSAY_RECEIPT_REL, b2))
+
+    b3 = json.loads(orig_assay)
+    b3["animal_ready"] = True
+    iris_bad_cases.append((sync_companion_labs.IRIS_BACE_ASSAY_RECEIPT_REL, b3))
+
+    b4 = json.loads(orig_wash)
+    b4["wet_lab_work"] = True
+    iris_bad_cases.append((sync_companion_labs.IRIS_WASHOUT_RECEIPT_REL, b4))
+
+    b5 = json.loads(orig_mst)
+    b5["counts"]["probes"] = True
+    iris_bad_cases.append((sync_companion_labs.IRIS_MST_SUMMARY_REL, b5))
+
+    for idx, (rel, bad_obj) in enumerate(iris_bad_cases):
+        (iris_work / sync_companion_labs.IRIS_MST_SUMMARY_REL).write_text(orig_mst, encoding="utf-8")
+        (iris_work / sync_companion_labs.IRIS_WASHOUT_RECEIPT_REL).write_text(orig_wash, encoding="utf-8")
+        (iris_work / sync_companion_labs.IRIS_BACE_TRIAGE_RECEIPT_REL).write_text(orig_triage, encoding="utf-8")
+        (iris_work / sync_companion_labs.IRIS_BACE_ASSAY_RECEIPT_REL).write_text(orig_assay, encoding="utf-8")
+        (iris_work / rel).write_text(json.dumps(bad_obj, indent=2) + "\n", encoding="utf-8")
+        git_run(
+            iris_work,
+            "add",
+            sync_companion_labs.IRIS_MST_SUMMARY_REL,
+            sync_companion_labs.IRIS_WASHOUT_RECEIPT_REL,
+            sync_companion_labs.IRIS_BACE_TRIAGE_RECEIPT_REL,
+            sync_companion_labs.IRIS_BACE_ASSAY_RECEIPT_REL,
+        )
+        git_run(iris_work, "commit", "-m", f"bad iris case {idx}")
+        git_run(iris_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["reversible-iris-color-change"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        ), f"Expected fail-closed exit 1 for Iris mutation on {rel}: {bad_obj}"
 
 
 def test_soft_contact_scripts_pin_mujoco_version_matching_tools_lock() -> None:

@@ -1,0 +1,38 @@
+{
+  "domain_summary": {
+    "evidence_schema_version": 1,
+    "failover_schema": "dimensionless-transient-bus-failover-hysteresis-audit/1",
+    "review_tier": "owner_reviewed_external_pending",
+    "reviewed_on": "2026-12-08",
+    "safety_boundaries": {
+      "clinical_or_therapeutic_authorized": false,
+      "complete_human_ectogenesis_established": false,
+      "simulation_only": true
+    }
+  },
+  "schema": "living-settlement-sim/companion-lab-summary/1",
+  "source_commit_sha": "58ac292f2cff2780eaf4df306a8d521ca353019c",
+  "source_files": {
+    "config/evidence.json": {
+      "source_bytes": 76474,
+      "source_sha256": "7e7b27cfd26b694923a1e60031cbfcf8879b762812126d102e3d5b722419e9ae"
+    },
+    "examples/settlement-007/transient-bus-failover-hysteresis-audit.json": {
+      "source_bytes": 147305,
+      "source_sha256": "21dcbf709260176e50b2c28a685b7e61f672e88590b78b27f4ddb069e7589086"
+    }
+  },
+  "source_ref": "origin/main",
+  "source_repo": "artificial-womb-models",
+  "verified_anchors": {
+    "awm_claim_count": 13,
+    "awm_requirement_count": 4,
+    "awm_source_count": 54,
+    "awm_stage_count": 7,
+    "awm_transition_count": 5,
+    "womb_max_shortfall_ratio": 0.25,
+    "womb_mean_service_fraction": 0.973843,
+    "womb_min_service_fraction": 0.75
+  },
+  "zone_id": "bio_wing"
+}

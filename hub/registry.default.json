@@ -381,7 +381,7 @@
       "title": "Artificial Womb Models",
       "rel_path": "artificial-womb-models",
       "zone_id": "bio_wing",
-      "description": "Evidence mapping, primary-source forensic audits, ovine partial-support twins, and pure-stdlib verification fixtures.",
+      "description": "Evidence mapping, D29 54-source Gestation Coverage Atlas, primary-source forensic audits, ovine partial-support twins, Benchmark 2A placental transport, Module 1B niche mechanics, and pure-stdlib verification fixtures.",
       "feed_adapter": "artificial_womb_models",
       "ui": {
         "kind": "cli",
@@ -548,7 +548,7 @@
       "title": "Reversible Iris Color Change",
       "rel_path": "reversible-iris-color-change",
       "zone_id": "bio_wing",
-      "description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (Waves 1-6 coupled PK-optics, LHS/PRCC uncertainty, structural/regimen stress tests, Gate G0b, and live GitHub Pages / offline HTML explorer).",
+      "description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (Waves 1-24: coupled PK-optics, LHS/PRCC uncertainty, structural stress, MST cross-source, washout identifiability, BACE2/PMEL compound triage & assay readiness, and live GitHub Pages / offline HTML explorer).",
       "feed_adapter": "reversible_iris_color_change",
       "ui": {
         "kind": "static",
@@ -646,6 +646,36 @@
           ],
           "params": {},
           "timeout_sec": 60
+        }
+      ]
+    },
+    {
+      "id": "dog-walk-potty-machines",
+      "title": "Dog Walk & Potty Machines (D01-D06)",
+      "rel_path": "dog-walk-potty-machines",
+      "zone_id": "animal_pen",
+      "description": "Personal hobby AI-assisted parametric OpenSCAD CAD, Home-Fit/odor scorecards, 17-scenario safety HIL, and Godot 4.7 concept study for 6 indoor dog walk-and-potty machines (hardware unmeasured, simulation only).",
+      "feed_adapter": "dog_walk_potty_machines",
+      "ui": {
+        "kind": "cli",
+        "hub_port": 8716
+      },
+      "actions": [
+        {
+          "id": "run_tests",
+          "label": "Run Pytest Suite",
+          "description": "Run stock Python unit tests, profiles, sub-BOMs, safety schematics, and HIL parity checks.",
+          "argv": [
+            "python3",
+            "-B",
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "-q"
+          ],
+          "params": {},
+          "timeout_sec": 120
         }
       ]
     }

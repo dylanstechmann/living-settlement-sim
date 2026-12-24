@@ -1,0 +1,70 @@
+{
+  "domain_summary": {
+    "ctp_rig_schema": "dog-walk-potty-machines/ctp-test-rig/1",
+    "home_fit_schema": "dog-walk-potty-machines/home-fit/1",
+    "machine_ids": [
+      "d01",
+      "d02",
+      "d03",
+      "d04",
+      "d05",
+      "d06"
+    ],
+    "overall_simulation_verdict": "ALL_17_SIMULATED_PASS",
+    "safety_boundaries": {
+      "hardware_status": "unmeasured",
+      "human_review_required": true,
+      "manufacturing_release": false,
+      "physical_operation_authorized": false,
+      "simulation_only": true,
+      "simulation_rehearsal_only": true,
+      "veterinary_or_animal_tested": false
+    },
+    "safety_hil_schema": "dog-walk-potty-machines/safety-hil/1",
+    "tier_summary": {
+      "Tier A": [
+        "D01",
+        "D02",
+        "D03",
+        "D05"
+      ],
+      "Tier B": [
+        "D04"
+      ],
+      "Tier C": [
+        "D06"
+      ]
+    }
+  },
+  "schema": "living-settlement-sim/companion-lab-summary/1",
+  "source_commit_sha": "95044214c57402e4c9e024c46bc5871a2bf40efb",
+  "source_files": {
+    "machines/ctp-test-rig-summary.json": {
+      "source_bytes": 9358,
+      "source_sha256": "ccef6b03087a6328a6808b2b190dda1506b549c2791e7228a814c02d543069c4"
+    },
+    "machines/home-fit-summary.json": {
+      "source_bytes": 13052,
+      "source_sha256": "d50beee17c00a1f93bc5b0c7f541a3a0e5f7e82b6207e3d14f52ac19563730d8"
+    },
+    "machines/safety-hil-report.json": {
+      "source_bytes": 84105,
+      "source_sha256": "da8980c20539824f998d2d00b032b61f1b38022a640a15c57af41ecf64ff4665"
+    }
+  },
+  "source_ref": "origin/main",
+  "source_repo": "dog-walk-potty-machines",
+  "verified_anchors": {
+    "dwpm_bench_measurement_count": 0,
+    "dwpm_ctp_fixture_count": 6,
+    "dwpm_ctp_protocol_count": 6,
+    "dwpm_hil_passed_count": 17,
+    "dwpm_hil_scenario_count": 17,
+    "dwpm_hil_tick_resolution_ms": 1,
+    "dwpm_machine_count": 6,
+    "dwpm_tier_a_count": 4,
+    "dwpm_tier_b_count": 1,
+    "dwpm_tier_c_count": 1
+  },
+  "zone_id": "animal_pen"
+}

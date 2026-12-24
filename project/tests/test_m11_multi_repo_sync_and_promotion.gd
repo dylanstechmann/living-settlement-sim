@@ -62,6 +62,8 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 		"bioprinting-workbench",
 		"anagen",
 		"regen-workbench",
+		"artificial-womb-models",
+		"dog-walk-potty-machines",
 	]
 	for rid in companion_ids:
 		var sha := RobotFleetSim.read_pinned_companion_repo_sha(rid)
@@ -210,12 +212,35 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_eq(str(rg_art.get("repo_id", "")), "regen-workbench", "regen artifact targets regen-workbench")
 	t.assert_true(str(rg_art.get("filename", "")).ends_with(".json"), "regen artifact filename ends with .json")
 
-	# LabWorkbenchPanel offline sync summary lists all 6 pinned labs
+	# LabWorkbenchPanel offline sync summary lists all 8 pinned labs
 	hud.open_panel("lab_workbench")
 	t.assert_true(hud._wb_sync_summary_label != null, "WorkbenchSyncSummaryLabel exists")
 	var txt := hud._wb_sync_summary_label.text
-	for rid in ["humanoid-robotics", "anagen", "base-editing-hub", "bioprinting-workbench", "regen-workbench", "reversible-iris-color-change"]:
+	for rid in [
+		"humanoid-robotics",
+		"anagen",
+		"artificial-womb-models",
+		"base-editing-hub",
+		"bioprinting-workbench",
+		"dog-walk-potty-machines",
+		"regen-workbench",
+		"reversible-iris-color-change",
+	]:
 		t.assert_true(txt.contains(rid), "WorkbenchSyncSummaryLabel mentions %s offline" % rid)
+
+	# Read-only pinned labs without upstream intake directions must display "read-only pin"
+	# and never leak all 24 unrelated promotion directions from other repos.
+	var rendered_lines := txt.split("\n")
+	for ro_rid in ["artificial-womb-models", "dog-walk-potty-machines"]:
+		var matched_line := ""
+		for line in rendered_lines:
+			if line.contains(ro_rid):
+				matched_line = line
+				break
+		t.assert_true(not matched_line.is_empty(), "Rendered line found for %s" % ro_rid)
+		t.assert_true(matched_line.contains("directions: read-only pin"), "%s shows read-only pin" % ro_rid)
+		t.assert_false(matched_line.contains("benchmark_run"), "%s must not show benchmark_run" % ro_rid)
+		t.assert_false(matched_line.contains("pk_optics_scenario"), "%s must not show pk_optics_scenario" % ro_rid)
 
 	_free_node(hud)
 	_free_node(hub)

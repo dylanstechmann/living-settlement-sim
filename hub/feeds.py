@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -40,6 +41,34 @@ def _reject_json_constant(token: str) -> Any:
 
 def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _require_nonneg_int(value: Any, label: str) -> int:
+    if not _is_strict_int(value) or value < 0:
+        raise ValueError(f"{label} must be a non-negative integer")
+    return value
+
+
+def _require_finite_float(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a finite number")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"{label} must be finite")
+    return fval
+
+
+def _require_dwpm_status_boundary(doc: dict[str, Any], label: str) -> None:
+    sb = doc.get("status_boundary")
+    if not isinstance(sb, dict):
+        raise ValueError(f"{label} missing status_boundary")
+    if sb.get("simulation_only") is not True:
+        raise ValueError(f"{label} requires simulation_only == True")
+    if sb.get("human_review_required") is not True:
+        raise ValueError(f"{label} requires human_review_required == True")
+    for flag in ("physical_operation_authorized", "manufacturing_release", "veterinary_or_animal_tested"):
+        if sb.get(flag) is not False:
+            raise ValueError(f"{label} requires {flag} == False")
 
 
 def _is_printable_ascii(text: str) -> bool:
@@ -526,8 +555,8 @@ def _read_json_file(worktree: Path, rel_path: str) -> tuple[dict[str, Any] | Non
         return None, None, f"missing file: {rel_path}"
     try:
         raw = target.read_bytes()
-        data = json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         return None, None, f"unreadable JSON in {rel_path}: {exc}"
     if not isinstance(data, dict):
         return None, None, f"expected JSON object in {rel_path}"
@@ -833,27 +862,63 @@ def _adapt_oce(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[dic
 
 def _adapt_artificial_womb(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
     rel = "examples/settlement-007/transient-bus-failover-hysteresis-audit.json"
+    ev_rel = "config/evidence.json"
     doc, sha, err = _read_json_file(worktree, rel)
-    if doc is None or sha is None:
-        return {}, {}, [], [err or f"missing {rel}"]
-
-    sources = [{"rel_path": rel, "sha256": sha}]
+    sources: list[dict[str, str]] = []
     errors: list[str] = []
     anchors: dict[str, Any] = {}
-    extra: dict[str, Any] = {}
-    try:
-        agg = doc["evaluators"]["habitat_interface"]["aggregate"]
-        anchors = {
-            "womb_mean_service_fraction": round(float(agg["mean_service_fraction"]), 6),
-            "womb_min_service_fraction": float(agg["min_service_fraction"]),
-            "womb_max_shortfall_ratio": float(agg["max_shortfall_ratio"]),
-        }
-        extra = {
-            "schema": str(doc.get("schema") or "dimensionless-transient-bus-failover-hysteresis-audit/1"),
-            "disclaimer": str(doc.get("disclaimer") or ""),
-        }
-    except (KeyError, TypeError, ValueError) as exc:
-        errors.append(f"parse error in {rel}: {exc}")
+    extra: dict[str, Any] = {
+        "clinical_or_therapeutic_authorized": False,
+        "complete_human_ectogenesis_established": False,
+        "simulation_only": True,
+    }
+    if doc is not None and sha is not None:
+        sources.append({"rel_path": rel, "sha256": sha})
+        try:
+            evaluators = doc.get("evaluators")
+            hab = evaluators.get("habitat_interface") if isinstance(evaluators, dict) else None
+            agg = hab.get("aggregate") if isinstance(hab, dict) else None
+            if not isinstance(agg, dict):
+                raise TypeError("evaluators.habitat_interface.aggregate must be an object")
+            mean_sf = _require_finite_float(agg.get("mean_service_fraction"), "mean_service_fraction")
+            min_sf = _require_finite_float(agg.get("min_service_fraction"), "min_service_fraction")
+            max_sr = _require_finite_float(agg.get("max_shortfall_ratio"), "max_shortfall_ratio")
+            anchors.update(
+                {
+                    "womb_mean_service_fraction": round(mean_sf, 6),
+                    "womb_min_service_fraction": min_sf,
+                    "womb_max_shortfall_ratio": max_sr,
+                }
+            )
+            extra["schema"] = str(doc.get("schema") or "dimensionless-transient-bus-failover-hysteresis-audit/1")
+            extra["disclaimer"] = str(doc.get("disclaimer") or "")
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {rel}: {exc}")
+    else:
+        errors.append(err or f"missing {rel}")
+
+    ev_doc, ev_sha, ev_err = _read_json_file(worktree, ev_rel)
+    if ev_doc is not None and ev_sha is not None:
+        sources.append({"rel_path": ev_rel, "sha256": ev_sha})
+        try:
+            for key, anchor_key in (
+                ("sources", "awm_source_count"),
+                ("stages", "awm_stage_count"),
+                ("transitions", "awm_transition_count"),
+                ("claims", "awm_claim_count"),
+                ("requirements", "awm_requirement_count"),
+            ):
+                if isinstance(ev_doc.get(key), list):
+                    anchors[anchor_key] = len(ev_doc[key])
+            if ev_doc.get("reviewed_on"):
+                extra["reviewed_on"] = str(ev_doc["reviewed_on"])
+            if ev_doc.get("review_tier"):
+                extra["review_tier"] = str(ev_doc["review_tier"])
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {ev_rel}: {exc}")
+    elif ev_err and not ev_err.startswith("missing file:"):
+        errors.append(ev_err)
+
     return anchors, extra, sources, errors
 
 
@@ -1135,6 +1200,105 @@ def _adapt_reversible_iris(worktree: Path) -> tuple[dict[str, Any], dict[str, An
     else:
         errors.append(gates_err or f"missing {gates_rel}")
 
+    mst_rel = "analysis/mst-cross-source-run-2026-12-11/summary.json"
+    mst_doc, mst_sha, mst_err = _read_json_file(worktree, mst_rel)
+    if mst_doc is not None and mst_sha is not None:
+        sources.append({"rel_path": mst_rel, "sha256": mst_sha})
+        try:
+            mst_counts = mst_doc.get("counts")
+            if not isinstance(mst_counts, dict):
+                raise TypeError("counts must be an object")
+            probes = _require_nonneg_int(mst_counts.get("probes"), "counts.probes")
+            t2_rows = _require_nonneg_int(mst_counts.get("table_2_rows"), "counts.table_2_rows")
+            t3_rows = _require_nonneg_int(mst_counts.get("table_3_rows"), "counts.table_3_rows")
+            anchors["iris_mst_probe_count"] = probes
+            anchors["iris_mst_table2_rows"] = t2_rows
+            anchors["iris_mst_table3_rows"] = t3_rows
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {mst_rel}: {exc}")
+    elif mst_err and not mst_err.startswith("missing file:"):
+        errors.append(mst_err)
+
+    wash_rel = "analysis/washout-identifiability-sweep-run-2026-12-15/receipt.json"
+    wash_doc, wash_sha, wash_err = _read_json_file(worktree, wash_rel)
+    if wash_doc is not None and wash_sha is not None:
+        sources.append({"rel_path": wash_rel, "sha256": wash_sha})
+        try:
+            wash_schema = wash_doc.get("schema")
+            if not isinstance(wash_schema, str) or not wash_schema.strip():
+                raise ValueError("schema must be a non-empty string")
+            for flag in ("wet_lab_work", "ocular_or_clinical_claims", "biological_or_clinical_validation"):
+                if wash_doc.get(flag) is not False:
+                    raise ValueError(f"{flag} must be False")
+            extra["iris_washout_sweep_schema"] = wash_schema.strip()
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {wash_rel}: {exc}")
+    elif wash_err and not wash_err.startswith("missing file:"):
+        errors.append(wash_err)
+
+    triage_rel = "analysis/bace-compound-triage-run-2026-12-22/receipt.json"
+    triage_doc, triage_sha, triage_err = _read_json_file(worktree, triage_rel)
+    if triage_doc is not None and triage_sha is not None:
+        sources.append({"rel_path": triage_rel, "sha256": triage_sha})
+        try:
+            triage_schema = triage_doc.get("schema")
+            if not isinstance(triage_schema, str) or not triage_schema.strip():
+                raise ValueError("schema must be a non-empty string")
+            if triage_doc.get("candidate_promotion_allowed") is not False:
+                raise ValueError("candidate_promotion_allowed must be False")
+            if triage_doc.get("decision_grade") is not False:
+                raise ValueError("decision_grade must be False")
+            t_counts = triage_doc.get("counts")
+            if not isinstance(t_counts, dict):
+                raise TypeError("counts must be an object")
+            lib_rows = _require_nonneg_int(t_counts.get("candidate_library_rows"), "counts.candidate_library_rows")
+            dock_elig = _require_nonneg_int(
+                t_counts.get("docking_eligible_structures"), "counts.docking_eligible_structures"
+            )
+            dock_excl = _require_nonneg_int(
+                t_counts.get("docking_excluded_structures"), "counts.docking_excluded_structures"
+            )
+            anchors["iris_bace_triage_library_rows"] = lib_rows
+            anchors["iris_bace_triage_docking_eligible"] = dock_elig
+            anchors["iris_bace_triage_docking_excluded"] = dock_excl
+            extra["iris_bace_triage_schema"] = triage_schema.strip()
+            extra["candidate_promotion_allowed"] = False
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {triage_rel}: {exc}")
+    elif triage_err and not triage_err.startswith("missing file:"):
+        errors.append(triage_err)
+
+    assay_rel = "analysis/bace-assay-readiness-run-2026-12-22/receipt.json"
+    assay_doc, assay_sha, assay_err = _read_json_file(worktree, assay_rel)
+    if assay_doc is not None and assay_sha is not None:
+        sources.append({"rel_path": assay_rel, "sha256": assay_sha})
+        try:
+            assay_schema = assay_doc.get("schema")
+            if not isinstance(assay_schema, str) or not assay_schema.strip():
+                raise ValueError("schema must be a non-empty string")
+            for flag in ("assay_executed", "wet_lab_executed", "animal_ready", "candidate_promotion_allowed"):
+                if assay_doc.get(flag) is not False:
+                    raise ValueError(f"{flag} must be False")
+            activity_status = assay_doc.get("activity_status")
+            if not isinstance(activity_status, str) or not activity_status.strip():
+                raise ValueError("activity_status must be a non-empty string")
+            a_counts = assay_doc.get("counts")
+            if not isinstance(a_counts, dict):
+                raise TypeError("counts must be an object")
+            sourcing_rows = _require_nonneg_int(
+                a_counts.get("compound_sourcing_rows"), "counts.compound_sourcing_rows"
+            )
+            anchors["iris_bace_assay_sourcing_rows"] = sourcing_rows
+            extra["iris_bace_assay_schema"] = assay_schema.strip()
+            extra["iris_bace_assay_status"] = activity_status.strip()
+            extra["assay_executed"] = False
+            extra["animal_ready"] = False
+            extra["candidate_promotion_allowed"] = False
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {assay_rel}: {exc}")
+    elif assay_err and not assay_err.startswith("missing file:"):
+        errors.append(assay_err)
+
     return anchors, extra, sources, errors
 
 
@@ -1241,6 +1405,108 @@ def _adapt_anagen(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[
     return anchors, extra, sources, errors
 
 
+def _adapt_dog_walk_potty_machines(
+    worktree: Path,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
+    hf_rel = "machines/home-fit-summary.json"
+    hil_rel = "machines/safety-hil-report.json"
+    ctp_rel = "machines/ctp-test-rig-summary.json"
+    sources: list[dict[str, str]] = []
+    errors: list[str] = []
+    anchors: dict[str, Any] = {}
+    extra: dict[str, Any] = {
+        "simulation_only": True,
+        "physical_operation_authorized": False,
+        "manufacturing_release": False,
+        "human_review_required": True,
+        "veterinary_or_animal_tested": False,
+        "hardware_status": "unmeasured",
+    }
+
+    hf_doc, hf_sha, hf_err = _read_json_file(worktree, hf_rel)
+    if hf_doc is not None and hf_sha is not None:
+        sources.append({"rel_path": hf_rel, "sha256": hf_sha})
+        try:
+            _require_dwpm_status_boundary(hf_doc, hf_rel)
+            machines = hf_doc["machines"]
+            if not isinstance(machines, list):
+                raise TypeError("machines must be a list")
+            tier_summary = hf_doc.get("tier_summary")
+            if not isinstance(tier_summary, dict):
+                raise TypeError("tier_summary must be an object")
+            tier_a = tier_summary.get("Tier A", [])
+            tier_b = tier_summary.get("Tier B", [])
+            tier_c = tier_summary.get("Tier C", [])
+            if not (isinstance(tier_a, list) and isinstance(tier_b, list) and isinstance(tier_c, list)):
+                raise TypeError("tier_summary entries must be lists")
+            anchors["dwpm_machine_count"] = len(machines)
+            anchors["dwpm_tier_a_count"] = len(tier_a)
+            anchors["dwpm_tier_b_count"] = len(tier_b)
+            anchors["dwpm_tier_c_count"] = len(tier_c)
+            extra["home_fit_schema"] = str(hf_doc.get("schema") or "dog-walk-potty-machines/home-fit/1")
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {hf_rel}: {exc}")
+    else:
+        errors.append(hf_err or f"missing {hf_rel}")
+
+    hil_doc, hil_sha, hil_err = _read_json_file(worktree, hil_rel)
+    if hil_doc is not None and hil_sha is not None:
+        sources.append({"rel_path": hil_rel, "sha256": hil_sha})
+        try:
+            _require_dwpm_status_boundary(hil_doc, hil_rel)
+            if hil_doc.get("hardware_status") != "unmeasured":
+                raise ValueError("hardware_status must be 'unmeasured'")
+            meas = hil_doc.get("bench_measurements")
+            if not isinstance(meas, list) or len(meas) != 0:
+                raise ValueError("bench_measurements must be an empty list while hardware_status is 'unmeasured'")
+            scenarios = _require_nonneg_int(hil_doc.get("scenario_count"), "scenario_count")
+            passed = _require_nonneg_int(hil_doc.get("passed_count"), "passed_count")
+            tick_ms = _require_nonneg_int(hil_doc.get("tick_resolution_ms"), "tick_resolution_ms")
+            if passed > scenarios:
+                raise ValueError("passed_count cannot exceed scenario_count")
+            if tick_ms <= 0:
+                raise ValueError("tick_resolution_ms must be > 0")
+            anchors["dwpm_hil_scenario_count"] = scenarios
+            anchors["dwpm_hil_passed_count"] = passed
+            anchors["dwpm_hil_tick_resolution_ms"] = tick_ms
+            anchors["dwpm_bench_measurement_count"] = len(meas)
+            extra["safety_hil_schema"] = str(hil_doc.get("schema") or "dog-walk-potty-machines/safety-hil/1")
+            extra["overall_simulation_verdict"] = str(hil_doc.get("overall_simulation_verdict") or "")
+            extra["hardware_status"] = "unmeasured"
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {hil_rel}: {exc}")
+    else:
+        errors.append(hil_err or f"missing {hil_rel}")
+
+    ctp_doc, ctp_sha, ctp_err = _read_json_file(worktree, ctp_rel)
+    if ctp_doc is not None and ctp_sha is not None:
+        sources.append({"rel_path": ctp_rel, "sha256": ctp_sha})
+        try:
+            _require_dwpm_status_boundary(ctp_doc, ctp_rel)
+            if ctp_doc.get("hardware_status") != "unmeasured":
+                raise ValueError("hardware_status must be 'unmeasured'")
+            if ctp_doc.get("simulation_rehearsal_only") is not True:
+                raise ValueError("simulation_rehearsal_only must be True")
+            if "bench_measurements" in ctp_doc:
+                ctp_meas = ctp_doc.get("bench_measurements")
+                if not isinstance(ctp_meas, list) or len(ctp_meas) != 0:
+                    raise ValueError("bench_measurements must be empty while hardware_status is 'unmeasured'")
+            fixtures = ctp_doc.get("fixtures")
+            protocols = ctp_doc.get("ctp_protocol_matrix")
+            if not isinstance(fixtures, list) or not isinstance(protocols, list):
+                raise TypeError("fixtures and ctp_protocol_matrix must be lists")
+            anchors["dwpm_ctp_fixture_count"] = len(fixtures)
+            anchors["dwpm_ctp_protocol_count"] = len(protocols)
+            extra["ctp_rig_schema"] = str(ctp_doc.get("schema") or "dog-walk-potty-machines/ctp-test-rig/1")
+            extra["simulation_rehearsal_only"] = True
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {ctp_rel}: {exc}")
+    elif ctp_err and not ctp_err.startswith("missing file:"):
+        errors.append(ctp_err)
+
+    return anchors, extra, sources, errors
+
+
 _ADAPTER_DISPATCH = {
     "rural_florida_agriculture": _adapt_rural_florida,
     "follow_me_drone_agent": _adapt_follow_me_drone,
@@ -1253,6 +1519,7 @@ _ADAPTER_DISPATCH = {
     "reversible_iris_color_change": _adapt_reversible_iris,
     "base_editing_hub": _adapt_base_editing_hub,
     "anagen": _adapt_anagen,
+    "dog_walk_potty_machines": _adapt_dog_walk_potty_machines,
 }
 
 
@@ -1312,6 +1579,7 @@ def compute_repo_feed(
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=True,
+        allow_nan=False,
     )
     available = (len(sources) > 0) if adapter_fn is not None else True
     return {

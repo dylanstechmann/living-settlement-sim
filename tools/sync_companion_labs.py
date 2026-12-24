@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -424,6 +425,21 @@ def read_git_blob(source_dir: Path, commit_sha: str, repo_rel: str) -> bytes:
     return proc.stdout
 
 
+def _require_nonneg_int(val: Any, label: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        raise ValueError(f"{label} must be a non-negative integer, got {val!r}")
+    return val
+
+
+def _require_finite_float(val: Any, label: str) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{label} must be a finite number, got {val!r}")
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise ValueError(f"{label} must be finite, got {val!r}")
+    return fval
+
+
 def _ascii_safe(text: Any, max_len: int = 240) -> str:
     raw = str(text or "")
     cleaned = raw.encode("ascii", "replace").decode("ascii").replace("\r", " ").replace("\n", " ").strip()
@@ -436,6 +452,18 @@ def _ascii_safe(text: Any, max_len: int = 240) -> str:
 
 IRIS_STRESS_SUMMARY_REL = "/".join(
     ("analysis", "structural-regimen-stress-run-2026-12-07", "summary.json")
+)
+IRIS_MST_SUMMARY_REL = "/".join(
+    ("analysis", "mst-cross-source-run-2026-12-11", "summary.json")
+)
+IRIS_WASHOUT_RECEIPT_REL = "/".join(
+    ("analysis", "washout-identifiability-sweep-run-2026-12-15", "receipt.json")
+)
+IRIS_BACE_TRIAGE_RECEIPT_REL = "/".join(
+    ("analysis", "bace-compound-triage-run-2026-12-22", "receipt.json")
+)
+IRIS_BACE_ASSAY_RECEIPT_REL = "/".join(
+    ("analysis", "bace-assay-readiness-run-2026-12-22", "receipt.json")
 )
 
 
@@ -500,6 +528,76 @@ def _extract_iris(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict
         anchors["iris_stress_recycling_rows"] = int(stress["recycling_q_row_count"])
         anchors["iris_stress_optical_rows"] = int(stress["optical_pathway_row_count"])
         domain_summary["iris_stress_schema"] = stress_schema
+
+    if IRIS_MST_SUMMARY_REL in docs:
+        mst = docs[IRIS_MST_SUMMARY_REL]
+        mst_counts = mst.get("counts")
+        if not isinstance(mst_counts, dict):
+            raise ValueError("Iris MST cross-source summary requires counts dict")
+        anchors["iris_mst_probe_count"] = _require_nonneg_int(mst_counts.get("probes"), "iris mst counts.probes")
+        anchors["iris_mst_table2_rows"] = _require_nonneg_int(
+            mst_counts.get("table_2_rows"), "iris mst counts.table_2_rows"
+        )
+        anchors["iris_mst_table3_rows"] = _require_nonneg_int(
+            mst_counts.get("table_3_rows"), "iris mst counts.table_3_rows"
+        )
+
+    if IRIS_WASHOUT_RECEIPT_REL in docs:
+        wash = docs[IRIS_WASHOUT_RECEIPT_REL]
+        wash_schema = _ascii_safe(wash.get("schema", ""))
+        if not wash_schema:
+            raise ValueError("Iris washout identifiability receipt requires non-empty schema")
+        for flag in ("wet_lab_work", "ocular_or_clinical_claims", "biological_or_clinical_validation"):
+            if wash.get(flag) is not False:
+                raise ValueError(f"Iris washout receipt requires {flag} == False")
+        domain_summary["iris_washout_sweep_schema"] = wash_schema
+
+    if IRIS_BACE_TRIAGE_RECEIPT_REL in docs:
+        triage = docs[IRIS_BACE_TRIAGE_RECEIPT_REL]
+        triage_schema = _ascii_safe(triage.get("schema", ""))
+        if not triage_schema:
+            raise ValueError("Iris BACE compound triage receipt requires non-empty schema")
+        if triage.get("candidate_promotion_allowed") is not False:
+            raise ValueError("Iris BACE triage receipt requires candidate_promotion_allowed == False")
+        if triage.get("decision_grade") is not False:
+            raise ValueError("Iris BACE triage receipt requires decision_grade == False")
+        t_counts = triage.get("counts")
+        if not isinstance(t_counts, dict):
+            raise ValueError("Iris BACE triage receipt requires counts dict")
+        anchors["iris_bace_triage_library_rows"] = _require_nonneg_int(
+            t_counts.get("candidate_library_rows"), "iris triage counts.candidate_library_rows"
+        )
+        anchors["iris_bace_triage_docking_eligible"] = _require_nonneg_int(
+            t_counts.get("docking_eligible_structures"), "iris triage counts.docking_eligible_structures"
+        )
+        anchors["iris_bace_triage_docking_excluded"] = _require_nonneg_int(
+            t_counts.get("docking_excluded_structures"), "iris triage counts.docking_excluded_structures"
+        )
+        domain_summary["iris_bace_triage_schema"] = triage_schema
+        domain_summary["safety_boundaries"]["candidate_promotion_allowed"] = False
+
+    if IRIS_BACE_ASSAY_RECEIPT_REL in docs:
+        assay = docs[IRIS_BACE_ASSAY_RECEIPT_REL]
+        assay_schema = _ascii_safe(assay.get("schema", ""))
+        if not assay_schema:
+            raise ValueError("Iris BACE assay readiness receipt requires non-empty schema")
+        for flag in ("assay_executed", "wet_lab_executed", "animal_ready", "candidate_promotion_allowed"):
+            if assay.get(flag) is not False:
+                raise ValueError(f"Iris BACE assay receipt requires {flag} == False")
+        activity_status = _ascii_safe(assay.get("activity_status", ""), 80)
+        if not activity_status:
+            raise ValueError("Iris BACE assay receipt requires non-empty activity_status")
+        a_counts = assay.get("counts")
+        if not isinstance(a_counts, dict):
+            raise ValueError("Iris BACE assay receipt requires counts dict")
+        anchors["iris_bace_assay_sourcing_rows"] = _require_nonneg_int(
+            a_counts.get("compound_sourcing_rows"), "iris assay counts.compound_sourcing_rows"
+        )
+        domain_summary["iris_bace_assay_schema"] = assay_schema
+        domain_summary["iris_bace_assay_status"] = activity_status
+        domain_summary["safety_boundaries"]["assay_executed"] = False
+        domain_summary["safety_boundaries"]["animal_ready"] = False
+        domain_summary["safety_boundaries"]["candidate_promotion_allowed"] = False
 
     return anchors, domain_summary
 
@@ -660,6 +758,164 @@ def _extract_regen(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dic
     return anchors, domain_summary
 
 
+def _extract_artificial_womb(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    evidence = docs["config/evidence.json"]
+    failover = docs["examples/settlement-007/transient-bus-failover-hysteresis-audit.json"]
+
+    ev_schema_ver = _require_nonneg_int(evidence.get("schema_version"), "artificial-womb-models evidence.schema_version")
+    if ev_schema_ver < 1:
+        raise ValueError("artificial-womb-models evidence.schema_version must be >= 1")
+    for list_key in ("stages", "transitions", "sources", "claims", "requirements"):
+        val = evidence.get(list_key)
+        if not isinstance(val, list) or not val:
+            raise ValueError(f"artificial-womb-models config/evidence.json missing non-empty {list_key!r} list")
+
+    evaluators = failover.get("evaluators")
+    hab = evaluators.get("habitat_interface") if isinstance(evaluators, dict) else None
+    agg = hab.get("aggregate") if isinstance(hab, dict) else None
+    if not isinstance(agg, dict):
+        raise ValueError("artificial-womb-models failover audit missing habitat_interface aggregate")
+
+    failover_schema = _ascii_safe(
+        failover.get("schema", "dimensionless-transient-bus-failover-hysteresis-audit/1")
+    )
+    if not failover_schema:
+        raise ValueError("artificial-womb-models failover audit requires non-empty schema")
+
+    max_shortfall = _require_finite_float(agg.get("max_shortfall_ratio"), "awm max_shortfall_ratio")
+    mean_service = _require_finite_float(agg.get("mean_service_fraction"), "awm mean_service_fraction")
+    min_service = _require_finite_float(agg.get("min_service_fraction"), "awm min_service_fraction")
+
+    anchors: dict[str, Any] = {
+        "awm_claim_count": len(evidence["claims"]),
+        "awm_requirement_count": len(evidence["requirements"]),
+        "awm_source_count": len(evidence["sources"]),
+        "awm_stage_count": len(evidence["stages"]),
+        "awm_transition_count": len(evidence["transitions"]),
+        "womb_max_shortfall_ratio": max_shortfall,
+        "womb_mean_service_fraction": round(mean_service, 6),
+        "womb_min_service_fraction": min_service,
+    }
+    domain_summary: dict[str, Any] = {
+        "evidence_schema_version": ev_schema_ver,
+        "failover_schema": failover_schema,
+        "review_tier": _ascii_safe(evidence.get("review_tier", "")),
+        "reviewed_on": _ascii_safe(evidence.get("reviewed_on", "")),
+        "safety_boundaries": {
+            "clinical_or_therapeutic_authorized": False,
+            "complete_human_ectogenesis_established": False,
+            "simulation_only": True,
+        },
+    }
+    return anchors, domain_summary
+
+
+def _check_dwpm_status_boundary(doc: dict[str, Any], label: str) -> None:
+    sb = doc.get("status_boundary")
+    if not isinstance(sb, dict):
+        raise ValueError(f"dog-walk-potty-machines {label} missing status_boundary")
+    if sb.get("simulation_only") is not True:
+        raise ValueError(f"dog-walk-potty-machines {label} requires simulation_only == True")
+    if sb.get("human_review_required") is not True:
+        raise ValueError(f"dog-walk-potty-machines {label} requires human_review_required == True")
+    for flag in ("physical_operation_authorized", "manufacturing_release", "veterinary_or_animal_tested"):
+        if sb.get(flag) is not False:
+            raise ValueError(f"dog-walk-potty-machines {label} requires {flag} == False")
+
+
+def _extract_dog_walk_potty_machines(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    home_fit = docs["machines/home-fit-summary.json"]
+    hil = docs["machines/safety-hil-report.json"]
+    ctp = docs["machines/ctp-test-rig-summary.json"]
+
+    if home_fit.get("schema") != "dog-walk-potty-machines/home-fit/1":
+        raise ValueError(f"Unexpected home-fit schema={home_fit.get('schema')!r}")
+    if hil.get("schema") != "dog-walk-potty-machines/safety-hil/1":
+        raise ValueError(f"Unexpected safety-hil schema={hil.get('schema')!r}")
+    if ctp.get("schema") != "dog-walk-potty-machines/ctp-test-rig/1":
+        raise ValueError(f"Unexpected ctp-test-rig schema={ctp.get('schema')!r}")
+
+    _check_dwpm_status_boundary(home_fit, "home-fit-summary.json")
+    _check_dwpm_status_boundary(hil, "safety-hil-report.json")
+    _check_dwpm_status_boundary(ctp, "ctp-test-rig-summary.json")
+
+    if hil.get("hardware_status") != "unmeasured" or ctp.get("hardware_status") != "unmeasured":
+        raise ValueError("dog-walk-potty-machines requires hardware_status == 'unmeasured'")
+    if ctp.get("simulation_rehearsal_only") is not True:
+        raise ValueError("dog-walk-potty-machines ctp-test-rig requires simulation_rehearsal_only == True")
+    hil_meas = hil.get("bench_measurements")
+    if not isinstance(hil_meas, list) or len(hil_meas) != 0:
+        raise ValueError("dog-walk-potty-machines safety-hil requires empty bench_measurements while unmeasured")
+    if "bench_measurements" in ctp:
+        ctp_meas = ctp.get("bench_measurements")
+        if not isinstance(ctp_meas, list) or len(ctp_meas) != 0:
+            raise ValueError("dog-walk-potty-machines ctp-test-rig requires empty bench_measurements while unmeasured")
+
+    machines = home_fit.get("machines")
+    if not isinstance(machines, list) or not machines:
+        raise ValueError("dog-walk-potty-machines home-fit requires non-empty machines list")
+    tier_summary = home_fit.get("tier_summary")
+    if not isinstance(tier_summary, dict):
+        raise ValueError("dog-walk-potty-machines home-fit requires tier_summary dict")
+    tier_a = tier_summary.get("Tier A", [])
+    tier_b = tier_summary.get("Tier B", [])
+    tier_c = tier_summary.get("Tier C", [])
+    if not (isinstance(tier_a, list) and isinstance(tier_b, list) and isinstance(tier_c, list)):
+        raise ValueError("dog-walk-potty-machines home-fit tier_summary entries must be lists")
+    fixtures = ctp.get("fixtures", [])
+    protocols = ctp.get("ctp_protocol_matrix", [])
+    if not isinstance(fixtures, list) or not isinstance(protocols, list):
+        raise ValueError("dog-walk-potty-machines ctp fixtures and ctp_protocol_matrix must be lists")
+
+    hil_scenarios = _require_nonneg_int(hil.get("scenario_count"), "dwpm hil.scenario_count")
+    hil_passed = _require_nonneg_int(hil.get("passed_count"), "dwpm hil.passed_count")
+    hil_tick_ms = _require_nonneg_int(hil.get("tick_resolution_ms"), "dwpm hil.tick_resolution_ms")
+    if hil_passed > hil_scenarios:
+        raise ValueError("dog-walk-potty-machines safety-hil passed_count cannot exceed scenario_count")
+    if hil_tick_ms <= 0:
+        raise ValueError("dog-walk-potty-machines safety-hil tick_resolution_ms must be > 0")
+
+    machine_ids = sorted(
+        _ascii_safe(m.get("id") or m.get("machine_id") or "", 32)
+        for m in machines
+        if isinstance(m, dict) and (m.get("id") or m.get("machine_id"))
+    )
+    anchors: dict[str, Any] = {
+        "dwpm_bench_measurement_count": len(hil_meas),
+        "dwpm_ctp_fixture_count": len(fixtures),
+        "dwpm_ctp_protocol_count": len(protocols),
+        "dwpm_hil_passed_count": hil_passed,
+        "dwpm_hil_scenario_count": hil_scenarios,
+        "dwpm_hil_tick_resolution_ms": hil_tick_ms,
+        "dwpm_machine_count": len(machines),
+        "dwpm_tier_a_count": len(tier_a),
+        "dwpm_tier_b_count": len(tier_b),
+        "dwpm_tier_c_count": len(tier_c),
+    }
+    domain_summary: dict[str, Any] = {
+        "ctp_rig_schema": _ascii_safe(ctp["schema"]),
+        "home_fit_schema": _ascii_safe(home_fit["schema"]),
+        "machine_ids": machine_ids,
+        "overall_simulation_verdict": _ascii_safe(hil.get("overall_simulation_verdict", ""), 80),
+        "safety_boundaries": {
+            "hardware_status": "unmeasured",
+            "human_review_required": True,
+            "manufacturing_release": False,
+            "physical_operation_authorized": False,
+            "simulation_only": True,
+            "simulation_rehearsal_only": True,
+            "veterinary_or_animal_tested": False,
+        },
+        "safety_hil_schema": _ascii_safe(hil["schema"]),
+        "tier_summary": {
+            _ascii_safe(k, 32): [_ascii_safe(item, 32) for item in v if isinstance(item, str)]
+            for k, v in sorted(tier_summary.items())
+            if isinstance(v, list)
+        },
+    }
+    return anchors, domain_summary
+
+
 ExtractorFn = Callable[[dict[str, dict[str, Any]]], tuple[dict[str, Any], dict[str, Any]]]
 
 COMPANION_SPECS: dict[str, dict[str, Any]] = {
@@ -673,6 +929,10 @@ COMPANION_SPECS: dict[str, dict[str, Any]] = {
         ),
         "optional_sources": (
             IRIS_STRESS_SUMMARY_REL,
+            IRIS_MST_SUMMARY_REL,
+            IRIS_WASHOUT_RECEIPT_REL,
+            IRIS_BACE_TRIAGE_RECEIPT_REL,
+            IRIS_BACE_ASSAY_RECEIPT_REL,
         ),
         "extractor": _extract_iris,
     },
@@ -709,6 +969,25 @@ COMPANION_SPECS: dict[str, dict[str, Any]] = {
             "config/virtual-cell-adapters.json",
         ),
         "extractor": _extract_regen,
+    },
+    "artificial-womb-models": {
+        "default_ref": "origin/main",
+        "zone_id": "bio_wing",
+        "sources": (
+            "config/evidence.json",
+            "examples/settlement-007/transient-bus-failover-hysteresis-audit.json",
+        ),
+        "extractor": _extract_artificial_womb,
+    },
+    "dog-walk-potty-machines": {
+        "default_ref": "origin/main",
+        "zone_id": "animal_pen",
+        "sources": (
+            "machines/home-fit-summary.json",
+            "machines/safety-hil-report.json",
+            "machines/ctp-test-rig-summary.json",
+        ),
+        "extractor": _extract_dog_walk_potty_machines,
     },
 }
 

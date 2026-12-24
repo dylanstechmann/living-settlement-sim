@@ -321,3 +321,356 @@ async def test_humanoid_robotics_feed_and_anthro_model_updated_event(tmp_path: P
         assert anthro_evs_2[0]["anthro_digest"] != anthro_evs[0]["anthro_digest"]
     finally:
         storage.close()
+
+
+def test_dog_walk_potty_machines_awm_d29_and_iris_wave7_24_feeds(tmp_path: Path) -> None:
+    from hub.feeds import compute_repo_feed
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    awm_repo = init_temp_repo(
+        ws,
+        "artificial-womb-models",
+        {
+            "config/evidence.json": json.dumps(
+                {
+                    "schema_version": 1,
+                    "reviewed_on": "2026-12-08",
+                    "review_tier": "owner_reviewed_external_pending",
+                    "stages": [{"id": f"s{i}"} for i in range(7)],
+                    "transitions": [{"id": f"t{i}"} for i in range(5)],
+                    "sources": [{"id": f"src{i}"} for i in range(54)],
+                    "claims": [{"id": f"c{i}"} for i in range(13)],
+                    "requirements": [{"id": f"r{i}"} for i in range(4)],
+                }
+            ),
+            "examples/settlement-007/transient-bus-failover-hysteresis-audit.json": json.dumps(
+                {
+                    "schema": "dimensionless-transient-bus-failover-hysteresis-audit/1",
+                    "evaluators": {
+                        "habitat_interface": {
+                            "aggregate": {
+                                "mean_service_fraction": 0.973843,
+                                "min_service_fraction": 0.75,
+                                "max_shortfall_ratio": 0.25,
+                            }
+                        }
+                    },
+                }
+            ),
+        },
+    )
+
+    dwpm_repo = init_temp_repo(
+        ws,
+        "dog-walk-potty-machines",
+        {
+            "machines/home-fit-summary.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/home-fit/1",
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": False,
+                    },
+                    "tier_summary": {"Tier A": ["D01", "D02", "D03", "D05"], "Tier B": ["D04"], "Tier C": ["D06"]},
+                    "machines": [{"id": f"d0{i}"} for i in range(1, 7)],
+                }
+            ),
+            "machines/safety-hil-report.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/safety-hil/1",
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": False,
+                    },
+                    "tick_resolution_ms": 1,
+                    "hardware_status": "unmeasured",
+                    "bench_measurements": [],
+                    "scenario_count": 17,
+                    "passed_count": 17,
+                    "overall_simulation_verdict": "ALL_17_SIMULATED_PASS",
+                }
+            ),
+            "machines/ctp-test-rig-summary.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/ctp-test-rig/1",
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": False,
+                    },
+                    "simulation_rehearsal_only": True,
+                    "hardware_status": "unmeasured",
+                    "bench_measurements": [],
+                    "fixtures": [{"id": f"f{i}"} for i in range(6)],
+                    "ctp_protocol_matrix": [{"id": f"p{i}"} for i in range(6)],
+                }
+            ),
+        },
+    )
+
+    iris_repo = init_temp_repo(
+        ws,
+        "reversible-iris-color-change",
+        {
+            "analysis/coupled-pk-optics-run-2026-12-06/summary.json": json.dumps(
+                {
+                    "schema": "reversible-iris-color-change/coupled-pk-optics/1",
+                    "scenario_count": 2,
+                    "scenarios": [
+                        {"scenario_id": "s1", "peak_delta_E00": 6.5, "crosses_clear_shift_de00_ge_5": True},
+                    ],
+                }
+            ),
+            "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": json.dumps(
+                {
+                    "schema": "reversible-iris-color-change/pk-optics-uncertainty/1",
+                    "sample_count_per_regimen": 64,
+                    "ode_integration_count": 128,
+                    "evaluation_row_count": 256,
+                }
+            ),
+            "analysis/gate_criteria.json": json.dumps({"gates": {"G1": {}, "G2": {}}}),
+            "analysis/mst-cross-source-run-2026-12-11/summary.json": json.dumps(
+                {"counts": {"probes": 9, "table_2_rows": 10, "table_3_rows": 9}}
+            ),
+            "analysis/washout-identifiability-sweep-run-2026-12-15/receipt.json": json.dumps(
+                {
+                    "schema": "reversible-iris-color-change/washout-identifiability-sweep-receipt/1",
+                    "wet_lab_work": False,
+                    "ocular_or_clinical_claims": False,
+                    "biological_or_clinical_validation": False,
+                }
+            ),
+            "analysis/bace-compound-triage-run-2026-12-22/receipt.json": json.dumps(
+                {
+                    "schema": "reversible-iris-color-change/bace-compound-triage-receipt/1",
+                    "candidate_promotion_allowed": False,
+                    "decision_grade": False,
+                    "counts": {
+                        "candidate_library_rows": 93,
+                        "docking_eligible_structures": 72,
+                        "docking_excluded_structures": 21,
+                    },
+                }
+            ),
+            "analysis/bace-assay-readiness-run-2026-12-22/receipt.json": json.dumps(
+                {
+                    "schema": "reversible-iris-color-change/bace-assay-readiness-receipt/1",
+                    "activity_status": "designed_not_executed",
+                    "assay_executed": False,
+                    "wet_lab_executed": False,
+                    "animal_ready": False,
+                    "candidate_promotion_allowed": False,
+                    "counts": {"compound_sourcing_rows": 11},
+                }
+            ),
+        },
+    )
+
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec("artificial-womb-models", hub_port=8709, zone_id="bio_wing", feed_adapter="artificial_womb_models"),
+                make_repo_spec("reversible-iris-color-change", hub_port=8714, zone_id="bio_wing", feed_adapter="reversible_iris_color_change"),
+                make_repo_spec("dog-walk-potty-machines", hub_port=8716, zone_id="animal_pen", feed_adapter="dog_walk_potty_machines"),
+            ],
+        },
+        workspace_dir=ws,
+    )
+
+    awm_feed = compute_repo_feed(reg.by_id["artificial-womb-models"], awm_repo)
+    assert awm_feed["available"] is True
+    assert awm_feed["errors"] == []
+    assert awm_feed["verified_anchors"]["awm_source_count"] == 54
+    assert awm_feed["verified_anchors"]["awm_stage_count"] == 7
+    assert awm_feed["verified_anchors"]["womb_mean_service_fraction"] == 0.973843
+
+    dwpm_feed = compute_repo_feed(reg.by_id["dog-walk-potty-machines"], dwpm_repo)
+    assert dwpm_feed["available"] is True
+    assert dwpm_feed["errors"] == []
+    assert dwpm_feed["verified_anchors"]["dwpm_machine_count"] == 6
+    assert dwpm_feed["verified_anchors"]["dwpm_hil_scenario_count"] == 17
+    assert dwpm_feed["verified_anchors"]["dwpm_hil_passed_count"] == 17
+    assert dwpm_feed["verified_anchors"]["dwpm_bench_measurement_count"] == 0
+    assert dwpm_feed["data"]["hardware_status"] == "unmeasured"
+    assert dwpm_feed["data"]["veterinary_or_animal_tested"] is False
+
+    iris_feed = compute_repo_feed(reg.by_id["reversible-iris-color-change"], iris_repo)
+    assert iris_feed["available"] is True
+    assert iris_feed["errors"] == []
+    assert iris_feed["verified_anchors"]["iris_mst_probe_count"] == 9
+    assert iris_feed["verified_anchors"]["iris_bace_triage_library_rows"] == 93
+    assert iris_feed["verified_anchors"]["iris_bace_assay_sourcing_rows"] == 11
+    assert (
+        iris_feed["data"]["iris_washout_sweep_schema"]
+        == "reversible-iris-color-change/washout-identifiability-sweep-receipt/1"
+    )
+    assert iris_feed["data"]["iris_bace_assay_status"] == "designed_not_executed"
+
+
+def test_milestone13_feeds_fail_closed_on_bad_types_nan_and_safety_violations(tmp_path: Path) -> None:
+    from hub.feeds import compute_repo_feed
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    # 1. AWM: NaN in failover audit and corrupt optional config/evidence.json must surface errors
+    awm_bad = init_temp_repo(
+        ws,
+        "artificial-womb-models",
+        {
+            "config/evidence.json": "{not valid json",
+            "examples/settlement-007/transient-bus-failover-hysteresis-audit.json": (
+                '{"evaluators":{"habitat_interface":{"aggregate":{"mean_service_fraction":NaN,'
+                '"min_service_fraction":0.75,"max_shortfall_ratio":0.25}}}}'
+            ),
+        },
+    )
+    # 2. DWPM: string Tier A, stringified "false" flag, measured hardware, non-empty bench_measurements,
+    #    bool-as-int passed_count, and simulation_rehearsal_only=False must all fail closed into errors.
+    dwpm_bad = init_temp_repo(
+        ws,
+        "dog-walk-potty-machines",
+        {
+            "machines/home-fit-summary.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/home-fit/1",
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": "false",
+                    },
+                    "tier_summary": {"Tier A": "D01", "Tier B": ["D04"], "Tier C": ["D06"]},
+                    "machines": [{"id": "d01"}],
+                }
+            ),
+            "machines/safety-hil-report.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/safety-hil/1",
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": False,
+                    },
+                    "tick_resolution_ms": 1,
+                    "hardware_status": "measured",
+                    "bench_measurements": [{"id": "m1"}],
+                    "scenario_count": 17,
+                    "passed_count": True,
+                }
+            ),
+            "machines/ctp-test-rig-summary.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/ctp-test-rig/1",
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": False,
+                    },
+                    "simulation_rehearsal_only": False,
+                    "hardware_status": "unmeasured",
+                    "fixtures": [{"id": "f1"}],
+                    "ctp_protocol_matrix": [{"id": "p1"}],
+                }
+            ),
+        },
+    )
+    # 3. Iris: bool-as-int probes, washout wet_lab_work=True, stringified "false" promotion flag,
+    #    and assay_executed=True must all fail closed into errors without publishing unsafe flags.
+    iris_bad = init_temp_repo(
+        ws,
+        "reversible-iris-color-change",
+        {
+            "analysis/coupled-pk-optics-run-2026-12-06/summary.json": json.dumps(
+                {"schema": "reversible-iris-color-change/coupled-pk-optics/1", "scenario_count": 1, "scenarios": []}
+            ),
+            "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": json.dumps(
+                {"schema": "reversible-iris-color-change/pk-optics-uncertainty/1", "sample_count_per_regimen": 1, "ode_integration_count": 1, "evaluation_row_count": 1}
+            ),
+            "analysis/gate_criteria.json": json.dumps({"gates": {"G1": {}}}),
+            "analysis/mst-cross-source-run-2026-12-11/summary.json": json.dumps(
+                {"counts": {"probes": True, "table_2_rows": 10, "table_3_rows": 9}}
+            ),
+            "analysis/washout-identifiability-sweep-run-2026-12-15/receipt.json": json.dumps(
+                {
+                    "schema": "reversible-iris-color-change/washout-identifiability-sweep-receipt/1",
+                    "wet_lab_work": True,
+                    "ocular_or_clinical_claims": False,
+                    "biological_or_clinical_validation": False,
+                }
+            ),
+            "analysis/bace-compound-triage-run-2026-12-22/receipt.json": json.dumps(
+                {
+                    "schema": "reversible-iris-color-change/bace-compound-triage-receipt/1",
+                    "candidate_promotion_allowed": "false",
+                    "decision_grade": False,
+                    "counts": {
+                        "candidate_library_rows": 93,
+                        "docking_eligible_structures": 72,
+                        "docking_excluded_structures": 21,
+                    },
+                }
+            ),
+            "analysis/bace-assay-readiness-run-2026-12-22/receipt.json": json.dumps(
+                {
+                    "schema": "reversible-iris-color-change/bace-assay-readiness-receipt/1",
+                    "activity_status": "designed_not_executed",
+                    "assay_executed": True,
+                    "wet_lab_executed": False,
+                    "animal_ready": False,
+                    "candidate_promotion_allowed": False,
+                    "counts": {"compound_sourcing_rows": 11},
+                }
+            ),
+        },
+    )
+
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec("artificial-womb-models", hub_port=8709, zone_id="bio_wing", feed_adapter="artificial_womb_models"),
+                make_repo_spec("reversible-iris-color-change", hub_port=8714, zone_id="bio_wing", feed_adapter="reversible_iris_color_change"),
+                make_repo_spec("dog-walk-potty-machines", hub_port=8716, zone_id="animal_pen", feed_adapter="dog_walk_potty_machines"),
+            ],
+        },
+        workspace_dir=ws,
+    )
+
+    awm_feed = compute_repo_feed(reg.by_id["artificial-womb-models"], awm_bad)
+    assert len(awm_feed["errors"]) >= 2
+    assert "womb_mean_service_fraction" not in awm_feed["verified_anchors"]
+
+    dwpm_feed = compute_repo_feed(reg.by_id["dog-walk-potty-machines"], dwpm_bad)
+    assert len(dwpm_feed["errors"]) >= 3
+    assert "dwpm_tier_a_count" not in dwpm_feed["verified_anchors"]
+    assert "dwpm_hil_passed_count" not in dwpm_feed["verified_anchors"]
+    assert "dwpm_ctp_fixture_count" not in dwpm_feed["verified_anchors"]
+    assert dwpm_feed["data"]["veterinary_or_animal_tested"] is False
+    assert dwpm_feed["data"]["hardware_status"] == "unmeasured"
+
+    iris_feed = compute_repo_feed(reg.by_id["reversible-iris-color-change"], iris_bad)
+    assert len(iris_feed["errors"]) >= 4
+    assert "iris_mst_probe_count" not in iris_feed["verified_anchors"]
+    assert "iris_washout_sweep_schema" not in iris_feed["data"]
+    assert "iris_bace_triage_library_rows" not in iris_feed["verified_anchors"]
+    assert "iris_bace_assay_sourcing_rows" not in iris_feed["verified_anchors"]
+    assert iris_feed["data"].get("candidate_promotion_allowed", False) is False
+    assert iris_feed["data"].get("assay_executed", False) is False

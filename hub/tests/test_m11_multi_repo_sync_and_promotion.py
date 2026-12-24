@@ -231,6 +231,113 @@ def _create_companion_source_repos(ws: Path) -> dict[str, Path]:
         },
     )
 
+    repos["artificial-womb-models"] = init_temp_repo(
+        ws,
+        "artificial-womb-models",
+        {
+            "config/evidence.json": json.dumps(
+                {
+                    "schema_version": 1,
+                    "reviewed_on": "2026-12-08",
+                    "review_tier": "owner_reviewed_external_pending",
+                    "scope": "Bounded 54-source gestation coverage ledger; non-clinical.",
+                    "stages": [{"id": f"s{i}"} for i in range(7)],
+                    "transitions": [{"id": f"t{i}"} for i in range(5)],
+                    "sources": [{"id": f"src{i}"} for i in range(54)],
+                    "claims": [{"id": f"c{i}"} for i in range(13)],
+                    "requirements": [{"id": f"r{i}"} for i in range(4)],
+                },
+                indent=2,
+            )
+            + "\n",
+            "examples/settlement-007/transient-bus-failover-hysteresis-audit.json": json.dumps(
+                {
+                    "schema": "dimensionless-transient-bus-failover-hysteresis-audit/1",
+                    "evaluators": {
+                        "habitat_interface": {
+                            "aggregate": {
+                                "mean_service_fraction": 0.97384277,
+                                "min_service_fraction": 0.75,
+                                "max_shortfall_ratio": 0.25,
+                            }
+                        }
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+    )
+
+    repos["dog-walk-potty-machines"] = init_temp_repo(
+        ws,
+        "dog-walk-potty-machines",
+        {
+            "machines/home-fit-summary.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/home-fit/1",
+                    "schema_version": 1,
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": False,
+                    },
+                    "tier_summary": {
+                        "Tier A": ["D01", "D02", "D03", "D05"],
+                        "Tier B": ["D04"],
+                        "Tier C": ["D06"],
+                    },
+                    "machines": [{"id": f"d0{i}"} for i in range(1, 7)],
+                },
+                indent=2,
+            )
+            + "\n",
+            "machines/safety-hil-report.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/safety-hil/1",
+                    "schema_version": 1,
+                    "tick_resolution_ms": 1,
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": False,
+                    },
+                    "hardware_status": "unmeasured",
+                    "bench_measurements": [],
+                    "scenario_count": 17,
+                    "passed_count": 17,
+                    "overall_simulation_verdict": "ALL_17_SIMULATED_PASS",
+                },
+                indent=2,
+            )
+            + "\n",
+            "machines/ctp-test-rig-summary.json": json.dumps(
+                {
+                    "schema": "dog-walk-potty-machines/ctp-test-rig/1",
+                    "schema_version": 1,
+                    "status_boundary": {
+                        "simulation_only": True,
+                        "physical_operation_authorized": False,
+                        "manufacturing_release": False,
+                        "human_review_required": True,
+                        "veterinary_or_animal_tested": False,
+                    },
+                    "simulation_rehearsal_only": True,
+                    "hardware_status": "unmeasured",
+                    "bench_measurements": [],
+                    "fixtures": [{"id": f"fx{i}"} for i in range(6)],
+                    "ctp_protocol_matrix": [{"id": f"ctp0{i}"} for i in range(1, 7)],
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+    )
+
     return repos
 
 
@@ -602,6 +709,12 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
             make_repo_spec("bioprinting-workbench", hub_port=8703, zone_id="bioprinting_lab"),
             make_repo_spec("regen-workbench", hub_port=8708, zone_id="regen_lab"),
             make_repo_spec(
+                "artificial-womb-models",
+                hub_port=8709,
+                zone_id="bio_wing",
+                feed_adapter="artificial_womb_models",
+            ),
+            make_repo_spec(
                 "reversible-iris-color-change",
                 hub_port=8714,
                 zone_id="bio_wing",
@@ -612,6 +725,12 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
                 hub_port=8715,
                 zone_id="bio_wing",
                 feed_adapter="base_editing_hub",
+            ),
+            make_repo_spec(
+                "dog-walk-potty-machines",
+                hub_port=8716,
+                zone_id="animal_pen",
+                feed_adapter="dog_walk_potty_machines",
             ),
         ],
     )
@@ -755,7 +874,14 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
     assert by_id["bioprinting-workbench"]["ledger_promotion_count"] == 1
     assert by_id["anagen"]["drift_state"] == "dirty"
     assert by_id["anagen"]["intake_ready"] is False
-    assert sync_body["summary"]["pinned_repos"] == 6
+    assert by_id["artificial-womb-models"]["pinned"] is True
+    assert by_id["artificial-womb-models"]["intake_ready"] is False
+    assert by_id["dog-walk-potty-machines"]["pinned"] is True
+    assert by_id["dog-walk-potty-machines"]["intake_ready"] is False
+    assert sync_body["summary"]["pinned_repos"] == 8
+    assert len(sync_body["synced_companion_ids"]) == 8
+    assert "artificial-womb-models" in sync_body["synced_companion_ids"]
+    assert "dog-walk-potty-machines" in sync_body["synced_companion_ids"]
     assert sync_body["summary"]["total_promotions"] == 1
 
     # 7. Enriched /api/spectator/summary exposes read-only sync/promotion fields with zero leaks
@@ -763,7 +889,7 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
     assert r_spec.status == 200
     spec_text = await r_spec.text()
     spec_body = json.loads(spec_text)
-    assert spec_body["sync_summary"]["pinned_repos"] == 6
+    assert spec_body["sync_summary"]["pinned_repos"] == 8
     assert len(spec_body["recent_promotions"]) == 1
     spec_repos = {r["id"]: r for r in spec_body["repos"]}
     assert spec_repos["bioprinting-workbench"]["drift_state"] == "ahead"

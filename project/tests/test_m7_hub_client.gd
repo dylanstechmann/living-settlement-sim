@@ -42,7 +42,7 @@ func run(t: TestHarness) -> void:
 	_test_mock_rest_ws_lifecycle_and_backoff(t)
 	_test_live_data_overlay_and_anthro_hot_reload(t)
 	_test_versioned_hub_save_sync_and_offline_fallback(t)
-	_test_zone_lookup_all_15_repos_and_main_scene_integration(t)
+	_test_zone_lookup_all_16_repos_and_main_scene_integration(t)
 
 
 func _assert_pure_ascii(t: TestHarness, text: String, label: String) -> void:
@@ -86,7 +86,7 @@ func _test_offline_static_detection_and_hints(t: TestHarness) -> void:
 	var snap := hub.get_hub_snapshot()
 	t.assert_eq(str(snap.get("connection_state", "")), "offline_static", "snapshot reports offline_static")
 	t.assert_eq(int(snap.get("repo_count", -1)), 0, "offline_static reports 0 live repos")
-	t.assert_eq(int(snap.get("catalog_repo_count", 0)), 15, "offline_static retains all 15 static catalog repos")
+	t.assert_eq(int(snap.get("catalog_repo_count", 0)), 16, "offline_static retains all 16 static catalog repos")
 
 	hub.free()
 
@@ -600,13 +600,13 @@ func _test_versioned_hub_save_sync_and_offline_fallback(t: TestHarness) -> void:
 	hub.free()
 
 
-func _test_zone_lookup_all_15_repos_and_main_scene_integration(t: TestHarness) -> void:
+func _test_zone_lookup_all_16_repos_and_main_scene_integration(t: TestHarness) -> void:
 	var hub := HubClient.new()
 	t.tree.root.add_child(hub)
 	hub.setup()
 
 	var all_repos := hub.get_all_repos()
-	t.assert_eq(all_repos.size(), 15, "static catalog covers all 15 portfolio repositories")
+	t.assert_eq(all_repos.size(), 16, "static catalog covers all 16 portfolio repositories")
 
 	var covered_count := 0
 	var seen_zones := {}
@@ -620,9 +620,10 @@ func _test_zone_lookup_all_15_repos_and_main_scene_integration(t: TestHarness) -
 			var zlist := hub.get_repos_for_zone(zid)
 			t.assert_gt(float(zlist.size()), 0.0, "get_repos_for_zone('%s') non-empty" % zid)
 			covered_count += zlist.size()
-	t.assert_eq(covered_count, 15, "zone-to-repo lookup covers all 15 repos with zero gaps")
+	t.assert_eq(covered_count, 16, "zone-to-repo lookup covers all 16 repos with zero gaps")
 	t.assert_eq(hub.get_repos_for_zone("robot_workshop").size(), 2, "robot_workshop has 2 repos (humanoid-robotics + machine-cad-agent)")
 	t.assert_eq(hub.get_repos_for_zone("bio_wing").size(), 5, "bio_wing has 5 repos")
+	t.assert_eq(hub.get_repos_for_zone("animal_pen").size(), 1, "animal_pen has 1 repo (dog-walk-potty-machines)")
 
 	# Proximity lookup inside and outside 9.0 m + elevation filtering
 	var near_ws := hub.get_nearest_lab_zone(Vector3(16.0, -7.9, 1.0))

@@ -35,6 +35,7 @@ VALID_FEED_ADAPTERS = frozenset(
         "reversible_iris_color_change",
         "base_editing_hub",
         "anagen",
+        "dog_walk_potty_machines",
     }
 )
 
