@@ -96,6 +96,8 @@ SYNCED_COMPANION_REPO_IDS: tuple[str, ...] = (
     "bioprinting-workbench",
     "anagen",
     "regen-workbench",
+    "artificial-womb-models",
+    "dog-walk-potty-machines",
 )
 FORBIDDEN_ANAGEN_COUPLING_SLUG = "-".join(("geroscience", "compound", "atlas"))
 IRIS_FORBIDDEN_POOLING_KEYS = frozenset(

@@ -98,7 +98,7 @@ const VALID_STATES: Array[String] = [
 const BACKOFF_SCHEDULE_SEC: Array[float] = [1.0, 2.0, 4.0, 8.0, 15.0]
 const MAX_BACKOFF_SEC := 15.0
 
-## Static fallback catalog mirroring hub/registry.default.json (all 15 repos -> ZONE_WAYPOINTS).
+## Static fallback catalog mirroring hub/registry.default.json (all 16 repos -> ZONE_WAYPOINTS).
 const STATIC_REPO_CATALOG: Array[Dictionary] = [
 	{
 		"id": "humanoid-robotics",
@@ -184,7 +184,7 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"id": "artificial-womb-models",
 		"title": "Artificial Womb Models",
 		"zone_id": "bio_wing",
-		"description": "Evidence mapping, primary-source forensic audits, ovine partial-support twins, and pure-stdlib verification fixtures.",
+		"description": "Evidence mapping, D29 54-source Gestation Coverage Atlas, primary-source forensic audits, ovine partial-support twins, Benchmark 2A placental transport, Module 1B niche mechanics, and pure-stdlib verification fixtures.",
 		"feed_adapter": "artificial_womb_models",
 		"ui_kind": "cli",
 		"hub_port": 8709,
@@ -234,7 +234,7 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"id": "reversible-iris-color-change",
 		"title": "Reversible Iris Color Change",
 		"zone_id": "bio_wing",
-		"description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (Waves 1-6 coupled PK-optics, LHS/PRCC uncertainty, structural/regimen stress tests, Gate G0b, and live GitHub Pages / offline HTML explorer).",
+		"description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (Waves 1-24: coupled PK-optics, LHS/PRCC uncertainty, structural stress, MST cross-source, washout identifiability, BACE2/PMEL compound triage & assay readiness, and live GitHub Pages / offline HTML explorer).",
 		"feed_adapter": "reversible_iris_color_change",
 		"ui_kind": "static",
 		"hub_port": 8714,
@@ -248,6 +248,16 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"feed_adapter": "base_editing_hub",
 		"ui_kind": "static",
 		"hub_port": 8715,
+		"anchor_keys": [],
+	},
+	{
+		"id": "dog-walk-potty-machines",
+		"title": "Dog Walk & Potty Machines (D01-D06)",
+		"zone_id": "animal_pen",
+		"description": "Personal hobby AI-assisted parametric OpenSCAD CAD, Home-Fit/odor scorecards, 17-scenario safety HIL, and Godot 4.7 concept study for 6 indoor dog walk-and-potty machines (hardware unmeasured, simulation only).",
+		"feed_adapter": "dog_walk_potty_machines",
+		"ui_kind": "cli",
+		"hub_port": 8716,
 		"anchor_keys": [],
 	},
 ]

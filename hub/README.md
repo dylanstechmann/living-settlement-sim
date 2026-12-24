@@ -96,7 +96,7 @@ On static GitHub Pages (or before owner sign-in), these buttons fail closed offl
 | :--- | :--- | :--- |
 | `--workspace PATH` | `..` (parent of repo root) | Workspace directory containing sibling repositories listed in the registry. |
 | `--host HOST` | `127.0.0.1` (`0.0.0.0` with `--lan`) | TCP bind address. Keep `127.0.0.1` unless LAN access is explicitly intended. |
-| `--port PORT` | `8700` | Main hub TCP port (`1..65535`). Lab reverse-proxy ports are configured per repo in the registry (`8701..8715` by default). |
+| `--port PORT` | `8700` | Main hub TCP port (`1..65535`). Lab reverse-proxy ports are configured per repo in the registry (`8701..8716` by default). |
 | `--lan` | `False` | Bind to `0.0.0.0` for LAN access and allow non-loopback `Host`/`Origin` headers (prints a security warning; off by default). |
 | `--spectators` | `False` | Enable read-only `spectator.token` authentication AND unauthenticated read-only `/spectator` gallery + `/api/spectator/summary` (off by default; HTTP `403` otherwise). |
 | `--push` | `False` | Permit guarded merge requests with `{"push": true}` to push to git remotes (off by default). |
@@ -139,8 +139,8 @@ Layout inside `<data_dir>`:
 ## Security Model
 
 - **Loopback default:** Binds strictly to `127.0.0.1:8700` unless `--lan` or a non-loopback `--host` is explicitly requested. `--lan`, `--spectators`, and `--push` are all **off by default**.
-- **Strict Host, Origin, and CSWSH guards:** API routes (`/api/*`), WebSockets (`/api/events`, `/term/<repo_id>/ws`), and per-lab proxy servers (`:8701..:8715`) validate `Host` (mitigating DNS rebinding), `Sec-Fetch-Site`, and `Origin`/`Referer`. Cookie-authenticated mutating requests and WebSocket upgrades require an exact same-origin `Origin` header.
-- **Cross-port iframe isolation (`:8700` vs `:8701..:8715`):** Each registered lab UI is served from its dedicated hub port (`8701+`) with `Cross-Origin-Resource-Policy: cross-origin`, `Cross-Origin-Embedder-Policy: credentialless`, and rewritten CSP3 `frame-ancestors` permitting only the hub origin so the COOP/COEP Godot app can embed lab panels safely while stripping hub cookies and auth headers before forwarding upstream.
+- **Strict Host, Origin, and CSWSH guards:** API routes (`/api/*`), WebSockets (`/api/events`, `/term/<repo_id>/ws`), and per-lab proxy servers (`:8701..:8716`) validate `Host` (mitigating DNS rebinding), `Sec-Fetch-Site`, and `Origin`/`Referer`. Cookie-authenticated mutating requests and WebSocket upgrades require an exact same-origin `Origin` header.
+- **Cross-port iframe isolation (`:8700` vs `:8701..:8716`):** Each registered lab UI is served from its dedicated hub port (`8701+`) with `Cross-Origin-Resource-Policy: cross-origin`, `Cross-Origin-Embedder-Policy: credentialless`, and rewritten CSP3 `frame-ancestors` permitting only the hub origin so the COOP/COEP Godot app can embed lab panels safely while stripping hub cookies and auth headers before forwarding upstream.
 - **Read-only `--spectators` mode (off by default):** Spectators can view feeds, repo statuses, saves, discovered RL policies, the read-only `/spectator` gallery, and safe (`GET`/`HEAD`/`OPTIONS`) static lab views, but are forbidden (`403`) from running actions, saving artifacts, committing sessions, merging, starting/stopping command labs, or accessing terminals. Spectator sessions can never evict owner sessions, and `/spectator` + `/api/spectator/summary` return `403 spectators_disabled` whenever `--spectators` is not passed.
 - **Allowlisted argv-only actions:** Repository actions are declared statically in `hub/registry.default.json` and executed via `asyncio.create_subprocess_exec` (`shell=False`) with typed/regex-validated parameters, a minimal environment allowlist, bounded output capture (`256 KiB` per stream), and process-group timeout termination.
 - **Confined read-only file viewer (`/files/<repo_id>/...`):** Strictly confined to the repository's `settlement-sim/live` worktree (rejecting `..`, backslashes, NUL bytes, and symlink escapes), rendering HTML-escaped source previews and sandboxed raw views (`?raw=1`).
@@ -193,7 +193,7 @@ The hub is designed to run locally on a personal laptop or workstation with zero
 ## Running Hub Tests
 
 ```bash
-# Hub Python unit & integration tests (113 tests, including M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync & ledger & Windows launchers)
+# Hub Python unit & integration tests (128 tests, including M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync & ledger, M12 showcase sync, M13 companion expansion & Windows launchers)
 uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
 # Playwright live hub + Godot web E2E test (isolated temporary git repos)

@@ -11033,7 +11033,7 @@ func _build_lab_workbench_modal() -> void:
 	sync_vb.add_child(sync_hdr_row)
 
 	var sync_title := Label.new()
-	sync_title.text = "MULTI-REPO SYNC & PROMOTION STATUS (6 PINNED LABS)"
+	sync_title.text = "MULTI-REPO SYNC & PROMOTION STATUS (8 PINNED LABS)"
 	sync_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sync_title.add_theme_font_size_override("font_size", 12)
 	sync_title.add_theme_color_override("font_color", COL_CYAN)
@@ -11286,20 +11286,27 @@ func _refresh_workbench_sync_summary(is_live: bool) -> void:
 		var synced_ids: Array[String] = [
 			"humanoid-robotics",
 			"anagen",
+			"artificial-womb-models",
 			"base-editing-hub",
 			"bioprinting-workbench",
+			"dog-walk-potty-machines",
 			"regen-workbench",
 			"reversible-iris-color-change",
 		]
 		for rid in synced_ids:
 			var sha := RobotFleetSim.read_pinned_companion_repo_sha(rid)
 			var short_s := sha.left(8) if not sha.is_empty() else "unpinned"
-			var dirs := RobotFleetSim.get_allowed_promotion_directions(rid)
+			var dirs: Array[String] = (
+				RobotFleetSim.get_allowed_promotion_directions(rid)
+				if RobotFleetSim.REPO_PROMOTION_DIRECTIONS.has(rid)
+				else ([] as Array[String])
+			)
+			var dir_txt := ", ".join(dirs) if not dirs.is_empty() else "read-only pin"
 			lines.append(
 				"  - [b]%s[/b]: pin [color=#38bdf8]%s[/color] | directions: %s" % [
 					_escape_bbcode(rid),
 					_escape_bbcode(short_s),
-					_escape_bbcode(", ".join(dirs)),
+					_escape_bbcode(dir_txt),
 				]
 			)
 	_wb_sync_summary_label.text = "\n".join(lines)

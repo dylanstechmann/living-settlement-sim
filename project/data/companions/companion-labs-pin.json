@@ -27,6 +27,35 @@
       },
       "zone_id": "regen_lab"
     },
+    "artificial-womb-models": {
+      "source_commit_sha": "58ac292f2cff2780eaf4df306a8d521ca353019c",
+      "source_files": {
+        "config/evidence.json": {
+          "source_bytes": 76474,
+          "source_sha256": "7e7b27cfd26b694923a1e60031cbfcf8879b762812126d102e3d5b722419e9ae"
+        },
+        "examples/settlement-007/transient-bus-failover-hysteresis-audit.json": {
+          "source_bytes": 147305,
+          "source_sha256": "21dcbf709260176e50b2c28a685b7e61f672e88590b78b27f4ddb069e7589086"
+        }
+      },
+      "source_ref": "origin/main",
+      "source_repo": "artificial-womb-models",
+      "summary_bytes": 1307,
+      "summary_relpath": "project/data/companions/artificial-womb-models.summary.json",
+      "summary_sha256": "83e28285907722e2e90dcf24ec2c06bb4e2e0133853b073a85ce2bcf21e06754",
+      "verified_anchors": {
+        "awm_claim_count": 13,
+        "awm_requirement_count": 4,
+        "awm_source_count": 54,
+        "awm_stage_count": 7,
+        "awm_transition_count": 5,
+        "womb_max_shortfall_ratio": 0.25,
+        "womb_mean_service_fraction": 0.973843,
+        "womb_min_service_fraction": 0.75
+      },
+      "zone_id": "bio_wing"
+    },
     "base-editing-hub": {
       "source_commit_sha": "4e74ef6ac5e09f4a900bd1d0cf8004ae190bebf8",
       "source_files": {
@@ -76,6 +105,41 @@
       },
       "zone_id": "bioprinting_lab"
     },
+    "dog-walk-potty-machines": {
+      "source_commit_sha": "95044214c57402e4c9e024c46bc5871a2bf40efb",
+      "source_files": {
+        "machines/ctp-test-rig-summary.json": {
+          "source_bytes": 9358,
+          "source_sha256": "ccef6b03087a6328a6808b2b190dda1506b549c2791e7228a814c02d543069c4"
+        },
+        "machines/home-fit-summary.json": {
+          "source_bytes": 13052,
+          "source_sha256": "d50beee17c00a1f93bc5b0c7f541a3a0e5f7e82b6207e3d14f52ac19563730d8"
+        },
+        "machines/safety-hil-report.json": {
+          "source_bytes": 84105,
+          "source_sha256": "da8980c20539824f998d2d00b032b61f1b38022a640a15c57af41ecf64ff4665"
+        }
+      },
+      "source_ref": "origin/main",
+      "source_repo": "dog-walk-potty-machines",
+      "summary_bytes": 1997,
+      "summary_relpath": "project/data/companions/dog-walk-potty-machines.summary.json",
+      "summary_sha256": "d8018fcdfb3230098b560e281c7cd92692d633f4153f071a67285e41bf7200a3",
+      "verified_anchors": {
+        "dwpm_bench_measurement_count": 0,
+        "dwpm_ctp_fixture_count": 6,
+        "dwpm_ctp_protocol_count": 6,
+        "dwpm_hil_passed_count": 17,
+        "dwpm_hil_scenario_count": 17,
+        "dwpm_hil_tick_resolution_ms": 1,
+        "dwpm_machine_count": 6,
+        "dwpm_tier_a_count": 4,
+        "dwpm_tier_b_count": 1,
+        "dwpm_tier_c_count": 1
+      },
+      "zone_id": "animal_pen"
+    },
     "regen-workbench": {
       "source_commit_sha": "18ae42adb51345035a620dfe2548ecb54d69c206",
       "source_files": {
@@ -96,8 +160,16 @@
       "zone_id": "regen_lab"
     },
     "reversible-iris-color-change": {
-      "source_commit_sha": "0a9daa2d7b85d3ebb3b2c937e0e809670e4fd6a0",
+      "source_commit_sha": "7b573832494a02b3f7114414b28fc9046157f1e6",
       "source_files": {
+        "analysis/bace-assay-readiness-run-2026-12-22/receipt.json": {
+          "source_bytes": 6806,
+          "source_sha256": "f803cfe667f20c0026d3237c360ac9b8f5d502c592091a9c7ec0add85f1a2182"
+        },
+        "analysis/bace-compound-triage-run-2026-12-22/receipt.json": {
+          "source_bytes": 38846,
+          "source_sha256": "725611cdfb84abab3464f309e59eaa69efb206ac4e75f3bc3dc064c864ef92fc"
+        },
         "analysis/coupled-pk-optics-run-2026-12-06/summary.json": {
           "source_bytes": 8283,
           "source_sha256": "223b7db04441879c38aa22d256da73aaa42ff6bf64760edb900334083f42d3cc"
@@ -106,6 +178,10 @@
           "source_bytes": 4413,
           "source_sha256": "ce3c52322065695cc926b78c3cc00901d7a078d1d63c809fb72cb410eb848f96"
         },
+        "analysis/mst-cross-source-run-2026-12-11/summary.json": {
+          "source_bytes": 6680,
+          "source_sha256": "2904f46a20234be6dd46580ba8b6b5fe51473baeac7d41fe12484408f34c52f0"
+        },
         "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": {
           "source_bytes": 32685,
           "source_sha256": "fc18958fceb28a19c9a3934a5856bc4d823ea7c8464fac18fb9d8efd1adb3360"
@@ -113,19 +189,30 @@
         "analysis/structural-regimen-stress-run-2026-12-07/summary.json": {
           "source_bytes": 110031,
           "source_sha256": "65327029568a5105db138c3ff303f35e0bc7e4896a54250b83fe2c56a903df38"
+        },
+        "analysis/washout-identifiability-sweep-run-2026-12-15/receipt.json": {
+          "source_bytes": 9134,
+          "source_sha256": "54ec92c8254636523256911e404fab4f7bdd15f6466006b4f58037a8e1f0edd6"
         }
       },
-      "source_ref": "origin/main",
+      "source_ref": "7b573832494a02b3f7114414b28fc9046157f1e6",
       "source_repo": "reversible-iris-color-change",
-      "summary_bytes": 2626,
+      "summary_bytes": 4146,
       "summary_relpath": "project/data/companions/reversible-iris-color-change.summary.json",
-      "summary_sha256": "5541cbae981efbc64566f9bf6d1ff522323ee9bc40abf59c2e814b272391af4d",
+      "summary_sha256": "79d66a4826e772b7ce329566e3642067f1d4f78507edaf5297ace94d30e67d9b",
       "verified_anchors": {
+        "iris_bace_assay_sourcing_rows": 11,
+        "iris_bace_triage_docking_eligible": 72,
+        "iris_bace_triage_docking_excluded": 21,
+        "iris_bace_triage_library_rows": 93,
         "iris_clear_shift_scenario_count": 10,
         "iris_coupled_scenario_count": 12,
         "iris_gate_count": 3,
         "iris_lhs_samples_per_regimen": 128,
         "iris_max_peak_delta_e00": 18.88,
+        "iris_mst_probe_count": 9,
+        "iris_mst_table2_rows": 10,
+        "iris_mst_table3_rows": 9,
         "iris_ode_integrations": 256,
         "iris_stress_optical_rows": 36,
         "iris_stress_pulsed_rows": 40,

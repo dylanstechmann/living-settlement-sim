@@ -8,7 +8,11 @@
       "gate_3_ampyrone_solubility"
     ],
     "generated_date": "2026-12-06",
+    "iris_bace_assay_schema": "reversible-iris-color-change/bace-assay-readiness-receipt/1",
+    "iris_bace_assay_status": "designed_not_executed",
+    "iris_bace_triage_schema": "reversible-iris-color-change/bace-compound-triage-receipt/1",
     "iris_stress_schema": "reversible-iris-color-change/structural-regimen-stress/1",
+    "iris_washout_sweep_schema": "reversible-iris-color-change/washout-identifiability-sweep-receipt/1",
     "parameter_order": [
       "corneal_uptake_fraction",
       "hydrolysis_to_aqueous_ratio",
@@ -19,6 +23,9 @@
       "persistent_fraction"
     ],
     "safety_boundaries": {
+      "animal_ready": false,
+      "assay_executed": false,
+      "candidate_promotion_allowed": false,
       "confirmatory_claim_allowed": false,
       "human_intervention_authorized": false,
       "pooled_across_scenarios": false,
@@ -35,8 +42,16 @@
     "uncertainty_schema": "reversible-iris-color-change/pk-optics-uncertainty/1"
   },
   "schema": "living-settlement-sim/companion-lab-summary/1",
-  "source_commit_sha": "0a9daa2d7b85d3ebb3b2c937e0e809670e4fd6a0",
+  "source_commit_sha": "7b573832494a02b3f7114414b28fc9046157f1e6",
   "source_files": {
+    "analysis/bace-assay-readiness-run-2026-12-22/receipt.json": {
+      "source_bytes": 6806,
+      "source_sha256": "f803cfe667f20c0026d3237c360ac9b8f5d502c592091a9c7ec0add85f1a2182"
+    },
+    "analysis/bace-compound-triage-run-2026-12-22/receipt.json": {
+      "source_bytes": 38846,
+      "source_sha256": "725611cdfb84abab3464f309e59eaa69efb206ac4e75f3bc3dc064c864ef92fc"
+    },
     "analysis/coupled-pk-optics-run-2026-12-06/summary.json": {
       "source_bytes": 8283,
       "source_sha256": "223b7db04441879c38aa22d256da73aaa42ff6bf64760edb900334083f42d3cc"
@@ -45,6 +60,10 @@
       "source_bytes": 4413,
       "source_sha256": "ce3c52322065695cc926b78c3cc00901d7a078d1d63c809fb72cb410eb848f96"
     },
+    "analysis/mst-cross-source-run-2026-12-11/summary.json": {
+      "source_bytes": 6680,
+      "source_sha256": "2904f46a20234be6dd46580ba8b6b5fe51473baeac7d41fe12484408f34c52f0"
+    },
     "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": {
       "source_bytes": 32685,
       "source_sha256": "fc18958fceb28a19c9a3934a5856bc4d823ea7c8464fac18fb9d8efd1adb3360"
@@ -52,16 +71,27 @@
     "analysis/structural-regimen-stress-run-2026-12-07/summary.json": {
       "source_bytes": 110031,
       "source_sha256": "65327029568a5105db138c3ff303f35e0bc7e4896a54250b83fe2c56a903df38"
+    },
+    "analysis/washout-identifiability-sweep-run-2026-12-15/receipt.json": {
+      "source_bytes": 9134,
+      "source_sha256": "54ec92c8254636523256911e404fab4f7bdd15f6466006b4f58037a8e1f0edd6"
     }
   },
-  "source_ref": "origin/main",
+  "source_ref": "7b573832494a02b3f7114414b28fc9046157f1e6",
   "source_repo": "reversible-iris-color-change",
   "verified_anchors": {
+    "iris_bace_assay_sourcing_rows": 11,
+    "iris_bace_triage_docking_eligible": 72,
+    "iris_bace_triage_docking_excluded": 21,
+    "iris_bace_triage_library_rows": 93,
     "iris_clear_shift_scenario_count": 10,
     "iris_coupled_scenario_count": 12,
     "iris_gate_count": 3,
     "iris_lhs_samples_per_regimen": 128,
     "iris_max_peak_delta_e00": 18.88,
+    "iris_mst_probe_count": 9,
+    "iris_mst_table2_rows": 10,
+    "iris_mst_table3_rows": 9,
     "iris_ode_integrations": 256,
     "iris_stress_optical_rows": 36,
     "iris_stress_pulsed_rows": 40,
