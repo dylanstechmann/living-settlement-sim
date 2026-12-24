@@ -1990,6 +1990,43 @@ static func read_pinned_companion_repo_sha(repo_id: String) -> String:
 	return sha if is_valid_nonzero_hex_sha(sha) else ""
 
 
+static var _pinned_summary_cache: Dictionary = {}
+
+
+static func _is_valid_pinned_repo_id(repo_id: String) -> bool:
+	var n := repo_id.length()
+	if n == 0 or n > 64:
+		return false
+	for i in range(n):
+		var c := repo_id.unicode_at(i)
+		var is_alnum := (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+		if i == 0:
+			if not is_alnum:
+				return false
+		elif not (is_alnum or c == 45 or c == 95):
+			return false
+	return true
+
+
+static func read_pinned_companion_summary(repo_id: String) -> Dictionary:
+	var clean_repo := repo_id.strip_edges()
+	if not _is_valid_pinned_repo_id(clean_repo):
+		return {}
+	if _pinned_summary_cache.has(clean_repo):
+		return (_pinned_summary_cache[clean_repo] as Dictionary).duplicate(true)
+	var res_path := "res://data/companions/%s.summary.json" % clean_repo
+	if not FileAccess.file_exists(res_path):
+		return {}
+	var f := FileAccess.open(res_path, FileAccess.READ)
+	if f == null:
+		return {}
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	if not (parsed is Dictionary):
+		return {}
+	_pinned_summary_cache[clean_repo] = (parsed as Dictionary).duplicate(true)
+	return (_pinned_summary_cache[clean_repo] as Dictionary).duplicate(true)
+
+
 static func is_reserved_contribution_id(cid: String) -> bool:
 	var low := cid.strip_edges().to_lower()
 	if low.is_empty() or low == "schema" or low == "readme":

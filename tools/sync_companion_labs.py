@@ -2,7 +2,7 @@
 """Read-only committed-ref sync & verification tool for companion research labs.
 
 Reads committed domain artifacts strictly from Git object storage
-(`git show <sha>:<path>`) across five priority companion repositories -- either
+(`git show <sha>:<path>`) across all configured companion research repositories -- either
 from isolated temporary bare fetches (`--remote`, touching zero sibling
 workspace directories) or local committed refs -- and emits compact canonical
 ASCII summary extracts plus an exact SHA-256/byte-size pin manifest in
@@ -916,6 +916,185 @@ def _extract_dog_walk_potty_machines(docs: dict[str, dict[str, Any]]) -> tuple[d
     return anchors, domain_summary
 
 
+def _extract_unistem(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    cmap = docs["content/curriculum-map.json"]
+    if cmap.get("schema_version") != "1.0":
+        raise ValueError(f"Unexpected uniStemCourseSimulators schema_version={cmap.get('schema_version')!r}")
+
+    pathways = cmap.get("pathways")
+    degree_tracks = cmap.get("degree_tracks")
+    alignment_maps = cmap.get("alignment_maps")
+    if not isinstance(pathways, list) or not pathways:
+        raise ValueError("uniStemCourseSimulators curriculum-map requires non-empty pathways list")
+    if not isinstance(degree_tracks, list) or not degree_tracks:
+        raise ValueError("uniStemCourseSimulators curriculum-map requires non-empty degree_tracks list")
+    if not isinstance(alignment_maps, list):
+        raise ValueError("uniStemCourseSimulators curriculum-map requires alignment_maps list")
+
+    pathway_ids: list[str] = []
+    mapped_courses: set[str] = set()
+    for pw in pathways:
+        if not isinstance(pw, dict):
+            raise ValueError("uniStemCourseSimulators pathway entry must be a dict")
+        raw_pid = pw.get("id")
+        if not isinstance(raw_pid, str) or not raw_pid.strip():
+            raise ValueError("uniStemCourseSimulators pathway missing string id")
+        pid = _ascii_safe(raw_pid, 80)
+        if not pid:
+            raise ValueError("uniStemCourseSimulators pathway missing id")
+        pathway_ids.append(pid)
+        cids = pw.get("course_ids", [])
+        if not isinstance(cids, list):
+            raise ValueError(f"uniStemCourseSimulators pathway {pid} course_ids must be a list")
+        for cid in cids:
+            if isinstance(cid, str) and cid.strip():
+                mapped_courses.add(_ascii_safe(cid.strip(), 80))
+
+    degree_track_ids: list[str] = []
+    for dt in degree_tracks:
+        if not isinstance(dt, dict):
+            raise ValueError("uniStemCourseSimulators degree_track entry must be a dict")
+        raw_dtid = dt.get("id")
+        if not isinstance(raw_dtid, str) or not raw_dtid.strip():
+            raise ValueError("uniStemCourseSimulators degree_track missing string id")
+        dtid = _ascii_safe(raw_dtid, 80)
+        if not dtid:
+            raise ValueError("uniStemCourseSimulators degree_track missing id")
+        raw_disc = dt.get("non_credential_disclaimer")
+        if not isinstance(raw_disc, str) or not raw_disc.strip():
+            raise ValueError(
+                f"uniStemCourseSimulators degree_track {dtid} requires non-empty string non_credential_disclaimer"
+            )
+        disclaimer = _ascii_safe(raw_disc, 240)
+        if not disclaimer:
+            raise ValueError(f"uniStemCourseSimulators degree_track {dtid} requires non-empty non_credential_disclaimer")
+        degree_track_ids.append(dtid)
+        for key in ("foundation_course_ids", "core_course_ids", "advanced_or_queued_course_ids"):
+            cids = dt.get(key, [])
+            if not isinstance(cids, list):
+                raise ValueError(f"uniStemCourseSimulators degree_track {dtid} {key} must be a list")
+            for cid in cids:
+                if isinstance(cid, str) and cid.strip():
+                    mapped_courses.add(_ascii_safe(cid.strip(), 80))
+
+    anchors: dict[str, Any] = {
+        "unistem_alignment_map_count": len(alignment_maps),
+        "unistem_degree_track_count": len(degree_tracks),
+        "unistem_mapped_course_count": len(mapped_courses),
+        "unistem_pathway_count": len(pathways),
+    }
+    domain_summary: dict[str, Any] = {
+        "curriculum_schema_version": "1.0",
+        "degree_track_ids": sorted(degree_track_ids),
+        "pathway_ids": sorted(pathway_ids),
+        "safety_boundaries": {
+            "academic_credit_or_equivalency_claimed": False,
+            "non_credential_planning_only": True,
+        },
+    }
+    return anchors, domain_summary
+
+
+def _extract_aerial_workload_study(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    audit = docs["examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json"]
+    preflight = docs["examples/settlement-preflight/settlement-007.json"]
+
+    if audit.get("schema") != "aerial-multiday-recovery-and-16orbit-leo-audit/1":
+        raise ValueError(f"Unexpected aerial-workload-study audit schema={audit.get('schema')!r}")
+    if preflight.get("schema") != "synthetic-aerial-settlement-preflight/2":
+        raise ValueError(f"Unexpected aerial-workload-study preflight schema={preflight.get('schema')!r}")
+
+    for flag in (
+        "construction_authorized",
+        "controls_flight",
+        "controls_robot",
+        "habitability_assessed",
+        "physical_flight_ready",
+        "physical_operation_authorized",
+    ):
+        if audit.get(flag) is not False:
+            raise ValueError(f"aerial-workload-study audit requires {flag} == False")
+    if audit.get("human_review_still_required") is not True:
+        raise ValueError("aerial-workload-study audit requires human_review_still_required == True")
+
+    for flag in (
+        "construction_authorized",
+        "controls_flight",
+        "controls_robot",
+        "physical_operation_authorized",
+        "resolves_human_gate",
+        "site_approved",
+        "software_auto_clears_unconfirmed_or_overdue",
+        "unsafe_io",
+    ):
+        if preflight.get(flag) is not False:
+            raise ValueError(f"aerial-workload-study preflight requires {flag} == False")
+    for flag in ("valid", "synthetic", "human_review_still_required"):
+        if preflight.get(flag) is not True:
+            raise ValueError(f"aerial-workload-study preflight requires {flag} == True")
+
+    err_count = _require_nonneg_int(preflight.get("error_count"), "aws preflight.error_count")
+    pin_count = _require_nonneg_int(preflight.get("pin_count"), "aws preflight.pin_count")
+    pin_failures = _require_nonneg_int(preflight.get("pin_failures"), "aws preflight.pin_failures")
+    if err_count != 0 or pin_failures != 0:
+        raise ValueError("aerial-workload-study preflight requires error_count == 0 and pin_failures == 0")
+    checks = preflight.get("checks")
+    if not isinstance(checks, dict) or not checks:
+        raise ValueError("aerial-workload-study preflight requires non-empty checks dict")
+    if not all(isinstance(k, str) and v == "pass" for k, v in checks.items()):
+        raise ValueError("aerial-workload-study preflight requires all checks == 'pass'")
+
+    summary = audit.get("summary")
+    if not isinstance(summary, dict):
+        raise ValueError("aerial-workload-study audit requires summary dict")
+    if summary.get("software_auto_clears_unconfirmed_or_overdue") is not False:
+        raise ValueError("aerial-workload-study summary requires software_auto_clears_unconfirmed_or_overdue == False")
+
+    leo_collisions = _require_nonneg_int(
+        summary.get("leo_16orbit_eclipse_collisions"), "aws summary.leo_16orbit_eclipse_collisions"
+    )
+    leo_downlinks = _require_nonneg_int(
+        summary.get("leo_16orbit_s0_downlink_count_per_day"), "aws summary.leo_16orbit_s0_downlink_count_per_day"
+    )
+    day2_drain_min = _require_nonneg_int(
+        summary.get("day2_full_backlog_drain_minutes"), "aws summary.day2_full_backlog_drain_minutes"
+    )
+    peak_review_min = _require_nonneg_int(
+        summary.get("peak_crew_review_minutes_per_day"), "aws summary.peak_crew_review_minutes_per_day"
+    )
+    unmitigated = _require_nonneg_int(
+        summary.get("total_unmitigated_collisions"), "aws summary.total_unmitigated_collisions"
+    )
+
+    anchors: dict[str, Any] = {
+        "aws_day2_backlog_drain_minutes": day2_drain_min,
+        "aws_leo_16orbit_downlinks_per_day": leo_downlinks,
+        "aws_leo_16orbit_eclipse_collisions": leo_collisions,
+        "aws_peak_crew_review_minutes_per_day": peak_review_min,
+        "aws_preflight_check_count": len(checks),
+        "aws_preflight_error_count": err_count,
+        "aws_preflight_pin_count": pin_count,
+        "aws_total_unmitigated_collisions": unmitigated,
+    }
+    domain_summary: dict[str, Any] = {
+        "audit_schema": _ascii_safe(audit["schema"]),
+        "peak_crew_review_day": _ascii_safe(summary.get("peak_crew_review_day", ""), 64),
+        "preflight_schema": _ascii_safe(preflight["schema"]),
+        "safety_boundaries": {
+            "construction_authorized": False,
+            "controls_flight": False,
+            "controls_robot": False,
+            "habitability_assessed": False,
+            "human_review_still_required": True,
+            "physical_flight_ready": False,
+            "physical_operation_authorized": False,
+            "simulation_only": True,
+        },
+        "settlement": _ascii_safe(preflight.get("settlement", "007"), 16),
+    }
+    return anchors, domain_summary
+
+
 ExtractorFn = Callable[[dict[str, dict[str, Any]]], tuple[dict[str, Any], dict[str, Any]]]
 
 COMPANION_SPECS: dict[str, dict[str, Any]] = {
@@ -988,6 +1167,23 @@ COMPANION_SPECS: dict[str, dict[str, Any]] = {
             "machines/ctp-test-rig-summary.json",
         ),
         "extractor": _extract_dog_walk_potty_machines,
+    },
+    "uniStemCourseSimulators": {
+        "default_ref": "origin/main",
+        "zone_id": "satellite_desk",
+        "sources": (
+            "content/curriculum-map.json",
+        ),
+        "extractor": _extract_unistem,
+    },
+    "aerial-workload-study": {
+        "default_ref": "origin/main",
+        "zone_id": "drone_lab",
+        "sources": (
+            "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json",
+            "examples/settlement-preflight/settlement-007.json",
+        ),
+        "extractor": _extract_aerial_workload_study,
     },
 }
 
@@ -1505,7 +1701,7 @@ def _parse_ref_overrides(raw_refs: list[str]) -> dict[str, str]:
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Sync or verify pinned committed-ref summaries from the five companion research labs."
+        description="Sync or verify pinned committed-ref summaries from all configured companion research labs."
     )
     parser.add_argument(
         "--workspace",
@@ -1539,7 +1735,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="append",
         choices=sorted(COMPANION_SPECS.keys()),
         default=None,
-        help="Optional companion repo ID to sync/check (repeatable; defaults to all five).",
+        help="Optional companion repo ID to sync/check (repeatable; defaults to all configured companions).",
     )
     parser.add_argument(
         "--ref",

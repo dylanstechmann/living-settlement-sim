@@ -835,6 +835,22 @@ async def test_artifact_rejects_deeply_nested_json_recursion_error_400(tmp_path:
     )
     assert r_outer.status == 400
 
+    # 3. Deterministic max-depth guard (> 64 levels) rejects moderate nesting even on Python 3.15+ iterative _json
+    depth_80 = ("[" * 80) + ("]" * 80)
+    r_depth80 = await client.post(
+        "/api/repos/humanoid-robotics/artifacts",
+        headers=headers,
+        json={"filename": "depth80.json", "content": depth_80},
+    )
+    assert r_depth80.status == 400
+
+    r_promo_depth80 = await client.post(
+        "/api/repos/humanoid-robotics/promote",
+        headers={**headers, "Content-Type": "application/json"},
+        data=('{"nested":' + depth_80 + "}").encode("utf-8"),
+    )
+    assert r_promo_depth80.status == 400
+
 
 @pytest.mark.asyncio
 async def test_anthro_policies_skips_oversized_over_16mib_and_nested_forbidden_keys(

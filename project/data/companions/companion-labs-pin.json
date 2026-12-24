@@ -1,5 +1,34 @@
 {
   "repos": {
+    "aerial-workload-study": {
+      "source_commit_sha": "bfe3fffa8ff2c125863c04be0b877e20b900ae6a",
+      "source_files": {
+        "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json": {
+          "source_bytes": 43824,
+          "source_sha256": "f4b799e715b43a8cdef79fc6171737552a27a78e4d913bdef33d8757844ae4d9"
+        },
+        "examples/settlement-preflight/settlement-007.json": {
+          "source_bytes": 2318,
+          "source_sha256": "817cdf9c6f2d2e928ae70dfb99e596a457d09a51afceb156f6bc95428fd06d1b"
+        }
+      },
+      "source_ref": "origin/main",
+      "source_repo": "aerial-workload-study",
+      "summary_bytes": 1567,
+      "summary_relpath": "project/data/companions/aerial-workload-study.summary.json",
+      "summary_sha256": "0d812d9140270fe76ee3691602355837b4a6d5fe5ee815c609337e3780a50672",
+      "verified_anchors": {
+        "aws_day2_backlog_drain_minutes": 800,
+        "aws_leo_16orbit_downlinks_per_day": 18,
+        "aws_leo_16orbit_eclipse_collisions": 0,
+        "aws_peak_crew_review_minutes_per_day": 50,
+        "aws_preflight_check_count": 12,
+        "aws_preflight_error_count": 0,
+        "aws_preflight_pin_count": 11,
+        "aws_total_unmitigated_collisions": 0
+      },
+      "zone_id": "drone_lab"
+    },
     "anagen": {
       "source_commit_sha": "91220e5d4d88c2be6be6de26acc0dbb5f17e9fe6",
       "source_files": {
@@ -220,6 +249,27 @@
         "iris_uncertainty_eval_rows": 512
       },
       "zone_id": "bio_wing"
+    },
+    "uniStemCourseSimulators": {
+      "source_commit_sha": "2942aec4bda54554c2edffea43fcda8c9dd5c711",
+      "source_files": {
+        "content/curriculum-map.json": {
+          "source_bytes": 75286,
+          "source_sha256": "72bc7fd982b703688cba9372331d89b0c3ded3dc55f592d643e69a509ee1d02d"
+        }
+      },
+      "source_ref": "origin/main",
+      "source_repo": "uniStemCourseSimulators",
+      "summary_bytes": 2025,
+      "summary_relpath": "project/data/companions/uniStemCourseSimulators.summary.json",
+      "summary_sha256": "4bf9bfc0e6ef93947cc26a4bf81f2ceae03a94b8edde5b413bf65213787e6833",
+      "verified_anchors": {
+        "unistem_alignment_map_count": 1,
+        "unistem_degree_track_count": 15,
+        "unistem_mapped_course_count": 86,
+        "unistem_pathway_count": 10
+      },
+      "zone_id": "satellite_desk"
     }
   },
   "schema": "living-settlement-sim/companion-labs-pin/1"

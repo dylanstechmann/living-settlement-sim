@@ -1,0 +1,55 @@
+{
+  "domain_summary": {
+    "curriculum_schema_version": "1.0",
+    "degree_track_ids": [
+      "track-applied-mathematics-quantitative-modeling",
+      "track-autonomous-labs-robotics",
+      "track-biomedical-engineering",
+      "track-chemical-bioprocess-materials-engineering",
+      "track-chemistry-analytical-materials-science",
+      "track-civil-structural-closed-loop-habitats",
+      "track-computer-science-scientific-ai-labs",
+      "track-electrical-computer-engineering",
+      "track-foundational-stem-engineering-core",
+      "track-lab-facilities-energy-nuclear-materials",
+      "track-mechanical-thermal-materials-engineering",
+      "track-molecular-drug-discovery-pharmacology",
+      "track-nuclear-engineering-radiation-systems",
+      "track-physics-optics-applied-biophysics",
+      "track-regenerative-medicine-bioengineering"
+    ],
+    "pathway_ids": [
+      "agriculture-construction-habitat-systems",
+      "biomedical-engineering",
+      "chemical-process-engineering",
+      "drug-discovery-translational-science",
+      "electrical-computer-engineering",
+      "geroscience-aging",
+      "jhu-regenerative-stem-cell-prerequisites",
+      "mechanical-engineering-robotics",
+      "science-mathematics-foundation",
+      "tissue-regenerative-medicine"
+    ],
+    "safety_boundaries": {
+      "academic_credit_or_equivalency_claimed": false,
+      "non_credential_planning_only": true
+    }
+  },
+  "schema": "living-settlement-sim/companion-lab-summary/1",
+  "source_commit_sha": "2942aec4bda54554c2edffea43fcda8c9dd5c711",
+  "source_files": {
+    "content/curriculum-map.json": {
+      "source_bytes": 75286,
+      "source_sha256": "72bc7fd982b703688cba9372331d89b0c3ded3dc55f592d643e69a509ee1d02d"
+    }
+  },
+  "source_ref": "origin/main",
+  "source_repo": "uniStemCourseSimulators",
+  "verified_anchors": {
+    "unistem_alignment_map_count": 1,
+    "unistem_degree_track_count": 15,
+    "unistem_mapped_course_count": 86,
+    "unistem_pathway_count": 10
+  },
+  "zone_id": "satellite_desk"
+}

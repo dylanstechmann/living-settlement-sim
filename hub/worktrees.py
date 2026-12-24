@@ -98,7 +98,31 @@ SYNCED_COMPANION_REPO_IDS: tuple[str, ...] = (
     "regen-workbench",
     "artificial-womb-models",
     "dog-walk-potty-machines",
+    "uniStemCourseSimulators",
+    "aerial-workload-study",
 )
+MAX_ARTIFACT_JSON_DEPTH = 64
+
+
+def _check_json_nesting_depth(value: Any, max_depth: int = MAX_ARTIFACT_JSON_DEPTH) -> None:
+    """Iteratively reject JSON payloads nested deeper than max_depth (Python 3.12 & 3.15+ safe)."""
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, dict):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})")
+            for child in node.values():
+                if isinstance(child, (dict, list)):
+                    stack.append((child, next_depth))
+        elif isinstance(node, list):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})")
+            for child in node:
+                if isinstance(child, (dict, list)):
+                    stack.append((child, next_depth))
 FORBIDDEN_ANAGEN_COUPLING_SLUG = "-".join(("geroscience", "compound", "atlas"))
 IRIS_FORBIDDEN_POOLING_KEYS = frozenset(
     {
@@ -2081,6 +2105,7 @@ class WorktreeManager:
             raise HubOperationError(413, "payload_too_large", "artifact request exceeds maximum size")
         try:
             body = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_json_constant)
+            _check_json_nesting_depth(body)
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise HubOperationError(400, "invalid_json", "invalid artifact request JSON") from exc
         if not isinstance(body, dict):
@@ -2108,6 +2133,7 @@ class WorktreeManager:
                     parse_constant=_reject_json_constant,
                     object_pairs_hook=_reject_duplicate_json_keys,
                 )
+                _check_json_nesting_depth(parsed_content)
             except (ValueError, RecursionError) as exc:
                 raise HubOperationError(400, "invalid_artifact_json", "artifact .json content is invalid") from exc
             if _contains_raw_save_schema(parsed_content):
@@ -2261,6 +2287,7 @@ class WorktreeManager:
                 parse_constant=_reject_json_constant,
                 object_pairs_hook=_reject_duplicate_json_keys,
             )
+            _check_json_nesting_depth(bundle)
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise HubOperationError(400, "invalid_json", "invalid promotion bundle JSON") from exc
 

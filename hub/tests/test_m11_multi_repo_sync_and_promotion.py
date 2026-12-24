@@ -68,7 +68,7 @@ def _make_base_bundle(
 
 
 def _create_companion_source_repos(ws: Path) -> dict[str, Path]:
-    """Create minimal realistic git repos for all 5 companion labs under ws."""
+    """Create minimal realistic git repos for all configured companion labs under ws."""
     repos: dict[str, Path] = {}
 
     repos["reversible-iris-color-change"] = init_temp_repo(
@@ -331,6 +331,109 @@ def _create_companion_source_repos(ws: Path) -> dict[str, Path]:
                     "bench_measurements": [],
                     "fixtures": [{"id": f"fx{i}"} for i in range(6)],
                     "ctp_protocol_matrix": [{"id": f"ctp0{i}"} for i in range(1, 7)],
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+    )
+
+    repos["uniStemCourseSimulators"] = init_temp_repo(
+        ws,
+        "uniStemCourseSimulators",
+        {
+            "content/curriculum-map.json": json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "description": "Source-grounded instructional planning map; no university equivalency or transfer credit.",
+                    "catalog_only": [],
+                    "pathways": [
+                        {
+                            "id": f"pathway-{i:02d}",
+                            "title": f"Pathway {i}",
+                            "description": "Self-study planning sequence",
+                            "course_ids": [f"course-{i * 7 + j:02d}" for j in range(7)],
+                        }
+                        for i in range(10)
+                    ],
+                    "alignment_maps": [{"id": "jhu-regenerative-stem-cell-technologies", "title": "Topic map"}],
+                    "degree_tracks": [
+                        {
+                            "id": f"track-{i:02d}",
+                            "title": f"Track {i}",
+                            "goal": "Self-study mastery",
+                            "non_credential_disclaimer": "Self-study only; no academic credit or degree certificate.",
+                            "foundation_course_ids": [f"course-{i * 7:02d}"],
+                            "core_course_ids": [f"course-{i * 7 + 1:02d}"],
+                            "advanced_or_queued_course_ids": [f"course-adv-{i:02d}", f"course-extra-{i:02d}"]
+                            if i < 8
+                            else [],
+                            "hands_on_projects": ["bench-1"],
+                        }
+                        for i in range(10)
+                    ],
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+    )
+
+    repos["aerial-workload-study"] = init_temp_repo(
+        ws,
+        "aerial-workload-study",
+        {
+            "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json": json.dumps(
+                {
+                    "schema": "aerial-multiday-recovery-and-16orbit-leo-audit/1",
+                    "construction_authorized": False,
+                    "controls_flight": False,
+                    "controls_robot": False,
+                    "habitability_assessed": False,
+                    "human_review_still_required": True,
+                    "physical_flight_ready": False,
+                    "physical_operation_authorized": False,
+                    "oce_wo_drn_001_headroom_hours_per_week": "0.480382",
+                    "summary": {
+                        "check_window_contained_zero_double_counting_verified": True,
+                        "day1_active_s3_peak_depth": 4,
+                        "day2_active_s3_peak_depth": 4,
+                        "day2_carryover_out_count": 2,
+                        "day2_full_backlog_drain_minutes": 800,
+                        "day3_active_s3_peak_depth": 4,
+                        "leo_16orbit_eclipse_collisions": 0,
+                        "leo_16orbit_eclipse_counterfactual_collisions": 3,
+                        "leo_16orbit_s0_downlink_count_per_day": 18,
+                        "peak_crew_review_day": "storm-day-3",
+                        "peak_crew_review_minutes_per_day": 50,
+                        "peak_cumulative_raw_audit_queue_depth": 10,
+                        "software_auto_clears_unconfirmed_or_overdue": False,
+                        "total_unmitigated_collisions": 0,
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+            "examples/settlement-preflight/settlement-007.json": json.dumps(
+                {
+                    "schema": "synthetic-aerial-settlement-preflight/2",
+                    "settlement": "007",
+                    "valid": True,
+                    "synthetic": True,
+                    "construction_authorized": False,
+                    "controls_flight": False,
+                    "controls_robot": False,
+                    "human_review_still_required": True,
+                    "physical_operation_authorized": False,
+                    "resolves_human_gate": False,
+                    "site_approved": False,
+                    "software_auto_clears_unconfirmed_or_overdue": False,
+                    "unsafe_io": False,
+                    "error_count": 0,
+                    "errors": [],
+                    "pin_count": 11,
+                    "pin_failures": 0,
+                    "checks": {f"chk_{i}": "pass" for i in range(12)},
                 },
                 indent=2,
             )
@@ -707,6 +810,12 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
             make_repo_spec("humanoid-robotics", hub_port=8701, zone_id="robot_workshop"),
             make_repo_spec("anagen", hub_port=8702, zone_id="regen_lab", feed_adapter="anagen"),
             make_repo_spec("bioprinting-workbench", hub_port=8703, zone_id="bioprinting_lab"),
+            make_repo_spec(
+                "uniStemCourseSimulators",
+                hub_port=8705,
+                zone_id="satellite_desk",
+                feed_adapter="unistem_course_simulators",
+            ),
             make_repo_spec("regen-workbench", hub_port=8708, zone_id="regen_lab"),
             make_repo_spec(
                 "artificial-womb-models",
@@ -731,6 +840,12 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
                 hub_port=8716,
                 zone_id="animal_pen",
                 feed_adapter="dog_walk_potty_machines",
+            ),
+            make_repo_spec(
+                "aerial-workload-study",
+                hub_port=8717,
+                zone_id="drone_lab",
+                feed_adapter="aerial_workload_study",
             ),
         ],
     )
@@ -874,14 +989,17 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
     assert by_id["bioprinting-workbench"]["ledger_promotion_count"] == 1
     assert by_id["anagen"]["drift_state"] == "dirty"
     assert by_id["anagen"]["intake_ready"] is False
-    assert by_id["artificial-womb-models"]["pinned"] is True
-    assert by_id["artificial-womb-models"]["intake_ready"] is False
-    assert by_id["dog-walk-potty-machines"]["pinned"] is True
-    assert by_id["dog-walk-potty-machines"]["intake_ready"] is False
-    assert sync_body["summary"]["pinned_repos"] == 8
-    assert len(sync_body["synced_companion_ids"]) == 8
-    assert "artificial-womb-models" in sync_body["synced_companion_ids"]
-    assert "dog-walk-potty-machines" in sync_body["synced_companion_ids"]
+    for ro_repo in (
+        "artificial-womb-models",
+        "dog-walk-potty-machines",
+        "uniStemCourseSimulators",
+        "aerial-workload-study",
+    ):
+        assert by_id[ro_repo]["pinned"] is True
+        assert by_id[ro_repo]["intake_ready"] is False
+        assert ro_repo in sync_body["synced_companion_ids"]
+    assert sync_body["summary"]["pinned_repos"] == 10
+    assert len(sync_body["synced_companion_ids"]) == 10
     assert sync_body["summary"]["total_promotions"] == 1
 
     # 7. Enriched /api/spectator/summary exposes read-only sync/promotion fields with zero leaks
@@ -889,7 +1007,7 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
     assert r_spec.status == 200
     spec_text = await r_spec.text()
     spec_body = json.loads(spec_text)
-    assert spec_body["sync_summary"]["pinned_repos"] == 8
+    assert spec_body["sync_summary"]["pinned_repos"] == 10
     assert len(spec_body["recent_promotions"]) == 1
     spec_repos = {r["id"]: r for r in spec_body["repos"]}
     assert spec_repos["bioprinting-workbench"]["drift_state"] == "ahead"

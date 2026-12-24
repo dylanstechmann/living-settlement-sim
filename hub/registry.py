@@ -36,6 +36,8 @@ VALID_FEED_ADAPTERS = frozenset(
         "base_editing_hub",
         "anagen",
         "dog_walk_potty_machines",
+        "unistem_course_simulators",
+        "aerial_workload_study",
     }
 )
 

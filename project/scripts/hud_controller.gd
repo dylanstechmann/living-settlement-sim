@@ -276,6 +276,7 @@ var _womb_temp_slider: HSlider = null
 var _womb_temp_spin: SpinBox = null
 var _womb_readout_label: RichTextLabel = null
 var _womb_warnings_label: RichTextLabel = null
+var _womb_pinned_evidence_label: RichTextLabel = null
 
 var _diaper_concept_opt: OptionButton = null
 var _diaper_concept_ids: Array[String] = []
@@ -303,6 +304,7 @@ var _act_tabs: TabContainer = null
 var _animal_readout_labels: Dictionary = {}
 var _animal_shelter_chk: CheckBox = null
 var _animal_warnings_label: RichTextLabel = null
+var _animal_pen_pinned_label: RichTextLabel = null
 var _sport_soccer_btn: Button = null
 var _sport_tennis_btn: Button = null
 var _sports_readout_label: RichTextLabel = null
@@ -524,6 +526,7 @@ var _sat_pay_bill_btn: Button = null
 var _sat_tabs: TabContainer = null
 var _sat_storm_banner: Label = null
 var _sat_status_label: Label = null
+var _sat_desk_pinned_label: RichTextLabel = null
 var _sat_consumable_stock_labels: Dictionary = {}
 var _sat_consumable_eta_labels: Dictionary = {}
 var _sat_pending_box: VBoxContainer = null
@@ -6246,6 +6249,20 @@ func _build_satellite_desk_modal() -> void:
 	ms_box.add_theme_constant_override("separation", 6)
 	ms_scroll.add_child(ms_box)
 
+	var sat_pin_card := PanelContainer.new()
+	sat_pin_card.name = "SatDeskPinnedCard"
+	sat_pin_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 5))
+	outer.add_child(sat_pin_card)
+	_sat_desk_pinned_label = RichTextLabel.new()
+	_sat_desk_pinned_label.name = "SatDeskPinnedLabel"
+	_sat_desk_pinned_label.bbcode_enabled = true
+	_sat_desk_pinned_label.fit_content = true
+	_sat_desk_pinned_label.scroll_active = false
+	_sat_desk_pinned_label.add_theme_font_size_override("normal_font_size", 11)
+	_sat_desk_pinned_label.add_theme_font_size_override("bold_font_size", 11)
+	_sat_desk_pinned_label.text = _format_sat_desk_pinned_bbcode()
+	sat_pin_card.add_child(_sat_desk_pinned_label)
+
 	_sat_status_label = Label.new()
 	_sat_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_sat_status_label.add_theme_font_size_override("font_size", 12)
@@ -7000,6 +7017,20 @@ func _build_bio_labs_modal() -> void:
 	_womb_warnings_label.scroll_active = false
 	wb_wc.add_child(_womb_warnings_label)
 
+	var wb_pc := PanelContainer.new()
+	wb_pc.name = "WombPinnedEvidenceCard"
+	wb_pc.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	wb_box.add_child(wb_pc)
+	_womb_pinned_evidence_label = RichTextLabel.new()
+	_womb_pinned_evidence_label.name = "WombPinnedEvidenceLabel"
+	_womb_pinned_evidence_label.bbcode_enabled = true
+	_womb_pinned_evidence_label.fit_content = true
+	_womb_pinned_evidence_label.scroll_active = false
+	_womb_pinned_evidence_label.add_theme_font_size_override("normal_font_size", 11)
+	_womb_pinned_evidence_label.add_theme_font_size_override("bold_font_size", 11)
+	_womb_pinned_evidence_label.text = _format_womb_and_iris_pinned_bbcode()
+	wb_pc.add_child(_womb_pinned_evidence_label)
+
 	# --- Tab 3: Diaper Machine (M01-M09 Open-Reference Concept Bench) ---
 	var dp_scroll := ScrollContainer.new()
 	dp_scroll.name = "Diaper Machine"
@@ -7301,6 +7332,20 @@ func _build_activities_modal() -> void:
 	_animal_warnings_label.fit_content = true
 	_animal_warnings_label.scroll_active = false
 	an_wc.add_child(_animal_warnings_label)
+
+	var an_pc := PanelContainer.new()
+	an_pc.name = "AnimalPenPinnedCard"
+	an_pc.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
+	an_box.add_child(an_pc)
+	_animal_pen_pinned_label = RichTextLabel.new()
+	_animal_pen_pinned_label.name = "AnimalPenPinnedLabel"
+	_animal_pen_pinned_label.bbcode_enabled = true
+	_animal_pen_pinned_label.fit_content = true
+	_animal_pen_pinned_label.scroll_active = false
+	_animal_pen_pinned_label.add_theme_font_size_override("normal_font_size", 11)
+	_animal_pen_pinned_label.add_theme_font_size_override("bold_font_size", 11)
+	_animal_pen_pinned_label.text = _format_animal_pen_pinned_bbcode()
+	an_pc.add_child(_animal_pen_pinned_label)
 
 	# --- Tab 1: Sports Court ---
 	var sp_scroll := ScrollContainer.new()
@@ -11033,7 +11078,7 @@ func _build_lab_workbench_modal() -> void:
 	sync_vb.add_child(sync_hdr_row)
 
 	var sync_title := Label.new()
-	sync_title.text = "MULTI-REPO SYNC & PROMOTION STATUS (8 PINNED LABS)"
+	sync_title.text = "MULTI-REPO SYNC & PROMOTION STATUS (10 PINNED LABS)"
 	sync_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sync_title.add_theme_font_size_override("font_size", 12)
 	sync_title.add_theme_color_override("font_color", COL_CYAN)
@@ -11285,6 +11330,7 @@ func _refresh_workbench_sync_summary(is_live: bool) -> void:
 		lines.append("[b]Offline Pinned Companion Labs (Outside->Inside manifests):[/b]")
 		var synced_ids: Array[String] = [
 			"humanoid-robotics",
+			"aerial-workload-study",
 			"anagen",
 			"artificial-womb-models",
 			"base-editing-hub",
@@ -11292,6 +11338,7 @@ func _refresh_workbench_sync_summary(is_live: bool) -> void:
 			"dog-walk-potty-machines",
 			"regen-workbench",
 			"reversible-iris-color-change",
+			"uniStemCourseSimulators",
 		]
 		for rid in synced_ids:
 			var sha := RobotFleetSim.read_pinned_companion_repo_sha(rid)
@@ -11310,4 +11357,96 @@ func _refresh_workbench_sync_summary(is_live: bool) -> void:
 				]
 			)
 	_wb_sync_summary_label.text = "\n".join(lines)
+
+
+func _format_womb_and_iris_pinned_bbcode() -> String:
+	var lines: Array[String] = ["[b]Pinned Companion Bio-Wing Evidence (Read-Only Offline Pins)[/b]"]
+	var awm := RobotFleetSim.read_pinned_companion_summary("artificial-womb-models")
+	if not awm.is_empty():
+		var a_va: Dictionary = awm.get("verified_anchors", {}) if awm.get("verified_anchors", null) is Dictionary else {}
+		var a_sha := str(awm.get("source_commit_sha", "")).left(8)
+		lines.append(
+			"  - [b]artificial-womb-models[/b] (%s): D29 Atlas %d sources, %d stages, %d transitions, %d claims, %d reqs | mean svc %.4f | simulation-only, non-clinical" % [
+				_escape_bbcode(a_sha),
+				int(a_va.get("awm_source_count", 0)),
+				int(a_va.get("awm_stage_count", 0)),
+				int(a_va.get("awm_transition_count", 0)),
+				int(a_va.get("awm_claim_count", 0)),
+				int(a_va.get("awm_requirement_count", 0)),
+				float(a_va.get("womb_mean_service_fraction", 0.0)),
+			]
+		)
+	var iris := RobotFleetSim.read_pinned_companion_summary("reversible-iris-color-change")
+	if not iris.is_empty():
+		var i_va: Dictionary = iris.get("verified_anchors", {}) if iris.get("verified_anchors", null) is Dictionary else {}
+		var i_ds: Dictionary = iris.get("domain_summary", {}) if iris.get("domain_summary", null) is Dictionary else {}
+		var i_sha := str(iris.get("source_commit_sha", "")).left(8)
+		lines.append(
+			"  - [b]reversible-iris-color-change[/b] (%s): MST %d probes | BACE triage %d rows (%d eligible / %d excluded) | assay: %s | non-clinical, candidate_promotion_allowed: false" % [
+				_escape_bbcode(i_sha),
+				int(i_va.get("iris_mst_probe_count", 0)),
+				int(i_va.get("iris_bace_triage_library_rows", 0)),
+				int(i_va.get("iris_bace_triage_docking_eligible", 0)),
+				int(i_va.get("iris_bace_triage_docking_excluded", 0)),
+				_escape_bbcode(str(i_ds.get("iris_bace_assay_status", "unknown"))),
+			]
+		)
+	return "\n".join(lines)
+
+
+func _format_animal_pen_pinned_bbcode() -> String:
+	var lines: Array[String] = ["[b]Pinned Companion Study: Dog Walk & Potty Machines (Read-Only Offline Pin)[/b]"]
+	var dwpm := RobotFleetSim.read_pinned_companion_summary("dog-walk-potty-machines")
+	if not dwpm.is_empty():
+		var va: Dictionary = dwpm.get("verified_anchors", {}) if dwpm.get("verified_anchors", null) is Dictionary else {}
+		var ds: Dictionary = dwpm.get("domain_summary", {}) if dwpm.get("domain_summary", null) is Dictionary else {}
+		var sha := str(dwpm.get("source_commit_sha", "")).left(8)
+		lines.append(
+			"  - [b]dog-walk-potty-machines[/b] (%s): %d concepts (D01-D06; Tier A %d / B %d / C %d) | HIL %d/%d (%s) | %d CTP fixtures | %d bench measurements" % [
+				_escape_bbcode(sha),
+				int(va.get("dwpm_machine_count", 0)),
+				int(va.get("dwpm_tier_a_count", 0)),
+				int(va.get("dwpm_tier_b_count", 0)),
+				int(va.get("dwpm_tier_c_count", 0)),
+				int(va.get("dwpm_hil_passed_count", 0)),
+				int(va.get("dwpm_hil_scenario_count", 0)),
+				_escape_bbcode(str(ds.get("overall_simulation_verdict", "unknown"))),
+				int(va.get("dwpm_ctp_fixture_count", 0)),
+				int(va.get("dwpm_bench_measurement_count", 0)),
+			]
+		)
+		lines.append(
+			"  - Safety boundary: hardware_status: unmeasured | veterinary/animal tested: false | simulation-only concept study"
+		)
+	return "\n".join(lines)
+
+
+func _format_sat_desk_pinned_bbcode() -> String:
+	var lines: Array[String] = ["[b]Pinned Satellite Desk & Orbital Companion Studies (Read-Only Offline Pins)[/b]"]
+	var uni := RobotFleetSim.read_pinned_companion_summary("uniStemCourseSimulators")
+	if not uni.is_empty():
+		var u_va: Dictionary = uni.get("verified_anchors", {}) if uni.get("verified_anchors", null) is Dictionary else {}
+		var u_sha := str(uni.get("source_commit_sha", "")).left(8)
+		lines.append(
+			"  - [b]uniStemCourseSimulators[/b] (%s): %d degree tracks, %d pathways, %d mapped courses | non-credential self-study planning only" % [
+				_escape_bbcode(u_sha),
+				int(u_va.get("unistem_degree_track_count", 0)),
+				int(u_va.get("unistem_pathway_count", 0)),
+				int(u_va.get("unistem_mapped_course_count", 0)),
+			]
+		)
+	var aws := RobotFleetSim.read_pinned_companion_summary("aerial-workload-study")
+	if not aws.is_empty():
+		var w_va: Dictionary = aws.get("verified_anchors", {}) if aws.get("verified_anchors", null) is Dictionary else {}
+		var w_sha := str(aws.get("source_commit_sha", "")).left(8)
+		lines.append(
+			"  - [b]aerial-workload-study[/b] (%s): LEO 16-orbit %d eclipse collisions, %d downlinks/day, %d preflight checks (%d pins) | controls_flight: false, simulation-only" % [
+				_escape_bbcode(w_sha),
+				int(w_va.get("aws_leo_16orbit_eclipse_collisions", 0)),
+				int(w_va.get("aws_leo_16orbit_downlinks_per_day", 0)),
+				int(w_va.get("aws_preflight_check_count", 0)),
+				int(w_va.get("aws_preflight_pin_count", 0)),
+			]
+		)
+	return "\n".join(lines)
 

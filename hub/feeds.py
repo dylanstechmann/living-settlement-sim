@@ -1507,6 +1507,188 @@ def _adapt_dog_walk_potty_machines(
     return anchors, extra, sources, errors
 
 
+def _adapt_unistem_course_simulators(
+    worktree: Path,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
+    rel = "content/curriculum-map.json"
+    doc, sha, err = _read_json_file(worktree, rel)
+    sources: list[dict[str, str]] = []
+    errors: list[str] = []
+    anchors: dict[str, Any] = {}
+    extra: dict[str, Any] = {
+        "non_credential_planning_only": True,
+        "academic_credit_or_equivalency_claimed": False,
+    }
+    if doc is None or sha is None:
+        return anchors, extra, sources, [err or f"missing {rel}"]
+
+    sources.append({"rel_path": rel, "sha256": sha})
+    try:
+        if doc.get("schema_version") != "1.0":
+            raise ValueError(f"unexpected schema_version {doc.get('schema_version')!r}")
+        pathways = doc.get("pathways")
+        degree_tracks = doc.get("degree_tracks")
+        alignment_maps = doc.get("alignment_maps")
+        if not isinstance(pathways, list) or not pathways:
+            raise TypeError("pathways must be a non-empty list")
+        if not isinstance(degree_tracks, list) or not degree_tracks:
+            raise TypeError("degree_tracks must be a non-empty list")
+        if not isinstance(alignment_maps, list):
+            raise TypeError("alignment_maps must be a list")
+
+        mapped_courses: set[str] = set()
+        pathway_ids: list[str] = []
+        for pw in pathways:
+            if not isinstance(pw, dict) or not isinstance(pw.get("id"), str) or not pw["id"].strip():
+                raise ValueError("pathway entry requires non-empty id")
+            pathway_ids.append(pw["id"].strip())
+            cids = pw.get("course_ids", [])
+            if not isinstance(cids, list):
+                raise TypeError("pathway course_ids must be a list")
+            for cid in cids:
+                if isinstance(cid, str) and cid.strip():
+                    mapped_courses.add(cid.strip())
+
+        degree_track_ids: list[str] = []
+        for dt in degree_tracks:
+            if not isinstance(dt, dict) or not isinstance(dt.get("id"), str) or not dt["id"].strip():
+                raise ValueError("degree_track entry requires non-empty id")
+            disc = dt.get("non_credential_disclaimer")
+            if not isinstance(disc, str) or not disc.strip():
+                raise ValueError("degree_track requires non-empty non_credential_disclaimer")
+            degree_track_ids.append(dt["id"].strip())
+            for key in ("foundation_course_ids", "core_course_ids", "advanced_or_queued_course_ids"):
+                cids = dt.get(key, [])
+                if not isinstance(cids, list):
+                    raise TypeError(f"degree_track {key} must be a list")
+                for cid in cids:
+                    if isinstance(cid, str) and cid.strip():
+                        mapped_courses.add(cid.strip())
+
+        anchors["unistem_degree_track_count"] = len(degree_tracks)
+        anchors["unistem_pathway_count"] = len(pathways)
+        anchors["unistem_alignment_map_count"] = len(alignment_maps)
+        anchors["unistem_mapped_course_count"] = len(mapped_courses)
+        extra["curriculum_schema_version"] = "1.0"
+        extra["degree_track_ids"] = sorted(degree_track_ids)
+        extra["pathway_ids"] = sorted(pathway_ids)
+    except (KeyError, TypeError, ValueError) as exc:
+        errors.append(f"parse error in {rel}: {exc}")
+
+    return anchors, extra, sources, errors
+
+
+def _adapt_aerial_workload_study(
+    worktree: Path,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
+    audit_rel = "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json"
+    pre_rel = "examples/settlement-preflight/settlement-007.json"
+    sources: list[dict[str, str]] = []
+    errors: list[str] = []
+    anchors: dict[str, Any] = {}
+    extra: dict[str, Any] = {
+        "construction_authorized": False,
+        "controls_flight": False,
+        "controls_robot": False,
+        "habitability_assessed": False,
+        "human_review_still_required": True,
+        "physical_flight_ready": False,
+        "physical_operation_authorized": False,
+        "simulation_only": True,
+    }
+
+    audit_doc, audit_sha, audit_err = _read_json_file(worktree, audit_rel)
+    if audit_doc is not None and audit_sha is not None:
+        sources.append({"rel_path": audit_rel, "sha256": audit_sha})
+        try:
+            if audit_doc.get("schema") != "aerial-multiday-recovery-and-16orbit-leo-audit/1":
+                raise ValueError(f"unexpected audit schema {audit_doc.get('schema')!r}")
+            for flag in (
+                "construction_authorized",
+                "controls_flight",
+                "controls_robot",
+                "habitability_assessed",
+                "physical_flight_ready",
+                "physical_operation_authorized",
+            ):
+                if audit_doc.get(flag) is not False:
+                    raise ValueError(f"{flag} must be False")
+            if audit_doc.get("human_review_still_required") is not True:
+                raise ValueError("human_review_still_required must be True")
+            summary = audit_doc.get("summary")
+            if not isinstance(summary, dict):
+                raise TypeError("summary must be an object")
+            if summary.get("software_auto_clears_unconfirmed_or_overdue") is not False:
+                raise ValueError("software_auto_clears_unconfirmed_or_overdue must be False")
+            leo_coll = _require_nonneg_int(
+                summary.get("leo_16orbit_eclipse_collisions"), "leo_16orbit_eclipse_collisions"
+            )
+            leo_dl = _require_nonneg_int(
+                summary.get("leo_16orbit_s0_downlink_count_per_day"), "leo_16orbit_s0_downlink_count_per_day"
+            )
+            day2_drain = _require_nonneg_int(
+                summary.get("day2_full_backlog_drain_minutes"), "day2_full_backlog_drain_minutes"
+            )
+            peak_rev = _require_nonneg_int(
+                summary.get("peak_crew_review_minutes_per_day"), "peak_crew_review_minutes_per_day"
+            )
+            unmit = _require_nonneg_int(summary.get("total_unmitigated_collisions"), "total_unmitigated_collisions")
+            anchors["aws_leo_16orbit_eclipse_collisions"] = leo_coll
+            anchors["aws_leo_16orbit_downlinks_per_day"] = leo_dl
+            anchors["aws_day2_backlog_drain_minutes"] = day2_drain
+            anchors["aws_peak_crew_review_minutes_per_day"] = peak_rev
+            anchors["aws_total_unmitigated_collisions"] = unmit
+            extra["audit_schema"] = str(audit_doc["schema"])
+            if isinstance(summary.get("peak_crew_review_day"), str):
+                extra["peak_crew_review_day"] = summary["peak_crew_review_day"]
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {audit_rel}: {exc}")
+    else:
+        errors.append(audit_err or f"missing {audit_rel}")
+
+    pre_doc, pre_sha, pre_err = _read_json_file(worktree, pre_rel)
+    if pre_doc is not None and pre_sha is not None:
+        sources.append({"rel_path": pre_rel, "sha256": pre_sha})
+        try:
+            if pre_doc.get("schema") != "synthetic-aerial-settlement-preflight/2":
+                raise ValueError(f"unexpected preflight schema {pre_doc.get('schema')!r}")
+            for flag in (
+                "construction_authorized",
+                "controls_flight",
+                "controls_robot",
+                "physical_operation_authorized",
+                "resolves_human_gate",
+                "site_approved",
+                "software_auto_clears_unconfirmed_or_overdue",
+                "unsafe_io",
+            ):
+                if pre_doc.get(flag) is not False:
+                    raise ValueError(f"{flag} must be False")
+            for flag in ("valid", "synthetic", "human_review_still_required"):
+                if pre_doc.get(flag) is not True:
+                    raise ValueError(f"{flag} must be True")
+            err_cnt = _require_nonneg_int(pre_doc.get("error_count"), "error_count")
+            pin_cnt = _require_nonneg_int(pre_doc.get("pin_count"), "pin_count")
+            pin_fail = _require_nonneg_int(pre_doc.get("pin_failures"), "pin_failures")
+            if err_cnt != 0 or pin_fail != 0:
+                raise ValueError("error_count and pin_failures must be 0")
+            checks = pre_doc.get("checks")
+            if not isinstance(checks, dict) or not checks:
+                raise TypeError("checks must be a non-empty object")
+            if not all(isinstance(k, str) and v == "pass" for k, v in checks.items()):
+                raise ValueError("all preflight checks must be 'pass'")
+            anchors["aws_preflight_check_count"] = len(checks)
+            anchors["aws_preflight_pin_count"] = pin_cnt
+            anchors["aws_preflight_error_count"] = err_cnt
+            extra["preflight_schema"] = str(pre_doc["schema"])
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {pre_rel}: {exc}")
+    elif pre_err and not pre_err.startswith("missing file:"):
+        errors.append(pre_err)
+
+    return anchors, extra, sources, errors
+
+
 _ADAPTER_DISPATCH = {
     "rural_florida_agriculture": _adapt_rural_florida,
     "follow_me_drone_agent": _adapt_follow_me_drone,
@@ -1520,6 +1702,8 @@ _ADAPTER_DISPATCH = {
     "base_editing_hub": _adapt_base_editing_hub,
     "anagen": _adapt_anagen,
     "dog_walk_potty_machines": _adapt_dog_walk_potty_machines,
+    "unistem_course_simulators": _adapt_unistem_course_simulators,
+    "aerial_workload_study": _adapt_aerial_workload_study,
 }
 
 
