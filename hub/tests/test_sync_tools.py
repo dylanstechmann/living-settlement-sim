@@ -1398,3 +1398,18 @@ def test_companion_specs_default_refs_track_main_for_merged_labs() -> None:
     assert sync_companion_labs.COMPANION_SPECS["anagen"]["default_ref"] == "origin/agy/settlement-007"
 
 
+def test_soft_contact_scripts_pin_mujoco_version_matching_tools_lock() -> None:
+    repo_root = sync_companion_labs.REPO_ROOT
+    tools_lock = json.loads((repo_root / "project/tools.lock.json").read_text(encoding="ascii"))
+    locked_ver = tools_lock["artifacts"]["mujoco_wasm"]["version"]
+    assert locked_ver == "4.1.0"
+
+    benches = json.loads((repo_root / "project/data/soft-contact-benches.json").read_text(encoding="ascii"))
+    assert benches["mujoco_version"] == locked_ver
+
+    expected_pin = f'"mujoco=={locked_ver}"'
+    for rel in ("soft_contact/verify_mjcf.py", "soft_contact/mujoco_sidecar.py"):
+        header = (repo_root / rel).read_text(encoding="ascii")[:400]
+        assert expected_pin in header, f"{rel} must pin {expected_pin} in PEP 723 dependencies"
+        assert '"mujoco>=' not in header, f"{rel} must not leave mujoco minor version unpinned"
+

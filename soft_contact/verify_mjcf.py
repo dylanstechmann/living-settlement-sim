@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["mujoco>=4.1,<5", "numpy>=1.26"]
+# dependencies = ["mujoco==4.1.0", "numpy>=1.26"]
 # ///
 """Compile, audit, physics-sweep, and emit/verify MuJoCo 4.1.0 soft-contact benches.
 
