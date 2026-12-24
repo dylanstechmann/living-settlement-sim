@@ -352,6 +352,18 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         ? this._call("focusAnthroCamera", [robotId, preset])
         : this._call("focusAnthroCamera", [robotId]);
     },
+    getShowcaseClips: function() { return this._call("getShowcaseClips", []); },
+    playShowcaseClip: function(clipId, loop) {
+      if (arguments.length >= 2) return this._call("playShowcaseClip", [clipId, loop]);
+      if (arguments.length >= 1) return this._call("playShowcaseClip", [clipId]);
+      return this._call("playShowcaseClip", []);
+    },
+    seekShowcaseClip: function(timeSec) { return this._call("seekShowcaseClip", [timeSec]); },
+    stopShowcaseClip: function(restoreStand) {
+      return arguments.length >= 1
+        ? this._call("stopShowcaseClip", [restoreStand])
+        : this._call("stopShowcaseClip", []);
+    },
     selectSoftContactBench: function(benchId) { return this._call("selectSoftContactBench", [benchId]); },
     setSoftContactCommand: function(targetForceN, speed, compliance, positionMm) {
       return this._call("setSoftContactCommand", [targetForceN, speed, compliance, positionMm]);
@@ -1281,6 +1293,47 @@ func reset_motor_lab_stand() -> Dictionary:
 		return {"ok": false, "reason": "anthro_bridge_unavailable"}
 	anthro_bridge.bind_robot_visuals(robot_visuals)
 	var res := anthro_bridge.reset_stand()
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func get_showcase_clips() -> Array:
+	if anthro_bridge == null:
+		return []
+	anthro_bridge.ensure_data_loaded()
+	return anthro_bridge.get_showcase_clips()
+
+
+func play_showcase_clip(clip_id: String = "", loop: bool = true) -> Dictionary:
+	if anthro_bridge == null:
+		return {"ok": false, "reason": "anthro_bridge_unavailable"}
+	anthro_bridge.bind_robot_visuals(robot_visuals)
+	var res := anthro_bridge.play_showcase_clip(clip_id, loop)
+	if hud != null:
+		hud.sync_motor_lab_controls_from_bridge()
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func seek_showcase_clip(time_s: float) -> Dictionary:
+	if anthro_bridge == null:
+		return {"ok": false, "reason": "anthro_bridge_unavailable"}
+	anthro_bridge.bind_robot_visuals(robot_visuals)
+	var res := anthro_bridge.seek_showcase_clip(time_s)
+	if hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
+
+
+func stop_showcase_clip(restore_stand: bool = true) -> Dictionary:
+	if anthro_bridge == null:
+		return {"ok": false, "reason": "anthro_bridge_unavailable"}
+	anthro_bridge.bind_robot_visuals(robot_visuals)
+	var res := anthro_bridge.stop_showcase_clip(restore_stand)
 	if hud != null:
 		hud.refresh_hud()
 	_push_js_bridge_state()
@@ -3595,6 +3648,22 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 			var fc_rid := _arg_str(args, 0, "atlas-01")
 			var fc_preset := _arg_str(args, 1, "full")
 			result = focus_anthro_camera(fc_rid, fc_preset)
+
+		"getShowcaseClips":
+			result = get_showcase_clips()
+
+		"playShowcaseClip":
+			var sc_cid := _arg_str(args, 0, "")
+			var sc_loop := _arg_bool(args, 1, true)
+			result = play_showcase_clip(sc_cid, sc_loop)
+
+		"seekShowcaseClip":
+			var sc_t := _arg_float(args, 0, 0.0)
+			result = seek_showcase_clip(sc_t)
+
+		"stopShowcaseClip":
+			var sc_restore := _arg_bool(args, 0, true)
+			result = stop_showcase_clip(sc_restore)
 
 		"selectSoftContactBench":
 			var bid := _arg_str(args, 0, "")

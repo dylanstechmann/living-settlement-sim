@@ -90,6 +90,8 @@ echo "[export_all] Checking vendored Anthro-01 humanoid model artifacts (pinned-
 python3 -B "${SCRIPT_DIR}/sync_humanoid_model.py" --check --offline
 echo "[export_all] Checking pinned companion lab extracts (pinned-offline)..."
 python3 -B "${SCRIPT_DIR}/sync_companion_labs.py" --check --offline
+echo "[export_all] Checking vendored Anthro-01 showcase motion clips (pinned-offline)..."
+python3 -B "${SCRIPT_DIR}/sync_anthro_showcase.py" --check --offline
 
 echo "[export_all] Verifying pinned Godot 4.7.2-stable binary and export templates..."
 GODOT_BIN="${GODOT_BIN:-$("${SCRIPT_DIR}/install_godot.sh" --check --cache-dir "${CACHE_BASE}")}"

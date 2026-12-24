@@ -57,18 +57,18 @@
       "zone_id": "bio_wing"
     },
     "bioprinting-workbench": {
-      "source_commit_sha": "32cd136916e53e5060c38f96394fd707768dde2d",
+      "source_commit_sha": "e0868a5fb59716db6402ed48d7c44381ed7742f5",
       "source_files": {
         "examples/settlement-007/virtual-cell-exchange/bundle.json": {
           "source_bytes": 14443,
           "source_sha256": "3cff6b67dd222241d83042abe0577b2b644e0b4b9e0526278742db9d190d838e"
         }
       },
-      "source_ref": "origin/agy/settlement-007",
+      "source_ref": "origin/main",
       "source_repo": "bioprinting-workbench",
-      "summary_bytes": 1159,
+      "summary_bytes": 1145,
       "summary_relpath": "project/data/companions/bioprinting-workbench.summary.json",
-      "summary_sha256": "e308c4b9f33302c744299c4d3b404a9aeb791afc8aa55a26ca6c933061265678",
+      "summary_sha256": "947a0a226277ac81a8dce464456db6122d87655571736db8ec0f9cdc50a28ad9",
       "verified_anchors": {
         "bioprint_exchange_artifact_count": 4,
         "bioprint_exchange_query_count": 2,

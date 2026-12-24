@@ -2552,6 +2552,83 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         resetWorkerSnap.anthroAllFinite === true,
       `Pass C: resetMotorLabStand() triggered worker error or fallback: snap=${JSON.stringify(resetWorkerSnap)}, post=${JSON.stringify(postResetErrorCheck)}`
     );
+    // 12c-bis. Vendored 15-clip Anthro-01 Showcase Clip Replay E2E (hierarchical fruit_juicing_gru + pancake_cooking_gru)
+    const showcaseClips = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.getShowcaseClips()
+    );
+    assert(
+      Array.isArray(showcaseClips) && showcaseClips.length === 15,
+      `Pass C: expected 15 vendored showcase clips, got ${Array.isArray(showcaseClips) ? showcaseClips.length : typeof showcaseClips}`
+    );
+    const fjClipEntry = showcaseClips.find((c) => c && c.clip_id === 'fruit_juicing_gru');
+    const pcClipEntry = showcaseClips.find((c) => c && c.clip_id === 'pancake_cooking_gru');
+    assert(
+      fjClipEntry &&
+        fjClipEntry.controller_type === 'neural_hierarchical_gru' &&
+        pcClipEntry &&
+        pcClipEntry.controller_type === 'neural_decoupled_gru',
+      `Pass C: missing expected M31/M32 showcase clips: fj=${JSON.stringify(fjClipEntry)}, pc=${JSON.stringify(pcClipEntry)}`
+    );
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.focusAnthroCamera('atlas-01', 'full');
+      window.__LIVING_SETTLEMENT__.playShowcaseClip('fruit_juicing_gru', true);
+      window.__LIVING_SETTLEMENT__.seekShowcaseClip(13.0);
+    });
+    await waitFrames(page, 350);
+    const fjShowcaseState = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.getAnthroState()
+    );
+    assert(
+      fjShowcaseState &&
+        fjShowcaseState.anthro_mode === 'showcase_clip_replay' &&
+        fjShowcaseState.showcase &&
+        fjShowcaseState.showcase.clip_id === 'fruit_juicing_gru' &&
+        fjShowcaseState.showcase.simulation_only === true &&
+        fjShowcaseState.showcase.physical_operation_authorized === false,
+      `Pass C: unexpected fruit_juicing_gru showcase state: ${JSON.stringify(fjShowcaseState)}`
+    );
+    const showcaseFruitShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'motor-lab-showcase-fruit-juicing-gru.png'
+    );
+
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.playShowcaseClip('pancake_cooking_gru', true);
+      window.__LIVING_SETTLEMENT__.seekShowcaseClip(8.2);
+    });
+    await waitFrames(page, 350);
+    const pcShowcaseState = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.getAnthroState()
+    );
+    assert(
+      pcShowcaseState &&
+        pcShowcaseState.anthro_mode === 'showcase_clip_replay' &&
+        pcShowcaseState.showcase &&
+        pcShowcaseState.showcase.clip_id === 'pancake_cooking_gru' &&
+        pcShowcaseState.showcase.simulation_only === true,
+      `Pass C: unexpected pancake_cooking_gru showcase state: ${JSON.stringify(pcShowcaseState)}`
+    );
+    const showcasePancakeShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'motor-lab-showcase-pancake-cooking-gru.png'
+    );
+
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.stopShowcaseClip(true);
+    });
+    await waitFrames(page, 250);
+    const showcaseStoppedState = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.getAnthroState()
+    );
+    assert(
+      showcaseStoppedState &&
+        showcaseStoppedState.showcase &&
+        showcaseStoppedState.showcase.active === false,
+      `Pass C: stopShowcaseClip(true) did not deactivate showcase mode: ${JSON.stringify(showcaseStoppedState)}`
+    );
+
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.closeMotorLab();
     });
@@ -3427,6 +3504,14 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         exactTendonMode: stateExactWraps.anthroMode,
         exactTendonWrapPoints: stateExactWraps.anthroWrapPoints,
         coveringToggleVerified: true,
+        showcaseClipReplay: {
+          clipCount: showcaseClips.length,
+          fruitJuicingController: fjClipEntry.controller_type,
+          pancakeCookingController: pcClipEntry.controller_type,
+          fruitJuicingShot: showcaseFruitShot.stats,
+          pancakeCookingShot: showcasePancakeShot.stats,
+          stoppedCleanly: true,
+        },
       },
       milestone8FleetCoveringsAndLabDispatch: {
         offlineBioExperimentReason: offlineBioExpRes.reason || offlineBioExpRes.error,

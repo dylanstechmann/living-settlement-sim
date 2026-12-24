@@ -686,7 +686,7 @@ COMPANION_SPECS: dict[str, dict[str, Any]] = {
         "extractor": _extract_base_editing_hub,
     },
     "bioprinting-workbench": {
-        "default_ref": "origin/agy/settlement-007",
+        "default_ref": "origin/main",
         "zone_id": "bioprinting_lab",
         "sources": (
             "examples/settlement-007/virtual-cell-exchange/bundle.json",
