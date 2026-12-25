@@ -64,11 +64,35 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 		"regen-workbench",
 		"artificial-womb-models",
 		"dog-walk-potty-machines",
+		"uniStemCourseSimulators",
+		"aerial-workload-study",
 	]
 	for rid in companion_ids:
 		var sha := RobotFleetSim.read_pinned_companion_repo_sha(rid)
 		t.assert_true(RobotFleetSim.is_valid_nonzero_hex_sha(sha), "%s has valid 40-hex pinned SHA" % rid)
 		t.assert_true(sha != anthro_sha, "%s pinned SHA does not match humanoid-robotics Anthro SHA" % rid)
+
+	# read_pinned_companion_summary loads pinned summary JSON safely and rejects traversal/unknown IDs
+	var awm_sum := RobotFleetSim.read_pinned_companion_summary("artificial-womb-models")
+	t.assert_eq(int((awm_sum.get("verified_anchors", {}) as Dictionary).get("awm_source_count", 0)), 54, "AWM summary reports 54 D29 sources")
+	var dwpm_sum := RobotFleetSim.read_pinned_companion_summary("dog-walk-potty-machines")
+	t.assert_eq(int((dwpm_sum.get("verified_anchors", {}) as Dictionary).get("dwpm_hil_passed_count", 0)), 17, "DWPM summary reports 17 HIL passes")
+	var iris_sum := RobotFleetSim.read_pinned_companion_summary("reversible-iris-color-change")
+	t.assert_eq(int((iris_sum.get("verified_anchors", {}) as Dictionary).get("iris_bace_triage_library_rows", 0)), 93, "Iris summary reports 93 BACE triage rows")
+	var uni_sum := RobotFleetSim.read_pinned_companion_summary("uniStemCourseSimulators")
+	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_degree_track_count", 0)), 15, "uniStem summary reports 15 degree tracks")
+	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_mapped_course_count", 0)), 86, "uniStem summary reports 86 mapped courses")
+	var aws_sum := RobotFleetSim.read_pinned_companion_summary("aerial-workload-study")
+	t.assert_eq(int((aws_sum.get("verified_anchors", {}) as Dictionary).get("aws_preflight_check_count", 0)), 12, "AWS summary reports 12 preflight checks")
+	t.assert_eq(int((aws_sum.get("verified_anchors", {}) as Dictionary).get("aws_leo_16orbit_eclipse_collisions", -1)), 0, "AWS summary reports 0 LEO eclipse collisions")
+	for bad_rid in ["", "../catalog", "a/b", "a\\b", "nonexistent-repo"]:
+		t.assert_true(RobotFleetSim.read_pinned_companion_summary(bad_rid).is_empty(), "read_pinned_companion_summary rejects %s" % bad_rid)
+
+	# Cache isolation: mutating a returned summary dictionary must not corrupt subsequent reads
+	var awm_mut := RobotFleetSim.read_pinned_companion_summary("artificial-womb-models")
+	awm_mut["source_commit_sha"] = "mutated"
+	var awm_fresh := RobotFleetSim.read_pinned_companion_summary("artificial-womb-models")
+	t.assert_true(str(awm_fresh.get("source_commit_sha", "")) != "mutated", "read_pinned_companion_summary returns isolated copy")
 
 	t.assert_eq(RobotFleetSim.read_pinned_companion_repo_sha("rural-florida-agriculture"), "", "unpinned repo returns empty SHA")
 	t.assert_eq(RobotFleetSim.read_pinned_companion_repo_sha("nonexistent-repo"), "", "unknown repo returns empty SHA")
@@ -212,12 +236,13 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_eq(str(rg_art.get("repo_id", "")), "regen-workbench", "regen artifact targets regen-workbench")
 	t.assert_true(str(rg_art.get("filename", "")).ends_with(".json"), "regen artifact filename ends with .json")
 
-	# LabWorkbenchPanel offline sync summary lists all 8 pinned labs
+	# LabWorkbenchPanel offline sync summary lists all 10 pinned labs
 	hud.open_panel("lab_workbench")
 	t.assert_true(hud._wb_sync_summary_label != null, "WorkbenchSyncSummaryLabel exists")
 	var txt := hud._wb_sync_summary_label.text
 	for rid in [
 		"humanoid-robotics",
+		"aerial-workload-study",
 		"anagen",
 		"artificial-womb-models",
 		"base-editing-hub",
@@ -225,13 +250,19 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		"dog-walk-potty-machines",
 		"regen-workbench",
 		"reversible-iris-color-change",
+		"uniStemCourseSimulators",
 	]:
 		t.assert_true(txt.contains(rid), "WorkbenchSyncSummaryLabel mentions %s offline" % rid)
 
 	# Read-only pinned labs without upstream intake directions must display "read-only pin"
 	# and never leak all 24 unrelated promotion directions from other repos.
 	var rendered_lines := txt.split("\n")
-	for ro_rid in ["artificial-womb-models", "dog-walk-potty-machines"]:
+	for ro_rid in [
+		"artificial-womb-models",
+		"dog-walk-potty-machines",
+		"uniStemCourseSimulators",
+		"aerial-workload-study",
+	]:
 		var matched_line := ""
 		for line in rendered_lines:
 			if line.contains(ro_rid):
@@ -241,6 +272,49 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_true(matched_line.contains("directions: read-only pin"), "%s shows read-only pin" % ro_rid)
 		t.assert_false(matched_line.contains("benchmark_run"), "%s must not show benchmark_run" % ro_rid)
 		t.assert_false(matched_line.contains("pk_optics_scenario"), "%s must not show pk_optics_scenario" % ro_rid)
+
+	# Milestone 14 offline-ready in-game pinned-lab evidence cards
+	hud.open_panel("bio_labs")
+	var womb_pin_lbl := hud.find_child("WombPinnedEvidenceLabel", true, false) as RichTextLabel
+	t.assert_true(womb_pin_lbl != null, "BioLabsPanel includes WombPinnedEvidenceLabel")
+	if womb_pin_lbl != null:
+		var wtxt := womb_pin_lbl.text
+		t.assert_true(_is_pure_ascii(wtxt), "WombPinnedEvidenceLabel is pure ASCII")
+		t.assert_true(wtxt.contains("54 sources") and wtxt.contains("7 stages"), "WombPinnedEvidenceLabel shows AWM D29 counts")
+		t.assert_true(wtxt.contains("93") and wtxt.contains("designed_not_executed"), "WombPinnedEvidenceLabel shows Iris Waves 7-24 counts")
+		t.assert_true(wtxt.contains("non-clinical"), "WombPinnedEvidenceLabel states non-clinical boundary")
+
+	hud.open_panel("activities")
+	var pen_pin_lbl := hud.find_child("AnimalPenPinnedLabel", true, false) as RichTextLabel
+	t.assert_true(pen_pin_lbl != null, "ActivitiesPanel includes AnimalPenPinnedLabel")
+	if pen_pin_lbl != null:
+		var ptxt := pen_pin_lbl.text
+		t.assert_true(_is_pure_ascii(ptxt), "AnimalPenPinnedLabel is pure ASCII")
+		t.assert_true(ptxt.contains("D01-D06") and ptxt.contains("17/17"), "AnimalPenPinnedLabel shows DWPM concepts and HIL count")
+		t.assert_true(ptxt.contains("ALL_17_SIMULATED_PASS") and ptxt.contains("unmeasured"), "AnimalPenPinnedLabel shows verdict and unmeasured boundary")
+		t.assert_true(ptxt.contains("veterinary/animal tested: false"), "AnimalPenPinnedLabel states veterinary_or_animal_tested=false")
+
+	hud.open_panel("satellite_desk")
+	var sat_pin_lbl := hud.find_child("SatDeskPinnedLabel", true, false) as RichTextLabel
+	t.assert_true(sat_pin_lbl != null, "SatelliteDeskPanel includes SatDeskPinnedLabel")
+	if sat_pin_lbl != null:
+		var stxt := sat_pin_lbl.text
+		t.assert_true(_is_pure_ascii(stxt), "SatDeskPinnedLabel is pure ASCII")
+		t.assert_true(stxt.contains("15 degree tracks") and stxt.contains("86 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 14 counts")
+		t.assert_true(stxt.contains("non-credential"), "SatDeskPinnedLabel states non-credential boundary")
+		t.assert_true(stxt.contains("0 eclipse collisions") and stxt.contains("18 downlinks/day") and stxt.contains("12 preflight checks"), "SatDeskPinnedLabel shows aerial-workload-study counts")
+		t.assert_true(stxt.contains("controls_flight: false"), "SatDeskPinnedLabel states controls_flight=false")
+
+	# Offline pinned-lab evidence cards must be populated once at modal build time, even when sim == null
+	var hud_no_sim := HudController.new()
+	t.tree.root.add_child(hud_no_sim)
+	var wb_lbl0 := hud_no_sim.find_child("WombPinnedEvidenceLabel", true, false) as RichTextLabel
+	var pen_lbl0 := hud_no_sim.find_child("AnimalPenPinnedLabel", true, false) as RichTextLabel
+	var sat_lbl0 := hud_no_sim.find_child("SatDeskPinnedLabel", true, false) as RichTextLabel
+	t.assert_true(wb_lbl0 != null and wb_lbl0.text.contains("54 sources"), "WombPinnedEvidenceLabel populated at build time with sim == null")
+	t.assert_true(pen_lbl0 != null and pen_lbl0.text.contains("D01-D06"), "AnimalPenPinnedLabel populated at build time with sim == null")
+	t.assert_true(sat_lbl0 != null and sat_lbl0.text.contains("15 degree tracks"), "SatDeskPinnedLabel populated at build time with sim == null")
+	_free_node(hud_no_sim)
 
 	_free_node(hud)
 	_free_node(hub)

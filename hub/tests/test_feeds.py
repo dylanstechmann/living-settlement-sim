@@ -674,3 +674,191 @@ def test_milestone13_feeds_fail_closed_on_bad_types_nan_and_safety_violations(tm
     assert "iris_bace_assay_sourcing_rows" not in iris_feed["verified_anchors"]
     assert iris_feed["data"].get("candidate_promotion_allowed", False) is False
     assert iris_feed["data"].get("assay_executed", False) is False
+
+
+def test_unistem_and_aerial_workload_study_feeds_and_fail_closed(tmp_path: Path) -> None:
+    from hub.feeds import compute_repo_feed
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    unistem_ok = init_temp_repo(
+        ws,
+        "uniStemCourseSimulators",
+        {
+            "content/curriculum-map.json": json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "description": "Self-study planning map only.",
+                    "pathways": [
+                        {"id": f"pw-{i}", "title": f"PW {i}", "course_ids": [f"c-{i}-{j}" for j in range(3)]}
+                        for i in range(4)
+                    ],
+                    "alignment_maps": [{"id": "jhu-map"}],
+                    "degree_tracks": [
+                        {
+                            "id": f"dt-{i}",
+                            "title": f"Track {i}",
+                            "non_credential_disclaimer": "Self-study only; no academic credit.",
+                            "foundation_course_ids": [f"c-{i}-0"],
+                            "core_course_ids": [f"c-extra-{i}"],
+                            "advanced_or_queued_course_ids": [],
+                        }
+                        for i in range(3)
+                    ],
+                }
+            )
+        },
+    )
+
+    aws_ok = init_temp_repo(
+        ws,
+        "aerial-workload-study",
+        {
+            "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json": json.dumps(
+                {
+                    "schema": "aerial-multiday-recovery-and-16orbit-leo-audit/1",
+                    "construction_authorized": False,
+                    "controls_flight": False,
+                    "controls_robot": False,
+                    "habitability_assessed": False,
+                    "human_review_still_required": True,
+                    "physical_flight_ready": False,
+                    "physical_operation_authorized": False,
+                    "summary": {
+                        "day2_full_backlog_drain_minutes": 800,
+                        "leo_16orbit_eclipse_collisions": 0,
+                        "leo_16orbit_s0_downlink_count_per_day": 18,
+                        "peak_crew_review_day": "storm-day-3",
+                        "peak_crew_review_minutes_per_day": 50,
+                        "software_auto_clears_unconfirmed_or_overdue": False,
+                        "total_unmitigated_collisions": 0,
+                    },
+                }
+            ),
+            "examples/settlement-preflight/settlement-007.json": json.dumps(
+                {
+                    "schema": "synthetic-aerial-settlement-preflight/2",
+                    "settlement": "007",
+                    "valid": True,
+                    "synthetic": True,
+                    "construction_authorized": False,
+                    "controls_flight": False,
+                    "controls_robot": False,
+                    "human_review_still_required": True,
+                    "physical_operation_authorized": False,
+                    "resolves_human_gate": False,
+                    "site_approved": False,
+                    "software_auto_clears_unconfirmed_or_overdue": False,
+                    "unsafe_io": False,
+                    "error_count": 0,
+                    "pin_count": 11,
+                    "pin_failures": 0,
+                    "checks": {f"chk_{i}": "pass" for i in range(12)},
+                }
+            ),
+        },
+    )
+
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "uniStemCourseSimulators",
+                    hub_port=8705,
+                    zone_id="satellite_desk",
+                    feed_adapter="unistem_course_simulators",
+                ),
+                make_repo_spec(
+                    "aerial-workload-study",
+                    hub_port=8717,
+                    zone_id="drone_lab",
+                    feed_adapter="aerial_workload_study",
+                ),
+            ],
+        },
+        workspace_dir=ws,
+    )
+
+    uni_feed = compute_repo_feed(reg.by_id["uniStemCourseSimulators"], unistem_ok)
+    assert uni_feed["available"] is True
+    assert uni_feed["errors"] == []
+    assert uni_feed["verified_anchors"]["unistem_degree_track_count"] == 3
+    assert uni_feed["verified_anchors"]["unistem_pathway_count"] == 4
+    assert uni_feed["verified_anchors"]["unistem_alignment_map_count"] == 1
+    assert uni_feed["verified_anchors"]["unistem_mapped_course_count"] == 15
+    assert uni_feed["data"]["non_credential_planning_only"] is True
+    assert uni_feed["data"]["academic_credit_or_equivalency_claimed"] is False
+
+    aws_feed = compute_repo_feed(reg.by_id["aerial-workload-study"], aws_ok)
+    assert aws_feed["available"] is True
+    assert aws_feed["errors"] == []
+    assert aws_feed["verified_anchors"]["aws_leo_16orbit_eclipse_collisions"] == 0
+    assert aws_feed["verified_anchors"]["aws_leo_16orbit_downlinks_per_day"] == 18
+    assert aws_feed["verified_anchors"]["aws_day2_backlog_drain_minutes"] == 800
+    assert aws_feed["verified_anchors"]["aws_preflight_check_count"] == 12
+    assert aws_feed["verified_anchors"]["aws_preflight_pin_count"] == 11
+    assert aws_feed["data"]["controls_flight"] is False
+    assert aws_feed["data"]["physical_operation_authorized"] is False
+
+    # Fail-closed violations must surface in errors and suppress unvalidated anchors
+    (unistem_ok / "content/curriculum-map.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "pathways": [{"id": "pw-0", "course_ids": ["c0"]}],
+                "alignment_maps": [],
+                "degree_tracks": [{"id": "dt-0", "non_credential_disclaimer": ""}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    uni_bad_feed = compute_repo_feed(reg.by_id["uniStemCourseSimulators"], unistem_ok)
+    assert len(uni_bad_feed["errors"]) >= 1
+    assert "unistem_degree_track_count" not in uni_bad_feed["verified_anchors"]
+
+    (aws_ok / "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json").write_text(
+        json.dumps(
+            {
+                "schema": "aerial-multiday-recovery-and-16orbit-leo-audit/1",
+                "construction_authorized": False,
+                "controls_flight": True,
+                "controls_robot": False,
+                "habitability_assessed": False,
+                "human_review_still_required": True,
+                "physical_flight_ready": False,
+                "physical_operation_authorized": False,
+                "summary": {"leo_16orbit_s0_downlink_count_per_day": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (aws_ok / "examples/settlement-preflight/settlement-007.json").write_text(
+        json.dumps(
+            {
+                "schema": "synthetic-aerial-settlement-preflight/2",
+                "valid": True,
+                "synthetic": True,
+                "construction_authorized": False,
+                "controls_flight": False,
+                "controls_robot": False,
+                "human_review_still_required": True,
+                "physical_operation_authorized": False,
+                "resolves_human_gate": False,
+                "site_approved": False,
+                "software_auto_clears_unconfirmed_or_overdue": False,
+                "unsafe_io": False,
+                "error_count": 0,
+                "pin_count": 11,
+                "pin_failures": 0,
+                "checks": {"chk_0": "fail"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    aws_bad_feed = compute_repo_feed(reg.by_id["aerial-workload-study"], aws_ok)
+    assert len(aws_bad_feed["errors"]) >= 2
+    assert "aws_leo_16orbit_downlinks_per_day" not in aws_bad_feed["verified_anchors"]
+    assert "aws_preflight_check_count" not in aws_bad_feed["verified_anchors"]
+    assert aws_bad_feed["data"]["controls_flight"] is False

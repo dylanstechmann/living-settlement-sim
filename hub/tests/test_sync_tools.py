@@ -762,6 +762,111 @@ def _create_bare_companion_remotes(tmp_path: Path, *, include_iris_stress: bool 
         branch="main",
     )
 
+    work_repos["uniStemCourseSimulators"] = init_temp_repo(
+        work_root,
+        "uniStemCourseSimulators",
+        {
+            "content/curriculum-map.json": json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "description": "Source-grounded instructional planning map; no university equivalency or transfer credit.",
+                    "catalog_only": [],
+                    "pathways": [
+                        {
+                            "id": f"pathway-{i:02d}",
+                            "title": f"Pathway {i}",
+                            "description": "Self-study planning sequence",
+                            "course_ids": [f"course-{i * 7 + j:02d}" for j in range(7)],
+                        }
+                        for i in range(10)
+                    ],
+                    "alignment_maps": [{"id": "jhu-regenerative-stem-cell-technologies", "title": "Topic map"}],
+                    "degree_tracks": [
+                        {
+                            "id": f"track-{i:02d}",
+                            "title": f"Track {i}",
+                            "goal": "Self-study mastery",
+                            "non_credential_disclaimer": "Self-study only; no academic credit or degree certificate.",
+                            "foundation_course_ids": [f"course-{i * 7:02d}"],
+                            "core_course_ids": [f"course-{i * 7 + 1:02d}"],
+                            "advanced_or_queued_course_ids": [f"course-adv-{i:02d}", f"course-extra-{i:02d}"]
+                            if i < 8
+                            else [],
+                            "hands_on_projects": ["bench-1"],
+                        }
+                        for i in range(10)
+                    ],
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+        branch="main",
+    )
+
+    work_repos["aerial-workload-study"] = init_temp_repo(
+        work_root,
+        "aerial-workload-study",
+        {
+            "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json": json.dumps(
+                {
+                    "schema": "aerial-multiday-recovery-and-16orbit-leo-audit/1",
+                    "construction_authorized": False,
+                    "controls_flight": False,
+                    "controls_robot": False,
+                    "habitability_assessed": False,
+                    "human_review_still_required": True,
+                    "physical_flight_ready": False,
+                    "physical_operation_authorized": False,
+                    "oce_wo_drn_001_headroom_hours_per_week": "0.480382",
+                    "summary": {
+                        "check_window_contained_zero_double_counting_verified": True,
+                        "day1_active_s3_peak_depth": 4,
+                        "day2_active_s3_peak_depth": 4,
+                        "day2_carryover_out_count": 2,
+                        "day2_full_backlog_drain_minutes": 800,
+                        "day3_active_s3_peak_depth": 4,
+                        "leo_16orbit_eclipse_collisions": 0,
+                        "leo_16orbit_eclipse_counterfactual_collisions": 3,
+                        "leo_16orbit_s0_downlink_count_per_day": 18,
+                        "peak_crew_review_day": "storm-day-3",
+                        "peak_crew_review_minutes_per_day": 50,
+                        "peak_cumulative_raw_audit_queue_depth": 10,
+                        "software_auto_clears_unconfirmed_or_overdue": False,
+                        "total_unmitigated_collisions": 0,
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+            "examples/settlement-preflight/settlement-007.json": json.dumps(
+                {
+                    "schema": "synthetic-aerial-settlement-preflight/2",
+                    "settlement": "007",
+                    "valid": True,
+                    "synthetic": True,
+                    "construction_authorized": False,
+                    "controls_flight": False,
+                    "controls_robot": False,
+                    "human_review_still_required": True,
+                    "physical_operation_authorized": False,
+                    "resolves_human_gate": False,
+                    "site_approved": False,
+                    "software_auto_clears_unconfirmed_or_overdue": False,
+                    "unsafe_io": False,
+                    "error_count": 0,
+                    "errors": [],
+                    "pin_count": 11,
+                    "pin_failures": 0,
+                    "checks": {f"chk_{i}": "pass" for i in range(12)},
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+        branch="main",
+    )
+
     for rid, wpath in work_repos.items():
         bare_path = remotes_dir / f"{rid}.git"
         subprocess.run(["git", "clone", "--bare", str(wpath), str(bare_path)], check=True, capture_output=True)
@@ -995,11 +1100,13 @@ def test_sync_companion_labs_ci_gate_keep_pin_on_skip_and_integration_pulse(
     assert report["groups"]["advanced"] == ["base-editing-hub"]
     assert report["groups"]["skipped"] == ["regen-workbench"]
     assert sorted(report["groups"]["unchanged"]) == [
+        "aerial-workload-study",
         "anagen",
         "artificial-womb-models",
         "bioprinting-workbench",
         "dog-walk-potty-machines",
         "reversible-iris-color-change",
+        "uniStemCourseSimulators",
     ]
 
     pin_v2 = json.loads((dest / sync_companion_labs.COMPANION_PIN_REL).read_text(encoding="ascii"))
@@ -1221,7 +1328,7 @@ def test_partial_repo_sync_completeness_stale_key_pruning_and_include_humanoid_p
     )
     assert not (empty_dest / sync_companion_labs.COMPANION_PIN_REL).exists()
 
-    # 2. Full pulse with --include-humanoid against local bare remotes populates all 5 companions + Anthro-01.
+    # 2. Full pulse with --include-humanoid against local bare remotes populates all configured companions + Anthro-01.
     dest = tmp_path / "full-dest"
     dest.mkdir()
     rc, report = integration_pulse.run_pulse(
@@ -1232,7 +1339,7 @@ def test_partial_repo_sync_completeness_stale_key_pruning_and_include_humanoid_p
     )
     assert rc == 0 and report["ok"] is True
     assert report["include_humanoid"] is True
-    assert report["counts"]["total"] == 8
+    assert report["counts"]["total"] == 10
     assert "humanoid-robotics" in report["groups"]["advanced"]
 
     # 3. Stale/retired repo keys in companion-labs-pin.json are pruned during pulse rather than breaking --check.
@@ -1507,6 +1614,8 @@ def test_companion_specs_default_refs_track_main_for_merged_labs() -> None:
     assert sync_companion_labs.COMPANION_SPECS["bioprinting-workbench"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["artificial-womb-models"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["dog-walk-potty-machines"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["uniStemCourseSimulators"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["aerial-workload-study"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["regen-workbench"]["default_ref"] == "origin/agy/settlement-007"
     assert sync_companion_labs.COMPANION_SPECS["anagen"]["default_ref"] == "origin/agy/settlement-007"
 
@@ -1840,4 +1949,138 @@ def test_soft_contact_scripts_pin_mujoco_version_matching_tools_lock() -> None:
         header = (repo_root / rel).read_text(encoding="ascii")[:400]
         assert expected_pin in header, f"{rel} must pin {expected_pin} in PEP 723 dependencies"
         assert '"mujoco>=' not in header, f"{rel} must not leave mujoco minor version unpinned"
+
+
+def test_sync_companion_labs_unistem_wave14_and_aerial_workload_study_fail_closed(tmp_path: Path) -> None:
+    remotes_dir, work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=True)
+    absent_ws = tmp_path / "absent-ws"
+    dest = tmp_path / "sim-dest"
+    dest.mkdir()
+
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    assert sync_companion_labs.run_check(absent_ws, explicit_workspace=False, offline=True, dest_root=dest) == 0
+
+    uni_sum = json.loads(
+        (dest / "project/data/companions/uniStemCourseSimulators.summary.json").read_text(encoding="ascii")
+    )
+    assert uni_sum["zone_id"] == "satellite_desk"
+    assert uni_sum["verified_anchors"]["unistem_degree_track_count"] == 10
+    assert uni_sum["verified_anchors"]["unistem_pathway_count"] == 10
+    assert uni_sum["verified_anchors"]["unistem_alignment_map_count"] == 1
+    assert uni_sum["verified_anchors"]["unistem_mapped_course_count"] == 86
+    assert uni_sum["domain_summary"]["safety_boundaries"]["non_credential_planning_only"] is True
+    assert uni_sum["domain_summary"]["safety_boundaries"]["academic_credit_or_equivalency_claimed"] is False
+
+    aws_sum = json.loads(
+        (dest / "project/data/companions/aerial-workload-study.summary.json").read_text(encoding="ascii")
+    )
+    assert aws_sum["zone_id"] == "drone_lab"
+    assert aws_sum["verified_anchors"]["aws_leo_16orbit_eclipse_collisions"] == 0
+    assert aws_sum["verified_anchors"]["aws_leo_16orbit_downlinks_per_day"] == 18
+    assert aws_sum["verified_anchors"]["aws_day2_backlog_drain_minutes"] == 800
+    assert aws_sum["verified_anchors"]["aws_peak_crew_review_minutes_per_day"] == 50
+    assert aws_sum["verified_anchors"]["aws_total_unmitigated_collisions"] == 0
+    assert aws_sum["verified_anchors"]["aws_preflight_check_count"] == 12
+    assert aws_sum["verified_anchors"]["aws_preflight_pin_count"] == 11
+    assert aws_sum["verified_anchors"]["aws_preflight_error_count"] == 0
+    aws_sb = aws_sum["domain_summary"]["safety_boundaries"]
+    assert aws_sb["construction_authorized"] is False
+    assert aws_sb["controls_flight"] is False
+    assert aws_sb["controls_robot"] is False
+    assert aws_sb["physical_flight_ready"] is False
+    assert aws_sb["physical_operation_authorized"] is False
+    assert aws_sb["human_review_still_required"] is True
+
+    # Fail-closed uniStem mutations: empty disclaimer, empty degree_tracks, wrong schema_version
+    uni_work = work_repos["uniStemCourseSimulators"]
+    uni_rel = "content/curriculum-map.json"
+    orig_uni = (uni_work / uni_rel).read_text(encoding="utf-8")
+    uni_bad_cases = []
+    u1 = json.loads(orig_uni)
+    u1["degree_tracks"][0]["non_credential_disclaimer"] = ""
+    uni_bad_cases.append(u1)
+    u2 = json.loads(orig_uni)
+    u2["degree_tracks"] = []
+    uni_bad_cases.append(u2)
+    u3 = json.loads(orig_uni)
+    u3["schema_version"] = "2.0"
+    uni_bad_cases.append(u3)
+    u4 = json.loads(orig_uni)
+    u4["degree_tracks"][0]["non_credential_disclaimer"] = True
+    uni_bad_cases.append(u4)
+    u5 = json.loads(orig_uni)
+    u5["degree_tracks"][0]["id"] = 123
+    uni_bad_cases.append(u5)
+    u6 = json.loads(orig_uni)
+    u6["pathways"][0]["id"] = True
+    uni_bad_cases.append(u6)
+    for idx, bad_uni in enumerate(uni_bad_cases):
+        (uni_work / uni_rel).write_text(json.dumps(bad_uni, indent=2) + "\n", encoding="utf-8")
+        git_run(uni_work, "add", uni_rel)
+        git_run(uni_work, "commit", "-m", f"bad unistem {idx}")
+        git_run(uni_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["uniStemCourseSimulators"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
+
+    # Fail-closed aerial-workload-study mutations
+    aws_work = work_repos["aerial-workload-study"]
+    audit_rel = "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json"
+    pre_rel = "examples/settlement-preflight/settlement-007.json"
+    orig_audit = (aws_work / audit_rel).read_text(encoding="utf-8")
+    orig_pre = (aws_work / pre_rel).read_text(encoding="utf-8")
+    aws_bad_cases: list[tuple[str, dict[str, Any]]] = []
+    a1 = json.loads(orig_audit)
+    a1["controls_flight"] = True
+    aws_bad_cases.append((audit_rel, a1))
+    a2 = json.loads(orig_audit)
+    a2["physical_operation_authorized"] = True
+    aws_bad_cases.append((audit_rel, a2))
+    a3 = json.loads(orig_audit)
+    a3["summary"]["leo_16orbit_s0_downlink_count_per_day"] = True
+    aws_bad_cases.append((audit_rel, a3))
+    a4 = json.loads(orig_pre)
+    a4["valid"] = False
+    aws_bad_cases.append((pre_rel, a4))
+    a5 = json.loads(orig_pre)
+    a5["error_count"] = 1
+    aws_bad_cases.append((pre_rel, a5))
+    a6 = json.loads(orig_pre)
+    a6["pin_failures"] = 1
+    aws_bad_cases.append((pre_rel, a6))
+    a7 = json.loads(orig_pre)
+    a7["checks"]["chk_0"] = "fail"
+    aws_bad_cases.append((pre_rel, a7))
+    for idx, (rel, bad_obj) in enumerate(aws_bad_cases):
+        (aws_work / audit_rel).write_text(orig_audit, encoding="utf-8")
+        (aws_work / pre_rel).write_text(orig_pre, encoding="utf-8")
+        (aws_work / rel).write_text(json.dumps(bad_obj, indent=2) + "\n", encoding="utf-8")
+        git_run(aws_work, "add", audit_rel, pre_rel)
+        git_run(aws_work, "commit", "-m", f"bad aws {idx}")
+        git_run(aws_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["aerial-workload-study"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
 

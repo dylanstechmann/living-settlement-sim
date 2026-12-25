@@ -1,0 +1,43 @@
+{
+  "domain_summary": {
+    "audit_schema": "aerial-multiday-recovery-and-16orbit-leo-audit/1",
+    "peak_crew_review_day": "storm-day-3",
+    "preflight_schema": "synthetic-aerial-settlement-preflight/2",
+    "safety_boundaries": {
+      "construction_authorized": false,
+      "controls_flight": false,
+      "controls_robot": false,
+      "habitability_assessed": false,
+      "human_review_still_required": true,
+      "physical_flight_ready": false,
+      "physical_operation_authorized": false,
+      "simulation_only": true
+    },
+    "settlement": "007"
+  },
+  "schema": "living-settlement-sim/companion-lab-summary/1",
+  "source_commit_sha": "bfe3fffa8ff2c125863c04be0b877e20b900ae6a",
+  "source_files": {
+    "examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json": {
+      "source_bytes": 43824,
+      "source_sha256": "f4b799e715b43a8cdef79fc6171737552a27a78e4d913bdef33d8757844ae4d9"
+    },
+    "examples/settlement-preflight/settlement-007.json": {
+      "source_bytes": 2318,
+      "source_sha256": "817cdf9c6f2d2e928ae70dfb99e596a457d09a51afceb156f6bc95428fd06d1b"
+    }
+  },
+  "source_ref": "origin/main",
+  "source_repo": "aerial-workload-study",
+  "verified_anchors": {
+    "aws_day2_backlog_drain_minutes": 800,
+    "aws_leo_16orbit_downlinks_per_day": 18,
+    "aws_leo_16orbit_eclipse_collisions": 0,
+    "aws_peak_crew_review_minutes_per_day": 50,
+    "aws_preflight_check_count": 12,
+    "aws_preflight_error_count": 0,
+    "aws_preflight_pin_count": 11,
+    "aws_total_unmitigated_collisions": 0
+  },
+  "zone_id": "drone_lab"
+}

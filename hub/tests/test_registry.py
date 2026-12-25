@@ -29,11 +29,11 @@ def _base_registry(*repos: dict) -> dict:
     }
 
 
-def test_default_registry_loads_all_16_repos_cleanly() -> None:
+def test_default_registry_loads_all_17_repos_cleanly() -> None:
     raw = DEFAULT_REGISTRY_PATH.read_bytes()
     assert all(b < 128 for b in raw), "registry.default.json must be pure ASCII"
     reg = load_registry(DEFAULT_REGISTRY_PATH)
-    assert len(reg.repos) == 16
+    assert len(reg.repos) == 17
 
     expected_ids = {
         "humanoid-robotics",
@@ -52,17 +52,30 @@ def test_default_registry_loads_all_16_repos_cleanly() -> None:
         "reversible-iris-color-change",
         "base-editing-hub",
         "dog-walk-potty-machines",
+        "aerial-workload-study",
     }
     assert {r.id for r in reg.repos} == expected_ids
 
     ports = [r.ui.hub_port for r in reg.repos]
-    assert len(set(ports)) == 16
-    assert set(ports) == set(range(8701, 8717))
+    assert len(set(ports)) == 17
+    assert set(ports) == set(range(8701, 8718))
     dwpm = reg.by_id["dog-walk-potty-machines"]
     assert dwpm.zone_id == "animal_pen"
     assert dwpm.feed_adapter == "dog_walk_potty_machines"
     assert dwpm.ui.hub_port == 8716
     assert "run_tests" in dwpm.actions
+
+    unistem = reg.by_id["uniStemCourseSimulators"]
+    assert unistem.zone_id == "satellite_desk"
+    assert unistem.feed_adapter == "unistem_course_simulators"
+    assert unistem.ui.hub_port == 8705
+
+    aws = reg.by_id["aerial-workload-study"]
+    assert aws.zone_id == "drone_lab"
+    assert aws.feed_adapter == "aerial_workload_study"
+    assert aws.ui.hub_port == 8717
+    assert "check_preflight" in aws.actions
+    assert "run_tests" in aws.actions
 
     for repo in reg.repos:
         assert repo.zone_id in KNOWN_ZONE_IDS, f"unknown zone_id {repo.zone_id} on {repo.id}"

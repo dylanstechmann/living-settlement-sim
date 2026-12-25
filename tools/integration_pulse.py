@@ -217,7 +217,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="append",
         choices=sorted(sync_companion_labs.COMPANION_SPECS.keys()),
         default=None,
-        help="Optional companion repo ID filter (repeatable; defaults to all five).",
+        help="Optional companion repo ID filter (repeatable; defaults to all configured companions).",
     )
     parser.add_argument(
         "--ref",

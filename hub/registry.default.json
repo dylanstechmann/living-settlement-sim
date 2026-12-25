@@ -211,8 +211,8 @@
       "title": "uniStem Course Simulators",
       "rel_path": "uniStemCourseSimulators",
       "zone_id": "satellite_desk",
-      "description": "Interactive STEM course plans, foundational simulations, and verification tooling.",
-      "feed_adapter": "generic",
+      "description": "Personal hobby AI-assisted interactive STEM course plans, Wave 14 nuclear expansion, 15 goal-driven self-study degree tracks, 10 pathways, 86 mapped courses, and 33 bench protocols (non-credential planning only).",
+      "feed_adapter": "unistem_course_simulators",
       "ui": {
         "kind": "cli",
         "hub_port": 8705
@@ -673,6 +673,48 @@
             "-p",
             "no:cacheprovider",
             "-q"
+          ],
+          "params": {},
+          "timeout_sec": 120
+        }
+      ]
+    },
+    {
+      "id": "aerial-workload-study",
+      "title": "Aerial Workload & LEO Schedule Study",
+      "rel_path": "aerial-workload-study",
+      "zone_id": "drone_lab",
+      "description": "Personal hobby AI-assisted synthetic aerial construction/drone-handoff workload, 3-day storm recovery, 16-orbit LEO schedule audit, and settlement-007 preflight verifier (simulation-only, does not control flight).",
+      "feed_adapter": "aerial_workload_study",
+      "ui": {
+        "kind": "cli",
+        "hub_port": 8717
+      },
+      "actions": [
+        {
+          "id": "check_preflight",
+          "label": "Check Settlement Preflight",
+          "description": "Verify canonical settlement preflight receipts without writing files.",
+          "argv": [
+            "python3",
+            "-B",
+            "settlement_preflight.py",
+            "check"
+          ],
+          "params": {},
+          "timeout_sec": 60
+        },
+        {
+          "id": "run_tests",
+          "label": "Run Unit Tests",
+          "description": "Run stock Python stdlib unittest discovery suite.",
+          "argv": [
+            "python3",
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-v"
           ],
           "params": {},
           "timeout_sec": 120
