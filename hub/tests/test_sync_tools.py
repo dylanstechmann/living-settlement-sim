@@ -1597,16 +1597,17 @@ def test_integration_pulse_include_humanoid_showcase_opt_in(tmp_path: Path) -> N
     assert (dest / sync_anthro_showcase.SHOWCASE_PIN_REL).is_file()
 
 
-def test_checked_in_15clip_anthro_showcase_pin_and_hierarchical_controller(tmp_path: Path) -> None:
-    """Verify vendored 15-clip showcase pin offline and hierarchical GRU schema acceptance."""
+def test_checked_in_16clip_anthro_showcase_pin_and_hierarchical_controller(tmp_path: Path) -> None:
+    """Verify vendored 16-clip showcase pin offline and hierarchical GRU schema acceptance."""
     assert sync_anthro_showcase.run_check(tmp_path / "missing-sibling", False, offline=True) == 0
     pin = json.loads(
         (sync_anthro_showcase.REPO_ROOT / sync_anthro_showcase.SHOWCASE_PIN_REL).read_text(encoding="ascii")
     )
-    assert pin["clip_count"] == 15
+    assert pin["clip_count"] == 16
     assert "pancake_cooking_gru" in pin["clip_ids"]
     assert "fruit_juicing_gru" in pin["clip_ids"]
     assert "sapling_planting_tamp" in pin["clip_ids"]
+    assert "sapling_planting_gru" in pin["clip_ids"]
     bundle = json.loads(
         (sync_anthro_showcase.REPO_ROOT / sync_anthro_showcase.SHOWCASE_DEST_REL).read_text(encoding="ascii")
     )
@@ -1614,6 +1615,12 @@ def test_checked_in_15clip_anthro_showcase_pin_and_hierarchical_controller(tmp_p
     assert by_id["fruit_juicing_gru"]["controller_type"] == "neural_hierarchical_gru"
     assert by_id["pancake_cooking_gru"]["controller_type"] == "neural_decoupled_gru"
     assert by_id["sapling_planting_tamp"]["controller_type"] == "qp_reference"
+    assert by_id["sapling_planting_gru"]["controller_type"] == "neural_hierarchical_gru"
+    assert by_id["sapling_planting_gru"]["venue_tag"] == "habitat_greenhouse"
+    assert by_id["sapling_planting_gru"]["metrics"]["passed"] is True
+    assert by_id["sapling_planting_gru"]["metrics"]["peak_rootball_n"] == 58.2
+    assert by_id["sapling_planting_gru"]["metrics"]["tamp_l"] == 1350
+    assert by_id["sapling_planting_gru"]["metrics"]["tamp_r"] == 888
 
 
 def test_companion_specs_default_refs_track_main_for_merged_labs() -> None:

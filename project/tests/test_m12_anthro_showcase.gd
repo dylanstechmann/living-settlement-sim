@@ -76,7 +76,7 @@ func run(t: TestHarness) -> void:
 	var load_res := player.load_from_file(SHOWCASE_CLIPS_PATH)
 	t.assert_true(bool(load_res.get("ok", false)), "AnthroShowcasePlayer loads vendored showcase-clips.json")
 	var clip_list := player.get_clip_list()
-	t.assert_eq(clip_list.size(), 15, "showcase bundle has exactly 15 clips (including pancake_cooking_gru & fruit_juicing_gru)")
+	t.assert_eq(clip_list.size(), 16, "showcase bundle has exactly 16 clips (including sapling_planting_gru 9/9 neural promotion)")
 	t.assert_eq(clip_list.size(), int(pin.get("clip_count", -1)), "clip_count matches pin")
 	for req_id in [
 		"bipedal_step_gru",
@@ -88,6 +88,7 @@ func run(t: TestHarness) -> void:
 		"pancake_cooking_gru",
 		"fruit_juicing_gru",
 		"sapling_planting_tamp",
+		"sapling_planting_gru",
 	]:
 		t.assert_true(player.has_clip(req_id), "showcase bundle includes required clip: " + req_id)
 	var fj_meta := player.get_clip_meta("fruit_juicing_gru")
@@ -96,7 +97,10 @@ func run(t: TestHarness) -> void:
 	var pc_meta := player.get_clip_meta("pancake_cooking_gru")
 	t.assert_eq(str(pc_meta.get("controller_type", "")), "neural_decoupled_gru", "pancake_cooking_gru uses neural_decoupled_gru")
 	var sp_meta := player.get_clip_meta("sapling_planting_tamp")
-	t.assert_eq(str(sp_meta.get("controller_type", "")), "qp_reference", "sapling_planting_tamp honestly remains qp_reference")
+	t.assert_eq(str(sp_meta.get("controller_type", "")), "qp_reference", "sapling_planting_tamp preserved as qp_reference")
+	var spg_meta := player.get_clip_meta("sapling_planting_gru")
+	t.assert_eq(str(spg_meta.get("controller_type", "")), "neural_hierarchical_gru", "sapling_planting_gru uses neural_hierarchical_gru")
+	t.assert_eq(str(spg_meta.get("venue_tag", "")), "habitat_greenhouse", "sapling_planting_gru venue is habitat_greenhouse")
 
 	var prop_clip_id := ""
 	var zero_prop_clip_id := ""
