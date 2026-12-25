@@ -945,11 +945,18 @@ def test_follow_me_drone_feed_and_fail_closed(tmp_path: Path) -> None:
         spc_path.write_text(json.dumps(doc), encoding="utf-8")
         bad_feed = compute_repo_feed(spec, fmd_repo)
         assert len(bad_feed["errors"]) >= 1
-        assert "fmd_spc_total_batches" not in bad_feed["verified_anchors"]
-        assert "fmd_lip_clearing_rows" not in bad_feed["verified_anchors"]
+        # Fail closed completely: operations-contribution.json has no independent safety flags,
+        # so ZERO fmd_* anchors (including fmd_ops_*) may be emitted when SPC validation fails.
+        assert bad_feed["verified_anchors"] == {}
         assert bad_feed["data"]["nothing_has_flown"] is True
         assert bad_feed["data"]["physical_flight_ready"] is False
         assert bad_feed["data"]["r3_printed"] is False
+
+    # Missing SPC file while operations-contribution.json exists must also emit ZERO anchors
+    spc_path.unlink()
+    missing_spc_feed = compute_repo_feed(spec, fmd_repo)
+    assert len(missing_spc_feed["errors"]) >= 1
+    assert missing_spc_feed["verified_anchors"] == {}
 
     # Restore valid SPC and mutate operations-contribution.json
     spc_path.write_text(orig_spc, encoding="utf-8")
@@ -968,3 +975,70 @@ def test_follow_me_drone_feed_and_fail_closed(tmp_path: Path) -> None:
         assert "fmd_ops_gate_count" not in bad_ops_feed["verified_anchors"]
         assert "fmd_ops_task_count" not in bad_ops_feed["verified_anchors"]
         assert "fmd_ops_capability_count" not in bad_ops_feed["verified_anchors"]
+
+
+def test_recent_runs_and_sessions_fail_closed_on_deep_json_and_nan(tmp_path: Path) -> None:
+    from hub.feeds import compute_repo_feed
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    repo = init_temp_repo(
+        ws,
+        "follow-me-drone-agent",
+        make_follow_me_drone_fixture_files(include_baseline_geometry=False),
+    )
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "follow-me-drone-agent",
+                    hub_port=8707,
+                    zone_id="drone_lab",
+                    feed_adapter="follow_me_drone_agent",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    spec = reg.by_id["follow-me-drone-agent"]
+
+    # Inject valid, deeply nested (25000 brackets), and NaN-poisoned run/session metadata files
+    runs_root = repo / "settlement-sim" / "runs"
+    (runs_root / "run-ok").mkdir(parents=True)
+    (runs_root / "run-ok" / "meta.json").write_text(
+        json.dumps({"run_id": "run-ok", "action_id": "test", "status": "ok", "duration_ms": 12}),
+        encoding="utf-8",
+    )
+    (runs_root / "run-deep").mkdir(parents=True)
+    (runs_root / "run-deep" / "meta.json").write_text(
+        '{"a":' + ("[" * 25000) + ("]" * 25000) + "}",
+        encoding="utf-8",
+    )
+    (runs_root / "run-nan").mkdir(parents=True)
+    (runs_root / "run-nan" / "meta.json").write_text(
+        '{"run_id": "run-nan", "duration_ms": NaN}',
+        encoding="utf-8",
+    )
+
+    sessions_root = repo / "settlement-sim" / "sessions"
+    sessions_root.mkdir(parents=True)
+    (sessions_root / "s-ok.json").write_text(
+        json.dumps({"session_id": "s-ok", "summary": "clean", "created_at": "2026-12-25T00:00:00Z"}),
+        encoding="utf-8",
+    )
+    (sessions_root / "s-deep.json").write_text(
+        '{"a":' + ("[" * 25000) + ("]" * 25000) + "}",
+        encoding="utf-8",
+    )
+    (sessions_root / "s-nan.json").write_text(
+        '{"session_id": "s-nan", "summary": "bad", "extra": Infinity}',
+        encoding="utf-8",
+    )
+
+    feed = compute_repo_feed(spec, repo)
+    assert [r["run_id"] for r in feed["recent_runs"]] == ["run-ok"]
+    assert [s["session_id"] for s in feed["recent_sessions"]] == ["s-ok"]
+    # Strict RFC 8259 serialization must succeed without NaN/Infinity leakage
+    serialized = json.dumps(feed, allow_nan=False)
+    assert "run-ok" in serialized and "s-ok" in serialized

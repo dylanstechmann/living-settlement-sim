@@ -11215,7 +11215,9 @@ func _refresh_lab_workbench_panel() -> void:
 				var aval: Variant = hub_client.live_overlay.get_anchor(ak, null)
 				if aval != null:
 					lines.append("  - %s = %s" % [_escape_bbcode(ak), _escape_bbcode(str(aval))])
-		_wb_offline_facts_label.text = "\n".join(lines)
+		var rendered_facts := "\n".join(lines)
+		if _wb_offline_facts_label.text != rendered_facts:
+			_wb_offline_facts_label.text = rendered_facts
 		_refresh_workbench_sync_summary(false)
 		return
 
@@ -11242,7 +11244,9 @@ func _refresh_lab_workbench_panel() -> void:
 		]
 		if not err_str.is_empty():
 			lines_live.append("[color=#ef4444]Error: %s[/color]" % _escape_bbcode(err_str))
-		_wb_git_status_label.text = "\n".join(lines_live)
+		var rendered_git := "\n".join(lines_live)
+		if _wb_git_status_label.text != rendered_git:
+			_wb_git_status_label.text = rendered_git
 
 		if _wb_open_browser_btn != null:
 			var lurl := str(repo.get("lab_url", ""))

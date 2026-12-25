@@ -159,9 +159,15 @@ def test_json_guard_exact_boundaries_dicts_strings_and_unclosed() -> None:
     # Container delimiters inside string literals do not count toward nesting depth
     str_with_brackets = '{"s":"' + ("[" * 200) + '\\"[[[\\\\"}'
     assert loads_bounded(str_with_brackets) == {"s": ("[" * 200) + '"[[[\\'}
+    # Non-bracket tokens immediately preceding quoted brackets must NOT swallow the opening quote
+    check_raw_json_nesting_depth('123 "' + ("[" * 200) + '"')
     # Escaped backslash immediately before closing quote properly ends string before deep nesting
     with pytest.raises(JsonDepthError):
         loads_bounded('{"s":"\\\\","x":' + _nested_dict_json(MAX_HUB_JSON_DEPTH) + "}")
+    # max_depth=0 allows JSON scalars and rejects any container
+    assert loads_bounded("42", max_depth=0) == 42
+    with pytest.raises(JsonDepthError):
+        loads_bounded("[]", max_depth=0)
 
     # Non-standard JSON constants fail closed
     for bad in ('{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}'):

@@ -1812,7 +1812,7 @@ class WorktreeManager:
         if len(raw_body) > MAX_SESSION_BODY_BYTES:
             raise HubOperationError(413, "payload_too_large", "session payload exceeds 256 KiB")
         try:
-            body = loads_bounded(raw_body.decode("utf-8"))
+            body = await asyncio.to_thread(loads_bounded, raw_body.decode("utf-8"))
         except JsonDepthError as exc:
             raise HubOperationError(400, "invalid_json", str(exc)) from exc
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
@@ -2072,7 +2072,7 @@ class WorktreeManager:
         if len(raw_body) > MAX_ARTIFACT_REQUEST_BYTES:
             raise HubOperationError(413, "payload_too_large", "artifact request exceeds maximum size")
         try:
-            body = loads_bounded(raw_body.decode("utf-8"))
+            body = await asyncio.to_thread(loads_bounded, raw_body.decode("utf-8"))
         except JsonDepthError as exc:
             raise HubOperationError(400, "invalid_json", str(exc)) from exc
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
@@ -2097,7 +2097,8 @@ class WorktreeManager:
 
         if filename.lower().endswith(".json"):
             try:
-                parsed_content = loads_bounded(
+                parsed_content = await asyncio.to_thread(
+                    loads_bounded,
                     content,
                     object_pairs_hook=_reject_duplicate_json_keys,
                 )
@@ -2111,7 +2112,7 @@ class WorktreeManager:
                     "raw_save_rejected",
                     "uncurated living-settlement-sim/save payloads cannot be written to companion repos",
                 )
-            _scan_promotion_tree(parsed_content)
+            await asyncio.to_thread(_scan_promotion_tree, parsed_content)
         else:
             # Markdown telemetry hygiene: forbid raw control chars outside LF/TAB and reject raw save schema markers
             for ch in content:
@@ -2251,7 +2252,8 @@ class WorktreeManager:
             text = raw_body.decode("utf-8")
             if "\x00" in text:
                 raise ValueError("NUL byte not allowed")
-            bundle = loads_bounded(
+            bundle = await asyncio.to_thread(
+                loads_bounded,
                 text,
                 object_pairs_hook=_reject_duplicate_json_keys,
             )
@@ -2498,7 +2500,9 @@ class WorktreeManager:
         anthro_pin_path = sim_root / "project" / "data" / "anthro" / "anthro-model-pin.json"
         if anthro_pin_path.is_file():
             try:
-                doc = json.loads(anthro_pin_path.read_text(encoding="utf-8"))
+                doc = loads_bounded(anthro_pin_path.read_text(encoding="utf-8"))
+                if not isinstance(doc, dict):
+                    raise ValueError("expected JSON object")
                 sha = str(doc.get("source_commit_sha") or "").strip().lower()
                 if GIT_SHA40_RE.fullmatch(sha) and sha != ZERO_GIT_SHA:
                     files_obj = doc.get("files")
@@ -2508,13 +2512,15 @@ class WorktreeManager:
                         "pinned_file_count": len(files_obj) if isinstance(files_obj, dict) else 0,
                         "pin_source": "project/data/anthro/anthro-model-pin.json",
                     }
-            except (OSError, ValueError):
+            except (OSError, UnicodeDecodeError, ValueError, RecursionError):
                 pass
 
         comp_pin_path = sim_root / "project" / "data" / "companions" / "companion-labs-pin.json"
         if comp_pin_path.is_file():
             try:
-                doc = json.loads(comp_pin_path.read_text(encoding="utf-8"))
+                doc = loads_bounded(comp_pin_path.read_text(encoding="utf-8"))
+                if not isinstance(doc, dict):
+                    raise ValueError("expected JSON object")
                 repos_obj = doc.get("repos")
                 if isinstance(repos_obj, dict):
                     for rid, rinfo in repos_obj.items():
@@ -2529,7 +2535,7 @@ class WorktreeManager:
                                 "pinned_file_count": len(sfiles) if isinstance(sfiles, dict) else 0,
                                 "pin_source": "project/data/companions/companion-labs-pin.json",
                             }
-            except (OSError, ValueError):
+            except (OSError, UnicodeDecodeError, ValueError, RecursionError):
                 pass
 
         return pins

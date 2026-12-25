@@ -79,6 +79,9 @@ from hub.worktrees import (  # noqa: E402
 LOGGER = logging.getLogger("settlement_hub")
 HUB_VERSION = "1"
 WS_SEND_TIMEOUT_SEC = 5.0
+# Cap client frames on the server-push /api/events WebSocket well below aiohttp's
+# 4 MiB default (clients do not send payloads on this read-only event stream).
+MAX_EVENTS_WS_FRAME_BYTES = 16 * 1024
 
 APP_CONFIG = web.AppKey("hub_config", "HubConfig")
 APP_AUTH = web.AppKey("hub_auth", AuthManager)
@@ -826,7 +829,7 @@ async def handle_get_save(request: web.Request) -> web.Response:
 
     try:
         if history_param in ("1", "true", "yes"):
-            versions = storage.get_save_history(slot)
+            versions = await asyncio.to_thread(storage.get_save_history, slot)
             if not versions:
                 return _error_response(404, "save_not_found")
             return _json_response({"slot": slot, "versions": versions})
@@ -844,7 +847,7 @@ async def handle_get_save(request: web.Request) -> web.Response:
                     f"version must be between 1 and {MAX_SQLITE_INT}",
                 )
 
-        record = storage.get_save(slot, version=version)
+        record = await asyncio.to_thread(storage.get_save, slot, version=version)
     except StorageValidationError as exc:
         return _error_response(400, "invalid_slot", str(exc))
 
@@ -886,7 +889,7 @@ async def handle_events_ws(request: web.Request) -> web.WebSocketResponse:
     bus = request.app[APP_BUS]
     wt = request.app[APP_WORKTREES]
 
-    ws = web.WebSocketResponse(heartbeat=30.0)
+    ws = web.WebSocketResponse(heartbeat=30.0, max_msg_size=MAX_EVENTS_WS_FRAME_BYTES)
     await ws.prepare(request)
     bus.register(ws)
     try:

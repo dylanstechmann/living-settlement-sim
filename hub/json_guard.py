@@ -14,10 +14,11 @@ from typing import Any
 
 MAX_HUB_JSON_DEPTH = 64
 
-# Matches either a JSON double-quoted string literal (possessive quantifiers avoid
-# backtracking even on huge unterminated strings) or a single container delimiter.
-_JSON_STRUCT_TOKEN_RE = re.compile(
-    r'"[^"\\]*+(?:\\.[^"\\]*+)*+(?:"|\\?$)|[\[\]{}]',
+# Strips JSON double-quoted string literals (possessive quantifiers avoid
+# backtracking even on huge unterminated strings) and all non-delimiter characters
+# in C so only structural container delimiters (`[`, `]`, `{`, `}`) remain.
+_JSON_NON_STRUCT_RE = re.compile(
+    r'"[^"\\]*+(?:\\.[^"\\]*+)*+(?:"|\\?$)|[^"\[\]{}]++',
     re.DOTALL,
 )
 
@@ -35,16 +36,17 @@ def check_raw_json_nesting_depth(text: str, max_depth: int = MAX_HUB_JSON_DEPTH)
     """Iteratively reject raw JSON text nested deeper than max_depth before parsing."""
     if max_depth < 0:
         raise ValueError("max_depth must be >= 0")
+    brackets = _JSON_NON_STRUCT_RE.sub("", text)
+    if len(brackets) <= max_depth:
+        return
     depth = 0
-    for match in _JSON_STRUCT_TOKEN_RE.finditer(text):
-        tok = match.group(0)
-        if tok == "[" or tok == "{":
+    for ch in brackets:
+        if ch == "[" or ch == "{":
             depth += 1
             if depth > max_depth:
                 raise JsonDepthError(f"JSON nesting depth exceeds maximum ({max_depth})")
-        elif tok == "]" or tok == "}":
-            if depth > 0:
-                depth -= 1
+        elif depth > 0:
+            depth -= 1
 
 
 def check_json_nesting_depth(value: Any, max_depth: int = MAX_HUB_JSON_DEPTH) -> None:

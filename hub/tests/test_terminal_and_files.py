@@ -535,9 +535,9 @@ async def test_terminal_ws_drops_deeply_nested_json_without_crashing_pty(
             assert ("[" * 40) not in buf
             assert not ws.closed
 
-    # Bounded, payload-free warning logs: 6 dropped frames produce at most 3 warning lines and leak zero payload
+    # Bounded, payload-free warning logs: 6 dropped frames produce exactly 3 warning lines and leak zero payload
     depth_warnings = [rec.getMessage() for rec in caplog.records if "Dropped deeply nested JSON frame" in rec.getMessage()]
-    assert 1 <= len(depth_warnings) <= 3
+    assert len(depth_warnings) == 3
     for wmsg in depth_warnings:
         assert "DEEP_CTRL" not in wmsg
         assert "[[[[" not in wmsg

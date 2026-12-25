@@ -2028,7 +2028,8 @@ static func get_pinned_companion_repo_ids() -> Array[String]:
 		comp_ids.append(str(k))
 	comp_ids.sort()
 	for cid in comp_ids:
-		ids.append(cid)
+		if not ids.has(cid):
+			ids.append(cid)
 	return ids
 
 

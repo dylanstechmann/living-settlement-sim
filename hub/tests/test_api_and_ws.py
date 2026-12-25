@@ -18,6 +18,7 @@ from hub.json_guard import MAX_HUB_JSON_DEPTH
 from hub.settlement_hub import (
     APP_AUTH,
     APP_WORKTREES,
+    MAX_EVENTS_WS_FRAME_BYTES,
     EventBus,
     HubConfig,
     configure_hub_logging,
@@ -707,10 +708,16 @@ async def test_all_hub_json_endpoints_reject_deeply_nested_json_400(
         r = await client.post("/api/repos/humanoid-robotics/merge", data=payload, headers=hdrs)
         await _assert_depth_400(r, "invalid_json")
 
-    # 5. PUT /api/saves/<slot> (2 MiB cap, async to_thread offload)
+    # 5. PUT /api/saves/<slot> & GET /api/saves/<slot> (2 MiB cap, async to_thread offload)
     # Exact boundary depth == 64 succeeds with 200; depth >= 65 fails with deterministic 400.
     r_ok64 = await client.put("/api/saves/slot_depth64", data=depth_64_dict_str.encode("ascii"), headers=hdrs)
     assert r_ok64.status == 200
+    r_get64 = await client.get("/api/saves/slot_depth64", headers=hdrs)
+    assert r_get64.status == 200
+    assert (await r_get64.json())["version"] == 1
+    r_hist64 = await client.get("/api/saves/slot_depth64?history=1", headers=hdrs)
+    assert r_hist64.status == 200
+    assert len((await r_hist64.json())["versions"]) == 1
     for payload in (
         depth_65_arr,
         depth_65_dict,
@@ -721,3 +728,20 @@ async def test_all_hub_json_endpoints_reject_deeply_nested_json_400(
     ):
         r = await client.put("/api/saves/slot_depth", data=payload, headers=hdrs)
         await _assert_depth_400(r, "invalid_save")
+
+    # 6. GET /api/events WebSocket caps client frames at MAX_EVENTS_WS_FRAME_BYTES (1009 MESSAGE_TOO_BIG)
+    async with client.ws_connect("/api/events", headers=hdrs) as ws_ev:
+        hello_msg = await asyncio.wait_for(ws_ev.receive(), timeout=5.0)
+        assert hello_msg.type == 1
+        assert json.loads(hello_msg.data)["type"] == "hub.hello"
+        await ws_ev.send_str("x" * (MAX_EVENTS_WS_FRAME_BYTES + 1024))
+        close_code = None
+        for _ in range(5):
+            msg = await asyncio.wait_for(ws_ev.receive(), timeout=5.0)
+            if msg.type == 8:  # WSMsgType.CLOSE
+                close_code = msg.data
+                break
+            if msg.type in (257, 258):  # CLOSED / ERROR
+                close_code = ws_ev.close_code
+                break
+        assert close_code == 1009

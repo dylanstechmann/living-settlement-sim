@@ -21,6 +21,7 @@ ANTHRO_POLICY_OBS_DIM = 1515
 ANTHRO_POLICY_ACTION_DIM = 416
 ANTHRO_POLICY_MIN_TRAINED_STEPS = 100000
 MAX_ANTHRO_POLICY_BYTES = 16 * 1024 * 1024  # 16 MiB
+MAX_FEED_META_BYTES = 512 * 1024  # 512 KiB cap for recent run/session metadata files
 MAX_DISCOVERED_ANTHRO_POLICIES = 32
 MAX_ANTHRO_SCAN_CANDIDATES = 256
 MAX_RL_RUNS_DEPTH = 3
@@ -584,9 +585,13 @@ def _read_recent_runs(worktree: Path, *, limit: int = 20) -> list[dict[str, Any]
             continue
         if not meta_real.is_relative_to(worktree_real) or not meta_real.is_file():
             continue
+        read_res = _read_regular_file_bounded(meta_path, worktree_real, MAX_FEED_META_BYTES)
+        if read_res is None:
+            continue
+        raw_bytes, _st = read_res
         try:
-            meta = json.loads(meta_real.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            meta = loads_bounded(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
             continue
         if isinstance(meta, dict):
             entries.append(
@@ -623,9 +628,13 @@ def _read_recent_sessions(worktree: Path, *, limit: int = 20) -> list[dict[str, 
             continue
         if not child_real.is_relative_to(worktree_real) or not child_real.is_file() or child_real.suffix != ".json":
             continue
+        read_res = _read_regular_file_bounded(child, worktree_real, MAX_FEED_META_BYTES)
+        if read_res is None:
+            continue
+        raw_bytes, _st = read_res
         try:
-            payload = json.loads(child_real.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            payload = loads_bounded(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
             continue
         if isinstance(payload, dict):
             entries.append(
@@ -728,6 +737,7 @@ def _adapt_follow_me_drone(worktree: Path) -> tuple[dict[str, Any], dict[str, An
         "simulation_only": True,
     }
 
+    spc_valid = False
     spc_doc, spc_sha, spc_err = _read_json_file(worktree, spc_rel)
     if spc_doc is not None and spc_sha is not None:
         sources.append({"rel_path": spc_rel, "sha256": spc_sha})
@@ -830,6 +840,7 @@ def _adapt_follow_me_drone(worktree: Path) -> tuple[dict[str, Any], dict[str, An
             extra["spc_schema"] = str(spc_doc["schema"])
             extra["scenario_id"] = str(spc_doc.get("scenario_id") or "settlement-007")
             extra["hardware_readiness"] = hardware_readiness
+            spc_valid = True
         except (KeyError, TypeError, ValueError) as exc:
             errors.append(f"parse error in {spc_rel}: {exc}")
     else:
@@ -846,14 +857,17 @@ def _adapt_follow_me_drone(worktree: Path) -> tuple[dict[str, Any], dict[str, An
             capabilities = ops_doc.get("capabilities")
             if not (isinstance(gates, list) and isinstance(tasks, list) and isinstance(capabilities, list)):
                 raise TypeError("operations-contribution requires gates, tasks, and capabilities lists")
-            anchors.update(
-                {
-                    "fmd_ops_capability_count": len(capabilities),
-                    "fmd_ops_gate_count": len(gates),
-                    "fmd_ops_task_count": len(tasks),
-                }
-            )
-            extra["ops_schema"] = str(ops_doc["schema"])
+            # operations-contribution.json does not repeat the flight/hardware safety flags;
+            # emit fmd_ops_* anchors only when the SPC safety-boundary file also verified clean.
+            if spc_valid:
+                anchors.update(
+                    {
+                        "fmd_ops_capability_count": len(capabilities),
+                        "fmd_ops_gate_count": len(gates),
+                        "fmd_ops_task_count": len(tasks),
+                    }
+                )
+                extra["ops_schema"] = str(ops_doc["schema"])
         except (KeyError, TypeError, ValueError) as exc:
             errors.append(f"parse error in {ops_rel}: {exc}")
     elif ops_err and not ops_err.startswith("missing file:"):
