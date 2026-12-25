@@ -1095,6 +1095,110 @@ def _extract_aerial_workload_study(docs: dict[str, dict[str, Any]]) -> tuple[dic
     return anchors, domain_summary
 
 
+def _extract_follow_me_drone(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    spc = docs["examples/settlement-007/r3-spc-batch-and-lip-trade.json"]
+    ops = docs["examples/settlement-007/operations-contribution.json"]
+
+    if spc.get("schema") != "follow-me-drone-r3-spc-batch-and-lip-trade/1":
+        raise ValueError(f"Unexpected follow-me-drone-agent spc schema={spc.get('schema')!r}")
+    if ops.get("schema") != "operations-contribution/5":
+        raise ValueError(f"Unexpected follow-me-drone-agent ops schema={ops.get('schema')!r}")
+
+    for flag in ("all_cad_parts_unprinted", "nothing_has_flown", "owner_measurement_pending", "synthetic"):
+        if spc.get(flag) is not True:
+            raise ValueError(f"follow-me-drone-agent spc requires {flag} == True")
+    for flag in (
+        "measured_hardware_mass_or_time",
+        "physical_flight_ready",
+        "physical_operation_authorized",
+        "r3_printed",
+        "r4_tested",
+        "r5_released",
+        "resolves_human_gate",
+    ):
+        if spc.get(flag) is not False:
+            raise ValueError(f"follow-me-drone-agent spc requires {flag} == False")
+
+    raw_readiness = spc.get("hardware_readiness")
+    if not isinstance(raw_readiness, str) or not raw_readiness.strip():
+        raise ValueError("follow-me-drone-agent spc requires non-empty string hardware_readiness")
+    hardware_readiness = _ascii_safe(raw_readiness, 32)
+    if not hardware_readiness:
+        raise ValueError("follow-me-drone-agent spc requires non-empty hardware_readiness")
+
+    harness = spc.get("spc_batch_harness")
+    if not isinstance(harness, dict):
+        raise ValueError("follow-me-drone-agent spc requires spc_batch_harness dict")
+    if harness.get("mutates_repository_state") is not False:
+        raise ValueError("follow-me-drone-agent spc_batch_harness requires mutates_repository_state == False")
+    h_summary = harness.get("summary")
+    if not isinstance(h_summary, dict):
+        raise ValueError("follow-me-drone-agent spc_batch_harness requires summary dict")
+    if h_summary.get("all_samples_preserve_r3_false_r5_false_flight_false") is not True:
+        raise ValueError(
+            "follow-me-drone-agent spc_batch_harness.summary requires all_samples_preserve_r3_false_r5_false_flight_false == True"
+        )
+    adv_accepted = _require_nonneg_int(
+        h_summary.get("adversarial_samples_accepted"), "fmd spc_batch_harness.summary.adversarial_samples_accepted"
+    )
+    if adv_accepted != 0:
+        raise ValueError("follow-me-drone-agent spc_batch_harness requires adversarial_samples_accepted == 0")
+    total_batches = _require_nonneg_int(
+        h_summary.get("total_batches"), "fmd spc_batch_harness.summary.total_batches"
+    )
+    evaluated_parts = harness.get("evaluated_parts")
+    adv_classes = harness.get("adversarial_attack_classes")
+    if not isinstance(evaluated_parts, list) or not evaluated_parts:
+        raise ValueError("follow-me-drone-agent spc_batch_harness requires non-empty evaluated_parts list")
+    if not isinstance(adv_classes, list) or not adv_classes:
+        raise ValueError("follow-me-drone-agent spc_batch_harness requires non-empty adversarial_attack_classes list")
+
+    lip = spc.get("tag_enclosure_lip_trade_table")
+    if not isinstance(lip, dict):
+        raise ValueError("follow-me-drone-agent spc requires tag_enclosure_lip_trade_table dict")
+    if lip.get("auto_applied") is not False or lip.get("cad_file_modified") is not False:
+        raise ValueError("follow-me-drone-agent lip trade table requires auto_applied == False and cad_file_modified == False")
+    lip_rows = _require_nonneg_int(lip.get("row_count"), "fmd lip_trade.row_count")
+    lip_clearing = _require_nonneg_int(lip.get("clearing_row_count"), "fmd lip_trade.clearing_row_count")
+    if lip_clearing > lip_rows:
+        raise ValueError("follow-me-drone-agent lip_trade clearing_row_count cannot exceed row_count")
+
+    gates = ops.get("gates")
+    tasks = ops.get("tasks")
+    capabilities = ops.get("capabilities")
+    if not (isinstance(gates, list) and isinstance(tasks, list) and isinstance(capabilities, list)):
+        raise ValueError("follow-me-drone-agent operations-contribution requires gates, tasks, and capabilities lists")
+
+    anchors: dict[str, Any] = {
+        "fmd_lip_clearing_rows": lip_clearing,
+        "fmd_lip_trade_rows": lip_rows,
+        "fmd_ops_capability_count": len(capabilities),
+        "fmd_ops_gate_count": len(gates),
+        "fmd_ops_task_count": len(tasks),
+        "fmd_spc_adversarial_accepted": adv_accepted,
+        "fmd_spc_adversarial_classes": len(adv_classes),
+        "fmd_spc_evaluated_parts": len(evaluated_parts),
+        "fmd_spc_total_batches": total_batches,
+    }
+    domain_summary: dict[str, Any] = {
+        "hardware_readiness": hardware_readiness,
+        "ops_schema": _ascii_safe(ops["schema"]),
+        "safety_boundaries": {
+            "all_cad_parts_unprinted": True,
+            "measured_hardware_mass_or_time": False,
+            "nothing_has_flown": True,
+            "owner_measurement_pending": True,
+            "physical_flight_ready": False,
+            "physical_operation_authorized": False,
+            "r3_printed": False,
+            "r5_released": False,
+            "simulation_only": True,
+        },
+        "spc_schema": _ascii_safe(spc["schema"]),
+    }
+    return anchors, domain_summary
+
+
 ExtractorFn = Callable[[dict[str, dict[str, Any]]], tuple[dict[str, Any], dict[str, Any]]]
 
 COMPANION_SPECS: dict[str, dict[str, Any]] = {
@@ -1184,6 +1288,15 @@ COMPANION_SPECS: dict[str, dict[str, Any]] = {
             "examples/settlement-preflight/settlement-007.json",
         ),
         "extractor": _extract_aerial_workload_study,
+    },
+    "follow-me-drone-agent": {
+        "default_ref": "origin/main",
+        "zone_id": "drone_lab",
+        "sources": (
+            "examples/settlement-007/r3-spc-batch-and-lip-trade.json",
+            "examples/settlement-007/operations-contribution.json",
+        ),
+        "extractor": _extract_follow_me_drone,
     },
 }
 

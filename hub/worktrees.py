@@ -41,7 +41,12 @@ from hub.registry import (
     bind_action_argv,
     resolve_contained_path,
 )
-from hub.storage import HubStorage, utc_now_iso
+from hub.storage import (
+    MAX_HUB_JSON_DEPTH,
+    HubStorage,
+    check_json_nesting_depth,
+    utc_now_iso,
+)
 
 LOGGER = logging.getLogger("settlement_hub.worktrees")
 
@@ -100,29 +105,10 @@ SYNCED_COMPANION_REPO_IDS: tuple[str, ...] = (
     "dog-walk-potty-machines",
     "uniStemCourseSimulators",
     "aerial-workload-study",
+    "follow-me-drone-agent",
 )
-MAX_ARTIFACT_JSON_DEPTH = 64
-
-
-def _check_json_nesting_depth(value: Any, max_depth: int = MAX_ARTIFACT_JSON_DEPTH) -> None:
-    """Iteratively reject JSON payloads nested deeper than max_depth (Python 3.12 & 3.15+ safe)."""
-    stack: list[tuple[Any, int]] = [(value, 0)]
-    while stack:
-        node, depth = stack.pop()
-        if isinstance(node, dict):
-            next_depth = depth + 1
-            if next_depth > max_depth:
-                raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})")
-            for child in node.values():
-                if isinstance(child, (dict, list)):
-                    stack.append((child, next_depth))
-        elif isinstance(node, list):
-            next_depth = depth + 1
-            if next_depth > max_depth:
-                raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})")
-            for child in node:
-                if isinstance(child, (dict, list)):
-                    stack.append((child, next_depth))
+MAX_ARTIFACT_JSON_DEPTH = MAX_HUB_JSON_DEPTH
+_check_json_nesting_depth = check_json_nesting_depth
 FORBIDDEN_ANAGEN_COUPLING_SLUG = "-".join(("geroscience", "compound", "atlas"))
 IRIS_FORBIDDEN_POOLING_KEYS = frozenset(
     {
@@ -1847,7 +1833,8 @@ class WorktreeManager:
             raise HubOperationError(413, "payload_too_large", "session payload exceeds 256 KiB")
         try:
             body = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_json_constant)
-        except (UnicodeDecodeError, ValueError) as exc:
+            check_json_nesting_depth(body)
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise HubOperationError(400, "invalid_json", f"invalid session JSON: {exc}") from exc
         if not isinstance(body, dict):
             raise HubOperationError(400, "invalid_session", "session body must be a JSON object")

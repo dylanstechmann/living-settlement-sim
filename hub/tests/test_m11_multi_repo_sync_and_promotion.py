@@ -441,6 +441,67 @@ def _create_companion_source_repos(ws: Path) -> dict[str, Path]:
         },
     )
 
+    repos["follow-me-drone-agent"] = init_temp_repo(
+        ws,
+        "follow-me-drone-agent",
+        {
+            "examples/settlement-007/r3-spc-batch-and-lip-trade.json": json.dumps(
+                {
+                    "schema": "follow-me-drone-r3-spc-batch-and-lip-trade/1",
+                    "all_cad_parts_unprinted": True,
+                    "measured_hardware_mass_or_time": False,
+                    "nothing_has_flown": True,
+                    "owner_measurement_pending": True,
+                    "physical_flight_ready": False,
+                    "physical_operation_authorized": False,
+                    "r3_printed": False,
+                    "r4_tested": False,
+                    "r5_released": False,
+                    "resolves_human_gate": False,
+                    "synthetic": True,
+                    "hardware_readiness": "R0",
+                    "spc_batch_harness": {
+                        "mutates_repository_state": False,
+                        "adversarial_attack_classes": [
+                            "pii_injection",
+                            "r5_release_claim",
+                            "over_solid_stl_mass",
+                            "host_workspace_path_leak",
+                        ],
+                        "evaluated_parts": ["flex_test_bars", "fit_gauge", "thrust_stand", "tag_enclosure"],
+                        "batches": [{"id": f"b{i}"} for i in range(48)],
+                        "summary": {
+                            "adversarial_samples_accepted": 0,
+                            "all_samples_preserve_r3_false_r5_false_flight_false": True,
+                            "total_batches": 48,
+                        },
+                    },
+                    "tag_enclosure_lip_trade_table": {
+                        "auto_applied": False,
+                        "cad_file_modified": False,
+                        "row_count": 15,
+                        "clearing_row_count": 10,
+                        "non_clearing_row_count": 5,
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+            "examples/settlement-007/operations-contribution.json": json.dumps(
+                {
+                    "schema": "operations-contribution/5",
+                    "scenario_id": "settlement-007",
+                    "zone_id": "drone-ops",
+                    "gates": [{"id": f"g{i}"} for i in range(7)],
+                    "capabilities": [{"id": f"cap{i}"} for i in range(4)],
+                    "tasks": [{"id": f"t{i}"} for i in range(4)],
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+    )
+
     return repos
 
 
@@ -816,6 +877,12 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
                 zone_id="satellite_desk",
                 feed_adapter="unistem_course_simulators",
             ),
+            make_repo_spec(
+                "follow-me-drone-agent",
+                hub_port=8707,
+                zone_id="drone_lab",
+                feed_adapter="follow_me_drone_agent",
+            ),
             make_repo_spec("regen-workbench", hub_port=8708, zone_id="regen_lab"),
             make_repo_spec(
                 "artificial-womb-models",
@@ -994,12 +1061,13 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
         "dog-walk-potty-machines",
         "uniStemCourseSimulators",
         "aerial-workload-study",
+        "follow-me-drone-agent",
     ):
         assert by_id[ro_repo]["pinned"] is True
         assert by_id[ro_repo]["intake_ready"] is False
         assert ro_repo in sync_body["synced_companion_ids"]
-    assert sync_body["summary"]["pinned_repos"] == 10
-    assert len(sync_body["synced_companion_ids"]) == 10
+    assert sync_body["summary"]["pinned_repos"] == 11
+    assert len(sync_body["synced_companion_ids"]) == 11
     assert sync_body["summary"]["total_promotions"] == 1
 
     # 7. Enriched /api/spectator/summary exposes read-only sync/promotion fields with zero leaks
@@ -1007,7 +1075,7 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
     assert r_spec.status == 200
     spec_text = await r_spec.text()
     spec_body = json.loads(spec_text)
-    assert spec_body["sync_summary"]["pinned_repos"] == 10
+    assert spec_body["sync_summary"]["pinned_repos"] == 11
     assert len(spec_body["recent_promotions"]) == 1
     spec_repos = {r["id"]: r for r in spec_body["repos"]}
     assert spec_repos["bioprinting-workbench"]["drift_state"] == "ahead"

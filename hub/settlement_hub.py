@@ -58,6 +58,7 @@ from hub.storage import (  # noqa: E402
     HubStorage,
     PayloadTooLargeError,
     StorageValidationError,
+    check_json_nesting_depth,
     utc_now_iso,
 )
 from hub.terminal import (  # noqa: E402
@@ -364,9 +365,10 @@ async def handle_auth_login(request: web.Request) -> web.Response:
     try:
         raw = await _read_bounded_body(request, 8192)
         body = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+        check_json_nesting_depth(body)
     except PayloadTooLargeError:
         return _error_response(413, "payload_too_large")
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return _error_response(400, "invalid_json")
     if not isinstance(body, dict) or not isinstance(body.get("token"), str):
         return _error_response(400, "token_required")
@@ -507,7 +509,8 @@ async def handle_run_action(request: web.Request) -> web.Response:
     if raw.strip():
         try:
             parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-        except (UnicodeDecodeError, ValueError):
+            check_json_nesting_depth(parsed)
+        except (UnicodeDecodeError, ValueError, RecursionError):
             return _error_response(400, "invalid_json")
         if not isinstance(parsed, dict):
             return _error_response(400, "invalid_params", "action request body must be a JSON object")
@@ -797,7 +800,8 @@ async def handle_merge_repo(request: web.Request) -> web.Response:
     if raw.strip():
         try:
             parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-        except (UnicodeDecodeError, ValueError):
+            check_json_nesting_depth(parsed)
+        except (UnicodeDecodeError, ValueError, RecursionError):
             return _error_response(400, "invalid_json")
         if not isinstance(parsed, dict):
             return _error_response(400, "invalid_body", "merge body must be a JSON object")

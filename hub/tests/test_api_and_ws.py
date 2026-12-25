@@ -622,3 +622,48 @@ async def test_event_bus_drops_stalled_ws_client_and_corrupt_token_regenerates(t
     tok = mgr.owner_token_path.read_text(encoding="ascii").strip()
     assert len(tok) >= 32
     assert mgr.verify_raw_token(tok) == "owner"
+
+
+@pytest.mark.asyncio
+async def test_all_hub_json_endpoints_reject_deeply_nested_json_400(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    cfg, _hr, _dd = _setup_hub_config(tmp_path / "depth", spectators=False, push=False)
+    app = create_app(cfg)
+    owner_token = app[APP_AUTH].owner_token_path.read_text(encoding="ascii").strip()
+    client = await aiohttp_client(app)
+    hdrs = {
+        "Authorization": f"Bearer {owner_token}",
+        "Origin": _same_origin_for(client),
+        "Content-Type": "application/json",
+    }
+
+    depth_80_str = ("[" * 80) + ("]" * 80)
+    depth_80 = depth_80_str.encode("ascii")
+    depth_3500 = (("[" * 3500) + ("]" * 3500)).encode("ascii")
+    depth_25000 = (("[" * 25000) + ("]" * 25000)).encode("ascii")
+
+    # 1. POST /api/auth/login (8 KiB cap) -- both raw array and object-wrapped nested payload
+    for payload in (depth_80, depth_3500, ('{"token":"' + owner_token + '","x":' + depth_80_str + "}").encode("ascii")):
+        r = await client.post("/api/auth/login", data=payload, headers={"Content-Type": "application/json"})
+        assert r.status == 400
+
+    # 2. POST /api/repos/<id>/actions/<action_id> (64 KiB cap)
+    for payload in (depth_80, depth_3500, ('{"params":{"msg":"ok"},"x":' + depth_80_str + "}").encode("ascii")):
+        r = await client.post("/api/repos/humanoid-robotics/actions/echo_msg", data=payload, headers=hdrs)
+        assert r.status == 400
+
+    # 3. POST /api/repos/<id>/commit-session (256 KiB cap)
+    for payload in (depth_80, depth_25000, ('{"summary":"ok","data":{"x":' + depth_80_str + "}}").encode("ascii")):
+        r = await client.post("/api/repos/humanoid-robotics/commit-session", data=payload, headers=hdrs)
+        assert r.status == 400
+
+    # 4. POST /api/repos/<id>/merge (8 KiB cap)
+    for payload in (depth_80, depth_3500, ('{"push":false,"x":' + depth_80_str + "}").encode("ascii")):
+        r = await client.post("/api/repos/humanoid-robotics/merge", data=payload, headers=hdrs)
+        assert r.status == 400
+
+    # 5. PUT /api/saves/<slot> (2 MiB cap)
+    for payload in (depth_80, depth_25000, ('{"schema":"living-settlement-sim/save/7","x":' + depth_80_str + "}").encode("ascii")):
+        r = await client.put("/api/saves/slot_depth", data=payload, headers=hdrs)
+        assert r.status == 400

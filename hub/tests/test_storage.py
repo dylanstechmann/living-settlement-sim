@@ -119,3 +119,14 @@ def test_storage_records_runs_and_sessions(tmp_path: Path) -> None:
         assert sessions[0]["summary"] == "Verified run"
     finally:
         store.close()
+
+
+def test_storage_rejects_deeply_nested_json_depth_and_recursion(tmp_path: Path) -> None:
+    store = HubStorage(tmp_path / "hub.db")
+    try:
+        for depth in (80, 25000):
+            nested = (("[" * depth) + ("]" * depth)).encode("ascii")
+            with pytest.raises(StorageValidationError):
+                store.put_save("slot_nested", nested)
+    finally:
+        store.close()

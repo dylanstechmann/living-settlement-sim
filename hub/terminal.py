@@ -38,6 +38,7 @@ from hub.auth import (
     require_valid_host,
 )
 from hub.registry import Registry
+from hub.storage import check_json_nesting_depth
 from hub.worktrees import WorktreeManager
 
 LOGGER = logging.getLogger("settlement_hub.terminal")
@@ -432,8 +433,17 @@ class PosixPtySession:
                 if raw.startswith("{"):
                     try:
                         parsed = json.loads(raw)
+                    except RecursionError:
+                        parsed = None
+                        handled_control = True
                     except ValueError:
                         parsed = None
+                    if parsed is not None:
+                        try:
+                            check_json_nesting_depth(parsed)
+                        except ValueError:
+                            parsed = None
+                            handled_control = True
                     if isinstance(parsed, dict):
                         mtype = parsed.get("type")
                         if mtype == "input" and isinstance(parsed.get("data"), str):

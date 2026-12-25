@@ -14,10 +14,32 @@ from typing import Any
 SLOT_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 MAX_SAVE_BYTES = 2 * 1024 * 1024  # 2 MiB
 MAX_SQLITE_INT = (1 << 63) - 1
+MAX_HUB_JSON_DEPTH = 64
 
 
 def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"non-standard JSON constant not allowed: {token}")
+
+
+def check_json_nesting_depth(value: Any, max_depth: int = MAX_HUB_JSON_DEPTH) -> None:
+    """Iteratively reject JSON payloads nested deeper than max_depth (Python 3.12 & 3.15+ safe)."""
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, dict):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})")
+            for child in node.values():
+                if isinstance(child, (dict, list)):
+                    stack.append((child, next_depth))
+        elif isinstance(node, list):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})")
+            for child in node:
+                if isinstance(child, (dict, list)):
+                    stack.append((child, next_depth))
 
 
 class StorageValidationError(ValueError):
@@ -146,7 +168,8 @@ class HubStorage:
         try:
             text = raw_bytes.decode("utf-8")
             parsed = json.loads(text, parse_constant=_reject_json_constant)
-        except (UnicodeDecodeError, ValueError) as exc:
+            check_json_nesting_depth(parsed)
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise StorageValidationError(f"save payload must be valid UTF-8 JSON: {exc}") from exc
 
         try:

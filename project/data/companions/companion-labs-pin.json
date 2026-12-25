@@ -169,6 +169,36 @@
       },
       "zone_id": "animal_pen"
     },
+    "follow-me-drone-agent": {
+      "source_commit_sha": "02d0fca285ff6bb6abd14a1c7045277f3a33467d",
+      "source_files": {
+        "examples/settlement-007/operations-contribution.json": {
+          "source_bytes": 11763,
+          "source_sha256": "f5924a606e0f0357352b6c6ceb0566d1d8842136267002bb10d3849759d4b575"
+        },
+        "examples/settlement-007/r3-spc-batch-and-lip-trade.json": {
+          "source_bytes": 437141,
+          "source_sha256": "7e3c591198a2129f7ab61553abcf9dc34d2f08fc310c6ef0395b30575b533c12"
+        }
+      },
+      "source_ref": "origin/main",
+      "source_repo": "follow-me-drone-agent",
+      "summary_bytes": 1496,
+      "summary_relpath": "project/data/companions/follow-me-drone-agent.summary.json",
+      "summary_sha256": "9fd6b508bf2b6335006b4747936650718fa03572fe5ede2806650dc82bbf2605",
+      "verified_anchors": {
+        "fmd_lip_clearing_rows": 10,
+        "fmd_lip_trade_rows": 15,
+        "fmd_ops_capability_count": 4,
+        "fmd_ops_gate_count": 7,
+        "fmd_ops_task_count": 4,
+        "fmd_spc_adversarial_accepted": 0,
+        "fmd_spc_adversarial_classes": 4,
+        "fmd_spc_evaluated_parts": 4,
+        "fmd_spc_total_batches": 48
+      },
+      "zone_id": "drone_lab"
+    },
     "regen-workbench": {
       "source_commit_sha": "18ae42adb51345035a620dfe2548ecb54d69c206",
       "source_files": {

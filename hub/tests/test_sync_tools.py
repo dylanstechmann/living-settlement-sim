@@ -867,6 +867,68 @@ def _create_bare_companion_remotes(tmp_path: Path, *, include_iris_stress: bool 
         branch="main",
     )
 
+    work_repos["follow-me-drone-agent"] = init_temp_repo(
+        work_root,
+        "follow-me-drone-agent",
+        {
+            "examples/settlement-007/r3-spc-batch-and-lip-trade.json": json.dumps(
+                {
+                    "schema": "follow-me-drone-r3-spc-batch-and-lip-trade/1",
+                    "all_cad_parts_unprinted": True,
+                    "measured_hardware_mass_or_time": False,
+                    "nothing_has_flown": True,
+                    "owner_measurement_pending": True,
+                    "physical_flight_ready": False,
+                    "physical_operation_authorized": False,
+                    "r3_printed": False,
+                    "r4_tested": False,
+                    "r5_released": False,
+                    "resolves_human_gate": False,
+                    "synthetic": True,
+                    "hardware_readiness": "R0",
+                    "spc_batch_harness": {
+                        "mutates_repository_state": False,
+                        "adversarial_attack_classes": [
+                            "pii_injection",
+                            "r5_release_claim",
+                            "over_solid_stl_mass",
+                            "host_workspace_path_leak",
+                        ],
+                        "evaluated_parts": ["flex_test_bars", "fit_gauge", "thrust_stand", "tag_enclosure"],
+                        "batches": [{"id": f"b{i}"} for i in range(48)],
+                        "summary": {
+                            "adversarial_samples_accepted": 0,
+                            "all_samples_preserve_r3_false_r5_false_flight_false": True,
+                            "total_batches": 48,
+                        },
+                    },
+                    "tag_enclosure_lip_trade_table": {
+                        "auto_applied": False,
+                        "cad_file_modified": False,
+                        "row_count": 15,
+                        "clearing_row_count": 10,
+                        "non_clearing_row_count": 5,
+                    },
+                },
+                indent=2,
+            )
+            + "\n",
+            "examples/settlement-007/operations-contribution.json": json.dumps(
+                {
+                    "schema": "operations-contribution/5",
+                    "scenario_id": "settlement-007",
+                    "zone_id": "drone-ops",
+                    "gates": [{"id": f"g{i}"} for i in range(7)],
+                    "capabilities": [{"id": f"cap{i}"} for i in range(4)],
+                    "tasks": [{"id": f"t{i}"} for i in range(4)],
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+        branch="main",
+    )
+
     for rid, wpath in work_repos.items():
         bare_path = remotes_dir / f"{rid}.git"
         subprocess.run(["git", "clone", "--bare", str(wpath), str(bare_path)], check=True, capture_output=True)
@@ -1105,6 +1167,7 @@ def test_sync_companion_labs_ci_gate_keep_pin_on_skip_and_integration_pulse(
         "artificial-womb-models",
         "bioprinting-workbench",
         "dog-walk-potty-machines",
+        "follow-me-drone-agent",
         "reversible-iris-color-change",
         "uniStemCourseSimulators",
     ]
@@ -1339,7 +1402,7 @@ def test_partial_repo_sync_completeness_stale_key_pruning_and_include_humanoid_p
     )
     assert rc == 0 and report["ok"] is True
     assert report["include_humanoid"] is True
-    assert report["counts"]["total"] == 10
+    assert report["counts"]["total"] == 11
     assert "humanoid-robotics" in report["groups"]["advanced"]
 
     # 3. Stale/retired repo keys in companion-labs-pin.json are pruned during pulse rather than breaking --check.
@@ -1616,6 +1679,7 @@ def test_companion_specs_default_refs_track_main_for_merged_labs() -> None:
     assert sync_companion_labs.COMPANION_SPECS["dog-walk-potty-machines"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["uniStemCourseSimulators"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["aerial-workload-study"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["follow-me-drone-agent"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["regen-workbench"]["default_ref"] == "origin/agy/settlement-007"
     assert sync_companion_labs.COMPANION_SPECS["anagen"]["default_ref"] == "origin/agy/settlement-007"
 
@@ -2077,6 +2141,92 @@ def test_sync_companion_labs_unistem_wave14_and_aerial_workload_study_fail_close
             sync_companion_labs.run_sync(
                 absent_ws,
                 repo_filter=["aerial-workload-study"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
+
+
+def test_sync_companion_labs_follow_me_drone_agent_r3_spc_fail_closed(tmp_path: Path) -> None:
+    remotes_dir, work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=True)
+    absent_ws = tmp_path / "absent-ws"
+    dest = tmp_path / "sim-dest"
+    dest.mkdir()
+
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    assert sync_companion_labs.run_check(absent_ws, explicit_workspace=False, offline=True, dest_root=dest) == 0
+
+    fmd_sum = json.loads(
+        (dest / "project/data/companions/follow-me-drone-agent.summary.json").read_text(encoding="ascii")
+    )
+    assert fmd_sum["zone_id"] == "drone_lab"
+    va = fmd_sum["verified_anchors"]
+    assert va["fmd_spc_total_batches"] == 48
+    assert va["fmd_spc_evaluated_parts"] == 4
+    assert va["fmd_spc_adversarial_classes"] == 4
+    assert va["fmd_spc_adversarial_accepted"] == 0
+    assert va["fmd_lip_trade_rows"] == 15
+    assert va["fmd_lip_clearing_rows"] == 10
+    assert va["fmd_ops_gate_count"] == 7
+    assert va["fmd_ops_task_count"] == 4
+    assert va["fmd_ops_capability_count"] == 4
+    ds = fmd_sum["domain_summary"]
+    assert ds["hardware_readiness"] == "R0"
+    sb = ds["safety_boundaries"]
+    assert sb["all_cad_parts_unprinted"] is True
+    assert sb["nothing_has_flown"] is True
+    assert sb["physical_flight_ready"] is False
+    assert sb["physical_operation_authorized"] is False
+    assert sb["r3_printed"] is False
+    assert sb["r5_released"] is False
+    assert sb["simulation_only"] is True
+
+    # Fail closed on every safety boundary and strict-int invariant
+    fmd_work = work_repos["follow-me-drone-agent"]
+    spc_rel = "examples/settlement-007/r3-spc-batch-and-lip-trade.json"
+    orig_spc = (fmd_work / spc_rel).read_text(encoding="utf-8")
+    bad_cases = []
+    b1 = json.loads(orig_spc)
+    b1["nothing_has_flown"] = False
+    bad_cases.append(b1)
+    b2 = json.loads(orig_spc)
+    b2["physical_flight_ready"] = True
+    bad_cases.append(b2)
+    b3 = json.loads(orig_spc)
+    b3["r3_printed"] = True
+    bad_cases.append(b3)
+    b4 = json.loads(orig_spc)
+    b4["spc_batch_harness"]["summary"]["adversarial_samples_accepted"] = 1
+    bad_cases.append(b4)
+    b5 = json.loads(orig_spc)
+    b5["tag_enclosure_lip_trade_table"]["row_count"] = True
+    bad_cases.append(b5)
+    b6 = json.loads(orig_spc)
+    b6["tag_enclosure_lip_trade_table"]["clearing_row_count"] = 20
+    bad_cases.append(b6)
+    b7 = json.loads(orig_spc)
+    b7["hardware_readiness"] = 123
+    bad_cases.append(b7)
+
+    for idx, bad_obj in enumerate(bad_cases):
+        (fmd_work / spc_rel).write_text(json.dumps(bad_obj, indent=2) + "\n", encoding="utf-8")
+        git_run(fmd_work, "add", spc_rel)
+        git_run(fmd_work, "commit", "-m", f"bad fmd {idx}")
+        git_run(fmd_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["follow-me-drone-agent"],
                 dest_root=dest,
                 remote=True,
                 remote_base=str(remotes_dir),

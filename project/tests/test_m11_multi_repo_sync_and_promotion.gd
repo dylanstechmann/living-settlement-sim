@@ -66,6 +66,7 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 		"dog-walk-potty-machines",
 		"uniStemCourseSimulators",
 		"aerial-workload-study",
+		"follow-me-drone-agent",
 	]
 	for rid in companion_ids:
 		var sha := RobotFleetSim.read_pinned_companion_repo_sha(rid)
@@ -85,6 +86,11 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 	var aws_sum := RobotFleetSim.read_pinned_companion_summary("aerial-workload-study")
 	t.assert_eq(int((aws_sum.get("verified_anchors", {}) as Dictionary).get("aws_preflight_check_count", 0)), 12, "AWS summary reports 12 preflight checks")
 	t.assert_eq(int((aws_sum.get("verified_anchors", {}) as Dictionary).get("aws_leo_16orbit_eclipse_collisions", -1)), 0, "AWS summary reports 0 LEO eclipse collisions")
+	var fmd_sum := RobotFleetSim.read_pinned_companion_summary("follow-me-drone-agent")
+	t.assert_eq(int((fmd_sum.get("verified_anchors", {}) as Dictionary).get("fmd_spc_total_batches", 0)), 48, "FMD summary reports 48 R3 SPC batches")
+	t.assert_eq(int((fmd_sum.get("verified_anchors", {}) as Dictionary).get("fmd_lip_clearing_rows", 0)), 10, "FMD summary reports 10 clearing lip-trade rows")
+	t.assert_eq(int((fmd_sum.get("verified_anchors", {}) as Dictionary).get("fmd_spc_adversarial_accepted", -1)), 0, "FMD summary reports 0 adversarial accepted")
+	t.assert_eq(str((fmd_sum.get("domain_summary", {}) as Dictionary).get("hardware_readiness", "")), "R0", "FMD summary reports hardware_readiness R0")
 	for bad_rid in ["", "../catalog", "a/b", "a\\b", "nonexistent-repo"]:
 		t.assert_true(RobotFleetSim.read_pinned_companion_summary(bad_rid).is_empty(), "read_pinned_companion_summary rejects %s" % bad_rid)
 
@@ -107,6 +113,8 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 	t.assert_eq(hub.resolve_repo_sha("base_editing"), RobotFleetSim.read_pinned_companion_repo_sha("base-editing-hub"), "base_editing resolves its own pin")
 	t.assert_eq(hub.resolve_repo_sha("anagen"), RobotFleetSim.read_pinned_companion_repo_sha("anagen"), "anagen resolves its own pin")
 	t.assert_eq(hub.resolve_repo_sha("grow"), "", "unpinned grow repo offline does not leak Anthro SHA")
+	var uni_repo_desc := str(hub.get_repo("uniStemCourseSimulators").get("description", ""))
+	t.assert_true(uni_repo_desc.contains("Wave 15") and uni_repo_desc.contains("35 bench labs"), "HubClient static catalog uniStem description reflects Wave 15 and 35 bench labs")
 	_free_node(hub)
 
 
@@ -236,9 +244,11 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_eq(str(rg_art.get("repo_id", "")), "regen-workbench", "regen artifact targets regen-workbench")
 	t.assert_true(str(rg_art.get("filename", "")).ends_with(".json"), "regen artifact filename ends with .json")
 
-	# LabWorkbenchPanel offline sync summary lists all 10 pinned labs
+	# LabWorkbenchPanel offline sync summary lists all 11 pinned labs
 	hud.open_panel("lab_workbench")
 	t.assert_true(hud._wb_sync_summary_label != null, "WorkbenchSyncSummaryLabel exists")
+	var wb_title := hud.find_child("WorkbenchSyncTitle", true, false) as Label
+	t.assert_true(wb_title != null and wb_title.text.contains("(11 PINNED LABS)"), "LabWorkbenchPanel sync header reflects 11 PINNED LABS")
 	var txt := hud._wb_sync_summary_label.text
 	for rid in [
 		"humanoid-robotics",
@@ -248,6 +258,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		"base-editing-hub",
 		"bioprinting-workbench",
 		"dog-walk-potty-machines",
+		"follow-me-drone-agent",
 		"regen-workbench",
 		"reversible-iris-color-change",
 		"uniStemCourseSimulators",
@@ -262,6 +273,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		"dog-walk-potty-machines",
 		"uniStemCourseSimulators",
 		"aerial-workload-study",
+		"follow-me-drone-agent",
 	]:
 		var matched_line := ""
 		for line in rendered_lines:
@@ -295,15 +307,52 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_true(ptxt.contains("veterinary/animal tested: false"), "AnimalPenPinnedLabel states veterinary_or_animal_tested=false")
 
 	hud.open_panel("satellite_desk")
+	var sat_pin_card := hud.find_child("SatDeskPinnedCard", true, false) as PanelContainer
+	var closed_loop_root := hud.find_child("ClosedLoopTabRoot", true, false) as VBoxContainer
+	var ms_list := hud.find_child("MilestoneList", true, false) as VBoxContainer
+	t.assert_true(sat_pin_card != null and closed_loop_root != null and ms_list != null, "SatelliteDeskPanel Tab 3 wraps SatDeskPinnedCard and MilestoneList inside ClosedLoopTabRoot")
+	if sat_pin_card != null and closed_loop_root != null and ms_list != null:
+		t.assert_eq(sat_pin_card.get_parent(), closed_loop_root, "SatDeskPinnedCard is inside ClosedLoopTabRoot (not shared outer VBox)")
+		t.assert_eq(ms_list.get_parent(), closed_loop_root, "MilestoneList is sibling inside ClosedLoopTabRoot")
+		t.assert_eq(str(closed_loop_root.get_parent().name), "Closed-Loop Research", "ClosedLoopTabRoot lives inside Tab 3 Closed-Loop Research")
+		t.assert_true(sat_pin_card.get_index() < ms_list.get_index(), "SatDeskPinnedCard renders above MilestoneList inside Tab 3")
+		# Calling _populate_satellite_lists() must rebuild MilestoneList without deleting SatDeskPinnedCard
+		hud._populate_satellite_lists()
+		t.assert_true(is_instance_valid(sat_pin_card) and sat_pin_card.get_parent() == closed_loop_root, "SatDeskPinnedCard survives _populate_satellite_lists()")
+
 	var sat_pin_lbl := hud.find_child("SatDeskPinnedLabel", true, false) as RichTextLabel
 	t.assert_true(sat_pin_lbl != null, "SatelliteDeskPanel includes SatDeskPinnedLabel")
 	if sat_pin_lbl != null:
 		var stxt := sat_pin_lbl.text
 		t.assert_true(_is_pure_ascii(stxt), "SatDeskPinnedLabel is pure ASCII")
-		t.assert_true(stxt.contains("15 degree tracks") and stxt.contains("86 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 14 counts")
+		t.assert_true(stxt.contains("15 degree tracks") and stxt.contains("86 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 15 counts")
 		t.assert_true(stxt.contains("non-credential"), "SatDeskPinnedLabel states non-credential boundary")
 		t.assert_true(stxt.contains("0 eclipse collisions") and stxt.contains("18 downlinks/day") and stxt.contains("12 preflight checks"), "SatDeskPinnedLabel shows aerial-workload-study counts")
 		t.assert_true(stxt.contains("controls_flight: false"), "SatDeskPinnedLabel states controls_flight=false")
+		t.assert_true(stxt.contains("follow-me-drone-agent") and stxt.contains("48 batches") and stxt.contains("10/15"), "SatDeskPinnedLabel shows follow-me-drone-agent R3 SPC and lip-trade counts")
+		t.assert_true(stxt.contains("hardware_readiness: R0") and stxt.contains("nothing_has_flown: true"), "SatDeskPinnedLabel states follow-me-drone-agent R0 and nothing_has_flown boundary")
+
+	# Defensive numeric & SHA fallback helpers handle malformed JSON dicts without throwing
+	var malformed := {
+		"n": null,
+		"d": {"nested": 1},
+		"a": [1, 2],
+		"s": "42",
+		"b": true,
+		"nan": NAN,
+		"inf": INF,
+		"ok_i": 48,
+		"ok_f": 0.9615,
+	}
+	t.assert_eq(HudController._safe_int(malformed, "ok_i", -1), 48, "_safe_int reads valid int")
+	t.assert_eq(HudController._safe_int(malformed, "ok_f", -1), 0, "_safe_int truncates finite float")
+	for bad_k in ["n", "d", "a", "s", "b", "nan", "inf", "missing"]:
+		t.assert_eq(HudController._safe_int(malformed, bad_k, -7), -7, "_safe_int falls back on malformed %s" % bad_k)
+		t.assert_true(absf(HudController._safe_float(malformed, bad_k, -2.5) - (-2.5)) < 0.0001, "_safe_float falls back on malformed %s" % bad_k)
+	t.assert_true(absf(HudController._safe_float(malformed, "ok_f", 0.0) - 0.9615) < 0.0001, "_safe_float reads valid float")
+	t.assert_eq(HudController._short_pin_sha({}), "unpinned", "_short_pin_sha falls back to unpinned on missing SHA")
+	t.assert_eq(HudController._short_pin_sha({"source_commit_sha": null}), "unpinned", "_short_pin_sha falls back to unpinned on null SHA")
+	t.assert_eq(HudController._short_pin_sha({"source_commit_sha": "02d0fca285ff"}), "02d0fca2", "_short_pin_sha slices 8 chars")
 
 	# Offline pinned-lab evidence cards must be populated once at modal build time, even when sim == null
 	var hud_no_sim := HudController.new()

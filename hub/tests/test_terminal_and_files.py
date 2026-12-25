@@ -463,3 +463,41 @@ async def test_terminal_plain_text_session_limit_missing_repo_and_lab_port_ws(
                     break
             assert "PLAIN_FRAME_OK" in buf
 
+
+@pytest.mark.asyncio
+async def test_terminal_ws_drops_deeply_nested_json_without_crashing_pty(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    if not HAS_POSIX_PTY:
+        pytest.skip("POSIX PTY not available on this OS")
+
+    app, _repo, _dd = _build_hub(tmp_path, spectators=False)
+    owner_token = app[APP_AUTH].owner_token_path.read_text(encoding="ascii").strip()
+    client = await aiohttp_client(app)
+    origin = f"http://{client.host}:{client.port}"
+    owner_hdrs = {"Authorization": f"Bearer {owner_token}", "Origin": origin}
+
+    deep_80 = '{"a":' + ("[" * 80) + ("]" * 80) + "}"
+    deep_25000 = '{"a":' + ("[" * 25000) + ("]" * 25000) + "}"
+
+    async with client.ws_connect("/term/demo-repo/ws", headers=owner_hdrs) as ws:
+        # Both depth-80 (> MAX_HUB_JSON_DEPTH) and depth-25000 (RecursionError on Py3.12)
+        # must be dropped cleanly without terminating the PTY or flooding shell stdin.
+        await ws.send_str(deep_80)
+        await ws.send_str(deep_25000)
+        await ws.send_str(json.dumps({"type": "input", "data": 'echo WS_DEPTH_""SURVIVED\n'}))
+
+        buf = ""
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            msg = await asyncio.wait_for(ws.receive(), timeout=max(0.1, deadline - time.monotonic()))
+            if msg.type == 1:
+                buf += msg.data
+                if "WS_DEPTH_SURVIVED" in buf:
+                    break
+            elif msg.type in (8, 257, 258):
+                break
+        assert "WS_DEPTH_SURVIVED" in buf
+        assert ("[" * 40) not in buf
+        assert not ws.closed
+
