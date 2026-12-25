@@ -30,6 +30,7 @@
   "source_ref": "origin/main",
   "source_repo": "follow-me-drone-agent",
   "verified_anchors": {
+    "drone_tag_enclosure_pla_g": 13.33,
     "fmd_lip_clearing_rows": 10,
     "fmd_lip_trade_rows": 15,
     "fmd_ops_capability_count": 4,

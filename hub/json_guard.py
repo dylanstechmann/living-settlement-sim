@@ -2,14 +2,17 @@
 
 Runs an iterative pre-parse bracket/brace depth scan before calling C `_json.loads()`
 so deeply nested payloads (closed or unclosed) fail closed deterministically with
-`JsonDepthError` across Python 3.12 and Python 3.15+ without deep C-stack recursion.
+`JsonDepthError` across Python 3.12 and Python 3.15+ without deep C-stack recursion,
+and rejects non-standard constants (NaN/Infinity) as well as float64 overflow literals
+(e.g. 1e309 / -1e309) during JSON parsing.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any
 
 MAX_HUB_JSON_DEPTH = 64
@@ -32,6 +35,14 @@ def reject_json_constant(token: str) -> Any:
     raise ValueError(f"non-standard JSON constant not allowed: {token}")
 
 
+def parse_finite_float(token: str) -> float:
+    """Parse a JSON float token and reject float64 overflow to inf/-inf/nan."""
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite JSON float not allowed: {token[:32]}")
+    return value
+
+
 def check_raw_json_nesting_depth(text: str, max_depth: int = MAX_HUB_JSON_DEPTH) -> None:
     """Iteratively reject raw JSON text nested deeper than max_depth before parsing."""
     if max_depth < 0:
@@ -49,47 +60,17 @@ def check_raw_json_nesting_depth(text: str, max_depth: int = MAX_HUB_JSON_DEPTH)
             depth -= 1
 
 
-def check_json_nesting_depth(value: Any, max_depth: int = MAX_HUB_JSON_DEPTH) -> None:
-    """Iteratively reject parsed JSON containers nested deeper than max_depth (O(depth) stack)."""
-    if max_depth < 0:
-        raise ValueError("max_depth must be >= 0")
-    if isinstance(value, dict):
-        if max_depth < 1:
-            raise JsonDepthError(f"JSON nesting depth exceeds maximum ({max_depth})")
-        stack: list[Iterator[Any]] = [iter(value.values())]
-    elif isinstance(value, list):
-        if max_depth < 1:
-            raise JsonDepthError(f"JSON nesting depth exceeds maximum ({max_depth})")
-        stack = [iter(value)]
-    else:
-        return
-
-    while stack:
-        try:
-            child = next(stack[-1])
-        except StopIteration:
-            stack.pop()
-            continue
-        if isinstance(child, dict):
-            if len(stack) + 1 > max_depth:
-                raise JsonDepthError(f"JSON nesting depth exceeds maximum ({max_depth})")
-            stack.append(iter(child.values()))
-        elif isinstance(child, list):
-            if len(stack) + 1 > max_depth:
-                raise JsonDepthError(f"JSON nesting depth exceeds maximum ({max_depth})")
-            stack.append(iter(child))
-
-
 def loads_bounded(
     text: str,
     *,
     max_depth: int = MAX_HUB_JSON_DEPTH,
     object_pairs_hook: Callable[[list[tuple[str, Any]]], Any] | None = None,
 ) -> Any:
-    """Pre-check JSON nesting depth, then parse with strict constant rejection."""
+    """Pre-check JSON nesting depth, then parse rejecting non-standard/non-finite floats."""
     check_raw_json_nesting_depth(text, max_depth=max_depth)
     return json.loads(
         text,
         parse_constant=reject_json_constant,
+        parse_float=parse_finite_float,
         object_pairs_hook=object_pairs_hook,
     )

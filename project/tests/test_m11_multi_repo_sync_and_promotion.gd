@@ -95,6 +95,7 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 	t.assert_eq(int((fmd_sum.get("verified_anchors", {}) as Dictionary).get("fmd_spc_total_batches", 0)), 48, "FMD summary reports 48 R3 SPC batches")
 	t.assert_eq(int((fmd_sum.get("verified_anchors", {}) as Dictionary).get("fmd_lip_clearing_rows", 0)), 10, "FMD summary reports 10 clearing lip-trade rows")
 	t.assert_eq(int((fmd_sum.get("verified_anchors", {}) as Dictionary).get("fmd_spc_adversarial_accepted", -1)), 0, "FMD summary reports 0 adversarial accepted")
+	t.assert_near(float((fmd_sum.get("verified_anchors", {}) as Dictionary).get("drone_tag_enclosure_pla_g", -1.0)), 13.33, 1e-4, "FMD summary reports 13.33 g baseline tag enclosure PLA")
 	t.assert_eq(str((fmd_sum.get("domain_summary", {}) as Dictionary).get("hardware_readiness", "")), "R0", "FMD summary reports hardware_readiness R0")
 	for bad_rid in ["", "../catalog", "a/b", "a\\b", "nonexistent-repo"]:
 		t.assert_true(RobotFleetSim.read_pinned_companion_summary(bad_rid).is_empty(), "read_pinned_companion_summary rejects %s" % bad_rid)
@@ -323,6 +324,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_true(ms_scroll != null and str(ms_scroll.name) == "Closed-Loop Research", "ClosedLoopTabRoot lives inside Tab 3 Closed-Loop Research ScrollContainer")
 		if ms_scroll != null:
 			t.assert_true(ms_scroll.follow_focus, "Tab 3 Closed-Loop Research ScrollContainer enables follow_focus for keyboard navigation")
+		t.assert_eq(sat_pin_card.focus_mode, Control.FOCUS_ALL, "SatDeskPinnedCard sets FOCUS_ALL so keyboard users can scroll Tab 3 via follow_focus")
 		t.assert_true(ms_list.get_index() < sat_pin_card.get_index(), "MilestoneList renders above SatDeskPinnedCard inside Tab 3 so interactive controls stay above the fold")
 		# Calling _populate_satellite_lists() must rebuild MilestoneList without deleting SatDeskPinnedCard
 		hud._populate_satellite_lists()
@@ -356,17 +358,12 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		"ok_i": 48,
 		"ok_f": 0.9615,
 	}
-	t.assert_eq(HudController._safe_int(malformed, "ok_i", -1), 48, "_safe_int reads valid int")
-	t.assert_eq(HudController._safe_int(malformed, "ok_f", -1), 0, "_safe_int truncates finite float")
 	for bad_k in ["n", "d", "a", "s", "b", "nan", "inf", "ninf", "missing"]:
-		t.assert_eq(HudController._safe_int(malformed, bad_k, -7), -7, "_safe_int falls back on malformed %s" % bad_k)
-		t.assert_true(absf(HudController._safe_float(malformed, bad_k, -2.5) - (-2.5)) < 0.0001, "_safe_float falls back on malformed %s" % bad_k)
 		t.assert_eq(HudController._safe_int_str(malformed, bad_k), "n/a", "_safe_int_str returns n/a on malformed %s" % bad_k)
 		t.assert_eq(HudController._safe_float_str(malformed, bad_k), "n/a", "_safe_float_str returns n/a on malformed %s" % bad_k)
-	t.assert_true(absf(HudController._safe_float(malformed, "ok_f", 0.0) - 0.9615) < 0.0001, "_safe_float reads valid float")
-	t.assert_true(absf(HudController._safe_float(malformed, "ok_i", 0.0) - 48.0) < 0.0001, "_safe_float accepts TYPE_INT")
 	t.assert_eq(HudController._safe_int_str(malformed, "zero_i"), "0", "_safe_int_str formats explicit zero as 0")
 	t.assert_eq(HudController._safe_int_str(malformed, "ok_i"), "48", "_safe_int_str formats valid int")
+	t.assert_eq(HudController._safe_int_str(malformed, "ok_f"), "0", "_safe_int_str truncates finite float")
 	t.assert_eq(HudController._safe_float_str(malformed, "ok_i", "%.2f"), "48.00", "_safe_float_str formats TYPE_INT")
 	t.assert_eq(HudController._safe_float_str(malformed, "ok_f", "%.4f"), "0.9615", "_safe_float_str formats valid float")
 	t.assert_eq(HudController._safe_str(malformed, "s_pad", "fallback"), "R0", "_safe_str strips valid string")
@@ -375,6 +372,11 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_eq(HudController._short_pin_sha({}), "unpinned", "_short_pin_sha falls back to unpinned on missing SHA")
 	t.assert_eq(HudController._short_pin_sha({"source_commit_sha": null}), "unpinned", "_short_pin_sha falls back to unpinned on null SHA")
 	t.assert_eq(HudController._short_pin_sha({"source_commit_sha": "02d0fca285ff"}), "02d0fca2", "_short_pin_sha slices 8 chars")
+
+	# Offline LabWorkbenchPanel sync summary renders explicit fallback instead of a dangling header when empty
+	var empty_wb_lines := HudController._format_offline_wb_sync_lines([] as Array[String])
+	t.assert_eq(empty_wb_lines.size(), 2, "empty offline workbench sync lines includes header and fallback")
+	t.assert_true(empty_wb_lines[1].contains("no offline companion pin manifests available"), "empty offline workbench sync lines renders explicit fallback")
 
 	# Missing/corrupt safety counters MUST render "n/a" (never affirmatively claim "0 eclipse collisions" or "(0 adversarial accepted)")
 	var corrupt_aws := {"source_commit_sha": "1111111111111111111111111111111111111111", "verified_anchors": {"aws_leo_16orbit_eclipse_collisions": null}}

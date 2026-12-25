@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from aiohttp import WSMsgType
 
 from hub.auth import MAX_SPECTATOR_SESSIONS, SESSION_COOKIE_NAME
 from hub.json_guard import MAX_HUB_JSON_DEPTH
@@ -730,18 +731,96 @@ async def test_all_hub_json_endpoints_reject_deeply_nested_json_400(
         await _assert_depth_400(r, "invalid_save")
 
     # 6. GET /api/events WebSocket caps client frames at MAX_EVENTS_WS_FRAME_BYTES (1009 MESSAGE_TOO_BIG)
+    #    and logs a payload-free warning on WSMsgType.ERROR.
     async with client.ws_connect("/api/events", headers=hdrs) as ws_ev:
         hello_msg = await asyncio.wait_for(ws_ev.receive(), timeout=5.0)
-        assert hello_msg.type == 1
+        assert hello_msg.type == WSMsgType.TEXT
         assert json.loads(hello_msg.data)["type"] == "hub.hello"
         await ws_ev.send_str("x" * (MAX_EVENTS_WS_FRAME_BYTES + 1024))
         close_code = None
         for _ in range(5):
             msg = await asyncio.wait_for(ws_ev.receive(), timeout=5.0)
-            if msg.type == 8:  # WSMsgType.CLOSE
+            if msg.type == WSMsgType.CLOSE:
                 close_code = msg.data
                 break
-            if msg.type in (257, 258):  # CLOSED / ERROR
+            if msg.type in (WSMsgType.CLOSED, WSMsgType.ERROR):
                 close_code = ws_ev.close_code
                 break
         assert close_code == 1009
+
+
+@pytest.mark.asyncio
+async def test_rest_rejects_float_overflow_and_commit_session_enforces_serialized_cap(
+    tmp_path: Path, aiohttp_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg, _repo, _dd = _setup_hub_config(tmp_path)
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    wt = app[APP_WORKTREES]
+    client = await aiohttp_client(app)
+    owner_token = auth.owner_token_path.read_text(encoding="ascii").strip()
+    hdrs = {"Authorization": f"Bearer {owner_token}", "Content-Type": "application/json"}
+
+    # 1. Float64 overflow literals (1e309 / -1e309) return 400 (never 500) across REST endpoints
+    for raw_overflow in (b'{"token":"x","n":1e309}', b'{"token":"x","n":-1e309}'):
+        r_login = await client.post("/api/auth/login", data=raw_overflow, headers={"Content-Type": "application/json"})
+        assert r_login.status == 400
+        assert (await r_login.json())["error"] == "invalid_json"
+
+        r_save = await client.put("/api/saves/slot_inf", data=raw_overflow, headers=hdrs)
+        assert r_save.status == 400
+        assert (await r_save.json())["error"] == "invalid_save"
+
+        r_sess = await client.post(
+            "/api/repos/humanoid-robotics/commit-session",
+            data=b'{"summary":"ok","metrics":{"x":1e309}}',
+            headers=hdrs,
+        )
+        assert r_sess.status == 400
+        assert (await r_sess.json())["error"] == "invalid_json"
+
+    # 2. Compact <256 KiB session JSON whose pretty-printed ASCII expansion exceeds MAX_FEED_META_BYTES (512 KiB)
+    #    must fail closed with 413 payload_too_large and leave zero uncommitted session files.
+    compact_expand = json.dumps(
+        {"summary": "expanding session", "data": {"arr": [1] * 80000}},
+        separators=(",", ":"),
+    ).encode("ascii")
+    assert len(compact_expand) < 256 * 1024
+    r_expand = await client.post(
+        "/api/repos/humanoid-robotics/commit-session",
+        data=compact_expand,
+        headers=hdrs,
+    )
+    assert r_expand.status == 413
+    assert (await r_expand.json())["error"] == "payload_too_large"
+    wt_path = wt.get_worktree_path("humanoid-robotics")
+    sessions_dir = wt_path / "settlement-sim" / "sessions"
+    assert not sessions_dir.exists() or list(sessions_dir.glob("*.json")) == []
+
+    # 3. Valid session within 512 KiB serialized cap returns 201 AND appears in live feed recent_sessions
+    r_ok = await client.post(
+        "/api/repos/humanoid-robotics/commit-session",
+        json={"summary": "bounded session ok", "data": {"items": [1, 2, 3]}},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert r_ok.status == 201
+    created_sid = (await r_ok.json())["session"]["session_id"]
+    r_feed = await client.get("/api/repos/humanoid-robotics/feed", headers={"Authorization": f"Bearer {owner_token}"})
+    assert r_feed.status == 200
+    feed_body = await r_feed.json()
+    assert any(s["session_id"] == created_sid for s in feed_body["recent_sessions"])
+
+    # 4. Oversized /api/events frame logs a payload-free WSMsgType.ERROR warning
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="settlement_hub"):
+        async with client.ws_connect("/api/events", headers={"Authorization": f"Bearer {owner_token}"}) as ws_ev:
+            _ = await asyncio.wait_for(ws_ev.receive(), timeout=5.0)
+            await ws_ev.send_str("z" * (MAX_EVENTS_WS_FRAME_BYTES + 1024))
+            for _ in range(5):
+                msg = await asyncio.wait_for(ws_ev.receive(), timeout=5.0)
+                if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR):
+                    break
+        await asyncio.sleep(0.05)
+    ev_err_logs = [rec.getMessage() for rec in caplog.records if "Events ws error for role=owner" in rec.getMessage()]
+    assert len(ev_err_logs) >= 1
+    assert "zzzz" not in ev_err_logs[0]

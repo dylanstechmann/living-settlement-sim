@@ -11,7 +11,6 @@ import pytest
 from hub.json_guard import (
     MAX_HUB_JSON_DEPTH,
     JsonDepthError,
-    check_json_nesting_depth,
     check_raw_json_nesting_depth,
     loads_bounded,
 )
@@ -144,7 +143,28 @@ def test_json_guard_exact_boundaries_dicts_strings_and_unclosed() -> None:
         ('{"a":[' * (MAX_HUB_JSON_DEPTH // 2)) + "1" + ("]}" * (MAX_HUB_JSON_DEPTH // 2)),
     ):
         parsed = loads_bounded(raw)
-        check_json_nesting_depth(parsed)
+        assert parsed is not None
+
+    # Closing-delimiter decrement: many sequential containers (> max_depth total opens)
+    # and repeated depth-64 subtrees MUST succeed without spuriously tripping the depth guard.
+    wide_siblings = "[" + ",".join("{}" for _ in range(200)) + "]"
+    assert len(loads_bounded(wide_siblings)) == 200
+    subtree_63 = _nested_list_json(MAX_HUB_JSON_DEPTH - 1)
+    repeated_depth64 = "[" + ",".join(subtree_63 for _ in range(5)) + "]"
+    assert len(loads_bounded(repeated_depth64)) == 5
+
+    # Unmatched leading closing delimiters MUST hit the zero-floor (never go negative)
+    # so 65 subsequent opens still fail deterministically with JsonDepthError.
+    for adversarial in (
+        ("]" * 100) + ("[" * (MAX_HUB_JSON_DEPTH + 1)),
+        ("}" * 100) + ("{" * (MAX_HUB_JSON_DEPTH + 1)),
+        "[]" + ("]" * 100) + ("[" * (MAX_HUB_JSON_DEPTH + 1)),
+        "{}" + ("}" * 100) + ("{" * (MAX_HUB_JSON_DEPTH + 1)),
+    ):
+        with pytest.raises(JsonDepthError, match=rf"exceeds maximum \({MAX_HUB_JSON_DEPTH}\)"):
+            check_raw_json_nesting_depth(adversarial)
+        with pytest.raises(JsonDepthError, match=rf"exceeds maximum \({MAX_HUB_JSON_DEPTH}\)"):
+            loads_bounded(adversarial)
 
     # Exact boundary: depth == 65 fails deterministically with JsonDepthError
     for raw in (
@@ -169,22 +189,19 @@ def test_json_guard_exact_boundaries_dicts_strings_and_unclosed() -> None:
     with pytest.raises(JsonDepthError):
         loads_bounded("[]", max_depth=0)
 
-    # Non-standard JSON constants fail closed
+    # Non-standard JSON constants and float64 overflow literals fail closed
     for bad in ('{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}'):
         with pytest.raises(ValueError, match="non-standard JSON constant"):
             loads_bounded(bad)
-
-    # Post-parse check_json_nesting_depth enforces exact 64/65 boundary and handles wide flat arrays
-    wide_flat = {"items": list(range(10000))}
-    check_json_nesting_depth(wide_flat)
-    nested_65_dict: dict[str, object] = {}
-    cur = nested_65_dict
-    for _ in range(MAX_HUB_JSON_DEPTH):
-        nxt: dict[str, object] = {}
-        cur["a"] = nxt
-        cur = nxt
-    with pytest.raises(JsonDepthError):
-        check_json_nesting_depth(nested_65_dict)
+    for overflow in ('{"x": 1e309}', '{"x": -1e309}', "[1e9999]", "-1e500"):
+        with pytest.raises(ValueError, match="non-finite JSON float"):
+            loads_bounded(overflow)
+    # Finite extreme floats and subnormal underflow to 0.0 remain valid
+    assert loads_bounded('{"hi": 1e308, "lo": -1e308, "tiny": 1e-400}') == {
+        "hi": 1e308,
+        "lo": -1e308,
+        "tiny": 0.0,
+    }
     with pytest.raises(ValueError):
         check_raw_json_nesting_depth("{}", max_depth=-1)
 
@@ -209,5 +226,10 @@ def test_storage_rejects_deeply_nested_json_depth_and_recursion(tmp_path: Path) 
             with pytest.raises(StorageValidationError) as exc_info:
                 store.put_save("slot_nested", payload)
             assert str(exc_info.value) == expected_detail
+
+        # Float64 overflow literals fail closed in HubStorage.put_save()
+        for overflow_raw in (b'{"x": 1e309}', b'{"x": -1e309}'):
+            with pytest.raises(StorageValidationError):
+                store.put_save("slot_overflow", overflow_raw)
     finally:
         store.close()

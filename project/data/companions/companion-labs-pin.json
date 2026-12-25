@@ -183,10 +183,11 @@
       },
       "source_ref": "origin/main",
       "source_repo": "follow-me-drone-agent",
-      "summary_bytes": 1496,
+      "summary_bytes": 1536,
       "summary_relpath": "project/data/companions/follow-me-drone-agent.summary.json",
-      "summary_sha256": "9fd6b508bf2b6335006b4747936650718fa03572fe5ede2806650dc82bbf2605",
+      "summary_sha256": "44a394fa2643e7089b1fec493fca78503704e372ad937ed8be34e8f453881a35",
       "verified_anchors": {
+        "drone_tag_enclosure_pla_g": 13.33,
         "fmd_lip_clearing_rows": 10,
         "fmd_lip_trade_rows": 15,
         "fmd_ops_capability_count": 4,

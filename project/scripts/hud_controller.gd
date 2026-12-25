@@ -6267,6 +6267,7 @@ func _build_satellite_desk_modal() -> void:
 	var sat_pin_card := PanelContainer.new()
 	sat_pin_card.name = "SatDeskPinnedCard"
 	sat_pin_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sat_pin_card.focus_mode = Control.FOCUS_ALL
 	sat_pin_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 5))
 	cl_root.add_child(sat_pin_card)
 	_sat_desk_pinned_label = RichTextLabel.new()
@@ -11348,38 +11349,37 @@ func _refresh_workbench_sync_summary(is_live: bool) -> void:
 				]
 			)
 	else:
-		lines.append("[b]Offline Pinned Companion Labs (Outside->Inside manifests):[/b]")
 		var synced_ids: Array[String] = RobotFleetSim.get_pinned_companion_repo_ids()
-		for rid in synced_ids:
-			var sha := RobotFleetSim.read_pinned_companion_repo_sha(rid)
-			var short_s := sha.left(8) if not sha.is_empty() else "unpinned"
-			var dirs: Array[String] = (
-				RobotFleetSim.get_allowed_promotion_directions(rid)
-				if RobotFleetSim.REPO_PROMOTION_DIRECTIONS.has(rid)
-				else ([] as Array[String])
-			)
-			var dir_txt := ", ".join(dirs) if not dirs.is_empty() else "read-only pin"
-			lines.append(
-				"  - [b]%s[/b]: pin [color=#38bdf8]%s[/color] | directions: %s" % [
-					_escape_bbcode(rid),
-					_escape_bbcode(short_s),
-					_escape_bbcode(dir_txt),
-				]
-			)
+		for off_line in _format_offline_wb_sync_lines(synced_ids):
+			lines.append(off_line)
 	var rendered := "\n".join(lines)
 	if _wb_sync_summary_label.text != rendered:
 		_wb_sync_summary_label.text = rendered
 
 
-static func _safe_int(d: Dictionary, key: String, fallback: int = 0) -> int:
-	var v: Variant = d.get(key, null)
-	if typeof(v) == TYPE_INT:
-		return int(v)
-	if typeof(v) == TYPE_FLOAT:
-		var fv := float(v)
-		if is_finite(fv):
-			return int(fv)
-	return fallback
+static func _format_offline_wb_sync_lines(synced_ids: Array[String]) -> PackedStringArray:
+	var out := PackedStringArray()
+	out.append("[b]Offline Pinned Companion Labs (Outside->Inside manifests):[/b]")
+	if synced_ids.is_empty():
+		out.append("  - (no offline companion pin manifests available)")
+		return out
+	for rid in synced_ids:
+		var sha := RobotFleetSim.read_pinned_companion_repo_sha(rid)
+		var short_s := sha.left(8) if not sha.is_empty() else "unpinned"
+		var dirs: Array[String] = (
+			RobotFleetSim.get_allowed_promotion_directions(rid)
+			if RobotFleetSim.REPO_PROMOTION_DIRECTIONS.has(rid)
+			else ([] as Array[String])
+		)
+		var dir_txt := ", ".join(dirs) if not dirs.is_empty() else "read-only pin"
+		out.append(
+			"  - [b]%s[/b]: pin [color=#38bdf8]%s[/color] | directions: %s" % [
+				_escape_bbcode(rid),
+				_escape_bbcode(short_s),
+				_escape_bbcode(dir_txt),
+			]
+		)
+	return out
 
 
 static func _safe_int_str(d: Dictionary, key: String, unavailable: String = "n/a") -> String:
@@ -11391,17 +11391,6 @@ static func _safe_int_str(d: Dictionary, key: String, unavailable: String = "n/a
 		if is_finite(fv):
 			return str(int(fv))
 	return unavailable
-
-
-static func _safe_float(d: Dictionary, key: String, fallback: float = 0.0) -> float:
-	var v: Variant = d.get(key, null)
-	if typeof(v) == TYPE_INT:
-		return float(v)
-	if typeof(v) == TYPE_FLOAT:
-		var fv := float(v)
-		if is_finite(fv):
-			return fv
-	return fallback
 
 
 static func _safe_float_str(d: Dictionary, key: String, fmt: String = "%.4f", unavailable: String = "n/a") -> String:

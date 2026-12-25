@@ -57,8 +57,9 @@ HAS_POSIX_PTY = (
 MAX_TERMINAL_SESSIONS = 8
 MAX_INPUT_FRAME_BYTES = 65536
 # Cap incoming WS frame buffering well below aiohttp's 4 MiB default while
-# allowing JSON control envelopes + escaping for up to MAX_INPUT_FRAME_BYTES.
-MAX_WS_FRAME_BYTES = MAX_INPUT_FRAME_BYTES * 2
+# accommodating worst-case 6x (\uXXXX) JSON escaping for MAX_INPUT_FRAME_BYTES
+# plus control-envelope overhead (~385 KiB).
+MAX_WS_FRAME_BYTES = MAX_INPUT_FRAME_BYTES * 6 + 1024
 _MAX_DEPTH_DROP_WARNINGS = 3
 MIN_COLS = 10
 MAX_COLS = 400
@@ -475,7 +476,16 @@ class PosixPtySession:
                     await self.write_input(raw.encode("utf-8"))
             elif msg.type == WSMsgType.BINARY:
                 await self.write_input(msg.data)
-            elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
+            elif msg.type == WSMsgType.ERROR:
+                ws_exc = self.ws.exception()
+                LOGGER.warning(
+                    "Terminal ws error for %s (close_code=%s, error=%s)",
+                    self.repo_id,
+                    self.ws.close_code,
+                    type(ws_exc).__name__ if ws_exc is not None else "unknown",
+                )
+                break
+            elif msg.type == WSMsgType.CLOSE:
                 break
 
     async def close(self) -> None:
@@ -734,9 +744,20 @@ def _render_terminal_html(repo_id: str, repo_title: str, *, posix_pty_enabled: b
         '        setStatus("Connection Error", "err");\n'
         "      });\n"
         "    }\n"
+        "    const MAX_INPUT_CHUNK_CHARS = 8192;\n"
         "    term.onData(function (data) {\n"
-        "      if (ws && ws.readyState === WebSocket.OPEN) {\n"
-        '        ws.send(JSON.stringify({ type: "input", data: data }));\n'
+        "      if (!ws || ws.readyState !== WebSocket.OPEN || !data) return;\n"
+        "      for (let i = 0; i < data.length; ) {\n"
+        "        let end = Math.min(i + MAX_INPUT_CHUNK_CHARS, data.length);\n"
+        "        if (end < data.length) {\n"
+        "          const lastCode = data.charCodeAt(end - 1);\n"
+        "          if (lastCode >= 0xD800 && lastCode <= 0xDBFF) {\n"
+        "            end -= 1;\n"
+        "            if (end === i) { end = i + 2; }\n"
+        "          }\n"
+        "        }\n"
+        '        ws.send(JSON.stringify({ type: "input", data: data.slice(i, end) }));\n'
+        "        i = end;\n"
         "      }\n"
         "    });\n"
         "    reconnectBtn.addEventListener(\"click\", connect);\n"

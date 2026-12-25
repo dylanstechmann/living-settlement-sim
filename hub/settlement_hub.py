@@ -261,6 +261,24 @@ def _json_response(payload: Any, *, status: int = 200, headers: dict[str, str] |
     )
 
 
+async def _json_response_async(
+    payload: Any, *, status: int = 200, headers: dict[str, str] | None = None
+) -> web.Response:
+    text = await asyncio.to_thread(
+        json.dumps,
+        payload,
+        sort_keys=True,
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    return web.Response(
+        status=status,
+        text=text,
+        content_type="application/json",
+        headers=headers or API_HEADERS,
+    )
+
+
 def _error_response(
     status: int,
     error: str,
@@ -272,6 +290,16 @@ def _error_response(
     if detail:
         body["detail"] = detail
     return _json_response(body, status=status, headers=headers)
+
+
+def _parse_json_body(raw: bytes) -> tuple[Any, web.Response | None]:
+    """Decode and parse a small UTF-8 JSON request body via loads_bounded()."""
+    try:
+        return loads_bounded(raw.decode("utf-8")), None
+    except JsonDepthError as exc:
+        return None, _error_response(400, "invalid_json", str(exc))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None, _error_response(400, "invalid_json", "request body must be valid UTF-8 JSON")
 
 
 def _loopback_only_for(cfg: HubConfig) -> bool:
@@ -363,13 +391,11 @@ async def handle_auth_login(request: web.Request) -> web.Response:
     auth = request.app[APP_AUTH]
     try:
         raw = await _read_bounded_body(request, 8192)
-        body = loads_bounded(raw.decode("utf-8"))
     except PayloadTooLargeError:
         return _error_response(413, "payload_too_large")
-    except JsonDepthError as exc:
-        return _error_response(400, "invalid_json", str(exc))
-    except (UnicodeDecodeError, ValueError, RecursionError):
-        return _error_response(400, "invalid_json", "request body must be valid UTF-8 JSON")
+    body, err_resp = _parse_json_body(raw)
+    if err_resp is not None:
+        return err_resp
     if not isinstance(body, dict) or not isinstance(body.get("token"), str):
         return _error_response(400, "token_required")
 
@@ -483,7 +509,7 @@ async def handle_get_repo_feed(request: web.Request) -> web.Response:
     repo_id = request.match_info["repo_id"]
     wt = request.app[APP_WORKTREES]
     try:
-        return _json_response(wt.get_repo_feed(repo_id))
+        return await _json_response_async(await wt.get_repo_feed_async(repo_id))
     except HubOperationError as exc:
         return _error_response(exc.status, exc.reason, exc.detail)
 
@@ -491,7 +517,7 @@ async def handle_get_repo_feed(request: web.Request) -> web.Response:
 async def handle_get_all_feeds(request: web.Request) -> web.Response:
     request.app[APP_AUTH].require_auth(request)
     wt = request.app[APP_WORKTREES]
-    return _json_response(wt.get_all_feeds())
+    return await _json_response_async(await wt.get_all_feeds_async())
 
 
 async def handle_run_action(request: web.Request) -> web.Response:
@@ -507,12 +533,9 @@ async def handle_run_action(request: web.Request) -> web.Response:
 
     raw_params: Any = {}
     if raw.strip():
-        try:
-            parsed = loads_bounded(raw.decode("utf-8"))
-        except JsonDepthError as exc:
-            return _error_response(400, "invalid_json", str(exc))
-        except (UnicodeDecodeError, ValueError, RecursionError):
-            return _error_response(400, "invalid_json", "request body must be valid UTF-8 JSON")
+        parsed, err_resp = _parse_json_body(raw)
+        if err_resp is not None:
+            return err_resp
         if not isinstance(parsed, dict):
             return _error_response(400, "invalid_params", "action request body must be a JSON object")
         if set(parsed.keys()) == {"params"} and isinstance(parsed["params"], dict):
@@ -799,12 +822,9 @@ async def handle_merge_repo(request: web.Request) -> web.Response:
         return _error_response(413, "payload_too_large", str(exc))
 
     if raw.strip():
-        try:
-            parsed = loads_bounded(raw.decode("utf-8"))
-        except JsonDepthError as exc:
-            return _error_response(400, "invalid_json", str(exc))
-        except (UnicodeDecodeError, ValueError, RecursionError):
-            return _error_response(400, "invalid_json", "request body must be valid UTF-8 JSON")
+        parsed, err_resp = _parse_json_body(raw)
+        if err_resp is not None:
+            return err_resp
         if not isinstance(parsed, dict):
             return _error_response(400, "invalid_body", "merge body must be a JSON object")
         push_val = parsed.get("push", False)
@@ -853,7 +873,7 @@ async def handle_get_save(request: web.Request) -> web.Response:
 
     if record is None:
         return _error_response(404, "save_not_found")
-    return _json_response(record)
+    return await _json_response_async(record)
 
 
 async def handle_put_save(request: web.Request) -> web.Response:
@@ -881,7 +901,7 @@ async def handle_put_save(request: web.Request) -> web.Response:
             "created_at": record["created_at"],
         },
     )
-    return _json_response(record)
+    return await _json_response_async(record)
 
 
 async def handle_events_ws(request: web.Request) -> web.WebSocketResponse:
@@ -908,6 +928,13 @@ async def handle_events_ws(request: web.Request) -> web.WebSocketResponse:
         await asyncio.wait_for(ws.send_str(hello), timeout=WS_SEND_TIMEOUT_SEC)
         async for msg in ws:
             if msg.type == WSMsgType.ERROR:
+                ws_exc = ws.exception()
+                LOGGER.warning(
+                    "Events ws error for role=%s (close_code=%s, error=%s)",
+                    principal.role,
+                    ws.close_code,
+                    type(ws_exc).__name__ if ws_exc is not None else "unknown",
+                )
                 break
     finally:
         bus.unregister(ws)

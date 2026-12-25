@@ -1099,7 +1099,7 @@ def test_sync_companion_labs_ci_gate_keep_pin_on_skip_and_integration_pulse(
     )
     out = capsys.readouterr().out
     assert rc == 0
-    assert f"SKIPPED (regen-workbench):" in out
+    assert "SKIPPED (regen-workbench):" in out
     assert f"(kept existing pin {old_regen_sha[:12]})" in out
     assert report["ok"] is True
     assert report["offline_check_verified"] is True
@@ -1207,7 +1207,7 @@ def test_sync_humanoid_model_remote_ci_gate_and_keep_pin_on_skip(
         == 0
     )
     skip_out = capsys.readouterr().out
-    assert f"SKIPPED (humanoid-robotics):" in skip_out
+    assert "SKIPPED (humanoid-robotics):" in skip_out
     assert f"(kept existing pin {sha_v1[:12]})" in skip_out
     pin_after_skip = json.loads((dest_root / sync_humanoid_model.MODEL_MANIFEST_REL).read_text(encoding="ascii"))
     assert pin_after_skip["source_commit_sha"] == sha_v1
@@ -2199,6 +2199,84 @@ def test_sync_companion_labs_follow_me_drone_agent_r3_spc_fail_closed(tmp_path: 
         (fmd_work / ops_rel).write_text(json.dumps(bad_ops, indent=2) + "\n", encoding="utf-8")
         git_run(fmd_work, "add", ops_rel)
         git_run(fmd_work, "commit", "-m", f"bad fmd ops {idx}")
+        git_run(fmd_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["follow-me-drone-agent"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
+
+    # Restore valid ops, verify baseline_geometry decimal string ('13.33') emits drone_tag_enclosure_pla_g,
+    # non-positive PLA grams / non-printable-ASCII hardware_readiness / depth-65 / float overflow fail closed,
+    # and missing optional operations-contribution.json succeeds cleanly.
+    (fmd_work / ops_rel).write_text(orig_ops, encoding="utf-8")
+    spc_bg = json.loads(orig_spc)
+    spc_bg["tag_enclosure_lip_trade_table"]["baseline_geometry"] = {"baseline_r2_slicer_pla_grams": "13.33"}
+    (fmd_work / spc_rel).write_text(json.dumps(spc_bg, indent=2) + "\n", encoding="utf-8")
+    git_run(fmd_work, "add", spc_rel, ops_rel)
+    git_run(fmd_work, "commit", "-m", "fmd baseline_geometry decimal string")
+    git_run(fmd_work, "push", "origin", "main")
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            repo_filter=["follow-me-drone-agent"],
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    fmd_sum_bg = json.loads(
+        (dest / "project/data/companions/follow-me-drone-agent.summary.json").read_text(encoding="ascii")
+    )
+    assert fmd_sum_bg["verified_anchors"]["drone_tag_enclosure_pla_g"] == 13.33
+    assert len(fmd_sum_bg["verified_anchors"]) == 10
+
+    # Missing optional operations-contribution.json succeeds with the 7 SPC/lip/PLA anchors
+    git_run(fmd_work, "rm", ops_rel)
+    git_run(fmd_work, "commit", "-m", "remove optional ops-contribution")
+    git_run(fmd_work, "push", "origin", "main")
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            repo_filter=["follow-me-drone-agent"],
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    fmd_sum_no_ops = json.loads(
+        (dest / "project/data/companions/follow-me-drone-agent.summary.json").read_text(encoding="ascii")
+    )
+    assert len(fmd_sum_no_ops["verified_anchors"]) == 7
+    assert "fmd_ops_gate_count" not in fmd_sum_no_ops["verified_anchors"]
+    assert "ops_schema" not in fmd_sum_no_ops["domain_summary"]
+
+    # Non-printable-ASCII hardware_readiness, non-positive PLA grams, depth-65, and float overflow fail closed
+    extra_bad_raws = [
+        json.dumps({**json.loads(orig_spc), "hardware_readiness": "R0\x07"}),
+        json.dumps(
+            {
+                **json.loads(orig_spc),
+                "tag_enclosure_lip_trade_table": {
+                    **json.loads(orig_spc)["tag_enclosure_lip_trade_table"],
+                    "baseline_geometry": {"baseline_r2_slicer_pla_grams": 0},
+                },
+            }
+        ),
+        ('{"a":' * 65) + "1" + ("}" * 65),
+        '{"schema":"follow-me-drone-r3-spc-batch-and-lip-trade/1","x":1e309}',
+    ]
+    for idx, raw_bad in enumerate(extra_bad_raws):
+        (fmd_work / spc_rel).write_text(raw_bad + "\n", encoding="utf-8")
+        git_run(fmd_work, "add", spc_rel)
+        git_run(fmd_work, "commit", "-m", f"bad fmd extra {idx}")
         git_run(fmd_work, "push", "origin", "main")
         assert (
             sync_companion_labs.run_sync(

@@ -976,9 +976,62 @@ def test_follow_me_drone_feed_and_fail_closed(tmp_path: Path) -> None:
         assert "fmd_ops_task_count" not in bad_ops_feed["verified_anchors"]
         assert "fmd_ops_capability_count" not in bad_ops_feed["verified_anchors"]
 
+    # 3. Missing optional operations-contribution.json succeeds cleanly with the 6 SPC/lip anchors
+    ops_path.unlink()
+    no_ops_feed = compute_repo_feed(spec, fmd_repo)
+    assert no_ops_feed["available"] is True
+    assert no_ops_feed["errors"] == []
+    assert len(no_ops_feed["verified_anchors"]) == 6
+    assert "fmd_ops_gate_count" not in no_ops_feed["verified_anchors"]
+    assert "ops_schema" not in no_ops_feed["data"]
+
+    # 4. Decimal string baseline_r2_slicer_pla_grams ('13.33', matching real upstream) succeeds
+    #    and strips untrusted extra keys from extra["baseline_geometry"]
+    ops_path.write_text(orig_ops, encoding="utf-8")
+    doc_bg = json.loads(orig_spc)
+    doc_bg["tag_enclosure_lip_trade_table"]["baseline_geometry"] = {
+        "baseline_r2_slicer_pla_grams": "13.33",
+        "untrusted_host_key": str(tmp_path),
+    }
+    spc_path.write_text(json.dumps(doc_bg), encoding="utf-8")
+    bg_feed = compute_repo_feed(spec, fmd_repo)
+    assert bg_feed["errors"] == []
+    assert len(bg_feed["verified_anchors"]) == 10
+    assert bg_feed["verified_anchors"]["drone_tag_enclosure_pla_g"] == 13.33
+    assert bg_feed["data"]["baseline_geometry"] == {"baseline_r2_slicer_pla_grams": 13.33}
+    assert str(tmp_path) not in json.dumps(bg_feed, allow_nan=False)
+
+    # 5. Invalid baseline_geometry, non-positive/non-finite PLA grams, and non-ASCII scenario_id fail closed
+    bad_bg_cases: list[Any] = [
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", "not-a-dict"),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": 0}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": -1.5}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": "0"}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": "-2.5"}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": "NaN"}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": "Infinity"}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": True}),
+        lambda d: d.__setitem__("scenario_id", "bad\x00scene"),
+        lambda d: d.__setitem__("scenario_id", 12345),
+    ]
+    for mutate in bad_bg_cases:
+        doc = json.loads(orig_spc)
+        mutate(doc)
+        spc_path.write_text(json.dumps(doc), encoding="utf-8")
+        bad_feed = compute_repo_feed(spec, fmd_repo)
+        assert len(bad_feed["errors"]) >= 1
+        assert bad_feed["verified_anchors"] == {}
+
 
 def test_recent_runs_and_sessions_fail_closed_on_deep_json_and_nan(tmp_path: Path) -> None:
-    from hub.feeds import compute_repo_feed
+    from hub.feeds import (
+        MAX_FEED_JSON_BYTES,
+        MAX_FEED_META_BYTES,
+        MAX_FEED_META_SCAN_CANDIDATES,
+        _read_json_file,
+        compute_repo_feed,
+    )
+    from hub.json_guard import MAX_HUB_JSON_DEPTH
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -1003,23 +1056,26 @@ def test_recent_runs_and_sessions_fail_closed_on_deep_json_and_nan(tmp_path: Pat
     )
     spec = reg.by_id["follow-me-drone-agent"]
 
-    # Inject valid, deeply nested (25000 brackets), and NaN-poisoned run/session metadata files
+    depth_65_dict = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
+    unclosed_deep = '{"a":' + ("[" * 25000)
+
+    # Inject valid, depth-65, deeply nested (25000 brackets), unclosed, NaN, float-overflow, and >512 KiB run/session files
     runs_root = repo / "settlement-sim" / "runs"
     (runs_root / "run-ok").mkdir(parents=True)
     (runs_root / "run-ok" / "meta.json").write_text(
         json.dumps({"run_id": "run-ok", "action_id": "test", "status": "ok", "duration_ms": 12}),
         encoding="utf-8",
     )
-    (runs_root / "run-deep").mkdir(parents=True)
-    (runs_root / "run-deep" / "meta.json").write_text(
-        '{"a":' + ("[" * 25000) + ("]" * 25000) + "}",
-        encoding="utf-8",
-    )
-    (runs_root / "run-nan").mkdir(parents=True)
-    (runs_root / "run-nan" / "meta.json").write_text(
-        '{"run_id": "run-nan", "duration_ms": NaN}',
-        encoding="utf-8",
-    )
+    for rname, body in (
+        ("run-depth65", depth_65_dict),
+        ("run-deep", '{"a":' + ("[" * 25000) + ("]" * 25000) + "}"),
+        ("run-unclosed", unclosed_deep),
+        ("run-nan", '{"run_id": "run-nan", "duration_ms": NaN}'),
+        ("run-overflow", '{"run_id": "run-overflow", "duration_ms": 1e309}'),
+        ("run-oversize", '{"run_id": "run-oversize", "pad": "' + ("x" * (MAX_FEED_META_BYTES + 64)) + '"}'),
+    ):
+        (runs_root / rname).mkdir(parents=True)
+        (runs_root / rname / "meta.json").write_text(body, encoding="utf-8")
 
     sessions_root = repo / "settlement-sim" / "sessions"
     sessions_root.mkdir(parents=True)
@@ -1027,14 +1083,15 @@ def test_recent_runs_and_sessions_fail_closed_on_deep_json_and_nan(tmp_path: Pat
         json.dumps({"session_id": "s-ok", "summary": "clean", "created_at": "2026-12-25T00:00:00Z"}),
         encoding="utf-8",
     )
-    (sessions_root / "s-deep.json").write_text(
-        '{"a":' + ("[" * 25000) + ("]" * 25000) + "}",
-        encoding="utf-8",
-    )
-    (sessions_root / "s-nan.json").write_text(
-        '{"session_id": "s-nan", "summary": "bad", "extra": Infinity}',
-        encoding="utf-8",
-    )
+    for sname, body in (
+        ("s-depth65.json", depth_65_dict),
+        ("s-deep.json", '{"a":' + ("[" * 25000) + ("]" * 25000) + "}"),
+        ("s-unclosed.json", unclosed_deep),
+        ("s-nan.json", '{"session_id": "s-nan", "summary": "bad", "extra": Infinity}'),
+        ("s-overflow.json", '{"session_id": "s-overflow", "summary": "bad", "extra": -1e309}'),
+        ("s-oversize.json", '{"session_id": "s-oversize", "pad": "' + ("y" * (MAX_FEED_META_BYTES + 64)) + '"}'),
+    ):
+        (sessions_root / sname).write_text(body, encoding="utf-8")
 
     feed = compute_repo_feed(spec, repo)
     assert [r["run_id"] for r in feed["recent_runs"]] == ["run-ok"]
@@ -1042,3 +1099,44 @@ def test_recent_runs_and_sessions_fail_closed_on_deep_json_and_nan(tmp_path: Pat
     # Strict RFC 8259 serialization must succeed without NaN/Infinity leakage
     serialized = json.dumps(feed, allow_nan=False)
     assert "run-ok" in serialized and "s-ok" in serialized
+
+    # Verify _read_json_file() bounded guards: depth-65, unclosed deep, float overflow, oversized,
+    # symlink (internal & escaping), non-regular directory, and ZERO resolved host path leakage.
+    (repo / "depth65.json").write_text(depth_65_dict, encoding="utf-8")
+    (repo / "unclosed.json").write_text(unclosed_deep, encoding="utf-8")
+    (repo / "overflow.json").write_text('{"x": 1e309}', encoding="utf-8")
+    (repo / "oversize.json").write_bytes(b'{"p":"' + (b"a" * (MAX_FEED_JSON_BYTES + 32)) + b'"}')
+    (repo / "real_ok.json").write_text('{"ok": true}', encoding="utf-8")
+    (repo / "internal_link.json").symlink_to(repo / "real_ok.json")
+    outside_json = tmp_path / "outside_secret.json"
+    outside_json.write_text('{"secret": true}', encoding="utf-8")
+    (repo / "escape_link.json").symlink_to(outside_json)
+    (repo / "dir_not_file.json").mkdir()
+
+    for rel_name in (
+        "depth65.json",
+        "unclosed.json",
+        "overflow.json",
+        "oversize.json",
+        "internal_link.json",
+        "escape_link.json",
+        "dir_not_file.json",
+    ):
+        doc, sha, err = _read_json_file(repo, rel_name)
+        assert doc is None and sha is None and err is not None
+        assert str(tmp_path) not in err
+
+    # Verify candidate scan cap stops scanning after MAX_FEED_META_SCAN_CANDIDATES entries
+    cap_repo = tmp_path / "cap-repo"
+    cap_sessions = cap_repo / "settlement-sim" / "sessions"
+    cap_sessions.mkdir(parents=True)
+    # Oldest file (sorts last in reverse name order, past the 256-entry cap) is valid;
+    # the newest 260 files are invalid JSON so scanning stops at MAX_FEED_META_SCAN_CANDIDATES.
+    (cap_sessions / "0000-oldest-valid.json").write_text(
+        json.dumps({"session_id": "oldest-valid", "summary": "past cap"}),
+        encoding="utf-8",
+    )
+    for idx in range(MAX_FEED_META_SCAN_CANDIDATES + 4):
+        (cap_sessions / f"9999-bad-{idx:04d}.json").write_text("{bad", encoding="utf-8")
+    cap_feed = compute_repo_feed(spec, cap_repo)
+    assert cap_feed["recent_sessions"] == []

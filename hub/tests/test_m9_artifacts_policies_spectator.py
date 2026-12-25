@@ -973,3 +973,37 @@ async def test_spectator_rejects_bad_host_header_403(tmp_path: Path, aiohttp_cli
 
     r_sum = await client_on.get("/api/spectator/summary", headers={"Host": "evil.example:8700"})
     assert r_sum.status == 403
+
+
+@pytest.mark.asyncio
+async def test_anthro_policy_validator_and_discovery_reject_deep_unclosed_and_overflow_json(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    from hub.feeds import validate_anthro_policy_bytes
+    from hub.json_guard import MAX_HUB_JSON_DEPTH
+
+    depth_65_dict = (('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))).encode("ascii")
+    unclosed_deep = (b'{"a":' + (b"[" * 25000))
+    overflow_json = b'{"schema":"humanoid-robotics/anthro-policy/1","extra":1e309}'
+    nan_json = b'{"schema":"humanoid-robotics/anthro-policy/1","extra":NaN}'
+
+    for bad_raw in (depth_65_dict, unclosed_deep, overflow_json, nan_json):
+        assert validate_anthro_policy_bytes(bad_raw) is None
+
+    cfg, hr_repo, _bp, _dd = _setup_m9_hub(tmp_path)
+    pdir = hr_repo / "robots" / "anthro-01" / "policies"
+    (pdir / "depth65_bad.json").write_bytes(depth_65_dict)
+    (pdir / "unclosed_bad.json").write_bytes(unclosed_deep)
+    (pdir / "overflow_bad.json").write_bytes(overflow_json)
+
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    client = await aiohttp_client(app)
+
+    r_list = await client.get("/api/anthro/policies", headers={"Authorization": f"Bearer {_owner_token(auth)}"})
+    assert r_list.status == 200
+    ids = {p["policy_id"] for p in (await r_list.json())["policies"]}
+    assert "smoke_untrained" in ids
+    assert "depth65_bad" not in ids
+    assert "unclosed_bad" not in ids
+    assert "overflow_bad" not in ids

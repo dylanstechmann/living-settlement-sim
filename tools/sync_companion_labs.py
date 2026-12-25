@@ -30,6 +30,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from hub.json_guard import loads_bounded  # noqa: E402
+
 DEFAULT_WORKSPACE_DIR = REPO_ROOT.parent
 DEFAULT_REMOTE_BASE = "https://github.com/dylanstechmann"
 
@@ -60,10 +65,6 @@ def sha256_bytes(data: bytes) -> str:
 
 def is_hex(value: Any, length: int) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(rf"[0-9a-f]{{{length}}}", value))
-
-
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"Non-standard JSON constant not allowed: {token}")
 
 
 def render_json(payload: dict[str, Any]) -> str:
@@ -115,7 +116,7 @@ def validate_ascii_json_bytes(rel_label: str, raw: bytes) -> dict[str, Any]:
     text = raw.decode("ascii")
     if _has_host_path(text):
         raise ValueError(f"Forbidden host path token found in {rel_label}")
-    parsed = json.loads(text, parse_constant=_reject_json_constant)
+    parsed = loads_bounded(text)
     if not isinstance(parsed, dict):
         raise ValueError(f"Expected JSON object in {rel_label}")
     return parsed
@@ -125,7 +126,7 @@ def parse_upstream_json(rel_label: str, raw: bytes) -> dict[str, Any]:
     if len(raw) == 0:
         raise ValueError(f"Empty upstream artifact: {rel_label}")
     text = raw.decode("utf-8")
-    parsed = json.loads(text, parse_constant=_reject_json_constant)
+    parsed = loads_bounded(text)
     if not isinstance(parsed, dict):
         raise ValueError(f"Expected JSON object in upstream {rel_label}")
     _scan_no_host_paths(parsed, rel_label)
@@ -241,7 +242,7 @@ def check_github_commit_ci(owner: str, repo: str, commit_sha: str) -> tuple[bool
                 f"gh api check-runs error for {owner}/{repo}@{commit_sha[:12]}: {proc.stderr.strip() or 'exit ' + str(proc.returncode)}",
             )
         try:
-            payload = json.loads(proc.stdout)
+            payload = loads_bounded(proc.stdout)
         except ValueError as exc:
             return False, f"invalid JSON from gh api check-runs for {owner}/{repo}@{commit_sha[:12]}: {exc}"
         if not isinstance(payload, dict) or not isinstance(payload.get("check_runs"), list):
@@ -440,10 +441,29 @@ def _require_finite_float(val: Any, label: str) -> float:
     return fval
 
 
+_FINITE_DECIMAL_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", re.ASCII)
+
+
+def _require_finite_decimal_float(val: Any, label: str) -> float:
+    if isinstance(val, str):
+        cleaned = val.strip()
+        if not cleaned or len(cleaned) > 64 or _FINITE_DECIMAL_STR_RE.fullmatch(cleaned) is None:
+            raise ValueError(f"{label} must be a finite number, got {val!r}")
+        fval = float(cleaned)
+        if not math.isfinite(fval):
+            raise ValueError(f"{label} must be finite, got {val!r}")
+        return fval
+    return _require_finite_float(val, label)
+
+
 def _ascii_safe(text: Any, max_len: int = 240) -> str:
     raw = str(text or "")
     cleaned = raw.encode("ascii", "replace").decode("ascii").replace("\r", " ").replace("\n", " ").strip()
     return cleaned[:max_len]
+
+
+def _is_printable_ascii(text: str) -> bool:
+    return all(32 <= ord(ch) <= 126 for ch in text)
 
 
 # ==============================================================================
@@ -1097,12 +1117,10 @@ def _extract_aerial_workload_study(docs: dict[str, dict[str, Any]]) -> tuple[dic
 
 def _extract_follow_me_drone(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     spc = docs["examples/settlement-007/r3-spc-batch-and-lip-trade.json"]
-    ops = docs["examples/settlement-007/operations-contribution.json"]
+    ops = docs.get("examples/settlement-007/operations-contribution.json")
 
     if spc.get("schema") != "follow-me-drone-r3-spc-batch-and-lip-trade/1":
         raise ValueError(f"Unexpected follow-me-drone-agent spc schema={spc.get('schema')!r}")
-    if ops.get("schema") != "operations-contribution/5":
-        raise ValueError(f"Unexpected follow-me-drone-agent ops schema={ops.get('schema')!r}")
 
     for flag in ("all_cad_parts_unprinted", "nothing_has_flown", "owner_measurement_pending", "synthetic"):
         if spc.get(flag) is not True:
@@ -1120,11 +1138,13 @@ def _extract_follow_me_drone(docs: dict[str, dict[str, Any]]) -> tuple[dict[str,
             raise ValueError(f"follow-me-drone-agent spc requires {flag} == False")
 
     raw_readiness = spc.get("hardware_readiness")
-    if not isinstance(raw_readiness, str) or not raw_readiness.strip():
-        raise ValueError("follow-me-drone-agent spc requires non-empty string hardware_readiness")
-    hardware_readiness = _ascii_safe(raw_readiness, 32)
-    if not hardware_readiness:
-        raise ValueError("follow-me-drone-agent spc requires non-empty hardware_readiness")
+    if (
+        not isinstance(raw_readiness, str)
+        or not raw_readiness.strip()
+        or not _is_printable_ascii(raw_readiness.strip())
+    ):
+        raise ValueError("follow-me-drone-agent spc requires non-empty printable ASCII hardware_readiness")
+    hardware_readiness = raw_readiness.strip()[:32]
 
     harness = spc.get("spc_batch_harness")
     if not isinstance(harness, dict):
@@ -1163,26 +1183,32 @@ def _extract_follow_me_drone(docs: dict[str, dict[str, Any]]) -> tuple[dict[str,
     if lip_clearing > lip_rows:
         raise ValueError("follow-me-drone-agent lip_trade clearing_row_count cannot exceed row_count")
 
-    gates = ops.get("gates")
-    tasks = ops.get("tasks")
-    capabilities = ops.get("capabilities")
-    if not (isinstance(gates, list) and isinstance(tasks, list) and isinstance(capabilities, list)):
-        raise ValueError("follow-me-drone-agent operations-contribution requires gates, tasks, and capabilities lists")
+    pla_grams: float | None = None
+    base_geom = lip.get("baseline_geometry")
+    if base_geom is not None:
+        if not isinstance(base_geom, dict):
+            raise ValueError("follow-me-drone-agent lip_trade.baseline_geometry must be a dict")
+        if "baseline_r2_slicer_pla_grams" in base_geom:
+            pla_grams = _require_finite_decimal_float(
+                base_geom.get("baseline_r2_slicer_pla_grams"),
+                "fmd lip_trade.baseline_geometry.baseline_r2_slicer_pla_grams",
+            )
+            if pla_grams <= 0.0:
+                raise ValueError("follow-me-drone-agent baseline_r2_slicer_pla_grams must be > 0")
 
     anchors: dict[str, Any] = {
         "fmd_lip_clearing_rows": lip_clearing,
         "fmd_lip_trade_rows": lip_rows,
-        "fmd_ops_capability_count": len(capabilities),
-        "fmd_ops_gate_count": len(gates),
-        "fmd_ops_task_count": len(tasks),
         "fmd_spc_adversarial_accepted": adv_accepted,
         "fmd_spc_adversarial_classes": len(adv_classes),
         "fmd_spc_evaluated_parts": len(evaluated_parts),
         "fmd_spc_total_batches": total_batches,
     }
+    if pla_grams is not None:
+        anchors["drone_tag_enclosure_pla_g"] = pla_grams
+
     domain_summary: dict[str, Any] = {
         "hardware_readiness": hardware_readiness,
-        "ops_schema": _ascii_safe(ops["schema"]),
         "safety_boundaries": {
             "all_cad_parts_unprinted": True,
             "measured_hardware_mass_or_time": False,
@@ -1196,6 +1222,24 @@ def _extract_follow_me_drone(docs: dict[str, dict[str, Any]]) -> tuple[dict[str,
         },
         "spc_schema": _ascii_safe(spc["schema"]),
     }
+
+    if ops is not None:
+        if ops.get("schema") != "operations-contribution/5":
+            raise ValueError(f"Unexpected follow-me-drone-agent ops schema={ops.get('schema')!r}")
+        gates = ops.get("gates")
+        tasks = ops.get("tasks")
+        capabilities = ops.get("capabilities")
+        if not (isinstance(gates, list) and isinstance(tasks, list) and isinstance(capabilities, list)):
+            raise ValueError("follow-me-drone-agent operations-contribution requires gates, tasks, and capabilities lists")
+        anchors.update(
+            {
+                "fmd_ops_capability_count": len(capabilities),
+                "fmd_ops_gate_count": len(gates),
+                "fmd_ops_task_count": len(tasks),
+            }
+        )
+        domain_summary["ops_schema"] = _ascii_safe(ops["schema"])
+
     return anchors, domain_summary
 
 
@@ -1294,6 +1338,8 @@ COMPANION_SPECS: dict[str, dict[str, Any]] = {
         "zone_id": "drone_lab",
         "sources": (
             "examples/settlement-007/r3-spc-batch-and-lip-trade.json",
+        ),
+        "optional_sources": (
             "examples/settlement-007/operations-contribution.json",
         ),
         "extractor": _extract_follow_me_drone,
