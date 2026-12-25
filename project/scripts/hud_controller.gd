@@ -6268,13 +6268,18 @@ func _build_satellite_desk_modal() -> void:
 	sat_pin_card.name = "SatDeskPinnedCard"
 	sat_pin_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sat_pin_card.focus_mode = Control.FOCUS_ALL
-	sat_pin_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 5))
+	var sat_pin_style_normal := _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 5)
+	var sat_pin_style_focused := _make_panel_style(COL_BG_CARD, COL_CYAN, 6, 2, 10, 5)
+	sat_pin_card.add_theme_stylebox_override("panel", sat_pin_style_normal)
+	sat_pin_card.focus_entered.connect(func() -> void: sat_pin_card.add_theme_stylebox_override("panel", sat_pin_style_focused))
+	sat_pin_card.focus_exited.connect(func() -> void: sat_pin_card.add_theme_stylebox_override("panel", sat_pin_style_normal))
 	cl_root.add_child(sat_pin_card)
 	_sat_desk_pinned_label = RichTextLabel.new()
 	_sat_desk_pinned_label.name = "SatDeskPinnedLabel"
 	_sat_desk_pinned_label.bbcode_enabled = true
 	_sat_desk_pinned_label.fit_content = true
 	_sat_desk_pinned_label.scroll_active = false
+	_sat_desk_pinned_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	_sat_desk_pinned_label.add_theme_font_size_override("normal_font_size", 11)
 	_sat_desk_pinned_label.add_theme_font_size_override("bold_font_size", 11)
 	_sat_desk_pinned_label.text = _format_sat_desk_pinned_bbcode()

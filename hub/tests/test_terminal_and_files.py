@@ -554,12 +554,15 @@ async def test_terminal_ws_drops_deeply_nested_json_without_crashing_pty(
     assert "MAX_INPUT_CHUNK_CHARS" in term_html
     assert MAX_WS_FRAME_BYTES >= MAX_INPUT_FRAME_BYTES * 6 + 1024
 
-    # Escape-heavy 64 KiB JSON control input (~192 KiB on wire) succeeds cleanly inside MAX_WS_FRAME_BYTES
+    # Escape-heavy 64 KiB JSON control input (~192 KiB on wire) AND lone-surrogate JSON escape
+    # both succeed cleanly inside MAX_WS_FRAME_BYTES without crashing handle_ws_loop() or the PTY.
     async with client.ws_connect("/term/demo-repo/ws", headers=owner_hdrs) as ws_esc:
         # 30,000 control characters expand to 180,000+ JSON bytes (well past 128 KiB, inside 385 KiB)
         esc_frame = json.dumps({"type": "input", "data": ("\x00" * 30000)})
         assert len(esc_frame.encode("utf-8")) > 180000
         await ws_esc.send_str(esc_frame)
+        # Unpaired UTF-16 surrogate JSON escape must NOT raise UnicodeEncodeError or kill the PTY
+        await ws_esc.send_str('{"type": "input", "data": "\\ud800\\n"}')
         await ws_esc.send_str(json.dumps({"type": "input", "data": 'echo ESC_FRAME_""OK\n'}))
         esc_buf = ""
         deadline = time.monotonic() + 5.0

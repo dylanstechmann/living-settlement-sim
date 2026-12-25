@@ -2258,9 +2258,11 @@ def test_sync_companion_labs_follow_me_drone_agent_r3_spc_fail_closed(tmp_path: 
     assert "fmd_ops_gate_count" not in fmd_sum_no_ops["verified_anchors"]
     assert "ops_schema" not in fmd_sum_no_ops["domain_summary"]
 
-    # Non-printable-ASCII hardware_readiness, non-positive PLA grams, depth-65, and float overflow fail closed
+    # Non-printable-ASCII hardware_readiness/scenario_id, non-positive PLA grams, depth-65, and float overflow fail closed
     extra_bad_raws = [
         json.dumps({**json.loads(orig_spc), "hardware_readiness": "R0\x07"}),
+        json.dumps({**json.loads(orig_spc), "scenario_id": "bad\x00scene"}),
+        json.dumps({**json.loads(orig_spc), "scenario_id": 12345}),
         json.dumps(
             {
                 **json.loads(orig_spc),

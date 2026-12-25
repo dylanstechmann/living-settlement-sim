@@ -1196,6 +1196,11 @@ def _extract_follow_me_drone(docs: dict[str, dict[str, Any]]) -> tuple[dict[str,
             if pla_grams <= 0.0:
                 raise ValueError("follow-me-drone-agent baseline_r2_slicer_pla_grams must be > 0")
 
+    raw_scenario = spc.get("scenario_id")
+    if raw_scenario is not None:
+        if not isinstance(raw_scenario, str) or not raw_scenario.strip() or not _is_printable_ascii(raw_scenario.strip()):
+            raise ValueError("follow-me-drone-agent spc requires non-empty printable ASCII scenario_id")
+
     anchors: dict[str, Any] = {
         "fmd_lip_clearing_rows": lip_clearing,
         "fmd_lip_trade_rows": lip_rows,

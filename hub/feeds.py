@@ -30,10 +30,10 @@ MAX_RL_RUNS_DEPTH = 3
 MAX_POLICY_META_CACHE_ENTRIES = 256
 
 _POLICY_META_CACHE_LOCK = threading.Lock()
-_POLICY_META_CACHE: dict[tuple[str, int, int], dict[str, Any] | None] = {}
+_POLICY_META_CACHE: dict[tuple[str, int, int, int, int], dict[str, Any] | None] = {}
 _FEED_POLICY_SUMMARY_CACHE_LOCK = threading.Lock()
 _FEED_POLICY_SUMMARY_CACHE: dict[
-    tuple[str, int, int],
+    tuple[str, int, int, int, int],
     tuple[str | None, dict[str, Any] | None, bool, str | None],
 ] = {}
 
@@ -122,7 +122,13 @@ def _sanitize_policy_id_token(raw: str) -> str:
 
 
 def _read_regular_file_bounded(path: Path, root_real: Path, max_bytes: int) -> tuple[bytes, os.stat_result] | None:
-    """Safely read a regular file strictly inside `root_real` without following symlinks escaping root."""
+    """Safely read a regular file strictly inside `root_real` without following symlinks."""
+    try:
+        st_l = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st_l.st_mode):
+        return None
     try:
         resolved = path.resolve(strict=True)
     except (RuntimeError, OSError):
@@ -184,8 +190,15 @@ def _has_forbidden_policy_key_recursive(root_obj: Any) -> bool:
     return False
 
 
-def _get_cached_policy_meta(file_real: Path, st_mtime_ns: int, st_size: int) -> tuple[bool, dict[str, Any] | None]:
-    cache_key = (str(file_real), int(st_mtime_ns), int(st_size))
+def _get_cached_policy_meta(
+    file_real: Path,
+    st_mtime_ns: int,
+    st_size: int,
+    *,
+    st_dev: int = 0,
+    st_ino: int = 0,
+) -> tuple[bool, dict[str, Any] | None]:
+    cache_key = (str(file_real), int(st_dev), int(st_ino), int(st_mtime_ns), int(st_size))
     with _POLICY_META_CACHE_LOCK:
         if cache_key in _POLICY_META_CACHE:
             val = _POLICY_META_CACHE[cache_key]
@@ -193,8 +206,16 @@ def _get_cached_policy_meta(file_real: Path, st_mtime_ns: int, st_size: int) -> 
     return False, None
 
 
-def _put_cached_policy_meta(file_real: Path, st_mtime_ns: int, st_size: int, meta: dict[str, Any] | None) -> None:
-    cache_key = (str(file_real), int(st_mtime_ns), int(st_size))
+def _put_cached_policy_meta(
+    file_real: Path,
+    st_mtime_ns: int,
+    st_size: int,
+    meta: dict[str, Any] | None,
+    *,
+    st_dev: int = 0,
+    st_ino: int = 0,
+) -> None:
+    cache_key = (str(file_real), int(st_dev), int(st_ino), int(st_mtime_ns), int(st_size))
     with _POLICY_META_CACHE_LOCK:
         if len(_POLICY_META_CACHE) >= MAX_POLICY_META_CACHE_ENTRIES and cache_key not in _POLICY_META_CACHE:
             oldest_key = next(iter(_POLICY_META_CACHE))
@@ -206,8 +227,11 @@ def _get_cached_feed_policy_summary(
     file_real: Path,
     st_mtime_ns: int,
     st_size: int,
+    *,
+    st_dev: int = 0,
+    st_ino: int = 0,
 ) -> tuple[bool, tuple[str | None, dict[str, Any] | None, bool, str | None]]:
-    cache_key = (str(file_real), int(st_mtime_ns), int(st_size))
+    cache_key = (str(file_real), int(st_dev), int(st_ino), int(st_mtime_ns), int(st_size))
     with _FEED_POLICY_SUMMARY_CACHE_LOCK:
         if cache_key in _FEED_POLICY_SUMMARY_CACHE:
             psha, item, is_parity, perr = _FEED_POLICY_SUMMARY_CACHE[cache_key]
@@ -220,8 +244,11 @@ def _put_cached_feed_policy_summary(
     st_mtime_ns: int,
     st_size: int,
     entry: tuple[str | None, dict[str, Any] | None, bool, str | None],
+    *,
+    st_dev: int = 0,
+    st_ino: int = 0,
 ) -> None:
-    cache_key = (str(file_real), int(st_mtime_ns), int(st_size))
+    cache_key = (str(file_real), int(st_dev), int(st_ino), int(st_mtime_ns), int(st_size))
     psha, item, is_parity, perr = entry
     with _FEED_POLICY_SUMMARY_CACHE_LOCK:
         if (
@@ -470,7 +497,9 @@ def discover_anthro_policies(roots: list[Path]) -> list[tuple[dict[str, Any], Pa
             if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > MAX_ANTHRO_POLICY_BYTES:
                 continue
 
-            cache_hit, meta = _get_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size)
+            cache_hit, meta = _get_cached_policy_meta(
+                file_real, st.st_mtime_ns, st.st_size, st_dev=st.st_dev, st_ino=st.st_ino
+            )
             byte_len = int(st.st_size)
             if not cache_hit:
                 read_res = _read_regular_file_bounded(file_real, root_real, MAX_ANTHRO_POLICY_BYTES)
@@ -479,7 +508,9 @@ def discover_anthro_policies(roots: list[Path]) -> list[tuple[dict[str, Any], Pa
                 raw_bytes, st = read_res
                 byte_len = len(raw_bytes)
                 meta = validate_anthro_policy_bytes(raw_bytes)
-                _put_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size, meta)
+                _put_cached_policy_meta(
+                    file_real, st.st_mtime_ns, st.st_size, meta, st_dev=st.st_dev, st_ino=st.st_ino
+                )
 
             if meta is None:
                 continue
@@ -603,63 +634,64 @@ def _sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _read_json_file(
+def _read_json_file_stat(
     worktree: Path,
     rel_path: str,
     *,
     max_bytes: int = MAX_FEED_JSON_BYTES,
-) -> tuple[dict[str, Any] | None, str | None, str | None]:
-    """Read a bounded regular JSON object strictly inside `worktree`, returning (data, sha256, error)."""
+) -> tuple[dict[str, Any] | None, str | None, os.stat_result | None, str | None]:
+    """Read a bounded regular JSON object strictly inside `worktree`, returning (data, sha256, fstat, error)."""
     try:
         root_real = worktree.resolve(strict=True)
     except (RuntimeError, OSError):
-        return None, None, f"unreadable worktree for {rel_path}"
+        return None, None, None, f"unreadable worktree for {rel_path}"
 
     candidate = root_real / rel_path
     try:
         lexical_resolved = candidate.resolve()
     except (RuntimeError, OSError):
-        return None, None, f"unreadable file: {rel_path}"
+        return None, None, None, f"unreadable file: {rel_path}"
     if not lexical_resolved.is_relative_to(root_real):
-        return None, None, f"path escapes worktree: {rel_path}"
+        return None, None, None, f"path escapes worktree: {rel_path}"
     if any(seg.lower() == ".git" for seg in lexical_resolved.relative_to(root_real).parts):
-        return None, None, f"path escapes worktree: {rel_path}"
+        return None, None, None, f"path escapes worktree: {rel_path}"
 
     try:
         st_l = os.lstat(candidate)
     except FileNotFoundError:
-        return None, None, f"missing file: {rel_path}"
+        return None, None, None, f"missing file: {rel_path}"
     except OSError:
-        return None, None, f"unreadable file: {rel_path}"
+        return None, None, None, f"unreadable file: {rel_path}"
 
     if stat.S_ISLNK(st_l.st_mode):
-        return None, None, f"symlink not allowed: {rel_path}"
+        return None, None, None, f"symlink not allowed: {rel_path}"
 
     try:
         target = candidate.resolve(strict=True)
     except FileNotFoundError:
-        return None, None, f"missing file: {rel_path}"
+        return None, None, None, f"missing file: {rel_path}"
     except (RuntimeError, OSError):
-        return None, None, f"unreadable file: {rel_path}"
+        return None, None, None, f"unreadable file: {rel_path}"
 
     if not target.is_relative_to(root_real):
-        return None, None, f"path escapes worktree: {rel_path}"
+        return None, None, None, f"path escapes worktree: {rel_path}"
     if any(seg.lower() == ".git" for seg in target.relative_to(root_real).parts):
-        return None, None, f"path escapes worktree: {rel_path}"
+        return None, None, None, f"path escapes worktree: {rel_path}"
 
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     nonblock = getattr(os, "O_NONBLOCK", 0)
+    st: os.stat_result | None = None
     try:
         if os.name != "nt":
             fd = os.open(str(target), os.O_RDONLY | nofollow | nonblock)
             try:
                 st = os.fstat(fd)
                 if not stat.S_ISREG(st.st_mode):
-                    return None, None, f"not a regular file: {rel_path}"
+                    return None, None, None, f"not a regular file: {rel_path}"
                 if st.st_size > max_bytes:
-                    return None, None, f"file exceeds size limit ({max_bytes} bytes): {rel_path}"
+                    return None, None, st, f"file exceeds size limit ({max_bytes} bytes): {rel_path}"
                 if st.st_size <= 0:
-                    return None, None, f"empty JSON file: {rel_path}"
+                    return None, None, st, f"empty JSON file: {rel_path}"
                 with os.fdopen(fd, "rb") as fh:
                     fd = -1
                     raw = fh.read(max_bytes + 1)
@@ -669,31 +701,42 @@ def _read_json_file(
         else:
             st = target.stat()
             if not stat.S_ISREG(st.st_mode):
-                return None, None, f"not a regular file: {rel_path}"
+                return None, None, None, f"not a regular file: {rel_path}"
             if st.st_size > max_bytes:
-                return None, None, f"file exceeds size limit ({max_bytes} bytes): {rel_path}"
+                return None, None, st, f"file exceeds size limit ({max_bytes} bytes): {rel_path}"
             if st.st_size <= 0:
-                return None, None, f"empty JSON file: {rel_path}"
+                return None, None, st, f"empty JSON file: {rel_path}"
             with target.open("rb") as fh:
                 raw = fh.read(max_bytes + 1)
     except OSError:
-        return None, None, f"unreadable file: {rel_path}"
+        return None, None, None, f"unreadable file: {rel_path}"
 
     if not raw:
-        return None, None, f"empty JSON file: {rel_path}"
+        return None, None, st, f"empty JSON file: {rel_path}"
     if len(raw) > max_bytes:
-        return None, None, f"file exceeds size limit ({max_bytes} bytes): {rel_path}"
+        return None, None, st, f"file exceeds size limit ({max_bytes} bytes): {rel_path}"
 
     try:
         data = loads_bounded(raw.decode("utf-8"))
     except JsonDepthError as exc:
-        return None, None, f"unreadable JSON in {rel_path}: {exc}"
+        return None, None, st, f"unreadable JSON in {rel_path}: {exc}"
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
-        return None, None, f"invalid JSON in {rel_path}"
+        return None, None, st, f"invalid JSON in {rel_path}"
 
     if not isinstance(data, dict):
-        return None, None, f"expected JSON object in {rel_path}"
-    return data, _sha256_bytes(raw), None
+        return None, None, st, f"expected JSON object in {rel_path}"
+    return data, _sha256_bytes(raw), st, None
+
+
+def _read_json_file(
+    worktree: Path,
+    rel_path: str,
+    *,
+    max_bytes: int = MAX_FEED_JSON_BYTES,
+) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """Read a bounded regular JSON object strictly inside `worktree`, returning (data, sha256, error)."""
+    data, sha, _st, err = _read_json_file_stat(worktree, rel_path, max_bytes=max_bytes)
+    return data, sha, err
 
 
 def _read_recent_runs(worktree: Path, *, limit: int = 20) -> list[dict[str, Any]]:
@@ -839,21 +882,33 @@ def _adapt_rural_florida(worktree: Path) -> tuple[dict[str, Any], dict[str, Any]
             )
 
         anchors = {
-            "fl_day2_c_min_kwh": float(gov_summary["governing_day2_c_min_kwh"]),
+            "fl_day2_c_min_kwh": _require_finite_decimal_float(
+                gov_summary["governing_day2_c_min_kwh"], "governing_day2_c_min_kwh"
+            ),
             "fl_recommended_battery_kwh": (
                 140.0 if gov_summary.get("pack_140kwh_survives_all_6_cases_day2_7h") else 136.0
             ),
-            "fl_generator_kw": float(hyb["generator_rating_kw"]),
-            "fl_generator_fuel_l_per_kwh": float(hyb["declared_assumption_fuel_rate_l_per_kwh"]),
-            "fl_water_prefill_zero_shortfall_l": float(
-                water_targets["zero_shed_140kwh_or_hybrid_zero_shortfall_l"]
+            "fl_generator_kw": _require_finite_decimal_float(hyb["generator_rating_kw"], "generator_rating_kw"),
+            "fl_generator_fuel_l_per_kwh": _require_finite_decimal_float(
+                hyb["declared_assumption_fuel_rate_l_per_kwh"], "declared_assumption_fuel_rate_l_per_kwh"
             ),
-            "fl_water_prefill_reserve_protected_l": float(
-                water_targets["zero_shed_140kwh_or_hybrid_reserve_protected_l"]
+            "fl_water_prefill_zero_shortfall_l": _require_finite_decimal_float(
+                water_targets["zero_shed_140kwh_or_hybrid_zero_shortfall_l"],
+                "zero_shed_140kwh_or_hybrid_zero_shortfall_l",
             ),
-            "fl_water_reserve_floor_l": float(water_tank["reserve_floor_l"]),
-            "fl_water_tank_capacity_l": float(water_tank["tank_capacity_l"]),
-            "fl_squall_solar_mult": float(squall["day2_outage_solar_multiplier"]),
+            "fl_water_prefill_reserve_protected_l": _require_finite_decimal_float(
+                water_targets["zero_shed_140kwh_or_hybrid_reserve_protected_l"],
+                "zero_shed_140kwh_or_hybrid_reserve_protected_l",
+            ),
+            "fl_water_reserve_floor_l": _require_finite_decimal_float(
+                water_tank["reserve_floor_l"], "reserve_floor_l"
+            ),
+            "fl_water_tank_capacity_l": _require_finite_decimal_float(
+                water_tank["tank_capacity_l"], "tank_capacity_l"
+            ),
+            "fl_squall_solar_mult": _require_finite_decimal_float(
+                squall["day2_outage_solar_multiplier"], "day2_outage_solar_multiplier"
+            ),
             "fl_storm_day1_outage_hours": len(storm_days_by_idx[1]["outage_intervals"]),
             "fl_storm_day2_outage_hours": len(storm_days_by_idx[2]["outage_intervals"]),
         }
@@ -1059,16 +1114,26 @@ def _adapt_habitat_sandbox(worktree: Path) -> tuple[dict[str, Any], dict[str, An
             o2_fluxes = o2_base["passive_290k_fluxes_w_per_m2"]
             anchors.update(
                 {
-                    "o2_co2_ceiling_pct": float(o2_ceiling["o2_recovery_pct"]),
-                    "deep_space_stoichiometric_co2_ceiling_pct": float(
-                        o2_base["pure_chemical_co2_stoichiometric_ceiling_pct"]
+                    "o2_co2_ceiling_pct": _require_finite_decimal_float(
+                        o2_ceiling["o2_recovery_pct"], "o2_recovery_pct"
                     ),
-                    "deep_space_molar_rq": float(o2_base["molar_rq_8dp"]),
-                    "deep_space_radiator_flux_50k_w_m2": float(o2_fluxes["50K"]),
-                    "deep_space_radiator_flux_200k_w_m2": float(o2_fluxes["200K"]),
-                    "deep_space_radiator_flux_240k_w_m2": float(o2_fluxes["240K"]),
-                    "deep_space_carbon_cartridge_tare_kg_per_kg_c": float(
-                        o2_doc["declared_assumptions"]["carbon_cartridge_hardware_tare_kg_per_kg_c"]
+                    "deep_space_stoichiometric_co2_ceiling_pct": _require_finite_decimal_float(
+                        o2_base["pure_chemical_co2_stoichiometric_ceiling_pct"],
+                        "pure_chemical_co2_stoichiometric_ceiling_pct",
+                    ),
+                    "deep_space_molar_rq": _require_finite_decimal_float(o2_base["molar_rq_8dp"], "molar_rq_8dp"),
+                    "deep_space_radiator_flux_50k_w_m2": _require_finite_decimal_float(
+                        o2_fluxes["50K"], "passive_290k_fluxes_w_per_m2.50K"
+                    ),
+                    "deep_space_radiator_flux_200k_w_m2": _require_finite_decimal_float(
+                        o2_fluxes["200K"], "passive_290k_fluxes_w_per_m2.200K"
+                    ),
+                    "deep_space_radiator_flux_240k_w_m2": _require_finite_decimal_float(
+                        o2_fluxes["240K"], "passive_290k_fluxes_w_per_m2.240K"
+                    ),
+                    "deep_space_carbon_cartridge_tare_kg_per_kg_c": _require_finite_decimal_float(
+                        o2_doc["declared_assumptions"]["carbon_cartridge_hardware_tare_kg_per_kg_c"],
+                        "carbon_cartridge_hardware_tare_kg_per_kg_c",
                     ),
                 }
             )
@@ -1097,17 +1162,25 @@ def _adapt_habitat_sandbox(worktree: Path) -> tuple[dict[str, Any], dict[str, An
 
             anchors.update(
                 {
-                    "moon_subsurface_fission_kwe": float(moon_n1["base_fission_kwe"]),
-                    "moon_subsurface_24h_battery_kwh": float(moon_n1["storage_sizing"]["nameplate_capacity_kwh"]),
-                    "moon_subsurface_horizon_hours": int(moon_n1["horizon_hours"]),
-                    "moon_subsurface_48h_scram_shortfall_ratio": float(
-                        moon_scram["dispatch_totals"]["shortfall_ratio"]
+                    "moon_subsurface_fission_kwe": _require_finite_decimal_float(
+                        moon_n1["base_fission_kwe"], "moon_n1.base_fission_kwe"
                     ),
-                    "mars_subsurface_fission_kwe": float(mars_n1["base_fission_kwe"]),
-                    "mars_subsurface_24h_battery_kwh": float(mars_n1["storage_sizing"]["nameplate_capacity_kwh"]),
+                    "moon_subsurface_24h_battery_kwh": _require_finite_decimal_float(
+                        moon_n1["storage_sizing"]["nameplate_capacity_kwh"], "moon_n1.nameplate_capacity_kwh"
+                    ),
+                    "moon_subsurface_horizon_hours": int(moon_n1["horizon_hours"]),
+                    "moon_subsurface_48h_scram_shortfall_ratio": _require_finite_decimal_float(
+                        moon_scram["dispatch_totals"]["shortfall_ratio"], "moon_scram.shortfall_ratio"
+                    ),
+                    "mars_subsurface_fission_kwe": _require_finite_decimal_float(
+                        mars_n1["base_fission_kwe"], "mars_n1.base_fission_kwe"
+                    ),
+                    "mars_subsurface_24h_battery_kwh": _require_finite_decimal_float(
+                        mars_n1["storage_sizing"]["nameplate_capacity_kwh"], "mars_n1.nameplate_capacity_kwh"
+                    ),
                     "mars_subsurface_horizon_hours": int(mars_n1["horizon_hours"]),
-                    "mars_subsurface_48h_scram_shortfall_ratio": float(
-                        mars_scram["dispatch_totals"]["shortfall_ratio"]
+                    "mars_subsurface_48h_scram_shortfall_ratio": _require_finite_decimal_float(
+                        mars_scram["dispatch_totals"]["shortfall_ratio"], "mars_scram.shortfall_ratio"
                     ),
                 }
             )
@@ -1136,19 +1209,32 @@ def _adapt_oce(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[dic
             p["part_id"]: p
             for p in doc["honest_two_tier_bom"]["tier_1_quantified_r2_drone_filament_bom"]["parts"]
         }
-        fab_hours = float(
+        fab_hours = _require_finite_decimal_float(
             doc["phase3_hub_reconciliation"]["phase3_recurring_fab_bay_study_totals"][
                 "total_allocated_fab_bay_hours_per_week"
-            ]
+            ],
+            "total_allocated_fab_bay_hours_per_week",
         )
         anchors = {
             "oce_fab_hours_per_week": fab_hours,
-            "drone_tag_enclosure_pla_g": float(parts["tag_enclosure"]["per_print_r2_slicer"]["nominal_grams"]),
+            "drone_tag_enclosure_pla_g": _require_finite_decimal_float(
+                parts["tag_enclosure"]["per_print_r2_slicer"]["nominal_grams"],
+                "tag_enclosure.nominal_grams",
+            ),
             "drone_tag_enclosure_print_s": int(parts["tag_enclosure"]["per_print_r2_slicer"]["estimated_seconds"]),
-            "drone_thrust_stand_petg_g": float(parts["thrust_stand"]["per_print_r2_slicer"]["nominal_grams"]),
+            "drone_thrust_stand_petg_g": _require_finite_decimal_float(
+                parts["thrust_stand"]["per_print_r2_slicer"]["nominal_grams"],
+                "thrust_stand.nominal_grams",
+            ),
             "drone_thrust_stand_print_s": int(parts["thrust_stand"]["per_print_r2_slicer"]["estimated_seconds"]),
-            "drone_flex_test_bars_pla_g": float(parts["flex_test_bars"]["per_print_r2_slicer"]["nominal_grams"]),
-            "drone_fit_gauge_pla_g": float(parts["fit_gauge"]["per_print_r2_slicer"]["nominal_grams"]),
+            "drone_flex_test_bars_pla_g": _require_finite_decimal_float(
+                parts["flex_test_bars"]["per_print_r2_slicer"]["nominal_grams"],
+                "flex_test_bars.nominal_grams",
+            ),
+            "drone_fit_gauge_pla_g": _require_finite_decimal_float(
+                parts["fit_gauge"]["per_print_r2_slicer"]["nominal_grams"],
+                "fit_gauge.nominal_grams",
+            ),
         }
         extra = {
             "schema": str(
@@ -1409,11 +1495,19 @@ def _adapt_humanoid_robotics(worktree: Path) -> tuple[dict[str, Any], dict[str, 
                         errors.append(f"path escapes worktree: {rel}")
                         continue
 
-                    cache_hit, cached = _get_cached_feed_policy_summary(pf_real, st_l.st_mtime_ns, st_l.st_size)
+                    cache_hit, cached = _get_cached_feed_policy_summary(
+                        pf_real,
+                        st_l.st_mtime_ns,
+                        st_l.st_size,
+                        st_dev=st_l.st_dev,
+                        st_ino=st_l.st_ino,
+                    )
                     if cache_hit:
                         psha, item, is_parity, perr = cached
                     else:
-                        pdoc, psha, perr = _read_json_file(worktree, rel, max_bytes=MAX_ANTHRO_POLICY_BYTES)
+                        pdoc, psha, st_fd, perr = _read_json_file_stat(
+                            worktree, rel, max_bytes=MAX_ANTHRO_POLICY_BYTES
+                        )
                         item = None
                         is_parity = False
                         if pdoc is not None and psha is not None:
@@ -1433,9 +1527,17 @@ def _adapt_humanoid_robotics(worktree: Path) -> tuple[dict[str, Any], dict[str, 
                                 "obs_dim": pdoc.get("obs_dim"),
                                 "action_dim": pdoc.get("action_dim"),
                             }
-                        _put_cached_feed_policy_summary(
-                            pf_real, st_l.st_mtime_ns, st_l.st_size, (psha, item, is_parity, perr)
-                        )
+                        # Cache only when an open regular file descriptor produced an authoritative fstat
+                        # (avoids pre-open stat TOCTOU and prevents sticky caching of transient I/O errors).
+                        if st_fd is not None:
+                            _put_cached_feed_policy_summary(
+                                pf_real,
+                                st_fd.st_mtime_ns,
+                                st_fd.st_size,
+                                (psha, item, is_parity, perr),
+                                st_dev=st_fd.st_dev,
+                                st_ino=st_fd.st_ino,
+                            )
 
                     if item is not None and psha is not None:
                         sources.append({"rel_path": rel, "sha256": psha})

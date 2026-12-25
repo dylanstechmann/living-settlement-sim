@@ -1140,3 +1140,157 @@ def test_recent_runs_and_sessions_fail_closed_on_deep_json_and_nan(tmp_path: Pat
         (cap_sessions / f"9999-bad-{idx:04d}.json").write_text("{bad", encoding="utf-8")
     cap_feed = compute_repo_feed(spec, cap_repo)
     assert cap_feed["recent_sessions"] == []
+
+
+def test_feed_fifo_symlink_string_nonfinite_floats_and_policy_cache_invalidation(tmp_path: Path) -> None:
+    import os
+
+    from hub.feeds import (
+        _read_json_file,
+        _read_regular_file_bounded,
+        compute_repo_feed,
+    )
+    from hub.registry import RepoEntry
+
+    def _entry(rid: str, adapter: str) -> RepoEntry:
+        return RepoEntry(
+            id=rid,
+            title=rid,
+            rel_path=rid,
+            zone_id="zone",
+            description="",
+            feed_adapter=adapter,
+            ui=None,  # type: ignore[arg-type]
+        )
+
+    # 1. Direct internal symlink & POSIX FIFO must fail closed in both _read_json_file and _read_regular_file_bounded
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    real_f = wt / "real.json"
+    real_f.write_text('{"ok": true}', encoding="utf-8")
+    if os.name != "nt":
+        link_f = wt / "internal_link.json"
+        link_f.symlink_to(real_f)
+        assert _read_regular_file_bounded(link_f, wt.resolve(), 1024) is None
+
+        fifo_f = wt / "fifo.json"
+        os.mkfifo(fifo_f)
+        fdoc, fsha, ferr = _read_json_file(wt, "fifo.json")
+        assert fdoc is None and fsha is None and ferr is not None
+        assert "not a regular file" in ferr
+        assert str(tmp_path) not in ferr
+        assert _read_regular_file_bounded(fifo_f, wt.resolve(), 1024) is None
+
+    # 2. String "NaN" / "Infinity" / "1e309" in rural_florida, habitat_sandbox, and OCE must populate errors
+    #    instead of crashing compute_repo_feed()'s strict json.dumps(..., allow_nan=False).
+    fl = tmp_path / "fl"
+    (fl / "examples" / "settlement-007").mkdir(parents=True)
+    fl_doc = {
+        "schema": "floridafarm-multiday-storm-and-30d-nutrient-ledger/1",
+        "multiday_storm_sequence_analysis": {
+            "governing_day2_c_min_summary": {
+                "governing_day2_c_min_kwh": "NaN",
+                "pack_140kwh_survives_all_6_cases_day2_7h": True,
+            },
+            "sequence_days": [
+                {"day_index": 1, "label": "Day 1", "outage_intervals": [1, 2]},
+                {"day_index": 2, "label": "Day 2", "outage_intervals": [1, 2, 3]},
+            ],
+        },
+        "hybrid_generator_and_water_prefill_comparison": {
+            "generator_rating_kw": 10.0,
+            "declared_assumption_fuel_rate_l_per_kwh": 0.4,
+            "water_prefill_3day_governing_targets": {
+                "zero_shed_140kwh_or_hybrid_zero_shortfall_l": 100.0,
+                "zero_shed_140kwh_or_hybrid_reserve_protected_l": 120.0,
+            },
+            "water_tank_parameters": {"reserve_floor_l": 50.0, "tank_capacity_l": 500.0},
+            "hurricane_squall_day2_sensitivity": {"day2_outage_solar_multiplier": 0.5},
+        },
+    }
+    (fl / "examples" / "settlement-007" / "multiday-storm-and-30d-nutrient-ledger.json").write_text(
+        json.dumps(fl_doc), encoding="utf-8"
+    )
+    fl_feed = compute_repo_feed(_entry("rural-florida-agriculture", "rural_florida_agriculture"), fl)
+    assert len(fl_feed["errors"]) >= 1
+    assert fl_feed["verified_anchors"] == {}
+    json.dumps(fl_feed, allow_nan=False)
+
+    hab = tmp_path / "hab"
+    (hab / "examples" / "settlement-007").mkdir(parents=True)
+    o2_doc = {
+        "schema": "deep-space-o2-pyrolysis-bosch-trade/1",
+        "regimes": [{"regime_id": "regime_c2_co2_stoich_ceiling_83p10pct", "o2_recovery_pct": "Infinity"}],
+        "baseline_inputs": {
+            "pure_chemical_co2_stoichiometric_ceiling_pct": 83.1,
+            "molar_rq_8dp": 0.85,
+            "passive_290k_fluxes_w_per_m2": {"50K": 1.0, "200K": 2.0, "240K": 3.0},
+        },
+        "declared_assumptions": {"carbon_cartridge_hardware_tare_kg_per_kg_c": 0.5},
+    }
+    (hab / "examples" / "settlement-007" / "deep-space-o2-pyrolysis-bosch-trade.json").write_text(
+        json.dumps(o2_doc), encoding="utf-8"
+    )
+    hab_feed = compute_repo_feed(_entry("habitat-resource-sandbox", "habitat_resource_sandbox"), hab)
+    assert len(hab_feed["errors"]) >= 1
+    assert "o2_co2_ceiling_pct" not in hab_feed["verified_anchors"]
+    json.dumps(hab_feed, allow_nan=False)
+
+    oce = tmp_path / "oce"
+    (oce / "examples" / "settlement-007").mkdir(parents=True)
+    oce_doc = {
+        "schema": "open-construction-equipment/workshop-campaign-energy-and-bom-rollup/1",
+        "phase3_hub_reconciliation": {
+            "phase3_recurring_fab_bay_study_totals": {"total_allocated_fab_bay_hours_per_week": "1e309"}
+        },
+        "honest_two_tier_bom": {
+            "tier_1_quantified_r2_drone_filament_bom": {
+                "parts": [
+                    {"part_id": "tag_enclosure", "per_print_r2_slicer": {"nominal_grams": 13.33, "estimated_seconds": 100}},
+                    {"part_id": "thrust_stand", "per_print_r2_slicer": {"nominal_grams": 10.0, "estimated_seconds": 100}},
+                    {"part_id": "flex_test_bars", "per_print_r2_slicer": {"nominal_grams": 5.0, "estimated_seconds": 50}},
+                    {"part_id": "fit_gauge", "per_print_r2_slicer": {"nominal_grams": 3.0, "estimated_seconds": 30}},
+                ]
+            }
+        },
+    }
+    (oce / "examples" / "settlement-007" / "workshop-campaign-energy-and-bom-rollup.json").write_text(
+        json.dumps(oce_doc), encoding="utf-8"
+    )
+    oce_feed = compute_repo_feed(_entry("open-construction-equipment", "open_construction_equipment"), oce)
+    assert len(oce_feed["errors"]) >= 1
+    assert oce_feed["verified_anchors"] == {}
+    json.dumps(oce_feed, allow_nan=False)
+
+    # 3. _FEED_POLICY_SUMMARY_CACHE must invalidate on atomic replacement even when st_mtime_ns & st_size match
+    hr = tmp_path / "hr"
+    (hr / "robots" / "anthro-01" / "policies").mkdir(parents=True)
+    (hr / "robots" / "anthro-01" / "model").mkdir(parents=True)
+    (hr / "robots" / "anthro-01" / "profile.json").write_text('{"id":"anthro-01"}', encoding="utf-8")
+    (hr / "robots" / "anthro-01" / "model" / "build-manifest.json").write_text('{"files":{}}', encoding="utf-8")
+    pf = hr / "robots" / "anthro-01" / "policies" / "p1.json"
+    p1_v1 = json.dumps(
+        {"schema": "humanoid-robotics/anthro-policy/1", "task": "task_aaa", "quality": "q1", "obs_dim": 1515, "action_dim": 416}
+    )
+    p1_v2 = json.dumps(
+        {"schema": "humanoid-robotics/anthro-policy/1", "task": "task_bbb", "quality": "q2", "obs_dim": 1515, "action_dim": 416}
+    )
+    assert len(p1_v1) == len(p1_v2)
+    pf.write_text(p1_v1, encoding="utf-8")
+    st1 = os.stat(pf)
+    hr_entry = _entry("humanoid-robotics", "humanoid_robotics")
+    f1 = compute_repo_feed(hr_entry, hr)
+    assert f1["data"]["policies"][0]["task"] == "task_aaa"
+    # Second call with identical stat hits cache cleanly
+    f1_cached = compute_repo_feed(hr_entry, hr)
+    assert f1_cached["data"]["policies"][0]["task"] == "task_aaa"
+    assert f1_cached["digest"] == f1["digest"]
+
+    # Atomic replace with identical mtime_ns and byte length produces a new inode -> must NOT return stale cache
+    tmp_pf = hr / "robots" / "anthro-01" / "policies" / ".p1.tmp"
+    tmp_pf.write_text(p1_v2, encoding="utf-8")
+    os.utime(tmp_pf, ns=(st1.st_atime_ns, st1.st_mtime_ns))
+    os.replace(tmp_pf, pf)
+    f2 = compute_repo_feed(hr_entry, hr)
+    assert f2["data"]["policies"][0]["task"] == "task_bbb"
+    assert f2["digest"] != f1["digest"]

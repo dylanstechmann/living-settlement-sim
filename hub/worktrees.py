@@ -1720,7 +1720,6 @@ class WorktreeManager:
     def _allocate_session_file(self, wt_path: Path) -> tuple[str, Path]:
         base = f"{_utc_compact_stamp()}-session"
         sessions_root = wt_path / "settlement-sim" / "sessions"
-        sessions_root.mkdir(parents=True, exist_ok=True)
         candidate = sessions_root / f"{base}.json"
         if not candidate.exists():
             return base, candidate
@@ -1947,7 +1946,12 @@ class WorktreeManager:
                     "payload_too_large",
                     f"serialized session exceeds {MAX_FEED_META_BYTES} bytes",
                 )
-            session_file.write_bytes(serialized_bytes)
+
+            def _write_session_bytes() -> None:
+                session_file.parent.mkdir(parents=True, exist_ok=True)
+                session_file.write_bytes(serialized_bytes)
+
+            await asyncio.to_thread(_write_session_bytes)
 
             add_res = await _run_git(wt_path, ["add", "-f", "--", rel_path])
             if add_res.returncode != 0:
@@ -2178,7 +2182,12 @@ class WorktreeManager:
             raise HubOperationError(400, "invalid_content", "content must not contain NUL bytes")
         if _has_host_path_leak(content):
             raise HubOperationError(400, "host_path_leak", "absolute host paths are forbidden in artifact content")
-        content_bytes = content.encode("utf-8")
+        try:
+            content_bytes = content.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise HubOperationError(
+                400, "invalid_content", "content must be valid UTF-8 without lone surrogates"
+            ) from exc
         if len(content_bytes) == 0:
             raise HubOperationError(400, "empty_content", "content must not be empty")
         if len(content_bytes) > MAX_ARTIFACT_BYTES:
@@ -2567,10 +2576,14 @@ class WorktreeManager:
             if read_res is None:
                 raise HubOperationError(404, "policy_not_found", "policy file is unavailable")
             raw_bytes, st = read_res
-            cache_hit, meta = _get_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size)
+            cache_hit, meta = _get_cached_policy_meta(
+                file_real, st.st_mtime_ns, st.st_size, st_dev=st.st_dev, st_ino=st.st_ino
+            )
             if not cache_hit:
                 meta = validate_anthro_policy_bytes(raw_bytes)
-                _put_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size, meta)
+                _put_cached_policy_meta(
+                    file_real, st.st_mtime_ns, st.st_size, meta, st_dev=st.st_dev, st_ino=st.st_ino
+                )
             if meta is None:
                 raise HubOperationError(404, "policy_invalid", "policy file failed schema validation")
             return raw_bytes
@@ -2661,10 +2674,26 @@ class WorktreeManager:
             "total_promotions": sum(ledger_counts.values()),
         }
 
+        wt_paths_by_id: dict[str, Path | None] = {
+            entry.id: ((self.worktrees_root / entry.id).resolve() if self._states[entry.id].worktree_ready else None)
+            for entry in self.registry.repos
+        }
+
+        def _collect_worktree_counts() -> dict[str, tuple[int, int, bool]]:
+            return {
+                rid: (
+                    count_repo_promotions(wtp),
+                    count_repo_telemetry_artifacts(wtp),
+                    has_repo_intake_contract(wtp),
+                )
+                for rid, wtp in wt_paths_by_id.items()
+            }
+
+        wt_counts_by_id = await asyncio.to_thread(_collect_worktree_counts)
+
         for entry in self.registry.repos:
             state = self._states[entry.id]
             user_repo = self._resolve_user_repo(entry)
-            wt_path = (self.worktrees_root / entry.id).resolve() if state.worktree_ready else None
             pin_info = pins.get(entry.id)
             pinned_sha = pin_info["pinned_sha"] if pin_info else None
             committed_rel = await self._classify_pin_relation(user_repo, pinned_sha, state.user_head)
@@ -2678,9 +2707,7 @@ class WorktreeManager:
             else:
                 drift_state = committed_rel
 
-            promoted_files_count = count_repo_promotions(wt_path)
-            telemetry_count = count_repo_telemetry_artifacts(wt_path)
-            intake_ready = has_repo_intake_contract(wt_path)
+            promoted_files_count, telemetry_count, intake_ready = wt_counts_by_id.get(entry.id, (0, 0, False))
             intake_action_id = "audit_settlement_run" if "audit_settlement_run" in entry.actions else None
             feed = state.last_feed or {}
             anchors = feed.get("verified_anchors") if isinstance(feed, dict) else {}

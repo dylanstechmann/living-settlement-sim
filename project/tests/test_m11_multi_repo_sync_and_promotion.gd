@@ -329,10 +329,29 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		# Calling _populate_satellite_lists() must rebuild MilestoneList without deleting SatDeskPinnedCard
 		hud._populate_satellite_lists()
 		t.assert_true(is_instance_valid(sat_pin_card) and sat_pin_card.get_parent() == closed_loop_root, "SatDeskPinnedCard survives _populate_satellite_lists()")
+		# Unlock all 4 research milestones so every Unlock Milestone button is disabled,
+		# switch to Tab 3, and verify SatDeskPinnedCard still grabs keyboard focus with visible cyan highlight.
+		sim.economy.research_points = 10000.0
+		sim.economy.consumable_stocks["reagents_kits"] = 500.0
+		for mid in sim.economy.get_milestone_catalog().keys():
+			hud.unlock_research_milestone(str(mid))
+		hud._refresh_satellite_panel()
+		t.assert_eq(hud._sat_milestone_buttons.size(), 4, "SatelliteDeskPanel tracks all 4 research milestone buttons")
+		for mbtn in hud._sat_milestone_buttons.values():
+			t.assert_true((mbtn as Button).disabled, "Unlocked milestone button is disabled")
+		hud._sat_tabs.current_tab = 2
+		sat_pin_card.grab_focus()
+		t.assert_true(sat_pin_card.has_focus(), "SatDeskPinnedCard accepts keyboard focus in Tab 3 even after all milestones are unlocked")
+		var focused_sb := sat_pin_card.get_theme_stylebox("panel") as StyleBoxFlat
+		t.assert_true(focused_sb != null and focused_sb.border_color == HudController.COL_CYAN and focused_sb.border_width_top == 2, "SatDeskPinnedCard displays cyan 2px focus border on focus_entered")
+		sat_pin_card.release_focus()
+		var normal_sb := sat_pin_card.get_theme_stylebox("panel") as StyleBoxFlat
+		t.assert_true(normal_sb != null and normal_sb.border_color == HudController.COL_BORDER and normal_sb.border_width_top == 1, "SatDeskPinnedCard restores normal 1px border on focus_exited")
 
 	var sat_pin_lbl := hud.find_child("SatDeskPinnedLabel", true, false) as RichTextLabel
 	t.assert_true(sat_pin_lbl != null, "SatelliteDeskPanel includes SatDeskPinnedLabel")
 	if sat_pin_lbl != null:
+		t.assert_eq(sat_pin_lbl.mouse_filter, Control.MOUSE_FILTER_PASS, "SatDeskPinnedLabel passes mouse clicks to focusable SatDeskPinnedCard")
 		var stxt := sat_pin_lbl.text
 		t.assert_true(_is_pure_ascii(stxt), "SatDeskPinnedLabel is pure ASCII")
 		t.assert_true(stxt.contains("15 degree tracks") and stxt.contains("86 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 15 counts")

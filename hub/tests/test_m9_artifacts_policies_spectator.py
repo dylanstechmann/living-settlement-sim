@@ -1007,3 +1007,12 @@ async def test_anthro_policy_validator_and_discovery_reject_deep_unclosed_and_ov
     assert "depth65_bad" not in ids
     assert "unclosed_bad" not in ids
     assert "overflow_bad" not in ids
+
+    # Lone UTF-16 surrogate in artifact content must return 400 invalid_content (never 500 UnicodeEncodeError)
+    r_surr = await client.post(
+        "/api/repos/humanoid-robotics/artifacts",
+        data=b'{"filename":"surrogate_bad.md","content":"hello \\ud800 world"}',
+        headers={"Authorization": f"Bearer {_owner_token(auth)}", "Content-Type": "application/json"},
+    )
+    assert r_surr.status == 400
+    assert (await r_surr.json())["error"] == "invalid_content"

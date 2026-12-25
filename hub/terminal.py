@@ -467,13 +467,13 @@ class PosixPtySession:
                     if isinstance(parsed, dict):
                         mtype = parsed.get("type")
                         if mtype == "input" and isinstance(parsed.get("data"), str):
-                            await self.write_input(parsed["data"].encode("utf-8"))
+                            await self.write_input(parsed["data"].encode("utf-8", errors="replace"))
                             handled_control = True
                         elif mtype == "resize":
                             self.resize(parsed.get("cols"), parsed.get("rows"))
                             handled_control = True
                 if not handled_control and not drop_frame:
-                    await self.write_input(raw.encode("utf-8"))
+                    await self.write_input(raw.encode("utf-8", errors="replace"))
             elif msg.type == WSMsgType.BINARY:
                 await self.write_input(msg.data)
             elif msg.type == WSMsgType.ERROR:
