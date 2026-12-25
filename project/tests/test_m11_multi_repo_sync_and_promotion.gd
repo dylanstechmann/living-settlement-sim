@@ -67,9 +67,10 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 		"uniStemCourseSimulators",
 		"aerial-workload-study",
 		"follow-me-drone-agent",
+		"geroscience-compound-atlas",
 	]
 	var pinned_ids := RobotFleetSim.get_pinned_companion_repo_ids()
-	t.assert_eq(pinned_ids.size(), 11, "get_pinned_companion_repo_ids returns all 11 pinned repos from manifests")
+	t.assert_eq(pinned_ids.size(), 12, "get_pinned_companion_repo_ids returns all 12 pinned repos from manifests")
 	t.assert_eq(pinned_ids[0], "humanoid-robotics", "humanoid-robotics is listed first in pinned companion IDs")
 	for rid in companion_ids:
 		t.assert_true(pinned_ids.has(rid), "get_pinned_companion_repo_ids includes %s" % rid)
@@ -86,8 +87,23 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 	var iris_sum := RobotFleetSim.read_pinned_companion_summary("reversible-iris-color-change")
 	t.assert_eq(int((iris_sum.get("verified_anchors", {}) as Dictionary).get("iris_bace_triage_library_rows", 0)), 93, "Iris summary reports 93 BACE triage rows")
 	var uni_sum := RobotFleetSim.read_pinned_companion_summary("uniStemCourseSimulators")
-	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_degree_track_count", 0)), 15, "uniStem summary reports 15 degree tracks")
-	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_mapped_course_count", 0)), 86, "uniStem summary reports 86 mapped courses")
+	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_degree_track_count", 0)), 18, "uniStem summary reports 18 degree tracks")
+	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_mapped_course_count", 0)), 90, "uniStem summary reports 90 mapped courses")
+	var gca_sum := RobotFleetSim.read_pinned_companion_summary("geroscience-compound-atlas")
+	var gca_va: Dictionary = gca_sum.get("verified_anchors", {}) as Dictionary
+	var gca_ds: Dictionary = gca_sum.get("domain_summary", {}) as Dictionary
+	var gca_sb: Dictionary = gca_ds.get("safety_boundaries", {}) as Dictionary
+	t.assert_eq(int(gca_va.get("gca_program_count", 0)), 10, "GCA summary reports 10 programs")
+	t.assert_eq(int(gca_va.get("gca_record_count", 0)), 28, "GCA summary reports 28 records")
+	t.assert_eq(int(gca_va.get("gca_dataset_count", 0)), 3, "GCA summary reports 3 datasets")
+	t.assert_eq(int(gca_va.get("gca_role_category_count", 0)), 4, "GCA summary reports 4 role categories")
+	t.assert_eq(int(gca_va.get("gca_input_provenance_count", 0)), 3, "GCA summary reports 3 input_provenance entries")
+	t.assert_eq(int(gca_va.get("gca_limit_count", 0)), 5, "GCA summary reports 5 explicit limits")
+	t.assert_eq(str(gca_ds.get("snapshot_date", "")), "2026-10-09", "GCA summary reports snapshot_date 2026-10-09")
+	t.assert_false(bool(gca_sb.get("human_administration_selected", true)), "GCA boundary human_administration_selected is false")
+	t.assert_false(bool(gca_sb.get("drug_or_evidence_ranking", true)), "GCA boundary drug_or_evidence_ranking is false")
+	t.assert_false(bool(gca_sb.get("clinical_or_therapeutic_authorized", true)), "GCA boundary clinical_or_therapeutic_authorized is false")
+	t.assert_true(bool(gca_sb.get("simulation_only", false)), "GCA boundary simulation_only is true")
 	var aws_sum := RobotFleetSim.read_pinned_companion_summary("aerial-workload-study")
 	t.assert_eq(int((aws_sum.get("verified_anchors", {}) as Dictionary).get("aws_preflight_check_count", 0)), 12, "AWS summary reports 12 preflight checks")
 	t.assert_eq(int((aws_sum.get("verified_anchors", {}) as Dictionary).get("aws_leo_16orbit_eclipse_collisions", -1)), 0, "AWS summary reports 0 LEO eclipse collisions")
@@ -120,7 +136,10 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 	t.assert_eq(hub.resolve_repo_sha("anagen"), RobotFleetSim.read_pinned_companion_repo_sha("anagen"), "anagen resolves its own pin")
 	t.assert_eq(hub.resolve_repo_sha("grow"), "", "unpinned grow repo offline does not leak Anthro SHA")
 	var uni_repo_desc := str(hub.get_repo("uniStemCourseSimulators").get("description", ""))
-	t.assert_true(uni_repo_desc.contains("Wave 15") and uni_repo_desc.contains("35 bench labs"), "HubClient static catalog uniStem description reflects Wave 15 and 35 bench labs")
+	t.assert_true(uni_repo_desc.contains("Wave 16") and uni_repo_desc.contains("18 goal-driven") and uni_repo_desc.contains("90 mapped courses") and uni_repo_desc.contains("37 bench labs"), "HubClient static catalog uniStem description reflects Wave 16 and 37 bench labs")
+	var gca_repo := hub.get_repo("geroscience-compound-atlas")
+	t.assert_eq(str(gca_repo.get("feed_adapter", "")), "geroscience_compound_atlas", "HubClient static catalog wires geroscience_compound_atlas adapter")
+	t.assert_true(str(gca_repo.get("description", "")).to_lower().contains("no human administration"), "HubClient static catalog GCA description states no human administration")
 	_free_node(hub)
 
 
@@ -250,11 +269,11 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_eq(str(rg_art.get("repo_id", "")), "regen-workbench", "regen artifact targets regen-workbench")
 	t.assert_true(str(rg_art.get("filename", "")).ends_with(".json"), "regen artifact filename ends with .json")
 
-	# LabWorkbenchPanel offline sync summary lists all 11 pinned labs
+	# LabWorkbenchPanel offline sync summary lists all 12 pinned labs
 	hud.open_panel("lab_workbench")
 	t.assert_true(hud._wb_sync_summary_label != null, "WorkbenchSyncSummaryLabel exists")
 	var wb_title := hud.find_child("WorkbenchSyncTitle", true, false) as Label
-	t.assert_true(wb_title != null and wb_title.text.contains("(11 PINNED LABS)"), "LabWorkbenchPanel sync header reflects 11 PINNED LABS")
+	t.assert_true(wb_title != null and wb_title.text.contains("(12 PINNED LABS)"), "LabWorkbenchPanel sync header reflects 12 PINNED LABS")
 	var txt := hud._wb_sync_summary_label.text
 	for rid in [
 		"humanoid-robotics",
@@ -265,6 +284,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		"bioprinting-workbench",
 		"dog-walk-potty-machines",
 		"follow-me-drone-agent",
+		"geroscience-compound-atlas",
 		"regen-workbench",
 		"reversible-iris-color-change",
 		"uniStemCourseSimulators",
@@ -280,6 +300,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		"uniStemCourseSimulators",
 		"aerial-workload-study",
 		"follow-me-drone-agent",
+		"geroscience-compound-atlas",
 	]:
 		var matched_line := ""
 		for line in rendered_lines:
@@ -291,21 +312,103 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_false(matched_line.contains("benchmark_run"), "%s must not show benchmark_run" % ro_rid)
 		t.assert_false(matched_line.contains("pk_optics_scenario"), "%s must not show pk_optics_scenario" % ro_rid)
 
-	# Milestone 14 offline-ready in-game pinned-lab evidence cards
+	# Milestone 14-16 offline-ready in-game pinned-lab evidence cards (100% coverage + keyboard focus parity)
 	hud.open_panel("bio_labs")
+
+	# Tab 0: Bioprinting pinned card
+	hud._bio_tabs.current_tab = 0
+	var bp_pin_card := hud.find_child("BioprintPinnedEvidenceCard", true, false) as PanelContainer
+	var bp_pin_lbl := hud.find_child("BioprintPinnedEvidenceLabel", true, false) as RichTextLabel
+	var bp_promo_lbl := hud.find_child("BioprintPromoteStatusLabel", true, false) as Label
+	t.assert_true(bp_pin_card != null and bp_pin_lbl != null, "BioLabsPanel Tab 0 includes BioprintPinnedEvidenceCard and label")
+	if bp_pin_card != null and bp_pin_lbl != null:
+		var bp_scroll := bp_pin_card.get_parent().get_parent() as ScrollContainer
+		t.assert_true(bp_scroll != null and bp_scroll.follow_focus, "BioLabsPanel Tab 0 ScrollContainer enables follow_focus")
+		if bp_promo_lbl != null:
+			t.assert_true(bp_promo_lbl.get_index() < bp_pin_card.get_index(), "BioprintPinnedEvidenceCard renders below interactive promotion controls")
+		t.assert_eq(bp_pin_card.focus_mode, Control.FOCUS_ALL, "BioprintPinnedEvidenceCard sets FOCUS_ALL")
+		t.assert_eq(bp_pin_lbl.mouse_filter, Control.MOUSE_FILTER_PASS, "BioprintPinnedEvidenceLabel sets MOUSE_FILTER_PASS")
+		bp_pin_card.grab_focus()
+		t.assert_true(bp_pin_card.has_focus(), "BioprintPinnedEvidenceCard accepts keyboard focus")
+		var bp_fsb := bp_pin_card.get_theme_stylebox("panel") as StyleBoxFlat
+		t.assert_true(bp_fsb != null and bp_fsb.border_color == HudController.COL_CYAN and bp_fsb.border_width_top == 2, "BioprintPinnedEvidenceCard shows cyan 2px focus border")
+		bp_pin_card.release_focus()
+		var bp_nsb := bp_pin_card.get_theme_stylebox("panel") as StyleBoxFlat
+		t.assert_true(bp_nsb != null and bp_nsb.border_color == HudController.COL_BORDER and bp_nsb.border_width_top == 1, "BioprintPinnedEvidenceCard restores normal 1px border")
+		var bptxt := bp_pin_lbl.text
+		t.assert_true(_is_pure_ascii(bptxt), "BioprintPinnedEvidenceLabel is pure ASCII")
+		t.assert_true(bptxt.contains("bioprinting-workbench") and bptxt.contains("2 hypotheses") and bptxt.contains("4 exchange artifacts") and bptxt.contains("2 queries"), "BioprintPinnedEvidenceLabel shows bioprinting counts")
+		t.assert_true(bptxt.contains("not-approved") and bptxt.contains("claimsPrintability: false") and bptxt.contains("biologicalMaterialPresent: false"), "BioprintPinnedEvidenceLabel states safety boundaries")
+
+	# Tab 1: Regen / Virtual Cell + Anagen pinned card (strictly isolated from geroscience-compound-atlas)
+	hud._bio_tabs.current_tab = 1
+	var rg_pin_card := hud.find_child("RegenPinnedEvidenceCard", true, false) as PanelContainer
+	var rg_pin_lbl := hud.find_child("RegenPinnedEvidenceLabel", true, false) as RichTextLabel
+	var rg_promo_lbl := hud.find_child("RegenPromoteStatusLabel", true, false) as Label
+	t.assert_true(rg_pin_card != null and rg_pin_lbl != null, "BioLabsPanel Tab 1 includes RegenPinnedEvidenceCard and label")
+	if rg_pin_card != null and rg_pin_lbl != null:
+		var rg_scroll := rg_pin_card.get_parent().get_parent() as ScrollContainer
+		t.assert_true(rg_scroll != null and rg_scroll.follow_focus, "BioLabsPanel Tab 1 ScrollContainer enables follow_focus")
+		if rg_promo_lbl != null:
+			t.assert_true(rg_promo_lbl.get_index() < rg_pin_card.get_index(), "RegenPinnedEvidenceCard renders below interactive promotion controls")
+		t.assert_eq(rg_pin_card.focus_mode, Control.FOCUS_ALL, "RegenPinnedEvidenceCard sets FOCUS_ALL")
+		t.assert_eq(rg_pin_lbl.mouse_filter, Control.MOUSE_FILTER_PASS, "RegenPinnedEvidenceLabel sets MOUSE_FILTER_PASS")
+		rg_pin_card.grab_focus()
+		t.assert_true(rg_pin_card.has_focus(), "RegenPinnedEvidenceCard accepts keyboard focus")
+		var rg_fsb := rg_pin_card.get_theme_stylebox("panel") as StyleBoxFlat
+		t.assert_true(rg_fsb != null and rg_fsb.border_color == HudController.COL_CYAN and rg_fsb.border_width_top == 2, "RegenPinnedEvidenceCard shows cyan 2px focus border")
+		rg_pin_card.release_focus()
+		var rg_nsb := rg_pin_card.get_theme_stylebox("panel") as StyleBoxFlat
+		t.assert_true(rg_nsb != null and rg_nsb.border_color == HudController.COL_BORDER and rg_nsb.border_width_top == 1, "RegenPinnedEvidenceCard restores normal 1px border")
+		var rgtxt := rg_pin_lbl.text
+		t.assert_true(_is_pure_ascii(rgtxt), "RegenPinnedEvidenceLabel is pure ASCII")
+		t.assert_true(rgtxt.contains("regen-workbench") and rgtxt.contains("11 virtual-cell adapters") and rgtxt.contains("10 unique IDs"), "RegenPinnedEvidenceLabel shows regen-workbench counts")
+		t.assert_true(rgtxt.contains("anagen") and rgtxt.contains("vdphl01") and rgtxt.contains("results-reported") and rgtxt.contains("21/18"), "RegenPinnedEvidenceLabel shows anagen counts")
+		t.assert_true(rgtxt.contains("authorizing: false") and rgtxt.contains("non-clinical"), "RegenPinnedEvidenceLabel states safety boundaries")
+		t.assert_false(rgtxt.to_lower().contains("geroscience" + "-compound-atlas"), "RegenPinnedEvidenceLabel keeps anagen isolated from geroscience-compound-atlas")
+
+	# Tab 2: Bio-Wing pinned card (AWM + Iris + base-editing-hub + geroscience-compound-atlas)
+	hud._bio_tabs.current_tab = 2
+	var womb_pin_card := hud.find_child("WombPinnedEvidenceCard", true, false) as PanelContainer
 	var womb_pin_lbl := hud.find_child("WombPinnedEvidenceLabel", true, false) as RichTextLabel
-	t.assert_true(womb_pin_lbl != null, "BioLabsPanel includes WombPinnedEvidenceLabel")
-	if womb_pin_lbl != null:
+	t.assert_true(womb_pin_card != null and womb_pin_lbl != null, "BioLabsPanel Tab 2 includes WombPinnedEvidenceCard and WombPinnedEvidenceLabel")
+	if womb_pin_card != null and womb_pin_lbl != null:
+		var wb_scroll := womb_pin_card.get_parent().get_parent() as ScrollContainer
+		t.assert_true(wb_scroll != null and wb_scroll.follow_focus, "BioLabsPanel Tab 2 ScrollContainer enables follow_focus")
+		t.assert_eq(womb_pin_card.focus_mode, Control.FOCUS_ALL, "WombPinnedEvidenceCard sets FOCUS_ALL")
+		t.assert_eq(womb_pin_lbl.mouse_filter, Control.MOUSE_FILTER_PASS, "WombPinnedEvidenceLabel sets MOUSE_FILTER_PASS")
+		womb_pin_card.grab_focus()
+		t.assert_true(womb_pin_card.has_focus(), "WombPinnedEvidenceCard accepts keyboard focus")
+		var wb_fsb := womb_pin_card.get_theme_stylebox("panel") as StyleBoxFlat
+		t.assert_true(wb_fsb != null and wb_fsb.border_color == HudController.COL_CYAN and wb_fsb.border_width_top == 2, "WombPinnedEvidenceCard shows cyan 2px focus border")
+		womb_pin_card.release_focus()
+		var wb_nsb := womb_pin_card.get_theme_stylebox("panel") as StyleBoxFlat
+		t.assert_true(wb_nsb != null and wb_nsb.border_color == HudController.COL_BORDER and wb_nsb.border_width_top == 1, "WombPinnedEvidenceCard restores normal 1px border")
 		var wtxt := womb_pin_lbl.text
 		t.assert_true(_is_pure_ascii(wtxt), "WombPinnedEvidenceLabel is pure ASCII")
 		t.assert_true(wtxt.contains("54 sources") and wtxt.contains("7 stages"), "WombPinnedEvidenceLabel shows AWM D29 counts")
 		t.assert_true(wtxt.contains("93") and wtxt.contains("designed_not_executed"), "WombPinnedEvidenceLabel shows Iris Waves 7-24 counts")
+		t.assert_true(wtxt.contains("base-editing-hub") and wtxt.contains("26 loci") and wtxt.contains("Ensembl 116") and wtxt.contains("23 studies") and wtxt.contains("54 observations") and wtxt.contains("guide_design: false"), "WombPinnedEvidenceLabel shows base-editing-hub counts and boundary")
+		t.assert_true(wtxt.contains("geroscience-compound-atlas") and wtxt.contains("10 programs") and wtxt.contains("28 records") and wtxt.contains("3 datasets") and wtxt.contains("4 roles") and wtxt.contains("5 limits") and wtxt.contains("2026-10-09") and wtxt.contains("human_admin: false") and wtxt.contains("not drug ranking"), "WombPinnedEvidenceLabel shows geroscience-compound-atlas counts and boundaries")
 		t.assert_true(wtxt.contains("non-clinical"), "WombPinnedEvidenceLabel states non-clinical boundary")
 
 	hud.open_panel("activities")
+	hud._act_tabs.current_tab = 0
+	var pen_pin_card := hud.find_child("AnimalPenPinnedCard", true, false) as PanelContainer
 	var pen_pin_lbl := hud.find_child("AnimalPenPinnedLabel", true, false) as RichTextLabel
-	t.assert_true(pen_pin_lbl != null, "ActivitiesPanel includes AnimalPenPinnedLabel")
-	if pen_pin_lbl != null:
+	t.assert_true(pen_pin_card != null and pen_pin_lbl != null, "ActivitiesPanel includes AnimalPenPinnedCard and AnimalPenPinnedLabel")
+	if pen_pin_card != null and pen_pin_lbl != null:
+		var an_scroll := pen_pin_card.get_parent().get_parent() as ScrollContainer
+		t.assert_true(an_scroll != null and an_scroll.follow_focus, "ActivitiesPanel Tab 0 ScrollContainer enables follow_focus")
+		t.assert_eq(pen_pin_card.focus_mode, Control.FOCUS_ALL, "AnimalPenPinnedCard sets FOCUS_ALL")
+		t.assert_eq(pen_pin_lbl.mouse_filter, Control.MOUSE_FILTER_PASS, "AnimalPenPinnedLabel sets MOUSE_FILTER_PASS")
+		pen_pin_card.grab_focus()
+		t.assert_true(pen_pin_card.has_focus(), "AnimalPenPinnedCard accepts keyboard focus")
+		var an_fsb := pen_pin_card.get_theme_stylebox("panel") as StyleBoxFlat
+		t.assert_true(an_fsb != null and an_fsb.border_color == HudController.COL_CYAN and an_fsb.border_width_top == 2, "AnimalPenPinnedCard shows cyan 2px focus border")
+		pen_pin_card.release_focus()
+		var an_nsb := pen_pin_card.get_theme_stylebox("panel") as StyleBoxFlat
+		t.assert_true(an_nsb != null and an_nsb.border_color == HudController.COL_BORDER and an_nsb.border_width_top == 1, "AnimalPenPinnedCard restores normal 1px border")
 		var ptxt := pen_pin_lbl.text
 		t.assert_true(_is_pure_ascii(ptxt), "AnimalPenPinnedLabel is pure ASCII")
 		t.assert_true(ptxt.contains("D01-D06") and ptxt.contains("17/17"), "AnimalPenPinnedLabel shows DWPM concepts and HIL count")
@@ -354,7 +457,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_eq(sat_pin_lbl.mouse_filter, Control.MOUSE_FILTER_PASS, "SatDeskPinnedLabel passes mouse clicks to focusable SatDeskPinnedCard")
 		var stxt := sat_pin_lbl.text
 		t.assert_true(_is_pure_ascii(stxt), "SatDeskPinnedLabel is pure ASCII")
-		t.assert_true(stxt.contains("15 degree tracks") and stxt.contains("86 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 15 counts")
+		t.assert_true(stxt.contains("18 degree tracks") and stxt.contains("90 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 16 counts")
 		t.assert_true(stxt.contains("non-credential"), "SatDeskPinnedLabel states non-credential boundary")
 		t.assert_true(stxt.contains("0 eclipse collisions") and stxt.contains("18 downlinks/day") and stxt.contains("12 preflight checks"), "SatDeskPinnedLabel shows aerial-workload-study counts")
 		t.assert_true(stxt.contains("controls_flight: false"), "SatDeskPinnedLabel states controls_flight=false")
@@ -408,15 +511,42 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_true(sat_corrupt.contains("[b]uniStemCourseSimulators[/b]: (offline pin unavailable)"), "partial SatDesk pin failure surfaces per-repo unavailable line")
 
 	# Per-repo partial and full "(offline pin unavailable)" formatting across all pinned cards
+	var bp_empty := HudController._format_bioprint_pinned_bbcode_from({})
+	t.assert_true(bp_empty.contains("[b]bioprinting-workbench[/b]: (offline pin unavailable)"), "empty Bioprint card reports unavailable")
+	var bp_corrupt := HudController._format_bioprint_pinned_bbcode_from({"verified_anchors": {"bioprint_hypothesis_count": null}})
+	t.assert_true(bp_corrupt.contains("(unpinned)") and bp_corrupt.contains("n/a hypotheses"), "corrupt Bioprint card renders unpinned and n/a")
+
+	var rg_empty := HudController._format_regen_and_anagen_pinned_bbcode_from({}, {})
+	t.assert_true(rg_empty.contains("[b]regen-workbench[/b]: (offline pin unavailable)"), "empty Regen card reports regen unavailable")
+	t.assert_true(rg_empty.contains("[b]anagen[/b]: (offline pin unavailable)"), "empty Regen card reports anagen unavailable")
+	var rg_corrupt := HudController._format_regen_and_anagen_pinned_bbcode_from(
+		{"verified_anchors": {"regen_virtual_cell_adapter_count": NAN}},
+		{"source_commit_sha": null, "verified_anchors": {"anagen_imminent_deadlines_30d": null}}
+	)
+	t.assert_true(rg_corrupt.contains("n/a virtual-cell adapters") and rg_corrupt.contains("imminent 30d: n/a") and rg_corrupt.contains("(unpinned)"), "corrupt Regen/Anagen card renders n/a and unpinned")
+
 	var bio_partial := HudController._format_womb_and_iris_pinned_bbcode_from(
 		RobotFleetSim.read_pinned_companion_summary("artificial-womb-models"),
+		{},
+		RobotFleetSim.read_pinned_companion_summary("base-editing-hub"),
 		{}
 	)
-	t.assert_true(bio_partial.contains("54 sources"), "partial BioWing card keeps available AWM pin")
+	t.assert_true(bio_partial.contains("54 sources") and bio_partial.contains("26 loci"), "partial BioWing card keeps available AWM and base-editing-hub pins")
 	t.assert_true(bio_partial.contains("[b]reversible-iris-color-change[/b]: (offline pin unavailable)"), "partial BioWing card reports missing Iris pin")
-	var bio_empty := HudController._format_womb_and_iris_pinned_bbcode_from({}, {})
+	t.assert_true(bio_partial.contains("[b]geroscience-compound-atlas[/b]: (offline pin unavailable)"), "partial BioWing card reports missing GCA pin")
+	var bio_empty := HudController._format_womb_and_iris_pinned_bbcode_from({}, {}, {}, {})
 	t.assert_true(bio_empty.contains("[b]artificial-womb-models[/b]: (offline pin unavailable)"), "empty BioWing card reports AWM unavailable")
 	t.assert_true(bio_empty.contains("[b]reversible-iris-color-change[/b]: (offline pin unavailable)"), "empty BioWing card reports Iris unavailable")
+	t.assert_true(bio_empty.contains("[b]base-editing-hub[/b]: (offline pin unavailable)"), "empty BioWing card reports base-editing-hub unavailable")
+	t.assert_true(bio_empty.contains("[b]geroscience-compound-atlas[/b]: (offline pin unavailable)"), "empty BioWing card reports GCA unavailable")
+	var bio_corrupt := HudController._format_womb_and_iris_pinned_bbcode_from(
+		{},
+		{},
+		{"verified_anchors": {"beh_loci_count": null}},
+		{"verified_anchors": {"gca_program_count": NAN, "gca_record_count": null}, "domain_summary": {}}
+	)
+	t.assert_true(bio_corrupt.contains("n/a loci") and bio_corrupt.contains("n/a programs") and bio_corrupt.contains("n/a records"), "corrupt BioWing BEH/GCA card renders n/a")
+
 	var pen_empty := HudController._format_animal_pen_pinned_bbcode_from({})
 	t.assert_true(pen_empty.contains("[b]dog-walk-potty-machines[/b]: (offline pin unavailable)"), "empty AnimalPen card reports DWPM unavailable")
 	var sat_empty := HudController._format_sat_desk_pinned_bbcode_from({}, {}, {})
@@ -426,12 +556,16 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	# Offline pinned-lab evidence cards must be populated once at modal build time, even when sim == null
 	var hud_no_sim := HudController.new()
 	t.tree.root.add_child(hud_no_sim)
+	var bp_lbl0 := hud_no_sim.find_child("BioprintPinnedEvidenceLabel", true, false) as RichTextLabel
+	var rg_lbl0 := hud_no_sim.find_child("RegenPinnedEvidenceLabel", true, false) as RichTextLabel
 	var wb_lbl0 := hud_no_sim.find_child("WombPinnedEvidenceLabel", true, false) as RichTextLabel
 	var pen_lbl0 := hud_no_sim.find_child("AnimalPenPinnedLabel", true, false) as RichTextLabel
 	var sat_lbl0 := hud_no_sim.find_child("SatDeskPinnedLabel", true, false) as RichTextLabel
-	t.assert_true(wb_lbl0 != null and wb_lbl0.text.contains("54 sources"), "WombPinnedEvidenceLabel populated at build time with sim == null")
+	t.assert_true(bp_lbl0 != null and bp_lbl0.text.contains("2 hypotheses"), "BioprintPinnedEvidenceLabel populated at build time with sim == null")
+	t.assert_true(rg_lbl0 != null and rg_lbl0.text.contains("11 virtual-cell adapters") and rg_lbl0.text.contains("vdphl01"), "RegenPinnedEvidenceLabel populated at build time with sim == null")
+	t.assert_true(wb_lbl0 != null and wb_lbl0.text.contains("54 sources") and wb_lbl0.text.contains("26 loci") and wb_lbl0.text.contains("10 programs"), "WombPinnedEvidenceLabel populated at build time with sim == null")
 	t.assert_true(pen_lbl0 != null and pen_lbl0.text.contains("D01-D06"), "AnimalPenPinnedLabel populated at build time with sim == null")
-	t.assert_true(sat_lbl0 != null and sat_lbl0.text.contains("15 degree tracks"), "SatDeskPinnedLabel populated at build time with sim == null")
+	t.assert_true(sat_lbl0 != null and sat_lbl0.text.contains("18 degree tracks"), "SatDeskPinnedLabel populated at build time with sim == null")
 	_free_node(hud_no_sim)
 
 	_free_node(hud)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
@@ -69,8 +68,16 @@ def test_default_registry_loads_all_17_repos_cleanly() -> None:
     assert unistem.zone_id == "satellite_desk"
     assert unistem.feed_adapter == "unistem_course_simulators"
     assert unistem.ui.hub_port == 8705
-    assert "Wave 15" in unistem.description
-    assert "35 bench labs" in unistem.description
+    assert "Wave 16" in unistem.description
+    assert "18 goal-driven" in unistem.description
+    assert "90 mapped courses" in unistem.description
+    assert "37 bench labs" in unistem.description
+
+    gca = reg.by_id["geroscience-compound-atlas"]
+    assert gca.zone_id == "bio_wing"
+    assert gca.feed_adapter == "geroscience_compound_atlas"
+    assert gca.ui.hub_port == 8706
+    assert "no human administration" in gca.description.lower()
 
     aws = reg.by_id["aerial-workload-study"]
     assert aws.zone_id == "drone_lab"
@@ -370,3 +377,20 @@ def test_resolve_data_dir_priority_and_external_default(tmp_path: Path) -> None:
     default_dir = resolve_data_dir(None, {})
     repo_root = Path(__file__).resolve().parents[2]
     assert not default_dir.is_relative_to(repo_root)
+
+
+def test_load_registry_uses_loads_bounded_rejecting_depth_nan_and_overflow(tmp_path: Path) -> None:
+    from hub.json_guard import MAX_HUB_JSON_DEPTH
+
+    deep_json = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
+    bad_payloads = [
+        ("depth", deep_json),
+        ("nan", '{"schema":"living-settlement-hub/registry/1","repos":[],"x":NaN}'),
+        ("inf", '{"schema":"living-settlement-hub/registry/1","repos":[],"x":Infinity}'),
+        ("overflow", '{"schema":"living-settlement-hub/registry/1","repos":[],"x":1e309}'),
+    ]
+    for label, raw in bad_payloads:
+        p = tmp_path / f"bad_{label}.json"
+        p.write_text(raw, encoding="utf-8")
+        with pytest.raises(RegistryError):
+            load_registry(p)

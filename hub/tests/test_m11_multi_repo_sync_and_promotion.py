@@ -27,6 +27,7 @@ from hub.tests.conftest import (
     git_run,
     init_temp_repo,
     make_follow_me_drone_fixture_files,
+    make_geroscience_compound_atlas_fixture_files,
     make_repo_spec,
     write_registry_file,
 )
@@ -456,6 +457,12 @@ def _create_companion_source_repos(ws: Path) -> dict[str, Path]:
         make_follow_me_drone_fixture_files(include_baseline_geometry=False),
     )
 
+    repos["geroscience-compound-atlas"] = init_temp_repo(
+        ws,
+        "geroscience-compound-atlas",
+        make_geroscience_compound_atlas_fixture_files(),
+    )
+
     return repos
 
 
@@ -760,6 +767,7 @@ def test_default_registry_m11_actions_and_adapters() -> None:
     assert reg.by_id["anagen"].feed_adapter == "anagen"
     assert reg.by_id["reversible-iris-color-change"].feed_adapter == "reversible_iris_color_change"
     assert reg.by_id["base-editing-hub"].feed_adapter == "base_editing_hub"
+    assert reg.by_id["geroscience-compound-atlas"].feed_adapter == "geroscience_compound_atlas"
 
     iris_actions = set(reg.by_id["reversible-iris-color-change"].actions.keys())
     assert {"verify_wave_receipts", "verify_artifacts", "audit_settlement_run"} <= iris_actions
@@ -830,6 +838,12 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
                 hub_port=8705,
                 zone_id="satellite_desk",
                 feed_adapter="unistem_course_simulators",
+            ),
+            make_repo_spec(
+                "geroscience-compound-atlas",
+                hub_port=8706,
+                zone_id="bio_wing",
+                feed_adapter="geroscience_compound_atlas",
             ),
             make_repo_spec(
                 "follow-me-drone-agent",
@@ -1016,13 +1030,15 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
         "uniStemCourseSimulators",
         "aerial-workload-study",
         "follow-me-drone-agent",
+        "geroscience-compound-atlas",
     ):
         assert by_id[ro_repo]["pinned"] is True
         assert by_id[ro_repo]["intake_ready"] is False
         assert ro_repo in sync_body["synced_companion_ids"]
     assert by_id["follow-me-drone-agent"]["live_anchor_count"] == 9
-    assert sync_body["summary"]["pinned_repos"] == 11
-    assert len(sync_body["synced_companion_ids"]) == 11
+    assert by_id["geroscience-compound-atlas"]["live_anchor_count"] == 6
+    assert sync_body["summary"]["pinned_repos"] == 12
+    assert len(sync_body["synced_companion_ids"]) == 12
     assert sync_body["synced_companion_ids"][0] == "humanoid-robotics"
     assert sync_body["synced_companion_ids"][1:] == sorted(sync_body["synced_companion_ids"][1:])
     assert sync_body["summary"]["total_promotions"] == 1
@@ -1032,7 +1048,7 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
     assert r_spec.status == 200
     spec_text = await r_spec.text()
     spec_body = json.loads(spec_text)
-    assert spec_body["sync_summary"]["pinned_repos"] == 11
+    assert spec_body["sync_summary"]["pinned_repos"] == 12
     assert len(spec_body["recent_promotions"]) == 1
     spec_repos = {r["id"]: r for r in spec_body["repos"]}
     assert spec_repos["bioprinting-workbench"]["drift_state"] == "ahead"

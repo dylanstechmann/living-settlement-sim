@@ -34,6 +34,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from hub.json_guard import loads_bounded  # noqa: E402
+from tools.sync_humanoid_model import (  # noqa: E402
+    _resolve_latest_suite_check_runs as _resolve_latest_suite_check_runs,
+    check_github_commit_ci as check_github_commit_ci,
+)
 
 DEFAULT_WORKSPACE_DIR = REPO_ROOT.parent
 DEFAULT_REMOTE_BASE = "https://github.com/dylanstechmann"
@@ -194,100 +198,6 @@ def parse_github_owner_from_base(remote_base: str) -> str | None:
     if m is None:
         return None
     return m.group(1)
-
-
-def _resolve_latest_suite_check_runs(all_runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    by_suite_and_name: dict[tuple[Any, str], dict[str, Any]] = {}
-    passthrough: list[dict[str, Any]] = []
-    for run in all_runs:
-        name = str(run.get("name") or "unnamed")
-        run_id = run.get("id")
-        if isinstance(run_id, int) and not isinstance(run_id, bool):
-            suite = run.get("check_suite")
-            suite_id = suite.get("id") if isinstance(suite, dict) else None
-            key = (suite_id, name)
-            prev = by_suite_and_name.get(key)
-            if prev is None or run_id > int(prev["id"]):
-                by_suite_and_name[key] = run
-        else:
-            passthrough.append(run)
-    return list(by_suite_and_name.values()) + passthrough
-
-
-def check_github_commit_ci(owner: str, repo: str, commit_sha: str) -> tuple[bool, str]:
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+", repo):
-        return False, f"invalid GitHub owner/repo identifier: {owner}/{repo}"
-    if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
-        return False, f"invalid 40-hex commit SHA for CI check: {commit_sha!r}"
-
-    all_runs: list[dict[str, Any]] = []
-    last_total_count: int | None = None
-    max_pages = 10
-    page = 1
-    while page <= max_pages:
-        endpoint = f"repos/{owner}/{repo}/commits/{commit_sha}/check-runs?filter=all&per_page=100&page={page}"
-        try:
-            proc = subprocess.run(
-                ["gh", "api", endpoint],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=30,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return False, f"gh api check-runs invocation failed for {owner}/{repo}@{commit_sha[:12]}: {exc}"
-        if proc.returncode != 0:
-            return (
-                False,
-                f"gh api check-runs error for {owner}/{repo}@{commit_sha[:12]}: {proc.stderr.strip() or 'exit ' + str(proc.returncode)}",
-            )
-        try:
-            payload = loads_bounded(proc.stdout)
-        except ValueError as exc:
-            return False, f"invalid JSON from gh api check-runs for {owner}/{repo}@{commit_sha[:12]}: {exc}"
-        if not isinstance(payload, dict) or not isinstance(payload.get("check_runs"), list):
-            return False, f"unexpected check-runs payload shape for {owner}/{repo}@{commit_sha[:12]}"
-        batch = [r for r in payload["check_runs"] if isinstance(r, dict)]
-        all_runs.extend(batch)
-        total_count = payload.get("total_count")
-        if isinstance(total_count, int) and not isinstance(total_count, bool):
-            last_total_count = total_count
-        if last_total_count is None or len(all_runs) >= last_total_count or not batch:
-            break
-        page += 1
-
-    if last_total_count is not None and len(all_runs) < last_total_count:
-        return (
-            False,
-            f"CI check-runs truncated ({len(all_runs)}/{last_total_count}) on {commit_sha[:12]}",
-        )
-
-    effective_runs = _resolve_latest_suite_check_runs(all_runs)
-    pending: list[str] = []
-    failed: list[str] = []
-    bad_conclusions = {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"}
-    allowed_conclusions = {"success", "neutral", "skipped"}
-
-    for run in effective_runs:
-        name = str(run.get("name") or "unnamed")
-        status = str(run.get("status") or "").strip().lower()
-        conclusion = str(run.get("conclusion") or "").strip().lower()
-        if status in {"queued", "in_progress", "waiting", "pending", "requested"} or status != "completed":
-            pending.append(f"{name} ({status or 'unknown'})")
-        elif conclusion in bad_conclusions or conclusion not in allowed_conclusions:
-            failed.append(f"{name} ({conclusion or 'none'})")
-
-    if pending:
-        return (
-            False,
-            f"CI check-runs pending/in_progress on {commit_sha[:12]}: {', '.join(sorted(set(pending))[:6])}",
-        )
-    if failed:
-        return (
-            False,
-            f"CI check-runs not green on {commit_sha[:12]}: {', '.join(sorted(set(failed))[:6])}",
-        )
-    return True, f"green ({len(effective_runs)} check-runs)"
 
 
 def fetch_remote_commit_into_bare(bare_dir: Path, remote_url: str, ref: str, label: str) -> str:
@@ -541,13 +451,23 @@ def _extract_iris(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict
 
     if IRIS_STRESS_SUMMARY_REL in docs:
         stress = docs[IRIS_STRESS_SUMMARY_REL]
-        stress_schema = _ascii_safe(stress.get("schema", ""))
-        if not stress_schema:
-            raise ValueError("Iris stress summary requires non-empty schema")
-        anchors["iris_stress_pulsed_rows"] = int(stress["pulsed_dosing_row_count"])
-        anchors["iris_stress_recycling_rows"] = int(stress["recycling_q_row_count"])
-        anchors["iris_stress_optical_rows"] = int(stress["optical_pathway_row_count"])
-        domain_summary["iris_stress_schema"] = stress_schema
+        raw_stress_schema = stress.get("schema")
+        if (
+            not isinstance(raw_stress_schema, str)
+            or not raw_stress_schema.strip()
+            or not _is_printable_ascii(raw_stress_schema.strip())
+        ):
+            raise ValueError("Iris stress summary requires non-empty printable ASCII schema")
+        anchors["iris_stress_pulsed_rows"] = _require_nonneg_int(
+            stress.get("pulsed_dosing_row_count"), "iris stress pulsed_dosing_row_count"
+        )
+        anchors["iris_stress_recycling_rows"] = _require_nonneg_int(
+            stress.get("recycling_q_row_count"), "iris stress recycling_q_row_count"
+        )
+        anchors["iris_stress_optical_rows"] = _require_nonneg_int(
+            stress.get("optical_pathway_row_count"), "iris stress optical_pathway_row_count"
+        )
+        domain_summary["iris_stress_schema"] = raw_stress_schema.strip()[:120]
 
     if IRIS_MST_SUMMARY_REL in docs:
         mst = docs[IRIS_MST_SUMMARY_REL]
@@ -1248,6 +1168,160 @@ def _extract_follow_me_drone(docs: dict[str, dict[str, Any]]) -> tuple[dict[str,
     return anchors, domain_summary
 
 
+GCA_REQUIRED_STATUS = "review_navigation_and_decision_branches_not_drug_or_evidence_ranking"
+_GCA_NO_HUMAN_ADMIN_RE = re.compile(r"\b(?:no|not)\b.*\bhuman administration\b", re.ASCII)
+
+
+def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    cat = docs["site/research-catalog.json"]
+
+    sv = cat.get("schema_version")
+    if isinstance(sv, bool) or sv != 1:
+        raise ValueError(f"geroscience-compound-atlas requires schema_version == 1, got {sv!r}")
+    if cat.get("status") != GCA_REQUIRED_STATUS:
+        raise ValueError(f"geroscience-compound-atlas unexpected status={cat.get('status')!r}")
+
+    raw_date = cat.get("snapshot_date")
+    if (
+        not isinstance(raw_date, str)
+        or not raw_date.strip()
+        or len(raw_date.strip()) > 32
+        or not _is_printable_ascii(raw_date.strip())
+    ):
+        raise ValueError("geroscience-compound-atlas requires non-empty printable ASCII snapshot_date")
+    snapshot_date = raw_date.strip()
+
+    programs = cat.get("programs")
+    if not isinstance(programs, list) or not programs:
+        raise ValueError("geroscience-compound-atlas requires non-empty programs list")
+    program_ids: list[str] = []
+    seen_programs: set[str] = set()
+    for pr in programs:
+        if not isinstance(pr, dict):
+            raise ValueError("geroscience-compound-atlas program entry must be a dict")
+        raw_pid = pr.get("id")
+        if (
+            not isinstance(raw_pid, str)
+            or not raw_pid.strip()
+            or len(raw_pid.strip()) > 80
+            or not _is_printable_ascii(raw_pid.strip())
+        ):
+            raise ValueError("geroscience-compound-atlas program requires printable ASCII string id")
+        pid = raw_pid.strip()
+        if pid in seen_programs:
+            raise ValueError(f"geroscience-compound-atlas duplicate program id {pid!r}")
+        seen_programs.add(pid)
+        program_ids.append(pid)
+
+    records = cat.get("records")
+    if not isinstance(records, list) or not records:
+        raise ValueError("geroscience-compound-atlas requires non-empty records list")
+    seen_record_ids: set[str] = set()
+    dataset_ids_set: set[str] = set()
+    observed_roles: dict[str, int] = {}
+    for rec in records:
+        if not isinstance(rec, dict):
+            raise ValueError("geroscience-compound-atlas record entry must be a dict")
+        raw_rid = rec.get("id")
+        raw_ds = rec.get("dataset_id")
+        raw_role = rec.get("graph_role")
+        for label, raw_val in (("id", raw_rid), ("dataset_id", raw_ds), ("graph_role", raw_role)):
+            if (
+                not isinstance(raw_val, str)
+                or not raw_val.strip()
+                or len(raw_val.strip()) > 80
+                or not _is_printable_ascii(raw_val.strip())
+            ):
+                raise ValueError(f"geroscience-compound-atlas record requires printable ASCII string {label}")
+        rid = raw_rid.strip()
+        ds_id = raw_ds.strip()
+        g_role = raw_role.strip()
+        if rid in seen_record_ids:
+            raise ValueError(f"geroscience-compound-atlas duplicate record id {rid!r}")
+        seen_record_ids.add(rid)
+        dataset_ids_set.add(ds_id)
+        observed_roles[g_role] = observed_roles.get(g_role, 0) + 1
+
+    raw_role_counts = cat.get("role_counts")
+    if not isinstance(raw_role_counts, dict) or not raw_role_counts:
+        raise ValueError("geroscience-compound-atlas requires non-empty role_counts dict")
+    parsed_role_counts: dict[str, int] = {}
+    for rk, rv in raw_role_counts.items():
+        if (
+            not isinstance(rk, str)
+            or not rk.strip()
+            or len(rk.strip()) > 80
+            or not _is_printable_ascii(rk.strip())
+        ):
+            raise ValueError("geroscience-compound-atlas role_counts keys must be printable ASCII strings")
+        parsed_role_counts[rk.strip()] = _require_nonneg_int(rv, f"gca role_counts.{rk}")
+    if parsed_role_counts != observed_roles:
+        raise ValueError("geroscience-compound-atlas role_counts must match observed record graph_role tally")
+
+    if "role_definitions" in cat:
+        role_defs = cat.get("role_definitions")
+        if not isinstance(role_defs, dict) or not set(parsed_role_counts.keys()).issubset(set(role_defs.keys())):
+            raise ValueError("geroscience-compound-atlas role_definitions must cover all role_counts keys")
+
+    input_prov = cat.get("input_provenance")
+    if not isinstance(input_prov, list) or not input_prov:
+        raise ValueError("geroscience-compound-atlas requires non-empty input_provenance list")
+    for ip in input_prov:
+        if not isinstance(ip, dict):
+            raise ValueError("geroscience-compound-atlas input_provenance entry must be a dict")
+        raw_path = ip.get("path")
+        if (
+            not isinstance(raw_path, str)
+            or not raw_path.strip()
+            or not _is_printable_ascii(raw_path.strip())
+        ):
+            raise ValueError("geroscience-compound-atlas input_provenance requires printable ASCII path")
+        if not is_hex(ip.get("sha256"), 64):
+            raise ValueError("geroscience-compound-atlas input_provenance requires 64-hex sha256")
+        arc_limits = ip.get("archive_limits")
+        if not isinstance(arc_limits, list) or not arc_limits:
+            raise ValueError("geroscience-compound-atlas input_provenance requires non-empty archive_limits list")
+        for al in arc_limits:
+            if not isinstance(al, str) or not al.strip() or not _is_printable_ascii(al.strip()):
+                raise ValueError("geroscience-compound-atlas archive_limits entries must be printable ASCII strings")
+
+    limits = cat.get("limits")
+    if not isinstance(limits, list) or not limits:
+        raise ValueError("geroscience-compound-atlas requires non-empty limits list")
+    clean_limits: list[str] = []
+    for lim in limits:
+        if not isinstance(lim, str) or not lim.strip() or not _is_printable_ascii(lim.strip()):
+            raise ValueError("geroscience-compound-atlas limits entries must be printable ASCII strings")
+        clean_limits.append(lim.strip())
+    if not any(_GCA_NO_HUMAN_ADMIN_RE.search(lim.lower()) for lim in clean_limits):
+        raise ValueError("geroscience-compound-atlas limits must explicitly prohibit human administration")
+
+    dataset_ids = sorted(dataset_ids_set)
+    anchors: dict[str, Any] = {
+        "gca_dataset_count": len(dataset_ids),
+        "gca_input_provenance_count": len(input_prov),
+        "gca_limit_count": len(clean_limits),
+        "gca_program_count": len(program_ids),
+        "gca_record_count": len(records),
+        "gca_role_category_count": len(parsed_role_counts),
+    }
+    domain_summary: dict[str, Any] = {
+        "catalog_schema_version": 1,
+        "dataset_ids": dataset_ids,
+        "program_ids": sorted(program_ids),
+        "role_counts": {k: parsed_role_counts[k] for k in sorted(parsed_role_counts.keys())},
+        "safety_boundaries": {
+            "clinical_or_therapeutic_authorized": False,
+            "drug_or_evidence_ranking": False,
+            "human_administration_selected": False,
+            "simulation_only": True,
+        },
+        "snapshot_date": snapshot_date,
+        "status": GCA_REQUIRED_STATUS,
+    }
+    return anchors, domain_summary
+
+
 ExtractorFn = Callable[[dict[str, dict[str, Any]]], tuple[dict[str, Any], dict[str, Any]]]
 
 COMPANION_SPECS: dict[str, dict[str, Any]] = {
@@ -1348,6 +1422,14 @@ COMPANION_SPECS: dict[str, dict[str, Any]] = {
             "examples/settlement-007/operations-contribution.json",
         ),
         "extractor": _extract_follow_me_drone,
+    },
+    "geroscience-compound-atlas": {
+        "default_ref": "origin/main",
+        "zone_id": "bio_wing",
+        "sources": (
+            "site/research-catalog.json",
+        ),
+        "extractor": _extract_geroscience_compound_atlas,
     },
 }
 

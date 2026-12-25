@@ -23,6 +23,11 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from hub.json_guard import loads_bounded  # noqa: E402
+
 DEFAULT_BUNDLE_DIR = Path(__file__).resolve().parents[2] / "portfolio-settlement-007-2026-12-02"
 CATALOG_OUT = REPO_ROOT / "project" / "data" / "catalog.json"
 MANIFEST_OUT = REPO_ROOT / "project" / "data" / "assets-manifest.json"
@@ -435,7 +440,9 @@ def load_verified_anchors_from_bundle(
             raise ValueError(
                 f"Source SHA-256 drift detected for {key}: bundle={digest} vs pinned={pin_sha}"
             )
-        data = json.loads(raw_bytes.decode("utf-8"))
+        data = loads_bounded(raw_bytes.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"Expected JSON object in portfolio artifact: {filename}")
         loaded[key] = data
         sources.append(
             {
@@ -1731,9 +1738,9 @@ def load_tier1_build_report() -> dict[str, dict[str, Any]]:
         if forbidden in raw_text:
             raise ValueError(f"Forbidden host path token {forbidden!r} found in tier1-build-report.json")
 
-    report = json.loads(raw_text)
-    if report.get("schema") != "living-settlement-sim/tier1-build-report/1":
-        raise ValueError(f"Unexpected tier1-build-report schema: {report.get('schema')!r}")
+    report = loads_bounded(raw_text)
+    if not isinstance(report, dict) or report.get("schema") != "living-settlement-sim/tier1-build-report/1":
+        raise ValueError(f"Unexpected tier1-build-report schema: {report.get('schema') if isinstance(report, dict) else type(report).__name__!r}")
 
     rep_assets = report.get("assets", {})
     if not isinstance(rep_assets, dict):
@@ -2142,7 +2149,7 @@ def validate_outputs(catalog_text: str, manifest_text: str, catalog: dict[str, A
 
 
 def render_json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, indent=2) + "\n"
+    return json.dumps(payload, indent=2, allow_nan=False) + "\n"
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

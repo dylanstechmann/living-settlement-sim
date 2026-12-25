@@ -30,6 +30,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from hub.json_guard import loads_bounded  # noqa: E402
+
 SOURCE_REPO_NAME = "-".join(("humanoid", "robotics"))
 DEFAULT_SOURCE_DIR = REPO_ROOT.parent / SOURCE_REPO_NAME
 DEFAULT_REMOTE_URL = f"https://github.com/dylanstechmann/{SOURCE_REPO_NAME}.git"
@@ -75,7 +80,7 @@ def is_hex(value: Any, length: int) -> bool:
 
 
 def render_json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
 
 
 def write_bytes_atomic(path: Path, payload: bytes) -> None:
@@ -101,7 +106,7 @@ def validate_payload_hygiene(rel_label: str, raw: bytes) -> None:
     if WINDOWS_HOST_DRIVE_RE.search(text) is not None:
         raise ValueError(f"Forbidden Windows drive path token found in {rel_label}")
     if rel_label.endswith(".json"):
-        parsed = json.loads(text)
+        parsed = loads_bounded(text)
         if not isinstance(parsed, dict):
             raise ValueError(f"Expected JSON object in {rel_label}")
     elif rel_label.endswith(".xml"):
@@ -194,7 +199,7 @@ def check_github_commit_ci(owner: str, repo: str, commit_sha: str) -> tuple[bool
                 f"gh api check-runs error for {owner}/{repo}@{commit_sha[:12]}: {proc.stderr.strip() or 'exit ' + str(proc.returncode)}",
             )
         try:
-            payload = json.loads(proc.stdout)
+            payload = loads_bounded(proc.stdout)
         except ValueError as exc:
             return False, f"invalid JSON from gh api check-runs for {owner}/{repo}@{commit_sha[:12]}: {exc}"
         if not isinstance(payload, dict) or not isinstance(payload.get("check_runs"), list):
@@ -373,7 +378,7 @@ def _existing_anthro_pin_valid(dest: Path) -> str | None:
     try:
         pin_raw = manifest_out.read_bytes()
         validate_payload_hygiene(MODEL_MANIFEST_REL, pin_raw)
-        pin = json.loads(pin_raw.decode("ascii"))
+        pin = loads_bounded(pin_raw.decode("ascii"))
     except Exception:
         return None
     if pin.get("schema") != MODEL_MANIFEST_SCHEMA or pin.get("source_repo") != SOURCE_REPO_NAME:
@@ -577,7 +582,7 @@ def run_check(
     pin_raw = manifest_out.read_bytes()
     try:
         validate_payload_hygiene(MODEL_MANIFEST_REL, pin_raw)
-        pin = json.loads(pin_raw.decode("ascii"))
+        pin = loads_bounded(pin_raw.decode("ascii"))
     except Exception as exc:
         print(f"FAIL: invalid {MODEL_MANIFEST_REL}: {exc}", file=sys.stderr)
         return 1

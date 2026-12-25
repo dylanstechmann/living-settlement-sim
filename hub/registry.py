@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from hub.json_guard import JsonDepthError, loads_bounded
 
 REGISTRY_SCHEMA = "living-settlement-hub/registry/1"
 DEFAULT_REGISTRY_PATH = Path(__file__).resolve().parent / "registry.default.json"
@@ -38,6 +39,7 @@ VALID_FEED_ADAPTERS = frozenset(
         "dog_walk_potty_machines",
         "unistem_course_simulators",
         "aerial_workload_study",
+        "geroscience_compound_atlas",
     }
 )
 
@@ -639,7 +641,7 @@ def load_registry(path: Path | None = None, *, workspace_dir: Path | None = None
     except OSError as exc:
         raise RegistryError(f"unable to read registry file {target.name}: {exc}") from exc
     try:
-        data = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
+        data = loads_bounded(raw_text)
+    except (JsonDepthError, ValueError) as exc:
         raise RegistryError(f"invalid JSON in registry file {target.name}: {exc}") from exc
     return validate_registry_data(data, workspace_dir=workspace_dir)

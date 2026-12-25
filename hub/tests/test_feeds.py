@@ -15,6 +15,7 @@ from hub.tests.conftest import (
     commit_file,
     init_temp_repo,
     make_follow_me_drone_fixture_files,
+    make_geroscience_compound_atlas_fixture_files,
     make_repo_spec,
 )
 from hub.worktrees import WorktreeManager
@@ -1294,3 +1295,186 @@ def test_feed_fifo_symlink_string_nonfinite_floats_and_policy_cache_invalidation
     f2 = compute_repo_feed(hr_entry, hr)
     assert f2["data"]["policies"][0]["task"] == "task_bbb"
     assert f2["digest"] != f1["digest"]
+
+
+def test_iris_stress_summary_live_feed_parity_and_fail_closed(tmp_path: Path) -> None:
+    from hub.feeds import compute_repo_feed
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    stress_rel = "analysis/structural-regimen-stress-run-2026-12-07/summary.json"
+    iris_repo = init_temp_repo(
+        ws,
+        "reversible-iris-color-change",
+        {
+            "analysis/coupled-pk-optics-run-2026-12-06/summary.json": json.dumps(
+                {
+                    "schema": "reversible-iris-color-change/coupled-pk-optics/1",
+                    "scenario_count": 1,
+                    "scenarios": [{"scenario_id": "sc1", "peak_delta_E00": 6.5, "crosses_clear_shift_de00_ge_5": True}],
+                }
+            ),
+            "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": json.dumps(
+                {
+                    "schema": "reversible-iris-color-change/pk-optics-uncertainty/1",
+                    "sample_count_per_regimen": 64,
+                    "ode_integration_count": 128,
+                    "evaluation_row_count": 256,
+                }
+            ),
+            "analysis/gate_criteria.json": json.dumps({"gates": {"G1": {}}}),
+        },
+    )
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "reversible-iris-color-change",
+                    hub_port=8714,
+                    zone_id="bio_wing",
+                    feed_adapter="reversible_iris_color_change",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    spec = reg.by_id["reversible-iris-color-change"]
+
+    # 1. Absence of optional stress summary succeeds cleanly with zero errors
+    feed_no_stress = compute_repo_feed(spec, iris_repo)
+    assert feed_no_stress["available"] is True
+    assert feed_no_stress["errors"] == []
+    assert "iris_stress_pulsed_rows" not in feed_no_stress["verified_anchors"]
+    assert "iris_stress_schema" not in feed_no_stress["data"]
+
+    # 2. Valid stress summary emits exact anchors & schema matching sync_companion_labs
+    stress_path = iris_repo / stress_rel
+    stress_path.parent.mkdir(parents=True, exist_ok=True)
+    valid_stress = {
+        "schema": "reversible-iris-color-change/structural-regimen-stress/1",
+        "pulsed_dosing_row_count": 40,
+        "recycling_q_row_count": 40,
+        "optical_pathway_row_count": 36,
+    }
+    stress_path.write_text(json.dumps(valid_stress), encoding="utf-8")
+    feed_ok = compute_repo_feed(spec, iris_repo)
+    assert feed_ok["available"] is True
+    assert feed_ok["errors"] == []
+    assert feed_ok["verified_anchors"]["iris_stress_pulsed_rows"] == 40
+    assert feed_ok["verified_anchors"]["iris_stress_recycling_rows"] == 40
+    assert feed_ok["verified_anchors"]["iris_stress_optical_rows"] == 36
+    assert feed_ok["data"]["iris_stress_schema"] == "reversible-iris-color-change/structural-regimen-stress/1"
+
+    # 3. Fail-closed on bad schema, bool/negative/string counts, and corrupt JSON
+    bad_stress_payloads = [
+        "{not-json",
+        json.dumps({**valid_stress, "schema": ""}),
+        json.dumps({**valid_stress, "schema": "bad\x07schema"}),
+        json.dumps({**valid_stress, "pulsed_dosing_row_count": True}),
+        json.dumps({**valid_stress, "recycling_q_row_count": -1}),
+        json.dumps({**valid_stress, "optical_pathway_row_count": "36"}),
+    ]
+    for raw_bad in bad_stress_payloads:
+        stress_path.write_text(raw_bad, encoding="utf-8")
+        bad_feed = compute_repo_feed(spec, iris_repo)
+        assert len(bad_feed["errors"]) >= 1
+        assert "iris_stress_pulsed_rows" not in bad_feed["verified_anchors"]
+        assert "iris_stress_recycling_rows" not in bad_feed["verified_anchors"]
+        assert "iris_stress_optical_rows" not in bad_feed["verified_anchors"]
+        assert "iris_stress_schema" not in bad_feed["data"]
+
+
+def test_geroscience_compound_atlas_feed_and_fail_closed(tmp_path: Path) -> None:
+    from hub.feeds import compute_repo_feed
+    from hub.json_guard import MAX_HUB_JSON_DEPTH
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    gca_repo = init_temp_repo(
+        ws,
+        "geroscience-compound-atlas",
+        make_geroscience_compound_atlas_fixture_files(),
+    )
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "geroscience-compound-atlas",
+                    hub_port=8706,
+                    zone_id="bio_wing",
+                    feed_adapter="geroscience_compound_atlas",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    spec = reg.by_id["geroscience-compound-atlas"]
+
+    ok_feed = compute_repo_feed(spec, gca_repo)
+    assert ok_feed["available"] is True
+    assert ok_feed["errors"] == []
+    va = ok_feed["verified_anchors"]
+    assert va == {
+        "gca_dataset_count": 3,
+        "gca_input_provenance_count": 3,
+        "gca_limit_count": 5,
+        "gca_program_count": 10,
+        "gca_record_count": 28,
+        "gca_role_category_count": 4,
+    }
+    data = ok_feed["data"]
+    assert data["catalog_schema_version"] == 1
+    assert data["snapshot_date"] == "2026-10-09"
+    assert data["status"] == "review_navigation_and_decision_branches_not_drug_or_evidence_ranking"
+    assert data["dataset_ids"] == ["peptides", "slu915", "ss31"]
+    assert len(data["program_ids"]) == 10
+    assert data["human_administration_selected"] is False
+    assert data["drug_or_evidence_ranking"] is False
+    assert data["clinical_or_therapeutic_authorized"] is False
+    assert data["simulation_only"] is True
+
+    cat_path = gca_repo / "site/research-catalog.json"
+    orig_cat = cat_path.read_text(encoding="utf-8")
+
+    mutators = [
+        lambda d: d.__setitem__("schema_version", 2),
+        lambda d: d.__setitem__("schema_version", True),
+        lambda d: d.__setitem__("status", "drug_ranking_v1"),
+        lambda d: d.__setitem__("snapshot_date", ""),
+        lambda d: d.__setitem__("snapshot_date", "2026-10-09\x07"),
+        lambda d: d.__setitem__("programs", []),
+        lambda d: d["programs"].append({"id": d["programs"][0]["id"]}),
+        lambda d: d.__setitem__("records", []),
+        lambda d: d["records"].append(dict(d["records"][0])),
+        lambda d: d["role_counts"].__setitem__("unvalidated_comparison", 99),
+        lambda d: d["role_counts"].__setitem__("identity_reference_only", True),
+        lambda d: d["role_definitions"].pop("identity_reference_only"),
+        lambda d: d["input_provenance"][0].__setitem__("sha256", "not-a-sha"),
+        lambda d: d["input_provenance"][0].__setitem__("sha256", "A" * 64),
+        lambda d: d["input_provenance"][0].__setitem__("archive_limits", []),
+        lambda d: d.__setitem__("limits", ["General limit without administration clause."]),
+        lambda d: d.__setitem__("limits", ["Selected for human administration."]),
+    ]
+    for idx, mutate in enumerate(mutators):
+        doc = json.loads(orig_cat)
+        mutate(doc)
+        cat_path.write_text(json.dumps(doc), encoding="utf-8")
+        bad_feed = compute_repo_feed(spec, gca_repo)
+        assert len(bad_feed["errors"]) >= 1, f"Expected error on GCA feed mutation {idx}"
+        assert bad_feed["verified_anchors"] == {}
+        assert bad_feed["data"]["human_administration_selected"] is False
+        assert bad_feed["data"]["drug_or_evidence_ranking"] is False
+        assert bad_feed["data"]["clinical_or_therapeutic_authorized"] is False
+        assert bad_feed["data"]["simulation_only"] is True
+
+    # Depth-65 and float overflow must fail closed cleanly too
+    for raw_bad in (
+        ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1)),
+        '{"schema_version":1,"x":1e309}',
+    ):
+        cat_path.write_text(raw_bad, encoding="utf-8")
+        bad_feed = compute_repo_feed(spec, gca_repo)
+        assert len(bad_feed["errors"]) >= 1
+        assert bad_feed["verified_anchors"] == {}

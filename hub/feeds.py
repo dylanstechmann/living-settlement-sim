@@ -1658,6 +1658,30 @@ def _adapt_reversible_iris(worktree: Path) -> tuple[dict[str, Any], dict[str, An
     else:
         errors.append(gates_err or f"missing {gates_rel}")
 
+    stress_rel = "analysis/structural-regimen-stress-run-2026-12-07/summary.json"
+    stress_doc, stress_sha, stress_err = _read_json_file(worktree, stress_rel)
+    if stress_doc is not None and stress_sha is not None:
+        sources.append({"rel_path": stress_rel, "sha256": stress_sha})
+        try:
+            stress_schema = stress_doc.get("schema")
+            if (
+                not isinstance(stress_schema, str)
+                or not stress_schema.strip()
+                or not _is_printable_ascii(stress_schema.strip())
+            ):
+                raise ValueError("schema must be a non-empty printable ASCII string")
+            pulsed = _require_nonneg_int(stress_doc.get("pulsed_dosing_row_count"), "pulsed_dosing_row_count")
+            recycling = _require_nonneg_int(stress_doc.get("recycling_q_row_count"), "recycling_q_row_count")
+            optical = _require_nonneg_int(stress_doc.get("optical_pathway_row_count"), "optical_pathway_row_count")
+            anchors["iris_stress_pulsed_rows"] = pulsed
+            anchors["iris_stress_recycling_rows"] = recycling
+            anchors["iris_stress_optical_rows"] = optical
+            extra["iris_stress_schema"] = stress_schema.strip()[:120]
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {stress_rel}: {exc}")
+    elif stress_err and not stress_err.startswith("missing file:"):
+        errors.append(stress_err)
+
     mst_rel = "analysis/mst-cross-source-run-2026-12-11/summary.json"
     mst_doc, mst_sha, mst_err = _read_json_file(worktree, mst_rel)
     if mst_doc is not None and mst_sha is not None:
@@ -2147,6 +2171,179 @@ def _adapt_aerial_workload_study(
     return anchors, extra, sources, errors
 
 
+_GCA_REQUIRED_STATUS = "review_navigation_and_decision_branches_not_drug_or_evidence_ranking"
+_GCA_NO_HUMAN_ADMIN_RE = re.compile(r"\b(?:no|not)\b.*\bhuman administration\b", re.ASCII)
+
+
+def _adapt_geroscience_compound_atlas(
+    worktree: Path,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
+    rel = "site/research-catalog.json"
+    sources: list[dict[str, str]] = []
+    errors: list[str] = []
+    anchors: dict[str, Any] = {}
+    extra: dict[str, Any] = {
+        "clinical_or_therapeutic_authorized": False,
+        "drug_or_evidence_ranking": False,
+        "human_administration_selected": False,
+        "simulation_only": True,
+    }
+
+    doc, sha, err = _read_json_file(worktree, rel)
+    if doc is None or sha is None:
+        return anchors, extra, sources, [err or f"missing {rel}"]
+
+    sources.append({"rel_path": rel, "sha256": sha})
+    try:
+        sv = doc.get("schema_version")
+        if not _is_strict_int(sv) or sv != 1:
+            raise ValueError(f"schema_version must be 1, got {sv!r}")
+        if doc.get("status") != _GCA_REQUIRED_STATUS:
+            raise ValueError(f"unexpected status {doc.get('status')!r}")
+
+        raw_date = doc.get("snapshot_date")
+        if (
+            not isinstance(raw_date, str)
+            or not raw_date.strip()
+            or len(raw_date.strip()) > 32
+            or not _is_printable_ascii(raw_date.strip())
+        ):
+            raise ValueError("snapshot_date must be a non-empty printable ASCII string")
+        snapshot_date = raw_date.strip()
+
+        programs = doc.get("programs")
+        if not isinstance(programs, list) or not programs:
+            raise TypeError("programs must be a non-empty list")
+        program_ids: list[str] = []
+        seen_programs: set[str] = set()
+        for pr in programs:
+            if not isinstance(pr, dict):
+                raise TypeError("program entry must be an object")
+            raw_pid = pr.get("id")
+            if (
+                not isinstance(raw_pid, str)
+                or not raw_pid.strip()
+                or len(raw_pid.strip()) > 80
+                or not _is_printable_ascii(raw_pid.strip())
+            ):
+                raise ValueError("program entry requires printable ASCII string id")
+            pid = raw_pid.strip()
+            if pid in seen_programs:
+                raise ValueError(f"duplicate program id {pid!r}")
+            seen_programs.add(pid)
+            program_ids.append(pid)
+
+        records = doc.get("records")
+        if not isinstance(records, list) or not records:
+            raise TypeError("records must be a non-empty list")
+        seen_record_ids: set[str] = set()
+        dataset_ids_set: set[str] = set()
+        observed_roles: dict[str, int] = {}
+        for rec in records:
+            if not isinstance(rec, dict):
+                raise TypeError("record entry must be an object")
+            raw_rid = rec.get("id")
+            raw_ds = rec.get("dataset_id")
+            raw_role = rec.get("graph_role")
+            for label, raw_val in (("id", raw_rid), ("dataset_id", raw_ds), ("graph_role", raw_role)):
+                if (
+                    not isinstance(raw_val, str)
+                    or not raw_val.strip()
+                    or len(raw_val.strip()) > 80
+                    or not _is_printable_ascii(raw_val.strip())
+                ):
+                    raise ValueError(f"record entry requires printable ASCII string {label}")
+            rid = raw_rid.strip()
+            ds_id = raw_ds.strip()
+            g_role = raw_role.strip()
+            if rid in seen_record_ids:
+                raise ValueError(f"duplicate record id {rid!r}")
+            seen_record_ids.add(rid)
+            dataset_ids_set.add(ds_id)
+            observed_roles[g_role] = observed_roles.get(g_role, 0) + 1
+
+        raw_role_counts = doc.get("role_counts")
+        if not isinstance(raw_role_counts, dict) or not raw_role_counts:
+            raise TypeError("role_counts must be a non-empty object")
+        parsed_role_counts: dict[str, int] = {}
+        for rk, rv in raw_role_counts.items():
+            if (
+                not isinstance(rk, str)
+                or not rk.strip()
+                or len(rk.strip()) > 80
+                or not _is_printable_ascii(rk.strip())
+            ):
+                raise ValueError("role_counts keys must be printable ASCII strings")
+            parsed_role_counts[rk.strip()] = _require_nonneg_int(rv, f"role_counts.{rk}")
+        if parsed_role_counts != observed_roles:
+            raise ValueError("role_counts must match observed record graph_role tally")
+
+        if "role_definitions" in doc:
+            role_defs = doc.get("role_definitions")
+            if not isinstance(role_defs, dict) or not set(parsed_role_counts.keys()).issubset(set(role_defs.keys())):
+                raise ValueError("role_definitions must cover all role_counts keys")
+
+        input_prov = doc.get("input_provenance")
+        if not isinstance(input_prov, list) or not input_prov:
+            raise TypeError("input_provenance must be a non-empty list")
+        for ip in input_prov:
+            if not isinstance(ip, dict):
+                raise TypeError("input_provenance entry must be an object")
+            raw_path = ip.get("path")
+            if (
+                not isinstance(raw_path, str)
+                or not raw_path.strip()
+                or not _is_printable_ascii(raw_path.strip())
+            ):
+                raise ValueError("input_provenance entry requires printable ASCII path")
+            raw_sha = ip.get("sha256")
+            if (
+                not isinstance(raw_sha, str)
+                or SHA256_HEX_RE.fullmatch(raw_sha) is None
+                or raw_sha != raw_sha.lower()
+            ):
+                raise ValueError("input_provenance entry requires lowercase 64-hex sha256")
+            arc_limits = ip.get("archive_limits")
+            if not isinstance(arc_limits, list) or not arc_limits:
+                raise TypeError("input_provenance entry requires non-empty archive_limits list")
+            for al in arc_limits:
+                if not isinstance(al, str) or not al.strip() or not _is_printable_ascii(al.strip()):
+                    raise ValueError("archive_limits entries must be printable ASCII strings")
+
+        limits = doc.get("limits")
+        if not isinstance(limits, list) or not limits:
+            raise TypeError("limits must be a non-empty list")
+        clean_limits: list[str] = []
+        for lim in limits:
+            if not isinstance(lim, str) or not lim.strip() or not _is_printable_ascii(lim.strip()):
+                raise ValueError("limits entries must be printable ASCII strings")
+            clean_limits.append(lim.strip())
+        if not any(_GCA_NO_HUMAN_ADMIN_RE.search(lim.lower()) for lim in clean_limits):
+            raise ValueError("limits must explicitly prohibit human administration")
+
+        dataset_ids = sorted(dataset_ids_set)
+        anchors.update(
+            {
+                "gca_dataset_count": len(dataset_ids),
+                "gca_input_provenance_count": len(input_prov),
+                "gca_limit_count": len(clean_limits),
+                "gca_program_count": len(program_ids),
+                "gca_record_count": len(records),
+                "gca_role_category_count": len(parsed_role_counts),
+            }
+        )
+        extra["catalog_schema_version"] = 1
+        extra["snapshot_date"] = snapshot_date
+        extra["status"] = _GCA_REQUIRED_STATUS
+        extra["dataset_ids"] = dataset_ids
+        extra["program_ids"] = sorted(program_ids)
+        extra["role_counts"] = {k: parsed_role_counts[k] for k in sorted(parsed_role_counts.keys())}
+    except (KeyError, TypeError, ValueError) as exc:
+        errors.append(f"parse error in {rel}: {exc}")
+
+    return anchors, extra, sources, errors
+
+
 _ADAPTER_DISPATCH = {
     "rural_florida_agriculture": _adapt_rural_florida,
     "follow_me_drone_agent": _adapt_follow_me_drone,
@@ -2162,6 +2359,7 @@ _ADAPTER_DISPATCH = {
     "dog_walk_potty_machines": _adapt_dog_walk_potty_machines,
     "unistem_course_simulators": _adapt_unistem_course_simulators,
     "aerial_workload_study": _adapt_aerial_workload_study,
+    "geroscience_compound_atlas": _adapt_geroscience_compound_atlas,
 }
 
 
