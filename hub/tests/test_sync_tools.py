@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from hub.registry import DEFAULT_REGISTRY_PATH, load_registry
-from hub.tests.conftest import commit_file, git_run, init_temp_repo
+from hub.tests.conftest import commit_file, git_run, init_temp_repo, make_follow_me_drone_fixture_files
 from tools import (
     integration_pulse,
     sync_anthro_showcase,
@@ -870,62 +870,7 @@ def _create_bare_companion_remotes(tmp_path: Path, *, include_iris_stress: bool 
     work_repos["follow-me-drone-agent"] = init_temp_repo(
         work_root,
         "follow-me-drone-agent",
-        {
-            "examples/settlement-007/r3-spc-batch-and-lip-trade.json": json.dumps(
-                {
-                    "schema": "follow-me-drone-r3-spc-batch-and-lip-trade/1",
-                    "all_cad_parts_unprinted": True,
-                    "measured_hardware_mass_or_time": False,
-                    "nothing_has_flown": True,
-                    "owner_measurement_pending": True,
-                    "physical_flight_ready": False,
-                    "physical_operation_authorized": False,
-                    "r3_printed": False,
-                    "r4_tested": False,
-                    "r5_released": False,
-                    "resolves_human_gate": False,
-                    "synthetic": True,
-                    "hardware_readiness": "R0",
-                    "spc_batch_harness": {
-                        "mutates_repository_state": False,
-                        "adversarial_attack_classes": [
-                            "pii_injection",
-                            "r5_release_claim",
-                            "over_solid_stl_mass",
-                            "host_workspace_path_leak",
-                        ],
-                        "evaluated_parts": ["flex_test_bars", "fit_gauge", "thrust_stand", "tag_enclosure"],
-                        "batches": [{"id": f"b{i}"} for i in range(48)],
-                        "summary": {
-                            "adversarial_samples_accepted": 0,
-                            "all_samples_preserve_r3_false_r5_false_flight_false": True,
-                            "total_batches": 48,
-                        },
-                    },
-                    "tag_enclosure_lip_trade_table": {
-                        "auto_applied": False,
-                        "cad_file_modified": False,
-                        "row_count": 15,
-                        "clearing_row_count": 10,
-                        "non_clearing_row_count": 5,
-                    },
-                },
-                indent=2,
-            )
-            + "\n",
-            "examples/settlement-007/operations-contribution.json": json.dumps(
-                {
-                    "schema": "operations-contribution/5",
-                    "scenario_id": "settlement-007",
-                    "zone_id": "drone-ops",
-                    "gates": [{"id": f"g{i}"} for i in range(7)],
-                    "capabilities": [{"id": f"cap{i}"} for i in range(4)],
-                    "tasks": [{"id": f"t{i}"} for i in range(4)],
-                },
-                indent=2,
-            )
-            + "\n",
-        },
+        make_follow_me_drone_fixture_files(include_baseline_geometry=False),
         branch="main",
     )
 
@@ -2191,37 +2136,69 @@ def test_sync_companion_labs_follow_me_drone_agent_r3_spc_fail_closed(tmp_path: 
     assert sb["r5_released"] is False
     assert sb["simulation_only"] is True
 
-    # Fail closed on every safety boundary and strict-int invariant
+    # Fail closed on every top-level & nested safety boundary, strict-int invariant, and ops-contribution schema
     fmd_work = work_repos["follow-me-drone-agent"]
     spc_rel = "examples/settlement-007/r3-spc-batch-and-lip-trade.json"
+    ops_rel = "examples/settlement-007/operations-contribution.json"
     orig_spc = (fmd_work / spc_rel).read_text(encoding="utf-8")
-    bad_cases = []
-    b1 = json.loads(orig_spc)
-    b1["nothing_has_flown"] = False
-    bad_cases.append(b1)
-    b2 = json.loads(orig_spc)
-    b2["physical_flight_ready"] = True
-    bad_cases.append(b2)
-    b3 = json.loads(orig_spc)
-    b3["r3_printed"] = True
-    bad_cases.append(b3)
-    b4 = json.loads(orig_spc)
-    b4["spc_batch_harness"]["summary"]["adversarial_samples_accepted"] = 1
-    bad_cases.append(b4)
-    b5 = json.loads(orig_spc)
-    b5["tag_enclosure_lip_trade_table"]["row_count"] = True
-    bad_cases.append(b5)
-    b6 = json.loads(orig_spc)
-    b6["tag_enclosure_lip_trade_table"]["clearing_row_count"] = 20
-    bad_cases.append(b6)
-    b7 = json.loads(orig_spc)
-    b7["hardware_readiness"] = 123
-    bad_cases.append(b7)
+    orig_ops = (fmd_work / ops_rel).read_text(encoding="utf-8")
+    spc_mutators = [
+        lambda d: d.__setitem__("nothing_has_flown", False),
+        lambda d: d.__setitem__("all_cad_parts_unprinted", False),
+        lambda d: d.__setitem__("physical_flight_ready", True),
+        lambda d: d.__setitem__("physical_operation_authorized", True),
+        lambda d: d.__setitem__("r3_printed", True),
+        lambda d: d.__setitem__("r5_released", True),
+        lambda d: d["spc_batch_harness"].__setitem__("mutates_repository_state", True),
+        lambda d: d["spc_batch_harness"]["summary"].__setitem__(
+            "all_samples_preserve_r3_false_r5_false_flight_false", False
+        ),
+        lambda d: d["spc_batch_harness"]["summary"].__setitem__("adversarial_samples_accepted", 1),
+        lambda d: d["spc_batch_harness"].__setitem__("evaluated_parts", []),
+        lambda d: d["spc_batch_harness"].__setitem__("adversarial_attack_classes", []),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("auto_applied", True),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("cad_file_modified", True),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("row_count", True),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("clearing_row_count", 20),
+        lambda d: d.__setitem__("hardware_readiness", 123),
+    ]
 
-    for idx, bad_obj in enumerate(bad_cases):
+    for idx, mutate in enumerate(spc_mutators):
+        bad_obj = json.loads(orig_spc)
+        mutate(bad_obj)
         (fmd_work / spc_rel).write_text(json.dumps(bad_obj, indent=2) + "\n", encoding="utf-8")
         git_run(fmd_work, "add", spc_rel)
-        git_run(fmd_work, "commit", "-m", f"bad fmd {idx}")
+        git_run(fmd_work, "commit", "-m", f"bad fmd spc {idx}")
+        git_run(fmd_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["follow-me-drone-agent"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
+
+    # Restore valid SPC so operations-contribution.json mutations are tested in isolation
+    (fmd_work / spc_rel).write_text(orig_spc, encoding="utf-8")
+    git_run(fmd_work, "add", spc_rel)
+    git_run(fmd_work, "commit", "-m", "restore valid fmd spc")
+    git_run(fmd_work, "push", "origin", "main")
+
+    ops_mutators = [
+        lambda d: d.__setitem__("schema", "operations-contribution/4"),
+        lambda d: d.__setitem__("gates", {}),
+        lambda d: d.__setitem__("tasks", "not-a-list"),
+        lambda d: d.__setitem__("capabilities", None),
+    ]
+    for idx, mutate in enumerate(ops_mutators):
+        bad_ops = json.loads(orig_ops)
+        mutate(bad_ops)
+        (fmd_work / ops_rel).write_text(json.dumps(bad_ops, indent=2) + "\n", encoding="utf-8")
+        git_run(fmd_work, "add", ops_rel)
+        git_run(fmd_work, "commit", "-m", f"bad fmd ops {idx}")
         git_run(fmd_work, "push", "origin", "main")
         assert (
             sync_companion_labs.run_sync(

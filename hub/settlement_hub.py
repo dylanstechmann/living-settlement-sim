@@ -46,6 +46,7 @@ from hub.auth import (  # noqa: E402
     resolve_data_dir,
 )
 from hub.file_viewer import make_file_viewer_handler  # noqa: E402
+from hub.json_guard import JsonDepthError, loads_bounded  # noqa: E402
 from hub.lab_ui import (  # noqa: E402
     DEFAULT_LAB_IDLE_TIMEOUT_SEC,
     DEFAULT_LAB_STARTUP_TIMEOUT_SEC,
@@ -58,7 +59,6 @@ from hub.storage import (  # noqa: E402
     HubStorage,
     PayloadTooLargeError,
     StorageValidationError,
-    check_json_nesting_depth,
     utc_now_iso,
 )
 from hub.terminal import (  # noqa: E402
@@ -167,10 +167,6 @@ FALLBACK_INDEX_HTML = """<!DOCTYPE html>
 </body>
 </html>
 """
-
-
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"non-standard JSON constant not allowed: {token}")
 
 
 @dataclass(frozen=True)
@@ -364,12 +360,13 @@ async def handle_auth_login(request: web.Request) -> web.Response:
     auth = request.app[APP_AUTH]
     try:
         raw = await _read_bounded_body(request, 8192)
-        body = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-        check_json_nesting_depth(body)
+        body = loads_bounded(raw.decode("utf-8"))
     except PayloadTooLargeError:
         return _error_response(413, "payload_too_large")
+    except JsonDepthError as exc:
+        return _error_response(400, "invalid_json", str(exc))
     except (UnicodeDecodeError, ValueError, RecursionError):
-        return _error_response(400, "invalid_json")
+        return _error_response(400, "invalid_json", "request body must be valid UTF-8 JSON")
     if not isinstance(body, dict) or not isinstance(body.get("token"), str):
         return _error_response(400, "token_required")
 
@@ -508,10 +505,11 @@ async def handle_run_action(request: web.Request) -> web.Response:
     raw_params: Any = {}
     if raw.strip():
         try:
-            parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-            check_json_nesting_depth(parsed)
+            parsed = loads_bounded(raw.decode("utf-8"))
+        except JsonDepthError as exc:
+            return _error_response(400, "invalid_json", str(exc))
         except (UnicodeDecodeError, ValueError, RecursionError):
-            return _error_response(400, "invalid_json")
+            return _error_response(400, "invalid_json", "request body must be valid UTF-8 JSON")
         if not isinstance(parsed, dict):
             return _error_response(400, "invalid_params", "action request body must be a JSON object")
         if set(parsed.keys()) == {"params"} and isinstance(parsed["params"], dict):
@@ -799,10 +797,11 @@ async def handle_merge_repo(request: web.Request) -> web.Response:
 
     if raw.strip():
         try:
-            parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-            check_json_nesting_depth(parsed)
+            parsed = loads_bounded(raw.decode("utf-8"))
+        except JsonDepthError as exc:
+            return _error_response(400, "invalid_json", str(exc))
         except (UnicodeDecodeError, ValueError, RecursionError):
-            return _error_response(400, "invalid_json")
+            return _error_response(400, "invalid_json", "request body must be valid UTF-8 JSON")
         if not isinstance(parsed, dict):
             return _error_response(400, "invalid_body", "merge body must be a JSON object")
         push_val = parsed.get("push", False)
@@ -863,7 +862,7 @@ async def handle_put_save(request: web.Request) -> web.Response:
 
     try:
         raw = await _read_bounded_body(request, MAX_SAVE_BYTES)
-        record = storage.put_save(slot, raw, note=note)
+        record = await asyncio.to_thread(storage.put_save, slot, raw, note=note)
     except PayloadTooLargeError as exc:
         return _error_response(413, "payload_too_large", str(exc))
     except StorageValidationError as exc:

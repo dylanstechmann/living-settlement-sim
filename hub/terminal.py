@@ -37,8 +37,8 @@ from hub.auth import (
     require_same_origin,
     require_valid_host,
 )
+from hub.json_guard import MAX_HUB_JSON_DEPTH, JsonDepthError, loads_bounded
 from hub.registry import Registry
-from hub.storage import check_json_nesting_depth
 from hub.worktrees import WorktreeManager
 
 LOGGER = logging.getLogger("settlement_hub.terminal")
@@ -56,6 +56,10 @@ HAS_POSIX_PTY = (
 
 MAX_TERMINAL_SESSIONS = 8
 MAX_INPUT_FRAME_BYTES = 65536
+# Cap incoming WS frame buffering well below aiohttp's 4 MiB default while
+# allowing JSON control envelopes + escaping for up to MAX_INPUT_FRAME_BYTES.
+MAX_WS_FRAME_BYTES = MAX_INPUT_FRAME_BYTES * 2
+_MAX_DEPTH_DROP_WARNINGS = 3
 MIN_COLS = 10
 MAX_COLS = 400
 MIN_ROWS = 5
@@ -271,6 +275,7 @@ class PosixPtySession:
         self._out_queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=256)
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._writer_task: asyncio.Task[None] | None = None
+        self._dropped_depth_frames = 0
 
     @property
     def pid(self) -> int | None:
@@ -430,20 +435,34 @@ class PosixPtySession:
             if msg.type == WSMsgType.TEXT:
                 raw = msg.data
                 handled_control = False
+                drop_frame = False
                 if raw.startswith("{"):
+                    # Frames starting with '{' may be xterm.js JSON control envelopes
+                    # ({"type": "input"|"resize", ...}) or ordinary shell text such as
+                    # "{ echo hi; }". Shallow non-JSON text falls through to PTY stdin
+                    # for plain-text WS compatibility, whereas frames exceeding
+                    # MAX_HUB_JSON_DEPTH (closed or unclosed) are dropped without
+                    # flooding PTY stdin or terminating the active shell session.
                     try:
-                        parsed = json.loads(raw)
-                    except RecursionError:
+                        parsed = loads_bounded(raw)
+                    except JsonDepthError:
                         parsed = None
-                        handled_control = True
-                    except ValueError:
+                        drop_frame = True
+                        self._dropped_depth_frames += 1
+                        if (
+                            self._dropped_depth_frames <= _MAX_DEPTH_DROP_WARNINGS
+                            or self._dropped_depth_frames % 100 == 0
+                        ):
+                            LOGGER.warning(
+                                "Dropped deeply nested JSON frame on terminal ws for %s "
+                                "(bytes=%d, max_depth=%d, dropped_count=%d)",
+                                self.repo_id,
+                                len(raw.encode("utf-8", errors="ignore")),
+                                MAX_HUB_JSON_DEPTH,
+                                self._dropped_depth_frames,
+                            )
+                    except (ValueError, RecursionError):
                         parsed = None
-                    if parsed is not None:
-                        try:
-                            check_json_nesting_depth(parsed)
-                        except ValueError:
-                            parsed = None
-                            handled_control = True
                     if isinstance(parsed, dict):
                         mtype = parsed.get("type")
                         if mtype == "input" and isinstance(parsed.get("data"), str):
@@ -452,7 +471,7 @@ class PosixPtySession:
                         elif mtype == "resize":
                             self.resize(parsed.get("cols"), parsed.get("rows"))
                             handled_control = True
-                if not handled_control:
+                if not handled_control and not drop_frame:
                     await self.write_input(raw.encode("utf-8"))
             elif msg.type == WSMsgType.BINARY:
                 await self.write_input(msg.data)
@@ -885,7 +904,7 @@ def make_terminal_handlers(
                 f"maximum concurrent terminal sessions ({terminals.max_sessions}) reached",
             )
 
-        ws = web.WebSocketResponse(heartbeat=30.0)
+        ws = web.WebSocketResponse(heartbeat=30.0, max_msg_size=MAX_WS_FRAME_BYTES)
         ws.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
         ws.headers["Cross-Origin-Embedder-Policy"] = "credentialless"
         try:

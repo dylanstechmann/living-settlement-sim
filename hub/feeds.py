@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from hub.json_guard import loads_bounded
 from hub.registry import RepoEntry
 
 ANTHRO_POLICY_SCHEMA = "humanoid-robotics/anthro-policy/1"
@@ -33,10 +34,6 @@ SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$", re.ASCII)
 FORBIDDEN_POLICY_IDS = frozenset({"__proto__", "constructor", "prototype"})
 VALID_POLICY_ACTIVATIONS = frozenset({"tanh", "relu", "linear"})
 GENERIC_POLICY_STEMS = frozenset({"policy", "exported_policy", "latest", "best", "checkpoint", "model"})
-
-
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"non-standard JSON constant not allowed: {token}")
 
 
 def _is_strict_int(value: Any) -> bool:
@@ -185,7 +182,7 @@ def validate_anthro_policy_bytes(raw: bytes) -> dict[str, Any] | None:
     if not raw or len(raw) > MAX_ANTHRO_POLICY_BYTES:
         return None
     try:
-        doc = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+        doc = loads_bounded(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(doc, dict):
@@ -555,8 +552,8 @@ def _read_json_file(worktree: Path, rel_path: str) -> tuple[dict[str, Any] | Non
         return None, None, f"missing file: {rel_path}"
     try:
         raw = target.read_bytes()
-        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        data = loads_bounded(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
         return None, None, f"unreadable JSON in {rel_path}: {exc}"
     if not isinstance(data, dict):
         return None, None, f"expected JSON object in {rel_path}"
@@ -714,25 +711,154 @@ def _adapt_rural_florida(worktree: Path) -> tuple[dict[str, Any], dict[str, Any]
 
 
 def _adapt_follow_me_drone(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
-    rel = "examples/settlement-007/r3-spc-batch-and-lip-trade.json"
-    doc, sha, err = _read_json_file(worktree, rel)
-    if doc is None or sha is None:
-        return {}, {}, [], [err or f"missing {rel}"]
-
-    sources = [{"rel_path": rel, "sha256": sha}]
+    spc_rel = "examples/settlement-007/r3-spc-batch-and-lip-trade.json"
+    ops_rel = "examples/settlement-007/operations-contribution.json"
+    sources: list[dict[str, str]] = []
     errors: list[str] = []
     anchors: dict[str, Any] = {}
-    extra: dict[str, Any] = {}
-    try:
-        base_geom = doc["tag_enclosure_lip_trade_table"]["baseline_geometry"]
-        anchors["drone_tag_enclosure_pla_g"] = float(base_geom["baseline_r2_slicer_pla_grams"])
-        extra = {
-            "schema": str(doc.get("schema") or "follow-me-drone-r3-spc-batch-and-lip-trade/1"),
-            "scenario_id": str(doc.get("scenario_id") or "settlement-007"),
-            "baseline_geometry": base_geom,
-        }
-    except (KeyError, TypeError, ValueError) as exc:
-        errors.append(f"parse error in {rel}: {exc}")
+    extra: dict[str, Any] = {
+        "all_cad_parts_unprinted": True,
+        "measured_hardware_mass_or_time": False,
+        "nothing_has_flown": True,
+        "owner_measurement_pending": True,
+        "physical_flight_ready": False,
+        "physical_operation_authorized": False,
+        "r3_printed": False,
+        "r5_released": False,
+        "simulation_only": True,
+    }
+
+    spc_doc, spc_sha, spc_err = _read_json_file(worktree, spc_rel)
+    if spc_doc is not None and spc_sha is not None:
+        sources.append({"rel_path": spc_rel, "sha256": spc_sha})
+        try:
+            if spc_doc.get("schema") != "follow-me-drone-r3-spc-batch-and-lip-trade/1":
+                raise ValueError(f"unexpected spc schema {spc_doc.get('schema')!r}")
+            for flag in ("all_cad_parts_unprinted", "nothing_has_flown", "owner_measurement_pending", "synthetic"):
+                if spc_doc.get(flag) is not True:
+                    raise ValueError(f"{flag} must be True")
+            for flag in (
+                "measured_hardware_mass_or_time",
+                "physical_flight_ready",
+                "physical_operation_authorized",
+                "r3_printed",
+                "r4_tested",
+                "r5_released",
+                "resolves_human_gate",
+            ):
+                if spc_doc.get(flag) is not False:
+                    raise ValueError(f"{flag} must be False")
+
+            raw_readiness = spc_doc.get("hardware_readiness")
+            if (
+                not isinstance(raw_readiness, str)
+                or not raw_readiness.strip()
+                or not _is_printable_ascii(raw_readiness.strip())
+            ):
+                raise ValueError("hardware_readiness must be a non-empty printable ASCII string")
+            hardware_readiness = raw_readiness.strip()[:32]
+
+            harness = spc_doc.get("spc_batch_harness")
+            if not isinstance(harness, dict):
+                raise TypeError("spc_batch_harness must be an object")
+            if harness.get("mutates_repository_state") is not False:
+                raise ValueError("spc_batch_harness.mutates_repository_state must be False")
+            h_summary = harness.get("summary")
+            if not isinstance(h_summary, dict):
+                raise TypeError("spc_batch_harness.summary must be an object")
+            if h_summary.get("all_samples_preserve_r3_false_r5_false_flight_false") is not True:
+                raise ValueError(
+                    "spc_batch_harness.summary.all_samples_preserve_r3_false_r5_false_flight_false must be True"
+                )
+            adv_accepted = _require_nonneg_int(
+                h_summary.get("adversarial_samples_accepted"),
+                "spc_batch_harness.summary.adversarial_samples_accepted",
+            )
+            if adv_accepted != 0:
+                raise ValueError("adversarial_samples_accepted must be 0")
+            total_batches = _require_nonneg_int(
+                h_summary.get("total_batches"),
+                "spc_batch_harness.summary.total_batches",
+            )
+            evaluated_parts = harness.get("evaluated_parts")
+            adv_classes = harness.get("adversarial_attack_classes")
+            if not isinstance(evaluated_parts, list) or not evaluated_parts:
+                raise ValueError("spc_batch_harness.evaluated_parts must be a non-empty list")
+            if not isinstance(adv_classes, list) or not adv_classes:
+                raise ValueError("spc_batch_harness.adversarial_attack_classes must be a non-empty list")
+
+            lip = spc_doc.get("tag_enclosure_lip_trade_table")
+            if not isinstance(lip, dict):
+                raise TypeError("tag_enclosure_lip_trade_table must be an object")
+            if lip.get("auto_applied") is not False or lip.get("cad_file_modified") is not False:
+                raise ValueError("tag_enclosure_lip_trade_table requires auto_applied == False and cad_file_modified == False")
+            lip_rows = _require_nonneg_int(lip.get("row_count"), "tag_enclosure_lip_trade_table.row_count")
+            lip_clearing = _require_nonneg_int(
+                lip.get("clearing_row_count"),
+                "tag_enclosure_lip_trade_table.clearing_row_count",
+            )
+            if lip_clearing > lip_rows:
+                raise ValueError("clearing_row_count cannot exceed row_count")
+
+            pla_grams: float | None = None
+            base_geom = lip.get("baseline_geometry")
+            if base_geom is not None:
+                if not isinstance(base_geom, dict):
+                    raise TypeError("tag_enclosure_lip_trade_table.baseline_geometry must be an object")
+                if "baseline_r2_slicer_pla_grams" in base_geom:
+                    pla_grams = _require_finite_float(
+                        base_geom.get("baseline_r2_slicer_pla_grams"),
+                        "baseline_r2_slicer_pla_grams",
+                    )
+                    if pla_grams <= 0.0:
+                        raise ValueError("baseline_r2_slicer_pla_grams must be > 0")
+
+            anchors.update(
+                {
+                    "fmd_lip_clearing_rows": lip_clearing,
+                    "fmd_lip_trade_rows": lip_rows,
+                    "fmd_spc_adversarial_accepted": adv_accepted,
+                    "fmd_spc_adversarial_classes": len(adv_classes),
+                    "fmd_spc_evaluated_parts": len(evaluated_parts),
+                    "fmd_spc_total_batches": total_batches,
+                }
+            )
+            if pla_grams is not None:
+                anchors["drone_tag_enclosure_pla_g"] = pla_grams
+                extra["baseline_geometry"] = base_geom
+            extra["schema"] = str(spc_doc["schema"])
+            extra["spc_schema"] = str(spc_doc["schema"])
+            extra["scenario_id"] = str(spc_doc.get("scenario_id") or "settlement-007")
+            extra["hardware_readiness"] = hardware_readiness
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {spc_rel}: {exc}")
+    else:
+        errors.append(spc_err or f"missing {spc_rel}")
+
+    ops_doc, ops_sha, ops_err = _read_json_file(worktree, ops_rel)
+    if ops_doc is not None and ops_sha is not None:
+        sources.append({"rel_path": ops_rel, "sha256": ops_sha})
+        try:
+            if ops_doc.get("schema") != "operations-contribution/5":
+                raise ValueError(f"unexpected ops schema {ops_doc.get('schema')!r}")
+            gates = ops_doc.get("gates")
+            tasks = ops_doc.get("tasks")
+            capabilities = ops_doc.get("capabilities")
+            if not (isinstance(gates, list) and isinstance(tasks, list) and isinstance(capabilities, list)):
+                raise TypeError("operations-contribution requires gates, tasks, and capabilities lists")
+            anchors.update(
+                {
+                    "fmd_ops_capability_count": len(capabilities),
+                    "fmd_ops_gate_count": len(gates),
+                    "fmd_ops_task_count": len(tasks),
+                }
+            )
+            extra["ops_schema"] = str(ops_doc["schema"])
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {ops_rel}: {exc}")
+    elif ops_err and not ops_err.startswith("missing file:"):
+        errors.append(ops_err)
+
     return anchors, extra, sources, errors
 
 

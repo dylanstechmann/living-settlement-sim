@@ -6208,6 +6208,7 @@ func _build_satellite_desk_modal() -> void:
 	# Tab 1: Freelance Contracts
 	var fc_scroll := ScrollContainer.new()
 	fc_scroll.name = "Freelance Contracts"
+	fc_scroll.follow_focus = true
 	_sat_tabs.add_child(fc_scroll)
 	var fc_box := VBoxContainer.new()
 	fc_box.name = "FreelanceList"
@@ -6218,6 +6219,7 @@ func _build_satellite_desk_modal() -> void:
 	# Tab 2: Hard-to-Synthesize Supply Orders
 	var sup_scroll := ScrollContainer.new()
 	sup_scroll.name = "Supply Orders"
+	sup_scroll.follow_focus = true
 	_sat_tabs.add_child(sup_scroll)
 	var sup_box := VBoxContainer.new()
 	sup_box.name = "SupplyList"
@@ -6242,12 +6244,25 @@ func _build_satellite_desk_modal() -> void:
 	# Tab 3: Closed-Loop Research Milestones
 	var ms_scroll := ScrollContainer.new()
 	ms_scroll.name = "Closed-Loop Research"
+	ms_scroll.follow_focus = true
 	_sat_tabs.add_child(ms_scroll)
+	# ClosedLoopTabRoot keeps SatDeskPinnedCard outside MilestoneList so
+	# _populate_satellite_lists() can clear/rebuild MilestoneList without deleting it.
+	# Placing SatDeskPinnedCard below MilestoneList matches BioLabsPanel and
+	# ActivitiesPanel so interactive Unlock Milestone buttons stay above the fold;
+	# it also consolidates read-only drone_lab companion pins (aerial-workload-study
+	# and follow-me-drone-agent) alongside uniStemCourseSimulators here.
 	var cl_root := VBoxContainer.new()
 	cl_root.name = "ClosedLoopTabRoot"
 	cl_root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cl_root.add_theme_constant_override("separation", 8)
 	ms_scroll.add_child(cl_root)
+
+	var ms_box := VBoxContainer.new()
+	ms_box.name = "MilestoneList"
+	ms_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ms_box.add_theme_constant_override("separation", 6)
+	cl_root.add_child(ms_box)
 
 	var sat_pin_card := PanelContainer.new()
 	sat_pin_card.name = "SatDeskPinnedCard"
@@ -6263,12 +6278,6 @@ func _build_satellite_desk_modal() -> void:
 	_sat_desk_pinned_label.add_theme_font_size_override("bold_font_size", 11)
 	_sat_desk_pinned_label.text = _format_sat_desk_pinned_bbcode()
 	sat_pin_card.add_child(_sat_desk_pinned_label)
-
-	var ms_box := VBoxContainer.new()
-	ms_box.name = "MilestoneList"
-	ms_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ms_box.add_theme_constant_override("separation", 6)
-	cl_root.add_child(ms_box)
 
 	_sat_status_label = Label.new()
 	_sat_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -11086,7 +11095,7 @@ func _build_lab_workbench_modal() -> void:
 
 	var sync_title := Label.new()
 	sync_title.name = "WorkbenchSyncTitle"
-	sync_title.text = "MULTI-REPO SYNC & PROMOTION STATUS (11 PINNED LABS)"
+	sync_title.text = "MULTI-REPO SYNC & PROMOTION STATUS (%d PINNED LABS)" % RobotFleetSim.get_pinned_companion_repo_ids().size()
 	sync_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sync_title.add_theme_font_size_override("font_size", 12)
 	sync_title.add_theme_color_override("font_color", COL_CYAN)
@@ -11336,19 +11345,7 @@ func _refresh_workbench_sync_summary(is_live: bool) -> void:
 			)
 	else:
 		lines.append("[b]Offline Pinned Companion Labs (Outside->Inside manifests):[/b]")
-		var synced_ids: Array[String] = [
-			"humanoid-robotics",
-			"aerial-workload-study",
-			"anagen",
-			"artificial-womb-models",
-			"base-editing-hub",
-			"bioprinting-workbench",
-			"dog-walk-potty-machines",
-			"follow-me-drone-agent",
-			"regen-workbench",
-			"reversible-iris-color-change",
-			"uniStemCourseSimulators",
-		]
+		var synced_ids: Array[String] = RobotFleetSim.get_pinned_companion_repo_ids()
 		for rid in synced_ids:
 			var sha := RobotFleetSim.read_pinned_companion_repo_sha(rid)
 			var short_s := sha.left(8) if not sha.is_empty() else "unpinned"
@@ -11365,7 +11362,9 @@ func _refresh_workbench_sync_summary(is_live: bool) -> void:
 					_escape_bbcode(dir_txt),
 				]
 			)
-	_wb_sync_summary_label.text = "\n".join(lines)
+	var rendered := "\n".join(lines)
+	if _wb_sync_summary_label.text != rendered:
+		_wb_sync_summary_label.text = rendered
 
 
 static func _safe_int(d: Dictionary, key: String, fallback: int = 0) -> int:
@@ -11379,6 +11378,17 @@ static func _safe_int(d: Dictionary, key: String, fallback: int = 0) -> int:
 	return fallback
 
 
+static func _safe_int_str(d: Dictionary, key: String, unavailable: String = "n/a") -> String:
+	var v: Variant = d.get(key, null)
+	if typeof(v) == TYPE_INT:
+		return str(int(v))
+	if typeof(v) == TYPE_FLOAT:
+		var fv := float(v)
+		if is_finite(fv):
+			return str(int(fv))
+	return unavailable
+
+
 static func _safe_float(d: Dictionary, key: String, fallback: float = 0.0) -> float:
 	var v: Variant = d.get(key, null)
 	if typeof(v) == TYPE_INT:
@@ -11388,6 +11398,17 @@ static func _safe_float(d: Dictionary, key: String, fallback: float = 0.0) -> fl
 		if is_finite(fv):
 			return fv
 	return fallback
+
+
+static func _safe_float_str(d: Dictionary, key: String, fmt: String = "%.4f", unavailable: String = "n/a") -> String:
+	var v: Variant = d.get(key, null)
+	if typeof(v) == TYPE_INT:
+		return fmt % float(v)
+	if typeof(v) == TYPE_FLOAT:
+		var fv := float(v)
+		if is_finite(fv):
+			return fmt % fv
+	return unavailable
 
 
 static func _safe_str(d: Dictionary, key: String, fallback: String = "") -> String:
@@ -11404,115 +11425,136 @@ static func _short_pin_sha(summary: Dictionary) -> String:
 	return raw.left(8) if not raw.is_empty() else "unpinned"
 
 
-func _format_womb_and_iris_pinned_bbcode() -> String:
+static func _format_womb_and_iris_pinned_bbcode_from(awm: Dictionary, iris: Dictionary) -> String:
 	var lines: Array[String] = ["[b]Pinned Companion Bio-Wing Evidence (Read-Only Offline Pins)[/b]"]
-	var awm := RobotFleetSim.read_pinned_companion_summary("artificial-womb-models")
 	if not awm.is_empty():
 		var a_va: Dictionary = awm.get("verified_anchors", {}) if awm.get("verified_anchors", null) is Dictionary else {}
 		var a_sha := _short_pin_sha(awm)
 		lines.append(
-			"  - [b]artificial-womb-models[/b] (%s): D29 Atlas %d sources, %d stages, %d transitions, %d claims, %d reqs | mean svc %.4f | simulation-only, non-clinical" % [
+			"  - [b]artificial-womb-models[/b] (%s): D29 Atlas %s sources, %s stages, %s transitions, %s claims, %s reqs | mean svc %s | simulation-only, non-clinical" % [
 				_escape_bbcode(a_sha),
-				_safe_int(a_va, "awm_source_count", 0),
-				_safe_int(a_va, "awm_stage_count", 0),
-				_safe_int(a_va, "awm_transition_count", 0),
-				_safe_int(a_va, "awm_claim_count", 0),
-				_safe_int(a_va, "awm_requirement_count", 0),
-				_safe_float(a_va, "womb_mean_service_fraction", 0.0),
+				_safe_int_str(a_va, "awm_source_count"),
+				_safe_int_str(a_va, "awm_stage_count"),
+				_safe_int_str(a_va, "awm_transition_count"),
+				_safe_int_str(a_va, "awm_claim_count"),
+				_safe_int_str(a_va, "awm_requirement_count"),
+				_safe_float_str(a_va, "womb_mean_service_fraction", "%.4f"),
 			]
 		)
-	var iris := RobotFleetSim.read_pinned_companion_summary("reversible-iris-color-change")
+	else:
+		lines.append("  - [b]artificial-womb-models[/b]: (offline pin unavailable)")
 	if not iris.is_empty():
 		var i_va: Dictionary = iris.get("verified_anchors", {}) if iris.get("verified_anchors", null) is Dictionary else {}
 		var i_ds: Dictionary = iris.get("domain_summary", {}) if iris.get("domain_summary", null) is Dictionary else {}
 		var i_sha := _short_pin_sha(iris)
 		lines.append(
-			"  - [b]reversible-iris-color-change[/b] (%s): MST %d probes | BACE triage %d rows (%d eligible / %d excluded) | assay: %s | non-clinical, candidate_promotion_allowed: false" % [
+			"  - [b]reversible-iris-color-change[/b] (%s): MST %s probes | BACE triage %s rows (%s eligible / %s excluded) | assay: %s | non-clinical, candidate_promotion_allowed: false" % [
 				_escape_bbcode(i_sha),
-				_safe_int(i_va, "iris_mst_probe_count", 0),
-				_safe_int(i_va, "iris_bace_triage_library_rows", 0),
-				_safe_int(i_va, "iris_bace_triage_docking_eligible", 0),
-				_safe_int(i_va, "iris_bace_triage_docking_excluded", 0),
+				_safe_int_str(i_va, "iris_mst_probe_count"),
+				_safe_int_str(i_va, "iris_bace_triage_library_rows"),
+				_safe_int_str(i_va, "iris_bace_triage_docking_eligible"),
+				_safe_int_str(i_va, "iris_bace_triage_docking_excluded"),
 				_escape_bbcode(_safe_str(i_ds, "iris_bace_assay_status", "unknown")),
 			]
 		)
-	if lines.size() == 1:
-		lines.append("  - (offline pin unavailable)")
+	else:
+		lines.append("  - [b]reversible-iris-color-change[/b]: (offline pin unavailable)")
 	return "\n".join(lines)
 
 
-func _format_animal_pen_pinned_bbcode() -> String:
+func _format_womb_and_iris_pinned_bbcode() -> String:
+	return _format_womb_and_iris_pinned_bbcode_from(
+		RobotFleetSim.read_pinned_companion_summary("artificial-womb-models"),
+		RobotFleetSim.read_pinned_companion_summary("reversible-iris-color-change")
+	)
+
+
+static func _format_animal_pen_pinned_bbcode_from(dwpm: Dictionary) -> String:
 	var lines: Array[String] = ["[b]Pinned Companion Study: Dog Walk & Potty Machines (Read-Only Offline Pin)[/b]"]
-	var dwpm := RobotFleetSim.read_pinned_companion_summary("dog-walk-potty-machines")
 	if not dwpm.is_empty():
 		var va: Dictionary = dwpm.get("verified_anchors", {}) if dwpm.get("verified_anchors", null) is Dictionary else {}
 		var ds: Dictionary = dwpm.get("domain_summary", {}) if dwpm.get("domain_summary", null) is Dictionary else {}
 		var sha := _short_pin_sha(dwpm)
 		lines.append(
-			"  - [b]dog-walk-potty-machines[/b] (%s): %d concepts (D01-D06; Tier A %d / B %d / C %d) | HIL %d/%d (%s) | %d CTP fixtures | %d bench measurements" % [
+			"  - [b]dog-walk-potty-machines[/b] (%s): %s concepts (D01-D06; Tier A %s / B %s / C %s) | HIL %s/%s (%s) | %s CTP fixtures | %s bench measurements" % [
 				_escape_bbcode(sha),
-				_safe_int(va, "dwpm_machine_count", 0),
-				_safe_int(va, "dwpm_tier_a_count", 0),
-				_safe_int(va, "dwpm_tier_b_count", 0),
-				_safe_int(va, "dwpm_tier_c_count", 0),
-				_safe_int(va, "dwpm_hil_passed_count", 0),
-				_safe_int(va, "dwpm_hil_scenario_count", 0),
+				_safe_int_str(va, "dwpm_machine_count"),
+				_safe_int_str(va, "dwpm_tier_a_count"),
+				_safe_int_str(va, "dwpm_tier_b_count"),
+				_safe_int_str(va, "dwpm_tier_c_count"),
+				_safe_int_str(va, "dwpm_hil_passed_count"),
+				_safe_int_str(va, "dwpm_hil_scenario_count"),
 				_escape_bbcode(_safe_str(ds, "overall_simulation_verdict", "unknown")),
-				_safe_int(va, "dwpm_ctp_fixture_count", 0),
-				_safe_int(va, "dwpm_bench_measurement_count", 0),
+				_safe_int_str(va, "dwpm_ctp_fixture_count"),
+				_safe_int_str(va, "dwpm_bench_measurement_count"),
 			]
 		)
 		lines.append(
 			"  - Safety boundary: hardware_status: unmeasured | veterinary/animal tested: false | simulation-only concept study"
 		)
-	if lines.size() == 1:
-		lines.append("  - (offline pin unavailable)")
+	else:
+		lines.append("  - [b]dog-walk-potty-machines[/b]: (offline pin unavailable)")
 	return "\n".join(lines)
 
 
-func _format_sat_desk_pinned_bbcode() -> String:
+func _format_animal_pen_pinned_bbcode() -> String:
+	return _format_animal_pen_pinned_bbcode_from(
+		RobotFleetSim.read_pinned_companion_summary("dog-walk-potty-machines")
+	)
+
+
+static func _format_sat_desk_pinned_bbcode_from(uni: Dictionary, aws: Dictionary, fmd: Dictionary) -> String:
 	var lines: Array[String] = ["[b]Pinned Satellite Desk, Orbital & Drone Companion Studies (Read-Only Offline Pins)[/b]"]
-	var uni := RobotFleetSim.read_pinned_companion_summary("uniStemCourseSimulators")
 	if not uni.is_empty():
 		var u_va: Dictionary = uni.get("verified_anchors", {}) if uni.get("verified_anchors", null) is Dictionary else {}
 		var u_sha := _short_pin_sha(uni)
 		lines.append(
-			"  - [b]uniStemCourseSimulators[/b] (%s): %d degree tracks, %d pathways, %d mapped courses | non-credential self-study planning only" % [
+			"  - [b]uniStemCourseSimulators[/b] (%s): %s degree tracks, %s pathways, %s mapped courses | non-credential self-study planning only" % [
 				_escape_bbcode(u_sha),
-				_safe_int(u_va, "unistem_degree_track_count", 0),
-				_safe_int(u_va, "unistem_pathway_count", 0),
-				_safe_int(u_va, "unistem_mapped_course_count", 0),
+				_safe_int_str(u_va, "unistem_degree_track_count"),
+				_safe_int_str(u_va, "unistem_pathway_count"),
+				_safe_int_str(u_va, "unistem_mapped_course_count"),
 			]
 		)
-	var aws := RobotFleetSim.read_pinned_companion_summary("aerial-workload-study")
+	else:
+		lines.append("  - [b]uniStemCourseSimulators[/b]: (offline pin unavailable)")
 	if not aws.is_empty():
 		var w_va: Dictionary = aws.get("verified_anchors", {}) if aws.get("verified_anchors", null) is Dictionary else {}
 		var w_sha := _short_pin_sha(aws)
 		lines.append(
-			"  - [b]aerial-workload-study[/b] (%s): LEO 16-orbit %d eclipse collisions, %d downlinks/day, %d preflight checks (%d pins) | controls_flight: false, simulation-only" % [
+			"  - [b]aerial-workload-study[/b] (%s): LEO 16-orbit %s eclipse collisions, %s downlinks/day, %s preflight checks (%s pins) | controls_flight: false, simulation-only" % [
 				_escape_bbcode(w_sha),
-				_safe_int(w_va, "aws_leo_16orbit_eclipse_collisions", 0),
-				_safe_int(w_va, "aws_leo_16orbit_downlinks_per_day", 0),
-				_safe_int(w_va, "aws_preflight_check_count", 0),
-				_safe_int(w_va, "aws_preflight_pin_count", 0),
+				_safe_int_str(w_va, "aws_leo_16orbit_eclipse_collisions"),
+				_safe_int_str(w_va, "aws_leo_16orbit_downlinks_per_day"),
+				_safe_int_str(w_va, "aws_preflight_check_count"),
+				_safe_int_str(w_va, "aws_preflight_pin_count"),
 			]
 		)
-	var fmd := RobotFleetSim.read_pinned_companion_summary("follow-me-drone-agent")
+	else:
+		lines.append("  - [b]aerial-workload-study[/b]: (offline pin unavailable)")
 	if not fmd.is_empty():
 		var f_va: Dictionary = fmd.get("verified_anchors", {}) if fmd.get("verified_anchors", null) is Dictionary else {}
 		var f_ds: Dictionary = fmd.get("domain_summary", {}) if fmd.get("domain_summary", null) is Dictionary else {}
 		var f_sha := _short_pin_sha(fmd)
 		lines.append(
-			"  - [b]follow-me-drone-agent[/b] (%s): R3 SPC %d batches (%d adversarial accepted) | lip trade %d/%d clearing | hardware_readiness: %s | nothing_has_flown: true, simulation-only" % [
+			"  - [b]follow-me-drone-agent[/b] (%s): R3 SPC %s batches (%s adversarial accepted) | lip trade %s/%s clearing | hardware_readiness: %s | nothing_has_flown: true, simulation-only" % [
 				_escape_bbcode(f_sha),
-				_safe_int(f_va, "fmd_spc_total_batches", 0),
-				_safe_int(f_va, "fmd_spc_adversarial_accepted", 0),
-				_safe_int(f_va, "fmd_lip_clearing_rows", 0),
-				_safe_int(f_va, "fmd_lip_trade_rows", 0),
+				_safe_int_str(f_va, "fmd_spc_total_batches"),
+				_safe_int_str(f_va, "fmd_spc_adversarial_accepted"),
+				_safe_int_str(f_va, "fmd_lip_clearing_rows"),
+				_safe_int_str(f_va, "fmd_lip_trade_rows"),
 				_escape_bbcode(_safe_str(f_ds, "hardware_readiness", "unknown")),
 			]
 		)
-	if lines.size() == 1:
-		lines.append("  - (offline pin unavailable)")
+	else:
+		lines.append("  - [b]follow-me-drone-agent[/b]: (offline pin unavailable)")
 	return "\n".join(lines)
+
+
+func _format_sat_desk_pinned_bbcode() -> String:
+	return _format_sat_desk_pinned_bbcode_from(
+		RobotFleetSim.read_pinned_companion_summary("uniStemCourseSimulators"),
+		RobotFleetSim.read_pinned_companion_summary("aerial-workload-study"),
+		RobotFleetSim.read_pinned_companion_summary("follow-me-drone-agent")
+	)
 

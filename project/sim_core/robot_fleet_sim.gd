@@ -1955,7 +1955,18 @@ static func is_valid_nonzero_hex_sha(raw: String) -> bool:
 	return true
 
 
+static var _pinned_anthro_sha_loaded: bool = false
+static var _pinned_anthro_sha_cache: String = ""
+static var _pinned_companion_shas_loaded: bool = false
+static var _pinned_companion_shas_cache: Dictionary = {}
+static var _pinned_summary_cache: Dictionary = {}
+
+
 static func _read_pinned_anthro_repo_sha() -> String:
+	if _pinned_anthro_sha_loaded:
+		return _pinned_anthro_sha_cache
+	_pinned_anthro_sha_loaded = true
+	_pinned_anthro_sha_cache = ""
 	if not FileAccess.file_exists(ANTHRO_PIN_RES_PATH):
 		return ""
 	var f := FileAccess.open(ANTHRO_PIN_RES_PATH, FileAccess.READ)
@@ -1965,32 +1976,60 @@ static func _read_pinned_anthro_repo_sha() -> String:
 	if not (parsed is Dictionary):
 		return ""
 	var sha := str((parsed as Dictionary).get("source_commit_sha", "")).strip_edges().to_lower()
-	return sha if is_valid_nonzero_hex_sha(sha) else ""
+	_pinned_anthro_sha_cache = sha if is_valid_nonzero_hex_sha(sha) else ""
+	return _pinned_anthro_sha_cache
+
+
+static func _ensure_pinned_companion_shas_loaded() -> void:
+	if _pinned_companion_shas_loaded:
+		return
+	_pinned_companion_shas_loaded = true
+	_pinned_companion_shas_cache = {}
+	if not FileAccess.file_exists(COMPANION_PIN_RES_PATH):
+		return
+	var f := FileAccess.open(COMPANION_PIN_RES_PATH, FileAccess.READ)
+	if f == null:
+		return
+	var parsed: Variant = JSON.parse_string(f.get_as_text())
+	if not (parsed is Dictionary):
+		return
+	var repos_var: Variant = (parsed as Dictionary).get("repos", {})
+	if not (repos_var is Dictionary):
+		return
+	for raw_id in (repos_var as Dictionary).keys():
+		var rid := str(raw_id).strip_edges()
+		if rid.is_empty():
+			continue
+		var entry_var: Variant = (repos_var as Dictionary).get(raw_id, null)
+		if not (entry_var is Dictionary):
+			continue
+		var sha := str((entry_var as Dictionary).get("source_commit_sha", "")).strip_edges().to_lower()
+		if is_valid_nonzero_hex_sha(sha):
+			_pinned_companion_shas_cache[rid] = sha
 
 
 static func read_pinned_companion_repo_sha(repo_id: String) -> String:
 	var clean_repo := repo_id.strip_edges()
 	if clean_repo == "humanoid-robotics":
 		return _read_pinned_anthro_repo_sha()
-	if clean_repo.is_empty() or not FileAccess.file_exists(COMPANION_PIN_RES_PATH):
+	if clean_repo.is_empty():
 		return ""
-	var f := FileAccess.open(COMPANION_PIN_RES_PATH, FileAccess.READ)
-	if f == null:
-		return ""
-	var parsed: Variant = JSON.parse_string(f.get_as_text())
-	if not (parsed is Dictionary):
-		return ""
-	var repos_var: Variant = (parsed as Dictionary).get("repos", {})
-	if not (repos_var is Dictionary):
-		return ""
-	var entry_var: Variant = (repos_var as Dictionary).get(clean_repo, null)
-	if not (entry_var is Dictionary):
-		return ""
-	var sha := str((entry_var as Dictionary).get("source_commit_sha", "")).strip_edges().to_lower()
-	return sha if is_valid_nonzero_hex_sha(sha) else ""
+	_ensure_pinned_companion_shas_loaded()
+	return str(_pinned_companion_shas_cache.get(clean_repo, ""))
 
 
-static var _pinned_summary_cache: Dictionary = {}
+static func get_pinned_companion_repo_ids() -> Array[String]:
+	var ids: Array[String] = []
+	if not _read_pinned_anthro_repo_sha().is_empty():
+		ids.append("humanoid-robotics")
+	_ensure_pinned_companion_shas_loaded()
+	var comp_ids: Array[String] = []
+	for k in _pinned_companion_shas_cache.keys():
+		comp_ids.append(str(k))
+	comp_ids.sort()
+	for cid in comp_ids:
+		ids.append(cid)
+	return ids
 
 
 static func _is_valid_pinned_repo_id(repo_id: String) -> bool:

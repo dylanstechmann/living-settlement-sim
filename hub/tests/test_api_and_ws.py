@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from hub.auth import MAX_SPECTATOR_SESSIONS, SESSION_COOKIE_NAME
+from hub.json_guard import MAX_HUB_JSON_DEPTH
 from hub.settlement_hub import (
     APP_AUTH,
     APP_WORKTREES,
@@ -638,32 +639,85 @@ async def test_all_hub_json_endpoints_reject_deeply_nested_json_400(
         "Content-Type": "application/json",
     }
 
+    expected_detail = f"JSON nesting depth exceeds maximum ({MAX_HUB_JSON_DEPTH})"
+    depth_64_dict_str = ('{"a":' * MAX_HUB_JSON_DEPTH) + "1" + ("}" * MAX_HUB_JSON_DEPTH)
+    depth_65_arr_str = ("[" * (MAX_HUB_JSON_DEPTH + 1)) + ("]" * (MAX_HUB_JSON_DEPTH + 1))
+    depth_65_dict_str = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
     depth_80_str = ("[" * 80) + ("]" * 80)
+    depth_65_arr = depth_65_arr_str.encode("ascii")
+    depth_65_dict = depth_65_dict_str.encode("ascii")
     depth_80 = depth_80_str.encode("ascii")
     depth_3500 = (("[" * 3500) + ("]" * 3500)).encode("ascii")
     depth_25000 = (("[" * 25000) + ("]" * 25000)).encode("ascii")
+    unclosed_3500 = (b'{"a":' + (b"[" * 3500))
+    unclosed_25000 = (b'{"a":' + (b"[" * 25000))
 
-    # 1. POST /api/auth/login (8 KiB cap) -- both raw array and object-wrapped nested payload
-    for payload in (depth_80, depth_3500, ('{"token":"' + owner_token + '","x":' + depth_80_str + "}").encode("ascii")):
+    async def _assert_depth_400(resp: Any, expected_error: str) -> None:
+        assert resp.status == 400
+        body = await resp.json()
+        assert body["error"] == expected_error
+        assert body.get("detail") == expected_detail
+
+    # 1. POST /api/auth/login (8 KiB cap) -- arrays, dicts, unclosed, and object-wrapped valid token
+    for payload in (
+        depth_65_arr,
+        depth_65_dict,
+        depth_80,
+        depth_3500,
+        unclosed_3500,
+        ('{"token":"' + owner_token + '","x":' + depth_64_dict_str + "}").encode("ascii"),
+    ):
         r = await client.post("/api/auth/login", data=payload, headers={"Content-Type": "application/json"})
-        assert r.status == 400
+        await _assert_depth_400(r, "invalid_json")
 
     # 2. POST /api/repos/<id>/actions/<action_id> (64 KiB cap)
-    for payload in (depth_80, depth_3500, ('{"params":{"msg":"ok"},"x":' + depth_80_str + "}").encode("ascii")):
+    # Asserting error == "invalid_json" ensures depth rejection triggers BEFORE downstream "invalid_params".
+    for payload in (
+        depth_65_arr,
+        depth_65_dict,
+        depth_80,
+        depth_3500,
+        unclosed_3500,
+        ('{"params":{"msg":"ok"},"x":' + depth_64_dict_str + "}").encode("ascii"),
+    ):
         r = await client.post("/api/repos/humanoid-robotics/actions/echo_msg", data=payload, headers=hdrs)
-        assert r.status == 400
+        await _assert_depth_400(r, "invalid_json")
 
     # 3. POST /api/repos/<id>/commit-session (256 KiB cap)
-    for payload in (depth_80, depth_25000, ('{"summary":"ok","data":{"x":' + depth_80_str + "}}").encode("ascii")):
+    for payload in (
+        depth_65_arr,
+        depth_65_dict,
+        depth_80,
+        depth_25000,
+        unclosed_25000,
+        ('{"summary":"ok","data":' + depth_64_dict_str + "}").encode("ascii"),
+    ):
         r = await client.post("/api/repos/humanoid-robotics/commit-session", data=payload, headers=hdrs)
-        assert r.status == 400
+        await _assert_depth_400(r, "invalid_json")
 
     # 4. POST /api/repos/<id>/merge (8 KiB cap)
-    for payload in (depth_80, depth_3500, ('{"push":false,"x":' + depth_80_str + "}").encode("ascii")):
+    for payload in (
+        depth_65_arr,
+        depth_65_dict,
+        depth_80,
+        depth_3500,
+        unclosed_3500,
+        ('{"push":false,"x":' + depth_64_dict_str + "}").encode("ascii"),
+    ):
         r = await client.post("/api/repos/humanoid-robotics/merge", data=payload, headers=hdrs)
-        assert r.status == 400
+        await _assert_depth_400(r, "invalid_json")
 
-    # 5. PUT /api/saves/<slot> (2 MiB cap)
-    for payload in (depth_80, depth_25000, ('{"schema":"living-settlement-sim/save/7","x":' + depth_80_str + "}").encode("ascii")):
+    # 5. PUT /api/saves/<slot> (2 MiB cap, async to_thread offload)
+    # Exact boundary depth == 64 succeeds with 200; depth >= 65 fails with deterministic 400.
+    r_ok64 = await client.put("/api/saves/slot_depth64", data=depth_64_dict_str.encode("ascii"), headers=hdrs)
+    assert r_ok64.status == 200
+    for payload in (
+        depth_65_arr,
+        depth_65_dict,
+        depth_80,
+        depth_25000,
+        unclosed_25000,
+        ('{"schema":"living-settlement-sim/save/7","x":' + depth_64_dict_str + "}").encode("ascii"),
+    ):
         r = await client.put("/api/saves/slot_depth", data=payload, headers=hdrs)
-        assert r.status == 400
+        await _assert_depth_400(r, "invalid_save")

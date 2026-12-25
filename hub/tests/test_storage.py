@@ -8,6 +8,13 @@ from pathlib import Path
 
 import pytest
 
+from hub.json_guard import (
+    MAX_HUB_JSON_DEPTH,
+    JsonDepthError,
+    check_json_nesting_depth,
+    check_raw_json_nesting_depth,
+    loads_bounded,
+)
 from hub.storage import (
     MAX_SAVE_BYTES,
     HubStorage,
@@ -121,12 +128,80 @@ def test_storage_records_runs_and_sessions(tmp_path: Path) -> None:
         store.close()
 
 
+def _nested_dict_json(depth: int) -> str:
+    return ('{"a":' * depth) + "1" + ("}" * depth)
+
+
+def _nested_list_json(depth: int) -> str:
+    return ("[" * depth) + ("]" * depth)
+
+
+def test_json_guard_exact_boundaries_dicts_strings_and_unclosed() -> None:
+    # Exact boundary: depth == 64 succeeds for lists, dicts, and alternating containers
+    for raw in (
+        _nested_list_json(MAX_HUB_JSON_DEPTH),
+        _nested_dict_json(MAX_HUB_JSON_DEPTH),
+        ('{"a":[' * (MAX_HUB_JSON_DEPTH // 2)) + "1" + ("]}" * (MAX_HUB_JSON_DEPTH // 2)),
+    ):
+        parsed = loads_bounded(raw)
+        check_json_nesting_depth(parsed)
+
+    # Exact boundary: depth == 65 fails deterministically with JsonDepthError
+    for raw in (
+        _nested_list_json(MAX_HUB_JSON_DEPTH + 1),
+        _nested_dict_json(MAX_HUB_JSON_DEPTH + 1),
+        ('{"a":[' * (MAX_HUB_JSON_DEPTH // 2)) + "[1]" + ("]}" * (MAX_HUB_JSON_DEPTH // 2)),
+        '{"a":' + ("[" * 25000),  # unclosed deep payload: pre-parse rejects before json.loads
+    ):
+        with pytest.raises(JsonDepthError, match=rf"exceeds maximum \({MAX_HUB_JSON_DEPTH}\)"):
+            loads_bounded(raw)
+
+    # Container delimiters inside string literals do not count toward nesting depth
+    str_with_brackets = '{"s":"' + ("[" * 200) + '\\"[[[\\\\"}'
+    assert loads_bounded(str_with_brackets) == {"s": ("[" * 200) + '"[[[\\'}
+    # Escaped backslash immediately before closing quote properly ends string before deep nesting
+    with pytest.raises(JsonDepthError):
+        loads_bounded('{"s":"\\\\","x":' + _nested_dict_json(MAX_HUB_JSON_DEPTH) + "}")
+
+    # Non-standard JSON constants fail closed
+    for bad in ('{"x": NaN}', '{"x": Infinity}', '{"x": -Infinity}'):
+        with pytest.raises(ValueError, match="non-standard JSON constant"):
+            loads_bounded(bad)
+
+    # Post-parse check_json_nesting_depth enforces exact 64/65 boundary and handles wide flat arrays
+    wide_flat = {"items": list(range(10000))}
+    check_json_nesting_depth(wide_flat)
+    nested_65_dict: dict[str, object] = {}
+    cur = nested_65_dict
+    for _ in range(MAX_HUB_JSON_DEPTH):
+        nxt: dict[str, object] = {}
+        cur["a"] = nxt
+        cur = nxt
+    with pytest.raises(JsonDepthError):
+        check_json_nesting_depth(nested_65_dict)
+    with pytest.raises(ValueError):
+        check_raw_json_nesting_depth("{}", max_depth=-1)
+
+
 def test_storage_rejects_deeply_nested_json_depth_and_recursion(tmp_path: Path) -> None:
     store = HubStorage(tmp_path / "hub.db")
     try:
-        for depth in (80, 25000):
-            nested = (("[" * depth) + ("]" * depth)).encode("ascii")
-            with pytest.raises(StorageValidationError):
-                store.put_save("slot_nested", nested)
+        # Exact depth 64 succeeds for both list and dict payloads
+        r_ok = store.put_save("slot_depth64", _nested_dict_json(MAX_HUB_JSON_DEPTH).encode("ascii"))
+        assert r_ok["version"] == 1
+
+        # Exact depth 65, 80, 25000 (both list & dict & unclosed) fail with deterministic detail
+        expected_detail = f"JSON nesting depth exceeds maximum ({MAX_HUB_JSON_DEPTH})"
+        bad_payloads = [
+            _nested_list_json(MAX_HUB_JSON_DEPTH + 1).encode("ascii"),
+            _nested_dict_json(MAX_HUB_JSON_DEPTH + 1).encode("ascii"),
+            _nested_list_json(80).encode("ascii"),
+            _nested_list_json(25000).encode("ascii"),
+            (b'{"a":' + (b"[" * 25000)),
+        ]
+        for payload in bad_payloads:
+            with pytest.raises(StorageValidationError) as exc_info:
+                store.put_save("slot_nested", payload)
+            assert str(exc_info.value) == expected_detail
     finally:
         store.close()

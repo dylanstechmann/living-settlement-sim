@@ -68,9 +68,14 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 		"aerial-workload-study",
 		"follow-me-drone-agent",
 	]
+	var pinned_ids := RobotFleetSim.get_pinned_companion_repo_ids()
+	t.assert_eq(pinned_ids.size(), 11, "get_pinned_companion_repo_ids returns all 11 pinned repos from manifests")
+	t.assert_eq(pinned_ids[0], "humanoid-robotics", "humanoid-robotics is listed first in pinned companion IDs")
 	for rid in companion_ids:
+		t.assert_true(pinned_ids.has(rid), "get_pinned_companion_repo_ids includes %s" % rid)
 		var sha := RobotFleetSim.read_pinned_companion_repo_sha(rid)
 		t.assert_true(RobotFleetSim.is_valid_nonzero_hex_sha(sha), "%s has valid 40-hex pinned SHA" % rid)
+		t.assert_eq(RobotFleetSim.read_pinned_companion_repo_sha(rid), sha, "%s cached pinned SHA matches repeated read" % rid)
 		t.assert_true(sha != anthro_sha, "%s pinned SHA does not match humanoid-robotics Anthro SHA" % rid)
 
 	# read_pinned_companion_summary loads pinned summary JSON safely and rejects traversal/unknown IDs
@@ -314,8 +319,11 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	if sat_pin_card != null and closed_loop_root != null and ms_list != null:
 		t.assert_eq(sat_pin_card.get_parent(), closed_loop_root, "SatDeskPinnedCard is inside ClosedLoopTabRoot (not shared outer VBox)")
 		t.assert_eq(ms_list.get_parent(), closed_loop_root, "MilestoneList is sibling inside ClosedLoopTabRoot")
-		t.assert_eq(str(closed_loop_root.get_parent().name), "Closed-Loop Research", "ClosedLoopTabRoot lives inside Tab 3 Closed-Loop Research")
-		t.assert_true(sat_pin_card.get_index() < ms_list.get_index(), "SatDeskPinnedCard renders above MilestoneList inside Tab 3")
+		var ms_scroll := closed_loop_root.get_parent() as ScrollContainer
+		t.assert_true(ms_scroll != null and str(ms_scroll.name) == "Closed-Loop Research", "ClosedLoopTabRoot lives inside Tab 3 Closed-Loop Research ScrollContainer")
+		if ms_scroll != null:
+			t.assert_true(ms_scroll.follow_focus, "Tab 3 Closed-Loop Research ScrollContainer enables follow_focus for keyboard navigation")
+		t.assert_true(ms_list.get_index() < sat_pin_card.get_index(), "MilestoneList renders above SatDeskPinnedCard inside Tab 3 so interactive controls stay above the fold")
 		# Calling _populate_satellite_lists() must rebuild MilestoneList without deleting SatDeskPinnedCard
 		hud._populate_satellite_lists()
 		t.assert_true(is_instance_valid(sat_pin_card) and sat_pin_card.get_parent() == closed_loop_root, "SatDeskPinnedCard survives _populate_satellite_lists()")
@@ -332,27 +340,67 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_true(stxt.contains("follow-me-drone-agent") and stxt.contains("48 batches") and stxt.contains("10/15"), "SatDeskPinnedLabel shows follow-me-drone-agent R3 SPC and lip-trade counts")
 		t.assert_true(stxt.contains("hardware_readiness: R0") and stxt.contains("nothing_has_flown: true"), "SatDeskPinnedLabel states follow-me-drone-agent R0 and nothing_has_flown boundary")
 
-	# Defensive numeric & SHA fallback helpers handle malformed JSON dicts without throwing
+	# Defensive numeric, string & SHA fallback helpers handle malformed JSON dicts without throwing
 	var malformed := {
 		"n": null,
 		"d": {"nested": 1},
 		"a": [1, 2],
 		"s": "42",
+		"s_pad": "  R0  ",
+		"s_blank": "   \t  ",
 		"b": true,
 		"nan": NAN,
 		"inf": INF,
+		"ninf": -INF,
+		"zero_i": 0,
 		"ok_i": 48,
 		"ok_f": 0.9615,
 	}
 	t.assert_eq(HudController._safe_int(malformed, "ok_i", -1), 48, "_safe_int reads valid int")
 	t.assert_eq(HudController._safe_int(malformed, "ok_f", -1), 0, "_safe_int truncates finite float")
-	for bad_k in ["n", "d", "a", "s", "b", "nan", "inf", "missing"]:
+	for bad_k in ["n", "d", "a", "s", "b", "nan", "inf", "ninf", "missing"]:
 		t.assert_eq(HudController._safe_int(malformed, bad_k, -7), -7, "_safe_int falls back on malformed %s" % bad_k)
 		t.assert_true(absf(HudController._safe_float(malformed, bad_k, -2.5) - (-2.5)) < 0.0001, "_safe_float falls back on malformed %s" % bad_k)
+		t.assert_eq(HudController._safe_int_str(malformed, bad_k), "n/a", "_safe_int_str returns n/a on malformed %s" % bad_k)
+		t.assert_eq(HudController._safe_float_str(malformed, bad_k), "n/a", "_safe_float_str returns n/a on malformed %s" % bad_k)
 	t.assert_true(absf(HudController._safe_float(malformed, "ok_f", 0.0) - 0.9615) < 0.0001, "_safe_float reads valid float")
+	t.assert_true(absf(HudController._safe_float(malformed, "ok_i", 0.0) - 48.0) < 0.0001, "_safe_float accepts TYPE_INT")
+	t.assert_eq(HudController._safe_int_str(malformed, "zero_i"), "0", "_safe_int_str formats explicit zero as 0")
+	t.assert_eq(HudController._safe_int_str(malformed, "ok_i"), "48", "_safe_int_str formats valid int")
+	t.assert_eq(HudController._safe_float_str(malformed, "ok_i", "%.2f"), "48.00", "_safe_float_str formats TYPE_INT")
+	t.assert_eq(HudController._safe_float_str(malformed, "ok_f", "%.4f"), "0.9615", "_safe_float_str formats valid float")
+	t.assert_eq(HudController._safe_str(malformed, "s_pad", "fallback"), "R0", "_safe_str strips valid string")
+	for bad_sk in ["s_blank", "n", "d", "a", "b", "ok_i", "missing"]:
+		t.assert_eq(HudController._safe_str(malformed, bad_sk, "fallback"), "fallback", "_safe_str falls back on %s" % bad_sk)
 	t.assert_eq(HudController._short_pin_sha({}), "unpinned", "_short_pin_sha falls back to unpinned on missing SHA")
 	t.assert_eq(HudController._short_pin_sha({"source_commit_sha": null}), "unpinned", "_short_pin_sha falls back to unpinned on null SHA")
 	t.assert_eq(HudController._short_pin_sha({"source_commit_sha": "02d0fca285ff"}), "02d0fca2", "_short_pin_sha slices 8 chars")
+
+	# Missing/corrupt safety counters MUST render "n/a" (never affirmatively claim "0 eclipse collisions" or "(0 adversarial accepted)")
+	var corrupt_aws := {"source_commit_sha": "1111111111111111111111111111111111111111", "verified_anchors": {"aws_leo_16orbit_eclipse_collisions": null}}
+	var corrupt_fmd := {"source_commit_sha": "2222222222222222222222222222222222222222", "verified_anchors": {"fmd_spc_adversarial_accepted": NAN}, "domain_summary": {}}
+	var sat_corrupt := HudController._format_sat_desk_pinned_bbcode_from({}, corrupt_aws, corrupt_fmd)
+	t.assert_true(sat_corrupt.contains("n/a eclipse collisions"), "missing/null eclipse collisions renders n/a")
+	t.assert_false(sat_corrupt.contains("0 eclipse collisions"), "missing/null eclipse collisions must never render 0")
+	t.assert_true(sat_corrupt.contains("(n/a adversarial accepted)"), "NaN adversarial_accepted renders n/a")
+	t.assert_false(sat_corrupt.contains("(0 adversarial accepted)"), "NaN adversarial_accepted must never render 0")
+	t.assert_true(sat_corrupt.contains("[b]uniStemCourseSimulators[/b]: (offline pin unavailable)"), "partial SatDesk pin failure surfaces per-repo unavailable line")
+
+	# Per-repo partial and full "(offline pin unavailable)" formatting across all pinned cards
+	var bio_partial := HudController._format_womb_and_iris_pinned_bbcode_from(
+		RobotFleetSim.read_pinned_companion_summary("artificial-womb-models"),
+		{}
+	)
+	t.assert_true(bio_partial.contains("54 sources"), "partial BioWing card keeps available AWM pin")
+	t.assert_true(bio_partial.contains("[b]reversible-iris-color-change[/b]: (offline pin unavailable)"), "partial BioWing card reports missing Iris pin")
+	var bio_empty := HudController._format_womb_and_iris_pinned_bbcode_from({}, {})
+	t.assert_true(bio_empty.contains("[b]artificial-womb-models[/b]: (offline pin unavailable)"), "empty BioWing card reports AWM unavailable")
+	t.assert_true(bio_empty.contains("[b]reversible-iris-color-change[/b]: (offline pin unavailable)"), "empty BioWing card reports Iris unavailable")
+	var pen_empty := HudController._format_animal_pen_pinned_bbcode_from({})
+	t.assert_true(pen_empty.contains("[b]dog-walk-potty-machines[/b]: (offline pin unavailable)"), "empty AnimalPen card reports DWPM unavailable")
+	var sat_empty := HudController._format_sat_desk_pinned_bbcode_from({}, {}, {})
+	t.assert_true(sat_empty.contains("[b]aerial-workload-study[/b]: (offline pin unavailable)"), "empty SatDesk card reports AWS unavailable")
+	t.assert_true(sat_empty.contains("[b]follow-me-drone-agent[/b]: (offline pin unavailable)"), "empty SatDesk card reports FMD unavailable")
 
 	# Offline pinned-lab evidence cards must be populated once at modal build time, even when sim == null
 	var hud_no_sim := HudController.new()

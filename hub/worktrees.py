@@ -33,6 +33,7 @@ from hub.feeds import (
     is_valid_anthro_policy_id,
     validate_anthro_policy_bytes,
 )
+from hub.json_guard import JsonDepthError, loads_bounded
 from hub.registry import (
     ActionParamError,
     Registry,
@@ -42,9 +43,7 @@ from hub.registry import (
     resolve_contained_path,
 )
 from hub.storage import (
-    MAX_HUB_JSON_DEPTH,
     HubStorage,
-    check_json_nesting_depth,
     utc_now_iso,
 )
 
@@ -94,21 +93,6 @@ REPO_PROMOTION_DIRECTIONS: dict[str, frozenset[str]] = {
     ),
 }
 ALL_VALID_PROMOTION_DIRECTIONS: frozenset[str] = frozenset().union(*REPO_PROMOTION_DIRECTIONS.values())
-SYNCED_COMPANION_REPO_IDS: tuple[str, ...] = (
-    "humanoid-robotics",
-    "reversible-iris-color-change",
-    "base-editing-hub",
-    "bioprinting-workbench",
-    "anagen",
-    "regen-workbench",
-    "artificial-womb-models",
-    "dog-walk-potty-machines",
-    "uniStemCourseSimulators",
-    "aerial-workload-study",
-    "follow-me-drone-agent",
-)
-MAX_ARTIFACT_JSON_DEPTH = MAX_HUB_JSON_DEPTH
-_check_json_nesting_depth = check_json_nesting_depth
 FORBIDDEN_ANAGEN_COUPLING_SLUG = "-".join(("geroscience", "compound", "atlas"))
 IRIS_FORBIDDEN_POOLING_KEYS = frozenset(
     {
@@ -346,10 +330,6 @@ def _write_experiment_subdir_file_strict(
 def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: bytes) -> tuple[str, Path]:
     """Write legacy telemetry artifact strictly inside <wt_path>/experiments/settlement_artifacts/<filename>."""
     return _write_experiment_subdir_file_strict(wt_path, ARTIFACT_SUBDIR, filename, content_bytes)
-
-
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"non-standard JSON constant not allowed: {token}")
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -1832,10 +1812,11 @@ class WorktreeManager:
         if len(raw_body) > MAX_SESSION_BODY_BYTES:
             raise HubOperationError(413, "payload_too_large", "session payload exceeds 256 KiB")
         try:
-            body = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_json_constant)
-            check_json_nesting_depth(body)
+            body = loads_bounded(raw_body.decode("utf-8"))
+        except JsonDepthError as exc:
+            raise HubOperationError(400, "invalid_json", str(exc)) from exc
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-            raise HubOperationError(400, "invalid_json", f"invalid session JSON: {exc}") from exc
+            raise HubOperationError(400, "invalid_json", "invalid session JSON") from exc
         if not isinstance(body, dict):
             raise HubOperationError(400, "invalid_session", "session body must be a JSON object")
 
@@ -2091,8 +2072,9 @@ class WorktreeManager:
         if len(raw_body) > MAX_ARTIFACT_REQUEST_BYTES:
             raise HubOperationError(413, "payload_too_large", "artifact request exceeds maximum size")
         try:
-            body = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_json_constant)
-            _check_json_nesting_depth(body)
+            body = loads_bounded(raw_body.decode("utf-8"))
+        except JsonDepthError as exc:
+            raise HubOperationError(400, "invalid_json", str(exc)) from exc
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise HubOperationError(400, "invalid_json", "invalid artifact request JSON") from exc
         if not isinstance(body, dict):
@@ -2115,12 +2097,12 @@ class WorktreeManager:
 
         if filename.lower().endswith(".json"):
             try:
-                parsed_content = json.loads(
+                parsed_content = loads_bounded(
                     content,
-                    parse_constant=_reject_json_constant,
                     object_pairs_hook=_reject_duplicate_json_keys,
                 )
-                _check_json_nesting_depth(parsed_content)
+            except JsonDepthError as exc:
+                raise HubOperationError(400, "invalid_artifact_json", str(exc)) from exc
             except (ValueError, RecursionError) as exc:
                 raise HubOperationError(400, "invalid_artifact_json", "artifact .json content is invalid") from exc
             if _contains_raw_save_schema(parsed_content):
@@ -2269,12 +2251,12 @@ class WorktreeManager:
             text = raw_body.decode("utf-8")
             if "\x00" in text:
                 raise ValueError("NUL byte not allowed")
-            bundle = json.loads(
+            bundle = loads_bounded(
                 text,
-                parse_constant=_reject_json_constant,
                 object_pairs_hook=_reject_duplicate_json_keys,
             )
-            _check_json_nesting_depth(bundle)
+        except JsonDepthError as exc:
+            raise HubOperationError(400, "invalid_json", str(exc)) from exc
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise HubOperationError(400, "invalid_json", "invalid promotion bundle JSON") from exc
 
@@ -2664,7 +2646,7 @@ class WorktreeManager:
             "ok": True,
             "generated_at": utc_now_iso(),
             "sim_sha": (await self.resolve_sim_sha()) or "",
-            "synced_companion_ids": list(SYNCED_COMPANION_REPO_IDS),
+            "synced_companion_ids": sorted(pins.keys()),
             "summary": summary_counts,
             "repos": repos_out,
         }

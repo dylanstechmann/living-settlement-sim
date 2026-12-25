@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 from yarl import URL
 
+from hub.json_guard import MAX_HUB_JSON_DEPTH
 from hub.settlement_hub import (
     APP_AUTH,
     APP_TERMINALS,
@@ -24,6 +26,7 @@ from hub.settlement_hub import (
 )
 from hub.terminal import (
     HAS_POSIX_PTY,
+    MAX_WS_FRAME_BYTES,
     VENDOR_MANIFEST_NAME,
     VENDOR_XTERM_DIR,
     load_vendor_xterm_assets,
@@ -466,7 +469,7 @@ async def test_terminal_plain_text_session_limit_missing_repo_and_lab_port_ws(
 
 @pytest.mark.asyncio
 async def test_terminal_ws_drops_deeply_nested_json_without_crashing_pty(
-    tmp_path: Path, aiohttp_client: Any
+    tmp_path: Path, aiohttp_client: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
     if not HAS_POSIX_PTY:
         pytest.skip("POSIX PTY not available on this OS")
@@ -477,27 +480,81 @@ async def test_terminal_ws_drops_deeply_nested_json_without_crashing_pty(
     origin = f"http://{client.host}:{client.port}"
     owner_hdrs = {"Authorization": f"Bearer {owner_token}", "Origin": origin}
 
+    deep_65_dict = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
     deep_80 = '{"a":' + ("[" * 80) + ("]" * 80) + "}"
     deep_25000 = '{"a":' + ("[" * 25000) + ("]" * 25000) + "}"
+    unclosed_25000 = '{"a":' + ("[" * 25000)
+    deep_input_ctrl = (
+        '{"type":"input","data":'
+        + json.dumps('echo DEEP_CTRL_""LEAKED\n')
+        + ',"nested":'
+        + ("[" * MAX_HUB_JSON_DEPTH)
+        + ("]" * MAX_HUB_JSON_DEPTH)
+        + "}"
+    )
+    # Exact boundary depth == 64 (outer dict = 1 + 63 nested arrays = 64) succeeds as valid control input
+    ok_depth_64_ctrl = (
+        '{"type":"input","data":'
+        + json.dumps('echo DEPTH64_""OK\n')
+        + ',"nested":'
+        + ("[" * (MAX_HUB_JSON_DEPTH - 1))
+        + ("]" * (MAX_HUB_JSON_DEPTH - 1))
+        + "}"
+    )
 
-    async with client.ws_connect("/term/demo-repo/ws", headers=owner_hdrs) as ws:
-        # Both depth-80 (> MAX_HUB_JSON_DEPTH) and depth-25000 (RecursionError on Py3.12)
-        # must be dropped cleanly without terminating the PTY or flooding shell stdin.
-        await ws.send_str(deep_80)
-        await ws.send_str(deep_25000)
-        await ws.send_str(json.dumps({"type": "input", "data": 'echo WS_DEPTH_""SURVIVED\n'}))
+    with caplog.at_level(logging.WARNING, logger="settlement_hub.terminal"):
+        async with client.ws_connect("/term/demo-repo/ws", headers=owner_hdrs) as ws:
+            # All depth > 64 frames (dicts, arrays, closed/unclosed, and {"type":"input"} envelopes)
+            # must be dropped cleanly without terminating the PTY or flooding shell stdin.
+            for bad_frame in (
+                deep_65_dict,
+                deep_80,
+                deep_25000,
+                unclosed_25000,
+                deep_input_ctrl,
+                deep_65_dict,
+            ):
+                await ws.send_str(bad_frame)
 
-        buf = ""
+            await ws.send_str(ok_depth_64_ctrl)
+            await ws.send_str(json.dumps({"type": "input", "data": 'echo WS_DEPTH_""SURVIVED\n'}))
+
+            buf = ""
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                msg = await asyncio.wait_for(ws.receive(), timeout=max(0.1, deadline - time.monotonic()))
+                if msg.type == 1:
+                    buf += msg.data
+                    if "WS_DEPTH_SURVIVED" in buf and "DEPTH64_OK" in buf:
+                        break
+                elif msg.type in (8, 257, 258):
+                    break
+            assert "DEPTH64_OK" in buf
+            assert "WS_DEPTH_SURVIVED" in buf
+            assert "DEEP_CTRL_LEAKED" not in buf
+            assert ("[" * 40) not in buf
+            assert not ws.closed
+
+    # Bounded, payload-free warning logs: 6 dropped frames produce at most 3 warning lines and leak zero payload
+    depth_warnings = [rec.getMessage() for rec in caplog.records if "Dropped deeply nested JSON frame" in rec.getMessage()]
+    assert 1 <= len(depth_warnings) <= 3
+    for wmsg in depth_warnings:
+        assert "DEEP_CTRL" not in wmsg
+        assert "[[[[" not in wmsg
+        assert "demo-repo" in wmsg
+
+    # Oversized frame exceeding MAX_WS_FRAME_BYTES is rejected by aiohttp's max_msg_size (1009 MESSAGE_TOO_BIG)
+    async with client.ws_connect("/term/demo-repo/ws", headers=owner_hdrs) as ws_big:
+        await ws_big.send_str("x" * (MAX_WS_FRAME_BYTES + 1024))
+        close_code = None
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            msg = await asyncio.wait_for(ws.receive(), timeout=max(0.1, deadline - time.monotonic()))
-            if msg.type == 1:
-                buf += msg.data
-                if "WS_DEPTH_SURVIVED" in buf:
-                    break
-            elif msg.type in (8, 257, 258):
+            msg = await asyncio.wait_for(ws_big.receive(), timeout=max(0.1, deadline - time.monotonic()))
+            if msg.type == 8:  # WSMsgType.CLOSE
+                close_code = msg.data
                 break
-        assert "WS_DEPTH_SURVIVED" in buf
-        assert ("[" * 40) not in buf
-        assert not ws.closed
+            if msg.type in (257, 258):  # CLOSED / ERROR
+                close_code = ws_big.close_code
+                break
+        assert close_code == 1009
 

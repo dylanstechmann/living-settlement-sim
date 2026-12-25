@@ -11,7 +11,12 @@ import pytest
 
 from hub.registry import validate_registry_data
 from hub.storage import HubStorage
-from hub.tests.conftest import commit_file, init_temp_repo, make_repo_spec
+from hub.tests.conftest import (
+    commit_file,
+    init_temp_repo,
+    make_follow_me_drone_fixture_files,
+    make_repo_spec,
+)
 from hub.worktrees import WorktreeManager
 
 
@@ -38,13 +43,6 @@ def _portfolio_fixture_files() -> dict[str, dict[str, str]]:
             },
             "water_tank_parameters": {"reserve_floor_l": 40.0, "tank_capacity_l": 1200.0},
             "hurricane_squall_day2_sensitivity": {"day2_outage_solar_multiplier": 0.25},
-        },
-    }
-    drone = {
-        "schema": "follow-me-drone-r3-spc-batch-and-lip-trade/1",
-        "scenario_id": "settlement-007",
-        "tag_enclosure_lip_trade_table": {
-            "baseline_geometry": {"baseline_r2_slicer_pla_grams": 13.33},
         },
     }
     o2 = {
@@ -139,9 +137,7 @@ def _portfolio_fixture_files() -> dict[str, dict[str, str]]:
         "rural-florida-agriculture": {
             "examples/settlement-007/multiday-storm-and-30d-nutrient-ledger.json": json.dumps(rural)
         },
-        "follow-me-drone-agent": {
-            "examples/settlement-007/r3-spc-batch-and-lip-trade.json": json.dumps(drone)
-        },
+        "follow-me-drone-agent": make_follow_me_drone_fixture_files(include_baseline_geometry=True),
         "habitat-resource-sandbox": {
             "examples/settlement-007/deep-space-o2-pyrolysis-bosch-trade.json": json.dumps(o2),
             "examples/settlement-007/transient-bus-storage-study.json": json.dumps(tbus),
@@ -202,6 +198,15 @@ async def test_all_seven_portfolio_feed_adapters_match_catalog_anchor_keys(tmp_p
         assert anchors["fl_day2_c_min_kwh"] == 135.421655
         assert anchors["fl_recommended_battery_kwh"] == 140.0
         assert anchors["drone_tag_enclosure_pla_g"] == 13.33
+        assert anchors["fmd_spc_total_batches"] == 48
+        assert anchors["fmd_spc_evaluated_parts"] == 4
+        assert anchors["fmd_spc_adversarial_classes"] == 4
+        assert anchors["fmd_spc_adversarial_accepted"] == 0
+        assert anchors["fmd_lip_trade_rows"] == 15
+        assert anchors["fmd_lip_clearing_rows"] == 10
+        assert anchors["fmd_ops_gate_count"] == 7
+        assert anchors["fmd_ops_task_count"] == 4
+        assert anchors["fmd_ops_capability_count"] == 4
         assert anchors["drone_thrust_stand_petg_g"] == 36.16
         assert anchors["oce_fab_hours_per_week"] == 80.652354
         assert anchors["o2_co2_ceiling_pct"] == 83.095825
@@ -862,3 +867,104 @@ def test_unistem_and_aerial_workload_study_feeds_and_fail_closed(tmp_path: Path)
     assert "aws_leo_16orbit_downlinks_per_day" not in aws_bad_feed["verified_anchors"]
     assert "aws_preflight_check_count" not in aws_bad_feed["verified_anchors"]
     assert aws_bad_feed["data"]["controls_flight"] is False
+
+
+def test_follow_me_drone_feed_and_fail_closed(tmp_path: Path) -> None:
+    from hub.feeds import compute_repo_feed
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    # 1. Fixture WITHOUT baseline_geometry must emit all 9 fmd_* anchors with zero errors
+    fmd_repo = init_temp_repo(
+        ws,
+        "follow-me-drone-agent",
+        make_follow_me_drone_fixture_files(include_baseline_geometry=False),
+    )
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "follow-me-drone-agent",
+                    hub_port=8707,
+                    zone_id="drone_lab",
+                    feed_adapter="follow_me_drone_agent",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    spec = reg.by_id["follow-me-drone-agent"]
+
+    ok_feed = compute_repo_feed(spec, fmd_repo)
+    assert ok_feed["available"] is True
+    assert ok_feed["errors"] == []
+    va = ok_feed["verified_anchors"]
+    assert len(va) == 9
+    assert va["fmd_spc_total_batches"] == 48
+    assert va["fmd_spc_evaluated_parts"] == 4
+    assert va["fmd_spc_adversarial_classes"] == 4
+    assert va["fmd_spc_adversarial_accepted"] == 0
+    assert va["fmd_lip_trade_rows"] == 15
+    assert va["fmd_lip_clearing_rows"] == 10
+    assert va["fmd_ops_gate_count"] == 7
+    assert va["fmd_ops_task_count"] == 4
+    assert va["fmd_ops_capability_count"] == 4
+    assert ok_feed["data"]["hardware_readiness"] == "R0"
+    assert ok_feed["data"]["nothing_has_flown"] is True
+    assert ok_feed["data"]["physical_flight_ready"] is False
+    assert ok_feed["data"]["r3_printed"] is False
+    assert ok_feed["data"]["r5_released"] is False
+    assert ok_feed["data"]["ops_schema"] == "operations-contribution/5"
+
+    # 2. Fail-closed mutations on r3-spc-batch-and-lip-trade.json must error & suppress SPC anchors
+    spc_path = fmd_repo / "examples/settlement-007/r3-spc-batch-and-lip-trade.json"
+    ops_path = fmd_repo / "examples/settlement-007/operations-contribution.json"
+    orig_spc = spc_path.read_text(encoding="utf-8")
+    orig_ops = ops_path.read_text(encoding="utf-8")
+
+    spc_mutations = [
+        lambda d: d.__setitem__("all_cad_parts_unprinted", False),
+        lambda d: d.__setitem__("nothing_has_flown", False),
+        lambda d: d.__setitem__("physical_flight_ready", True),
+        lambda d: d.__setitem__("r3_printed", True),
+        lambda d: d.__setitem__("r5_released", True),
+        lambda d: d["spc_batch_harness"].__setitem__("mutates_repository_state", True),
+        lambda d: d["spc_batch_harness"]["summary"].__setitem__(
+            "all_samples_preserve_r3_false_r5_false_flight_false", False
+        ),
+        lambda d: d["spc_batch_harness"]["summary"].__setitem__("adversarial_samples_accepted", 1),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("auto_applied", True),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("cad_file_modified", True),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("clearing_row_count", 20),
+    ]
+    for mutate in spc_mutations:
+        doc = json.loads(orig_spc)
+        mutate(doc)
+        spc_path.write_text(json.dumps(doc), encoding="utf-8")
+        bad_feed = compute_repo_feed(spec, fmd_repo)
+        assert len(bad_feed["errors"]) >= 1
+        assert "fmd_spc_total_batches" not in bad_feed["verified_anchors"]
+        assert "fmd_lip_clearing_rows" not in bad_feed["verified_anchors"]
+        assert bad_feed["data"]["nothing_has_flown"] is True
+        assert bad_feed["data"]["physical_flight_ready"] is False
+        assert bad_feed["data"]["r3_printed"] is False
+
+    # Restore valid SPC and mutate operations-contribution.json
+    spc_path.write_text(orig_spc, encoding="utf-8")
+    ops_mutations = [
+        lambda d: d.__setitem__("schema", "operations-contribution/4"),
+        lambda d: d.__setitem__("gates", {}),
+        lambda d: d.__setitem__("tasks", "not-a-list"),
+        lambda d: d.__setitem__("capabilities", None),
+    ]
+    for mutate in ops_mutations:
+        doc = json.loads(orig_ops)
+        mutate(doc)
+        ops_path.write_text(json.dumps(doc), encoding="utf-8")
+        bad_ops_feed = compute_repo_feed(spec, fmd_repo)
+        assert len(bad_ops_feed["errors"]) >= 1
+        assert "fmd_ops_gate_count" not in bad_ops_feed["verified_anchors"]
+        assert "fmd_ops_task_count" not in bad_ops_feed["verified_anchors"]
+        assert "fmd_ops_capability_count" not in bad_ops_feed["verified_anchors"]
