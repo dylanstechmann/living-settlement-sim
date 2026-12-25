@@ -381,6 +381,7 @@ def test_resolve_data_dir_priority_and_external_default(tmp_path: Path) -> None:
 
 def test_load_registry_uses_loads_bounded_rejecting_depth_nan_and_overflow(tmp_path: Path) -> None:
     from hub.json_guard import MAX_HUB_JSON_DEPTH
+    from hub.registry import MAX_REGISTRY_BYTES
 
     deep_json = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
     bad_payloads = [
@@ -394,3 +395,14 @@ def test_load_registry_uses_loads_bounded_rejecting_depth_nan_and_overflow(tmp_p
         p.write_text(raw, encoding="utf-8")
         with pytest.raises(RegistryError):
             load_registry(p)
+
+    # Invalid UTF-8 and oversized registry files must raise RegistryError cleanly
+    bad_utf8 = tmp_path / "bad_utf8.json"
+    bad_utf8.write_bytes(b"\xff\xfe{}")
+    with pytest.raises(RegistryError):
+        load_registry(bad_utf8)
+
+    oversized = tmp_path / "oversized.json"
+    oversized.write_bytes(b" " * (MAX_REGISTRY_BYTES + 1))
+    with pytest.raises(RegistryError):
+        load_registry(oversized)

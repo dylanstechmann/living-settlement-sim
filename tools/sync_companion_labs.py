@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
@@ -1169,14 +1170,68 @@ def _extract_follow_me_drone(docs: dict[str, dict[str, Any]]) -> tuple[dict[str,
 
 
 GCA_REQUIRED_STATUS = "review_navigation_and_decision_branches_not_drug_or_evidence_ranking"
-_GCA_NO_HUMAN_ADMIN_RE = re.compile(r"\b(?:no|not)\b.*\bhuman administration\b", re.ASCII)
+_GCA_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
+_GCA_CLAUSE_SPLIT_RE = re.compile(r"[.;]+")
+_GCA_PROHIBIT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:no|none\s+of(?:\s+(?:the|these))?)\s+(?:[a-z0-9_-]+(?:\s+or\s+|\s+)){1,5}"
+        r"(?:is|are)\s+(?:selected|approved|authorized|intended|recommended|permitted)\s+for\s+human\s+administration\b",
+        re.ASCII,
+    ),
+    re.compile(
+        r"\bnot\s+(?:selected|approved|authorized|intended|recommended|cleared|permitted|allowed|for)\s+"
+        r"(?:for\s+)?human\s+administration\b",
+        re.ASCII,
+    ),
+    re.compile(r"\b(?:no|prohibits?|forbids?|excludes?|bars?)\s+human\s+administration\b", re.ASCII),
+    re.compile(
+        r"\bhuman\s+administration\s+(?:is|remains)\s+(?:prohibited|forbidden|excluded|disallowed|barred|"
+        r"not\s+(?:selected|approved|authorized|permitted|intended|recommended|allowed))\b",
+        re.ASCII,
+    ),
+)
+_GCA_AFFIRMATIVE_ADMIN_RE = re.compile(
+    r"\b(?:selected|approved|authorized|intended|recommended|cleared|permitted|allowed)\s+for\s+human\s+administration\b|"
+    r"\bhuman\s+administration\s+(?:is|remains)\s+(?:selected|approved|authorized|permitted|allowed|recommended)\b",
+    re.ASCII,
+)
+
+
+def _gca_limits_prohibit_human_admin(clean_limits: list[str]) -> bool:
+    has_prohibition = False
+    for lim in clean_limits:
+        for raw_clause in _GCA_CLAUSE_SPLIT_RE.split(lim.lower()):
+            clause = raw_clause.strip()
+            if not clause:
+                continue
+            if any(pat.search(clause) for pat in _GCA_PROHIBIT_PATTERNS):
+                has_prohibition = True
+            elif _GCA_AFFIRMATIVE_ADMIN_RE.search(clause):
+                return False
+    return has_prohibition
+
+
+def _gca_valid_rel_path(raw_path: Any) -> str:
+    if (
+        not isinstance(raw_path, str)
+        or not raw_path
+        or raw_path != raw_path.strip()
+        or len(raw_path) > 240
+        or not _is_printable_ascii(raw_path)
+    ):
+        raise ValueError("geroscience-compound-atlas input_provenance requires trimmed printable ASCII path")
+    if raw_path.startswith("/") or "\\" in raw_path or ".." in raw_path.split("/"):
+        raise ValueError("geroscience-compound-atlas input_provenance path must be a safe repo-relative POSIX path")
+    if _has_host_path(raw_path):
+        raise ValueError("geroscience-compound-atlas input_provenance path must not contain host path tokens")
+    return raw_path
 
 
 def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     cat = docs["site/research-catalog.json"]
 
     sv = cat.get("schema_version")
-    if isinstance(sv, bool) or sv != 1:
+    if isinstance(sv, bool) or not isinstance(sv, int) or sv != 1:
         raise ValueError(f"geroscience-compound-atlas requires schema_version == 1, got {sv!r}")
     if cat.get("status") != GCA_REQUIRED_STATUS:
         raise ValueError(f"geroscience-compound-atlas unexpected status={cat.get('status')!r}")
@@ -1184,12 +1239,15 @@ def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tupl
     raw_date = cat.get("snapshot_date")
     if (
         not isinstance(raw_date, str)
-        or not raw_date.strip()
-        or len(raw_date.strip()) > 32
-        or not _is_printable_ascii(raw_date.strip())
+        or raw_date != raw_date.strip()
+        or _GCA_ISO_DATE_RE.fullmatch(raw_date) is None
     ):
-        raise ValueError("geroscience-compound-atlas requires non-empty printable ASCII snapshot_date")
-    snapshot_date = raw_date.strip()
+        raise ValueError("geroscience-compound-atlas requires valid YYYY-MM-DD snapshot_date")
+    try:
+        date.fromisoformat(raw_date)
+    except ValueError as exc:
+        raise ValueError("geroscience-compound-atlas snapshot_date must be a valid calendar date") from exc
+    snapshot_date = raw_date
 
     programs = cat.get("programs")
     if not isinstance(programs, list) or not programs:
@@ -1202,16 +1260,16 @@ def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tupl
         raw_pid = pr.get("id")
         if (
             not isinstance(raw_pid, str)
-            or not raw_pid.strip()
-            or len(raw_pid.strip()) > 80
-            or not _is_printable_ascii(raw_pid.strip())
+            or not raw_pid
+            or raw_pid != raw_pid.strip()
+            or len(raw_pid) > 80
+            or not _is_printable_ascii(raw_pid)
         ):
-            raise ValueError("geroscience-compound-atlas program requires printable ASCII string id")
-        pid = raw_pid.strip()
-        if pid in seen_programs:
-            raise ValueError(f"geroscience-compound-atlas duplicate program id {pid!r}")
-        seen_programs.add(pid)
-        program_ids.append(pid)
+            raise ValueError("geroscience-compound-atlas program requires trimmed printable ASCII string id")
+        if raw_pid in seen_programs:
+            raise ValueError(f"geroscience-compound-atlas duplicate program id {raw_pid!r}")
+        seen_programs.add(raw_pid)
+        program_ids.append(raw_pid)
 
     records = cat.get("records")
     if not isinstance(records, list) or not records:
@@ -1228,19 +1286,17 @@ def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tupl
         for label, raw_val in (("id", raw_rid), ("dataset_id", raw_ds), ("graph_role", raw_role)):
             if (
                 not isinstance(raw_val, str)
-                or not raw_val.strip()
-                or len(raw_val.strip()) > 80
-                or not _is_printable_ascii(raw_val.strip())
+                or not raw_val
+                or raw_val != raw_val.strip()
+                or len(raw_val) > 80
+                or not _is_printable_ascii(raw_val)
             ):
-                raise ValueError(f"geroscience-compound-atlas record requires printable ASCII string {label}")
-        rid = raw_rid.strip()
-        ds_id = raw_ds.strip()
-        g_role = raw_role.strip()
-        if rid in seen_record_ids:
-            raise ValueError(f"geroscience-compound-atlas duplicate record id {rid!r}")
-        seen_record_ids.add(rid)
-        dataset_ids_set.add(ds_id)
-        observed_roles[g_role] = observed_roles.get(g_role, 0) + 1
+                raise ValueError(f"geroscience-compound-atlas record requires trimmed printable ASCII string {label}")
+        if raw_rid in seen_record_ids:
+            raise ValueError(f"geroscience-compound-atlas duplicate record id {raw_rid!r}")
+        seen_record_ids.add(raw_rid)
+        dataset_ids_set.add(raw_ds)
+        observed_roles[raw_role] = observed_roles.get(raw_role, 0) + 1
 
     raw_role_counts = cat.get("role_counts")
     if not isinstance(raw_role_counts, dict) or not raw_role_counts:
@@ -1249,38 +1305,51 @@ def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tupl
     for rk, rv in raw_role_counts.items():
         if (
             not isinstance(rk, str)
-            or not rk.strip()
-            or len(rk.strip()) > 80
-            or not _is_printable_ascii(rk.strip())
+            or not rk
+            or rk != rk.strip()
+            or len(rk) > 80
+            or not _is_printable_ascii(rk)
         ):
-            raise ValueError("geroscience-compound-atlas role_counts keys must be printable ASCII strings")
-        parsed_role_counts[rk.strip()] = _require_nonneg_int(rv, f"gca role_counts.{rk}")
+            raise ValueError("geroscience-compound-atlas role_counts keys must be trimmed printable ASCII strings")
+        if rk in parsed_role_counts:
+            raise ValueError(f"geroscience-compound-atlas duplicate role_counts key {rk!r}")
+        parsed_role_counts[rk] = _require_nonneg_int(rv, f"gca role_counts.{rk}")
     if parsed_role_counts != observed_roles:
         raise ValueError("geroscience-compound-atlas role_counts must match observed record graph_role tally")
 
-    if "role_definitions" in cat:
-        role_defs = cat.get("role_definitions")
-        if not isinstance(role_defs, dict) or not set(parsed_role_counts.keys()).issubset(set(role_defs.keys())):
-            raise ValueError("geroscience-compound-atlas role_definitions must cover all role_counts keys")
+    role_defs = cat.get("role_definitions")
+    if not isinstance(role_defs, dict) or not role_defs:
+        raise ValueError("geroscience-compound-atlas requires non-empty role_definitions dict")
+    for rdk, rdv in role_defs.items():
+        if (
+            not isinstance(rdk, str)
+            or not rdk
+            or rdk != rdk.strip()
+            or len(rdk) > 80
+            or not _is_printable_ascii(rdk)
+        ):
+            raise ValueError("geroscience-compound-atlas role_definitions keys must be trimmed printable ASCII strings")
+        if not isinstance(rdv, str) or not rdv.strip() or not _is_printable_ascii(rdv.strip()):
+            raise ValueError("geroscience-compound-atlas role_definitions values must be non-empty printable ASCII strings")
+    if not set(parsed_role_counts.keys()).issubset(set(role_defs.keys())):
+        raise ValueError("geroscience-compound-atlas role_definitions must cover all role_counts keys")
 
     input_prov = cat.get("input_provenance")
     if not isinstance(input_prov, list) or not input_prov:
         raise ValueError("geroscience-compound-atlas requires non-empty input_provenance list")
+    seen_prov_paths: set[str] = set()
     for ip in input_prov:
         if not isinstance(ip, dict):
             raise ValueError("geroscience-compound-atlas input_provenance entry must be a dict")
-        raw_path = ip.get("path")
-        if (
-            not isinstance(raw_path, str)
-            or not raw_path.strip()
-            or not _is_printable_ascii(raw_path.strip())
-        ):
-            raise ValueError("geroscience-compound-atlas input_provenance requires printable ASCII path")
+        prov_path = _gca_valid_rel_path(ip.get("path"))
+        if prov_path in seen_prov_paths:
+            raise ValueError(f"geroscience-compound-atlas duplicate input_provenance path {prov_path!r}")
+        seen_prov_paths.add(prov_path)
         if not is_hex(ip.get("sha256"), 64):
             raise ValueError("geroscience-compound-atlas input_provenance requires 64-hex sha256")
         arc_limits = ip.get("archive_limits")
         if not isinstance(arc_limits, list) or not arc_limits:
-            raise ValueError("geroscience-compound-atlas input_provenance requires non-empty archive_limits list")
+            raise ValueError("geroscience-compound-atlas requires non-empty archive_limits list")
         for al in arc_limits:
             if not isinstance(al, str) or not al.strip() or not _is_printable_ascii(al.strip()):
                 raise ValueError("geroscience-compound-atlas archive_limits entries must be printable ASCII strings")
@@ -1293,7 +1362,7 @@ def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tupl
         if not isinstance(lim, str) or not lim.strip() or not _is_printable_ascii(lim.strip()):
             raise ValueError("geroscience-compound-atlas limits entries must be printable ASCII strings")
         clean_limits.append(lim.strip())
-    if not any(_GCA_NO_HUMAN_ADMIN_RE.search(lim.lower()) for lim in clean_limits):
+    if not _gca_limits_prohibit_human_admin(clean_limits):
         raise ValueError("geroscience-compound-atlas limits must explicitly prohibit human administration")
 
     dataset_ids = sorted(dataset_ids_set)

@@ -194,7 +194,7 @@ The hub is designed to run locally on a personal laptop or workstation with zero
 ## Running Hub Tests
 
 ```bash
-# Hub Python unit & integration tests (146 tests, including M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync & ledger, M12 showcase sync, M13/M14 companion expansion, M15 Hub JSON depth hardening & follow-me-drone-agent pin/feed, M16 Wave 16 uniStem, geroscience-compound-atlas pin/feed, Iris stress parity, loads_bounded sync/registry hardening & Windows launchers)
+# Hub Python unit & integration tests (147 tests, including M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync & ledger, M12 showcase sync, M13/M14 companion expansion, M15 Hub JSON depth hardening & follow-me-drone-agent pin/feed, M16 Wave 16 uniStem, geroscience-compound-atlas pin/feed, anagen live-feed isolation, Iris stress parity, loads_bounded sync/registry hardening & Windows launchers)
 uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
 # Playwright live hub + Godot web E2E test (isolated temporary git repos)

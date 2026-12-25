@@ -1441,21 +1441,39 @@ def test_geroscience_compound_atlas_feed_and_fail_closed(tmp_path: Path) -> None
     mutators = [
         lambda d: d.__setitem__("schema_version", 2),
         lambda d: d.__setitem__("schema_version", True),
+        lambda d: d.__setitem__("schema_version", 1.0),
         lambda d: d.__setitem__("status", "drug_ranking_v1"),
         lambda d: d.__setitem__("snapshot_date", ""),
         lambda d: d.__setitem__("snapshot_date", "2026-10-09\x07"),
+        lambda d: d.__setitem__("snapshot_date", "not-a-date"),
+        lambda d: d.__setitem__("snapshot_date", "2026-99-99"),
         lambda d: d.__setitem__("programs", []),
         lambda d: d["programs"].append({"id": d["programs"][0]["id"]}),
+        lambda d: d["programs"][0].__setitem__("id", " " + d["programs"][0]["id"] + " "),
         lambda d: d.__setitem__("records", []),
         lambda d: d["records"].append(dict(d["records"][0])),
+        lambda d: d["records"][0].__setitem__("id", " " + d["records"][0]["id"] + " "),
         lambda d: d["role_counts"].__setitem__("unvalidated_comparison", 99),
         lambda d: d["role_counts"].__setitem__("identity_reference_only", True),
+        lambda d: d.__setitem__(
+            "role_counts",
+            {**d["role_counts"], "unvalidated_comparison": 999, " unvalidated_comparison ": 14},
+        ),
+        lambda d: d.pop("role_definitions"),
         lambda d: d["role_definitions"].pop("identity_reference_only"),
+        lambda d: d["role_definitions"].__setitem__("identity_reference_only", ""),
+        lambda d: d["input_provenance"].append(dict(d["input_provenance"][0])),
+        lambda d: d["input_provenance"][0].__setitem__("path", "../../etc/passwd"),
+        lambda d: d["input_provenance"][0].__setitem__("path", "/" + "home/user/secret.json"),
         lambda d: d["input_provenance"][0].__setitem__("sha256", "not-a-sha"),
         lambda d: d["input_provenance"][0].__setitem__("sha256", "A" * 64),
         lambda d: d["input_provenance"][0].__setitem__("archive_limits", []),
         lambda d: d.__setitem__("limits", ["General limit without administration clause."]),
         lambda d: d.__setitem__("limits", ["Selected for human administration."]),
+        lambda d: d.__setitem__("limits", ["Not tested in rodents; selected for human administration."]),
+        lambda d: d.__setitem__("limits", ["Not tested in rodents, selected for human administration."]),
+        lambda d: d.__setitem__("limits", ["No delay before human administration."]),
+        lambda d: d["limits"].append("Program X is approved for human administration."),
     ]
     for idx, mutate in enumerate(mutators):
         doc = json.loads(orig_cat)
@@ -1469,6 +1487,19 @@ def test_geroscience_compound_atlas_feed_and_fail_closed(tmp_path: Path) -> None
         assert bad_feed["data"]["clinical_or_therapeutic_authorized"] is False
         assert bad_feed["data"]["simulation_only"] is True
 
+    # Valid alternative explicit prohibition phrasings succeed cleanly
+    for alt_limit in (
+        "Human administration is prohibited.",
+        "Prohibits human administration.",
+        "None of these programs are selected for human administration.",
+    ):
+        doc = json.loads(orig_cat)
+        doc["limits"] = [alt_limit]
+        cat_path.write_text(json.dumps(doc), encoding="utf-8")
+        alt_feed = compute_repo_feed(spec, gca_repo)
+        assert alt_feed["errors"] == [], f"Expected valid prohibition phrasing to pass: {alt_limit!r}"
+        assert alt_feed["verified_anchors"]["gca_program_count"] == 10
+
     # Depth-65 and float overflow must fail closed cleanly too
     for raw_bad in (
         ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1)),
@@ -1478,3 +1509,72 @@ def test_geroscience_compound_atlas_feed_and_fail_closed(tmp_path: Path) -> None
         bad_feed = compute_repo_feed(spec, gca_repo)
         assert len(bad_feed["errors"]) >= 1
         assert bad_feed["verified_anchors"] == {}
+
+
+def test_anagen_live_feed_enforces_cross_atlas_isolation(tmp_path: Path) -> None:
+    from hub.feeds import compute_repo_feed
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    vdphl_rel = "docs/data/vdphl01.json"
+    chk_rel = "examples/settlement-007/owner-review-refresh-checklist.json"
+    valid_vdphl = {
+        "id": "vdphl01",
+        "status": "results-reported",
+        "registryIds": ["NCT06724614", "NCT06972264"],
+        "review": {"date": "2026-10-03", "sources": ["s1", "s2", "s3"]},
+    }
+    valid_chk = {
+        "schema": "anagen-owner-review-refresh-checklist/1",
+        "as_of_date": "2026-12-02",
+        "summary": {
+            "atlas_2026_09_28_entry_count": 21,
+            "atlas_2026_11_12_entry_count": 18,
+            "earliest_days_remaining": 25,
+            "imminent_deadlines_within_30_days": 2,
+        },
+    }
+    anagen_repo = init_temp_repo(
+        ws,
+        "anagen",
+        {
+            vdphl_rel: json.dumps(valid_vdphl),
+            chk_rel: json.dumps(valid_chk),
+        },
+    )
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "anagen",
+                    hub_port=8712,
+                    zone_id="regen_lab",
+                    feed_adapter="anagen",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    spec = reg.by_id["anagen"]
+    forbidden_slug = "geroscience" + "-compound-atlas"
+
+    ok_feed = compute_repo_feed(spec, anagen_repo)
+    assert ok_feed["errors"] == []
+    assert ok_feed["verified_anchors"]["anagen_vdphl01_registry_study_count"] == 2
+    assert ok_feed["verified_anchors"]["anagen_atlas_2026_09_28_entries"] == 21
+
+    # Contaminate vdphl01.json -> fail closed & withhold vdphl anchors
+    bad_vdphl = {**valid_vdphl, "note": f"cross-link to {forbidden_slug}"}
+    (anagen_repo / vdphl_rel).write_text(json.dumps(bad_vdphl), encoding="utf-8")
+    f_bad1 = compute_repo_feed(spec, anagen_repo)
+    assert any("cross-atlas" in e for e in f_bad1["errors"])
+    assert "anagen_vdphl01_registry_study_count" not in f_bad1["verified_anchors"]
+
+    # Restore vdphl01.json and contaminate checklist -> fail closed & withhold checklist anchors
+    (anagen_repo / vdphl_rel).write_text(json.dumps(valid_vdphl), encoding="utf-8")
+    bad_chk = {**valid_chk, "notes": [f"see {forbidden_slug.upper()}"]}
+    (anagen_repo / chk_rel).write_text(json.dumps(bad_chk), encoding="utf-8")
+    f_bad2 = compute_repo_feed(spec, anagen_repo)
+    assert any("cross-atlas" in e for e in f_bad2["errors"])
+    assert "anagen_atlas_2026_09_28_entries" not in f_bad2["verified_anchors"]

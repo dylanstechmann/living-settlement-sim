@@ -2363,20 +2363,32 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
     mutators = [
         lambda d: d.__setitem__("schema_version", 2),
         lambda d: d.__setitem__("schema_version", True),
+        lambda d: d.__setitem__("schema_version", 1.0),
         lambda d: d.__setitem__("status", "drug_ranking"),
         lambda d: d.__setitem__("snapshot_date", ""),
         lambda d: d.__setitem__("snapshot_date", "2026-10-09\x07"),
+        lambda d: d.__setitem__("snapshot_date", "2026-99-99"),
         lambda d: d.__setitem__("programs", []),
         lambda d: d["programs"].append({"id": d["programs"][0]["id"]}),
         lambda d: d.__setitem__("records", []),
         lambda d: d["records"].append(dict(d["records"][0])),
         lambda d: d["role_counts"].__setitem__("unvalidated_comparison", 99),
         lambda d: d["role_counts"].__setitem__("identity_reference_only", True),
+        lambda d: d.__setitem__(
+            "role_counts",
+            {**d["role_counts"], "unvalidated_comparison": 999, " unvalidated_comparison ": 14},
+        ),
+        lambda d: d.pop("role_definitions"),
         lambda d: d["role_definitions"].pop("identity_reference_only"),
         lambda d: d["input_provenance"][0].__setitem__("sha256", "badsha"),
+        lambda d: d["input_provenance"].append(dict(d["input_provenance"][0])),
+        lambda d: d["input_provenance"][0].__setitem__("path", "../../etc/passwd"),
         lambda d: d["input_provenance"][0].__setitem__("archive_limits", []),
         lambda d: d.__setitem__("limits", ["Generic limit without administration boundary."]),
         lambda d: d.__setitem__("limits", ["Program selected for human administration."]),
+        lambda d: d.__setitem__("limits", ["Not tested in rodents; selected for human administration."]),
+        lambda d: d.__setitem__("limits", ["No delay before human administration."]),
+        lambda d: d["limits"].append("Program X is approved for human administration."),
     ]
     for idx, mutate in enumerate(mutators):
         bad_obj = json.loads(orig_cat)
@@ -2395,6 +2407,29 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
             )
             == 1
         ), f"Expected fail-closed exit 1 for GCA mutation {idx}"
+
+    # Direct extractor parity checks for whitespace-padded IDs, empty role_definitions values, and valid alt phrasings
+    for direct_mutate in (
+        lambda d: d.__setitem__("snapshot_date", "not-a-date"),
+        lambda d: d["programs"][0].__setitem__("id", " " + d["programs"][0]["id"] + " "),
+        lambda d: d["records"][0].__setitem__("id", " " + d["records"][0]["id"] + " "),
+        lambda d: d["role_definitions"].__setitem__("identity_reference_only", ""),
+        lambda d: d.__setitem__("limits", ["Not tested in rodents, selected for human administration."]),
+    ):
+        bad_obj = json.loads(orig_cat)
+        direct_mutate(bad_obj)
+        with pytest.raises(ValueError):
+            sync_companion_labs._extract_geroscience_compound_atlas({cat_rel: bad_obj})
+
+    for alt_limit in (
+        "Human administration is prohibited.",
+        "Prohibits human administration.",
+        "None of these programs are selected for human administration.",
+    ):
+        ok_obj = json.loads(orig_cat)
+        ok_obj["limits"] = [alt_limit]
+        a_alt, _ds_alt = sync_companion_labs._extract_geroscience_compound_atlas({cat_rel: ok_obj})
+        assert a_alt["gca_program_count"] == 10
 
     # Depth-65 and float overflow fail closed cleanly
     for idx, raw_bad in enumerate(

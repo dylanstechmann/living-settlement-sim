@@ -513,17 +513,19 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	# Per-repo partial and full "(offline pin unavailable)" formatting across all pinned cards
 	var bp_empty := HudController._format_bioprint_pinned_bbcode_from({})
 	t.assert_true(bp_empty.contains("[b]bioprinting-workbench[/b]: (offline pin unavailable)"), "empty Bioprint card reports unavailable")
-	var bp_corrupt := HudController._format_bioprint_pinned_bbcode_from({"verified_anchors": {"bioprint_hypothesis_count": null}})
-	t.assert_true(bp_corrupt.contains("(unpinned)") and bp_corrupt.contains("n/a hypotheses"), "corrupt Bioprint card renders unpinned and n/a")
+	var bp_corrupt := HudController._format_bioprint_pinned_bbcode_from({"verified_anchors": {"bioprint_hypothesis_count": null, "bioprint_exchange_query_count": 1.0e30}, "domain_summary": {"publication_review_status": "bad" + String.chr(7) + "x"}})
+	t.assert_true(bp_corrupt.contains("(unpinned)") and bp_corrupt.contains("n/a hypotheses") and bp_corrupt.contains("n/a queries") and bp_corrupt.contains("review: unknown"), "corrupt Bioprint card renders unpinned, n/a on overflow floats, and unknown on control chars")
+	t.assert_true(_is_pure_ascii(bp_corrupt), "corrupt Bioprint card stays pure ASCII")
 
 	var rg_empty := HudController._format_regen_and_anagen_pinned_bbcode_from({}, {})
 	t.assert_true(rg_empty.contains("[b]regen-workbench[/b]: (offline pin unavailable)"), "empty Regen card reports regen unavailable")
 	t.assert_true(rg_empty.contains("[b]anagen[/b]: (offline pin unavailable)"), "empty Regen card reports anagen unavailable")
 	var rg_corrupt := HudController._format_regen_and_anagen_pinned_bbcode_from(
-		{"verified_anchors": {"regen_virtual_cell_adapter_count": NAN}},
-		{"source_commit_sha": null, "verified_anchors": {"anagen_imminent_deadlines_30d": null}}
+		{"verified_anchors": {"regen_virtual_cell_adapter_count": NAN}, "domain_summary": {"evidence_tier_ceiling": "bad" + String.chr(0x2014)}},
+		{"source_commit_sha": null, "verified_anchors": {"anagen_imminent_deadlines_30d": null}, "domain_summary": {}}
 	)
-	t.assert_true(rg_corrupt.contains("n/a virtual-cell adapters") and rg_corrupt.contains("imminent 30d: n/a") and rg_corrupt.contains("(unpinned)"), "corrupt Regen/Anagen card renders n/a and unpinned")
+	t.assert_true(rg_corrupt.contains("n/a virtual-cell adapters") and rg_corrupt.contains("tier ceiling: unknown") and rg_corrupt.contains("imminent 30d: n/a") and rg_corrupt.contains("(unpinned)"), "corrupt Regen/Anagen card renders n/a, unknown on non-ASCII/missing fields, and unpinned")
+	t.assert_true(_is_pure_ascii(rg_corrupt), "corrupt Regen/Anagen card stays pure ASCII")
 
 	var bio_partial := HudController._format_womb_and_iris_pinned_bbcode_from(
 		RobotFleetSim.read_pinned_companion_summary("artificial-womb-models"),
@@ -542,10 +544,11 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	var bio_corrupt := HudController._format_womb_and_iris_pinned_bbcode_from(
 		{},
 		{},
-		{"verified_anchors": {"beh_loci_count": null}},
-		{"verified_anchors": {"gca_program_count": NAN, "gca_record_count": null}, "domain_summary": {}}
+		{"verified_anchors": {"beh_loci_count": null}, "domain_summary": {}},
+		{"verified_anchors": {"gca_program_count": NAN, "gca_record_count": null, "gca_dataset_count": 1.0e30}, "domain_summary": {}}
 	)
-	t.assert_true(bio_corrupt.contains("n/a loci") and bio_corrupt.contains("n/a programs") and bio_corrupt.contains("n/a records"), "corrupt BioWing BEH/GCA card renders n/a")
+	t.assert_true(bio_corrupt.contains("n/a loci (unknown,") and bio_corrupt.contains("n/a programs") and bio_corrupt.contains("n/a records") and bio_corrupt.contains("n/a datasets"), "corrupt BioWing BEH/GCA card renders n/a and unknown assembly")
+	t.assert_false(bio_corrupt.contains("GRCh38"), "corrupt BioWing BEH card never fabricates GRCh38 assembly when missing")
 
 	var pen_empty := HudController._format_animal_pen_pinned_bbcode_from({})
 	t.assert_true(pen_empty.contains("[b]dog-walk-potty-machines[/b]: (offline pin unavailable)"), "empty AnimalPen card reports DWPM unavailable")

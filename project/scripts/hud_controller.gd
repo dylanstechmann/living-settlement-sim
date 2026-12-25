@@ -11387,13 +11387,21 @@ static func _format_offline_wb_sync_lines(synced_ids: Array[String]) -> PackedSt
 	return out
 
 
+static func _is_printable_ascii(s: String) -> bool:
+	for i in range(s.length()):
+		var code := s.unicode_at(i)
+		if code < 32 or code > 126:
+			return false
+	return true
+
+
 static func _safe_int_str(d: Dictionary, key: String, unavailable: String = "n/a") -> String:
 	var v: Variant = d.get(key, null)
 	if typeof(v) == TYPE_INT:
 		return str(int(v))
 	if typeof(v) == TYPE_FLOAT:
 		var fv := float(v)
-		if is_finite(fv):
+		if is_finite(fv) and absf(fv) <= 9.0e15:
 			return str(int(fv))
 	return unavailable
 
@@ -11413,7 +11421,7 @@ static func _safe_str(d: Dictionary, key: String, fallback: String = "") -> Stri
 	var v: Variant = d.get(key, null)
 	if typeof(v) == TYPE_STRING:
 		var s := str(v).strip_edges()
-		if not s.is_empty():
+		if not s.is_empty() and _is_printable_ascii(s):
 			return s
 	return fallback
 
@@ -11458,7 +11466,7 @@ static func _format_bioprint_pinned_bbcode_from(bp: Dictionary) -> String:
 				_safe_int_str(va, "bioprint_hypothesis_count"),
 				_safe_int_str(va, "bioprint_exchange_artifact_count"),
 				_safe_int_str(va, "bioprint_exchange_query_count"),
-				_escape_bbcode(_safe_str(ds, "publication_review_status", "not-approved")),
+				_escape_bbcode(_safe_str(ds, "publication_review_status", "unknown")),
 			]
 		)
 	else:
@@ -11483,7 +11491,7 @@ static func _format_regen_and_anagen_pinned_bbcode_from(regen: Dictionary, anage
 				_escape_bbcode(r_sha),
 				_safe_int_str(r_va, "regen_virtual_cell_adapter_count"),
 				_safe_int_str(r_va, "regen_unique_adapter_ids"),
-				_escape_bbcode(_safe_str(r_ds, "evidence_tier_ceiling", "in_silico_or_synthetic_only")),
+				_escape_bbcode(_safe_str(r_ds, "evidence_tier_ceiling", "unknown")),
 			]
 		)
 	else:
@@ -11495,7 +11503,7 @@ static func _format_regen_and_anagen_pinned_bbcode_from(regen: Dictionary, anage
 		lines.append(
 			"  - [b]anagen[/b] (%s): %s %s (%s trials, %s sources) | atlas entries %s/%s | imminent 30d: %s | authorizing: false, owner approval required" % [
 				_escape_bbcode(a_sha),
-				_escape_bbcode(_safe_str(a_ds, "vdphl01_id", "vdphl01")),
+				_escape_bbcode(_safe_str(a_ds, "vdphl01_id", "unknown")),
 				_escape_bbcode(_safe_str(a_ds, "vdphl01_status", "unknown")),
 				_safe_int_str(a_va, "anagen_vdphl01_registry_study_count"),
 				_safe_int_str(a_va, "anagen_vdphl01_source_count"),
@@ -11563,7 +11571,7 @@ static func _format_womb_and_iris_pinned_bbcode_from(
 			"  - [b]base-editing-hub[/b] (%s): %s loci (%s, Ensembl %s), %s studies, %s observations, %s fixtures | guide_design: false, non-clinical" % [
 				_escape_bbcode(b_sha),
 				_safe_int_str(b_va, "beh_loci_count"),
-				_escape_bbcode(_safe_str(b_ds, "assembly", "GRCh38")),
+				_escape_bbcode(_safe_str(b_ds, "assembly", "unknown")),
 				_safe_int_str(b_va, "beh_ensembl_release"),
 				_safe_int_str(b_va, "beh_study_count"),
 				_safe_int_str(b_va, "beh_observation_count"),
