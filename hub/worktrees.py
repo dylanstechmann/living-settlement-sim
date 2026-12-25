@@ -15,12 +15,13 @@ import stat
 import time
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from hub.feeds import (
     MAX_ANTHRO_POLICY_BYTES,
+    MAX_FEED_META_BYTES,
     _get_cached_policy_meta,
     _put_cached_policy_meta,
     _read_regular_file_bounded,
@@ -33,6 +34,7 @@ from hub.feeds import (
     is_valid_anthro_policy_id,
     validate_anthro_policy_bytes,
 )
+from hub.json_guard import JsonDepthError, loads_bounded
 from hub.registry import (
     ActionParamError,
     Registry,
@@ -41,7 +43,10 @@ from hub.registry import (
     bind_action_argv,
     resolve_contained_path,
 )
-from hub.storage import HubStorage, utc_now_iso
+from hub.storage import (
+    HubStorage,
+    utc_now_iso,
+)
 
 LOGGER = logging.getLogger("settlement_hub.worktrees")
 
@@ -89,40 +94,6 @@ REPO_PROMOTION_DIRECTIONS: dict[str, frozenset[str]] = {
     ),
 }
 ALL_VALID_PROMOTION_DIRECTIONS: frozenset[str] = frozenset().union(*REPO_PROMOTION_DIRECTIONS.values())
-SYNCED_COMPANION_REPO_IDS: tuple[str, ...] = (
-    "humanoid-robotics",
-    "reversible-iris-color-change",
-    "base-editing-hub",
-    "bioprinting-workbench",
-    "anagen",
-    "regen-workbench",
-    "artificial-womb-models",
-    "dog-walk-potty-machines",
-    "uniStemCourseSimulators",
-    "aerial-workload-study",
-)
-MAX_ARTIFACT_JSON_DEPTH = 64
-
-
-def _check_json_nesting_depth(value: Any, max_depth: int = MAX_ARTIFACT_JSON_DEPTH) -> None:
-    """Iteratively reject JSON payloads nested deeper than max_depth (Python 3.12 & 3.15+ safe)."""
-    stack: list[tuple[Any, int]] = [(value, 0)]
-    while stack:
-        node, depth = stack.pop()
-        if isinstance(node, dict):
-            next_depth = depth + 1
-            if next_depth > max_depth:
-                raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})")
-            for child in node.values():
-                if isinstance(child, (dict, list)):
-                    stack.append((child, next_depth))
-        elif isinstance(node, list):
-            next_depth = depth + 1
-            if next_depth > max_depth:
-                raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})")
-            for child in node:
-                if isinstance(child, (dict, list)):
-                    stack.append((child, next_depth))
 FORBIDDEN_ANAGEN_COUPLING_SLUG = "-".join(("geroscience", "compound", "atlas"))
 IRIS_FORBIDDEN_POOLING_KEYS = frozenset(
     {
@@ -360,10 +331,6 @@ def _write_experiment_subdir_file_strict(
 def _write_artifact_file_strict(wt_path: Path, filename: str, content_bytes: bytes) -> tuple[str, Path]:
     """Write legacy telemetry artifact strictly inside <wt_path>/experiments/settlement_artifacts/<filename>."""
     return _write_experiment_subdir_file_strict(wt_path, ARTIFACT_SUBDIR, filename, content_bytes)
-
-
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"non-standard JSON constant not allowed: {token}")
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -757,6 +724,61 @@ def validate_promotion_bundle(doc: Any, *, repo_id: str | None = None) -> dict[s
 
     _validate_repo_specific_boundaries(doc, effective_repo)
 
+    return doc
+
+
+def _validate_and_serialize_promotion(bundle: dict[str, Any], repo_id: str) -> tuple[str, str, bytes, str]:
+    """Validate a promotion bundle and return (contribution_id, filename, canonical_bytes, sha256)."""
+    validate_promotion_bundle(bundle, repo_id=repo_id)
+    contribution_id = bundle["contribution_id"]
+    filename = f"{contribution_id}.json"
+    _validate_artifact_filename(filename)
+    canonical_text = json.dumps(bundle, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
+    canonical_bytes = canonical_text.encode("ascii")
+    if len(canonical_bytes) > MAX_PROMOTION_BYTES:
+        raise HubOperationError(413, "payload_too_large", "canonical promotion bundle exceeds 1 MiB limit")
+    sha256 = hashlib.sha256(canonical_bytes).hexdigest()
+    return contribution_id, filename, canonical_bytes, sha256
+
+
+def _read_pin_manifest_json(sim_root: Path, rel_path: str) -> dict[str, Any] | None:
+    """Safely read a bounded regular pin manifest JSON strictly inside `sim_root` with path-free logging."""
+    try:
+        root_real = sim_root.resolve(strict=True)
+    except (RuntimeError, OSError):
+        LOGGER.warning("Unable to resolve sim repo root while reading %s", rel_path)
+        return None
+    candidate = root_real / rel_path
+    try:
+        st_l = os.lstat(candidate)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        LOGGER.warning("Failed to inspect pin manifest %s", rel_path)
+        return None
+    if stat.S_ISLNK(st_l.st_mode):
+        LOGGER.warning("Refusing symlinked pin manifest %s", rel_path)
+        return None
+    read_res = _read_regular_file_bounded(candidate, root_real, MAX_FEED_META_BYTES)
+    if read_res is None:
+        LOGGER.warning(
+            "Pin manifest %s is unreadable, non-regular, or exceeds %d bytes",
+            rel_path,
+            MAX_FEED_META_BYTES,
+        )
+        return None
+    raw_bytes, _st = read_res
+    try:
+        doc = loads_bounded(raw_bytes.decode("utf-8"))
+    except JsonDepthError as exc:
+        LOGGER.warning("Pin manifest %s rejected: %s", rel_path, exc)
+        return None
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        LOGGER.warning("Pin manifest %s contains invalid UTF-8 or malformed JSON", rel_path)
+        return None
+    if not isinstance(doc, dict):
+        LOGGER.warning("Pin manifest %s must be a JSON object", rel_path)
+        return None
     return doc
 
 
@@ -1443,11 +1465,11 @@ class WorktreeManager:
             else:
                 state.sync_state = "behind"
 
-        recent = self.storage.list_runs(entry.id, limit=1)
+        recent = await asyncio.to_thread(self.storage.list_runs, entry.id, limit=1)
         state.last_run = recent[0] if recent else None
         return worktree_clean
 
-    def _refresh_feed_unlocked(
+    async def _refresh_feed_unlocked(
         self,
         entry: RepoEntry,
         state: RepoRuntimeState,
@@ -1455,7 +1477,8 @@ class WorktreeManager:
         *,
         collect_anthro_event: bool,
     ) -> list[tuple[str, dict[str, Any]]]:
-        feed = compute_repo_feed(entry, wt_path, repo_status=state.to_status_dict(entry))
+        repo_status = state.to_status_dict(entry)
+        feed = await asyncio.to_thread(compute_repo_feed, entry, wt_path, repo_status=repo_status)
         state.last_feed = feed
         pending: list[tuple[str, dict[str, Any]]] = []
 
@@ -1495,7 +1518,7 @@ class WorktreeManager:
                 state = self._states[entry.id]
                 wt_path = await self._ensure_worktree_unlocked(entry, state)
                 await self._inspect_unlocked(entry, state, wt_path)
-                self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=False)
+                await self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=False)
 
     async def sync_repo_once(self, repo_id: str, *, emit_events: bool = True) -> dict[str, Any]:
         """Poll and safely synchronize one repository's isolated worktree."""
@@ -1548,7 +1571,7 @@ class WorktreeManager:
                         state.dirty_attention_pair = dirty_pair
                         attention_reason = "dirty_worktree"
 
-            anthro_events = self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=emit_events)
+            anthro_events = await self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=emit_events)
             status_dict = state.to_status_dict(entry)
 
             if emit_events:
@@ -1641,11 +1664,34 @@ class WorktreeManager:
             state.last_feed = compute_repo_feed(entry, wt, repo_status=state.to_status_dict(entry))
         return state.last_feed
 
+    async def get_repo_feed_async(self, repo_id: str) -> dict[str, Any]:
+        entry = self._get_entry(repo_id)
+        state = self._states[entry.id]
+        if state.last_feed is None:
+            wt = self.get_worktree_path(entry.id) if state.worktree_ready else None
+            status_dict = state.to_status_dict(entry)
+            state.last_feed = await asyncio.to_thread(compute_repo_feed, entry, wt, repo_status=status_dict)
+        return state.last_feed
+
     def get_all_feeds(self) -> dict[str, Any]:
         repos_map: dict[str, dict[str, Any]] = {}
         merged_anchors: dict[str, Any] = {}
         for entry in self.registry.repos:
             feed = self.get_repo_feed(entry.id)
+            repos_map[entry.id] = feed
+            for k, v in feed.get("verified_anchors", {}).items():
+                merged_anchors[k] = v
+        return {
+            "repos": repos_map,
+            "verified_anchors": merged_anchors,
+            "generated_at": utc_now_iso(),
+        }
+
+    async def get_all_feeds_async(self) -> dict[str, Any]:
+        repos_map: dict[str, dict[str, Any]] = {}
+        merged_anchors: dict[str, Any] = {}
+        for entry in self.registry.repos:
+            feed = await self.get_repo_feed_async(entry.id)
             repos_map[entry.id] = feed
             for k, v in feed.get("verified_anchors", {}).items():
                 merged_anchors[k] = v
@@ -1674,7 +1720,6 @@ class WorktreeManager:
     def _allocate_session_file(self, wt_path: Path) -> tuple[str, Path]:
         base = f"{_utc_compact_stamp()}-session"
         sessions_root = wt_path / "settlement-sim" / "sessions"
-        sessions_root.mkdir(parents=True, exist_ok=True)
         candidate = sessions_root / f"{base}.json"
         if not candidate.exists():
             return base, candidate
@@ -1814,10 +1859,10 @@ class WorktreeManager:
                     "stderr_truncated": stderr_trunc,
                 },
             }
-            self.storage.record_run(run_record)
+            await asyncio.to_thread(self.storage.record_run, run_record)
 
             await self._inspect_unlocked(entry, state, wt_path)
-            pending_events.extend(self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
+            pending_events.extend(await self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
             status_dict = state.to_status_dict(entry)
 
             pending_events.append(
@@ -1846,9 +1891,11 @@ class WorktreeManager:
         if len(raw_body) > MAX_SESSION_BODY_BYTES:
             raise HubOperationError(413, "payload_too_large", "session payload exceeds 256 KiB")
         try:
-            body = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_json_constant)
-        except (UnicodeDecodeError, ValueError) as exc:
-            raise HubOperationError(400, "invalid_json", f"invalid session JSON: {exc}") from exc
+            body = await asyncio.to_thread(loads_bounded, raw_body.decode("utf-8"))
+        except JsonDepthError as exc:
+            raise HubOperationError(400, "invalid_json", str(exc)) from exc
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            raise HubOperationError(400, "invalid_json", "invalid session JSON") from exc
         if not isinstance(body, dict):
             raise HubOperationError(400, "invalid_session", "session body must be a JSON object")
 
@@ -1887,10 +1934,24 @@ class WorktreeManager:
                 "data": data,
             }
             try:
-                serialized = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
+                serialized = await asyncio.to_thread(
+                    lambda: json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
+                )
             except ValueError as exc:
                 raise HubOperationError(400, "invalid_json", f"invalid numeric value in session payload: {exc}") from exc
-            session_file.write_text(serialized, encoding="ascii")
+            serialized_bytes = serialized.encode("ascii")
+            if len(serialized_bytes) > MAX_FEED_META_BYTES:
+                raise HubOperationError(
+                    413,
+                    "payload_too_large",
+                    f"serialized session exceeds {MAX_FEED_META_BYTES} bytes",
+                )
+
+            def _write_session_bytes() -> None:
+                session_file.parent.mkdir(parents=True, exist_ok=True)
+                session_file.write_bytes(serialized_bytes)
+
+            await asyncio.to_thread(_write_session_bytes)
 
             add_res = await _run_git(wt_path, ["add", "-f", "--", rel_path])
             if add_res.returncode != 0:
@@ -1927,10 +1988,10 @@ class WorktreeManager:
                 "created_at": created_at,
                 "payload": payload,
             }
-            self.storage.record_session(session_record)
+            await asyncio.to_thread(self.storage.record_session, session_record)
 
             await self._inspect_unlocked(entry, state, wt_path)
-            pending_events.extend(self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
+            pending_events.extend(await self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
             status_dict = state.to_status_dict(entry)
             pending_events.append(("repo.updated", {"repo_id": entry.id, "repo": status_dict}))
 
@@ -2057,7 +2118,7 @@ class WorktreeManager:
                 state.last_error = f"git push failed: {push_error}"
             else:
                 state.last_error = None
-            pending_events.extend(self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
+            pending_events.extend(await self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
             status_dict = state.to_status_dict(entry)
 
             pending_events.append(
@@ -2104,8 +2165,9 @@ class WorktreeManager:
         if len(raw_body) > MAX_ARTIFACT_REQUEST_BYTES:
             raise HubOperationError(413, "payload_too_large", "artifact request exceeds maximum size")
         try:
-            body = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_json_constant)
-            _check_json_nesting_depth(body)
+            body = await asyncio.to_thread(loads_bounded, raw_body.decode("utf-8"))
+        except JsonDepthError as exc:
+            raise HubOperationError(400, "invalid_json", str(exc)) from exc
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise HubOperationError(400, "invalid_json", "invalid artifact request JSON") from exc
         if not isinstance(body, dict):
@@ -2120,7 +2182,12 @@ class WorktreeManager:
             raise HubOperationError(400, "invalid_content", "content must not contain NUL bytes")
         if _has_host_path_leak(content):
             raise HubOperationError(400, "host_path_leak", "absolute host paths are forbidden in artifact content")
-        content_bytes = content.encode("utf-8")
+        try:
+            content_bytes = content.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise HubOperationError(
+                400, "invalid_content", "content must be valid UTF-8 without lone surrogates"
+            ) from exc
         if len(content_bytes) == 0:
             raise HubOperationError(400, "empty_content", "content must not be empty")
         if len(content_bytes) > MAX_ARTIFACT_BYTES:
@@ -2128,12 +2195,13 @@ class WorktreeManager:
 
         if filename.lower().endswith(".json"):
             try:
-                parsed_content = json.loads(
+                parsed_content = await asyncio.to_thread(
+                    loads_bounded,
                     content,
-                    parse_constant=_reject_json_constant,
                     object_pairs_hook=_reject_duplicate_json_keys,
                 )
-                _check_json_nesting_depth(parsed_content)
+            except JsonDepthError as exc:
+                raise HubOperationError(400, "invalid_artifact_json", str(exc)) from exc
             except (ValueError, RecursionError) as exc:
                 raise HubOperationError(400, "invalid_artifact_json", "artifact .json content is invalid") from exc
             if _contains_raw_save_schema(parsed_content):
@@ -2142,7 +2210,7 @@ class WorktreeManager:
                     "raw_save_rejected",
                     "uncurated living-settlement-sim/save payloads cannot be written to companion repos",
                 )
-            _scan_promotion_tree(parsed_content)
+            await asyncio.to_thread(_scan_promotion_tree, parsed_content)
         else:
             # Markdown telemetry hygiene: forbid raw control chars outside LF/TAB and reject raw save schema markers
             for ch in content:
@@ -2234,7 +2302,7 @@ class WorktreeManager:
                 commit_sha = head_res.stdout_text.strip() if head_res.returncode == 0 else None
 
             await self._inspect_unlocked(entry, state, wt_path)
-            pending_events.extend(self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
+            pending_events.extend(await self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
             status_dict = state.to_status_dict(entry)
 
             artifact_event = {
@@ -2282,12 +2350,13 @@ class WorktreeManager:
             text = raw_body.decode("utf-8")
             if "\x00" in text:
                 raise ValueError("NUL byte not allowed")
-            bundle = json.loads(
+            bundle = await asyncio.to_thread(
+                loads_bounded,
                 text,
-                parse_constant=_reject_json_constant,
                 object_pairs_hook=_reject_duplicate_json_keys,
             )
-            _check_json_nesting_depth(bundle)
+        except JsonDepthError as exc:
+            raise HubOperationError(400, "invalid_json", str(exc)) from exc
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise HubOperationError(400, "invalid_json", "invalid promotion bundle JSON") from exc
 
@@ -2334,17 +2403,11 @@ class WorktreeManager:
                     )
                 bundle["repo_sha"] = resolved_repo_sha
 
-            validate_promotion_bundle(bundle, repo_id=entry.id)
-
-            contribution_id = bundle["contribution_id"]
-            filename = f"{contribution_id}.json"
-            _validate_artifact_filename(filename)
-
-            canonical_text = json.dumps(bundle, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
-            canonical_bytes = canonical_text.encode("ascii")
-            if len(canonical_bytes) > MAX_PROMOTION_BYTES:
-                raise HubOperationError(413, "payload_too_large", "canonical promotion bundle exceeds 1 MiB limit")
-            sha256 = hashlib.sha256(canonical_bytes).hexdigest()
+            contribution_id, filename, canonical_bytes, sha256 = await asyncio.to_thread(
+                _validate_and_serialize_promotion,
+                bundle,
+                entry.id,
+            )
 
             branch_res = await _run_git(wt_path, ["rev-parse", "--abbrev-ref", "HEAD"])
             if branch_res.returncode != 0 or branch_res.stdout_text.strip() != SIM_BRANCH:
@@ -2406,7 +2469,8 @@ class WorktreeManager:
             else:
                 direction_label = "custom_object"
 
-            ledger_row = self.storage.record_promotion(
+            ledger_row = await asyncio.to_thread(
+                self.storage.record_promotion,
                 {
                     "contribution_id": contribution_id,
                     "repo_id": entry.id,
@@ -2422,11 +2486,11 @@ class WorktreeManager:
                     "commit_sha": commit_sha,
                     "created_at": bundle["created_at"],
                     "review_status": "committed_on_sim_live" if (committed or commit_sha) else "staged_uncommitted",
-                }
+                },
             )
 
             await self._inspect_unlocked(entry, state, wt_path)
-            pending_events.extend(self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
+            pending_events.extend(await self._refresh_feed_unlocked(entry, state, wt_path, collect_anthro_event=True))
             status_dict = state.to_status_dict(entry)
 
             promo_event = {
@@ -2512,10 +2576,14 @@ class WorktreeManager:
             if read_res is None:
                 raise HubOperationError(404, "policy_not_found", "policy file is unavailable")
             raw_bytes, st = read_res
-            cache_hit, meta = _get_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size)
+            cache_hit, meta = _get_cached_policy_meta(
+                file_real, st.st_mtime_ns, st.st_size, st_dev=st.st_dev, st_ino=st.st_ino
+            )
             if not cache_hit:
                 meta = validate_anthro_policy_bytes(raw_bytes)
-                _put_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size, meta)
+                _put_cached_policy_meta(
+                    file_real, st.st_mtime_ns, st.st_size, meta, st_dev=st.st_dev, st_ino=st.st_ino
+                )
             if meta is None:
                 raise HubOperationError(404, "policy_invalid", "policy file failed schema validation")
             return raw_bytes
@@ -2526,42 +2594,40 @@ class WorktreeManager:
         pins: dict[str, dict[str, Any]] = {}
         sim_root = self.sim_repo_dir
 
-        anthro_pin_path = sim_root / "project" / "data" / "anthro" / "anthro-model-pin.json"
-        if anthro_pin_path.is_file():
-            try:
-                doc = json.loads(anthro_pin_path.read_text(encoding="utf-8"))
-                sha = str(doc.get("source_commit_sha") or "").strip().lower()
-                if GIT_SHA40_RE.fullmatch(sha) and sha != ZERO_GIT_SHA:
-                    files_obj = doc.get("files")
-                    pins["humanoid-robotics"] = {
-                        "pinned_sha": sha,
-                        "pinned_ref": str(doc.get("source_ref") or "main"),
-                        "pinned_file_count": len(files_obj) if isinstance(files_obj, dict) else 0,
-                        "pin_source": "project/data/anthro/anthro-model-pin.json",
-                    }
-            except (OSError, ValueError):
-                pass
+        anthro_rel = "project/data/anthro/anthro-model-pin.json"
+        anthro_doc = _read_pin_manifest_json(sim_root, anthro_rel)
+        if anthro_doc is not None:
+            sha = str(anthro_doc.get("source_commit_sha") or "").strip().lower()
+            if GIT_SHA40_RE.fullmatch(sha) and sha != ZERO_GIT_SHA:
+                files_obj = anthro_doc.get("files")
+                pins["humanoid-robotics"] = {
+                    "pinned_sha": sha,
+                    "pinned_ref": str(anthro_doc.get("source_ref") or "main"),
+                    "pinned_file_count": len(files_obj) if isinstance(files_obj, dict) else 0,
+                    "pin_source": anthro_rel,
+                }
+            else:
+                LOGGER.warning("Pin manifest %s missing valid 40-hex source_commit_sha", anthro_rel)
 
-        comp_pin_path = sim_root / "project" / "data" / "companions" / "companion-labs-pin.json"
-        if comp_pin_path.is_file():
-            try:
-                doc = json.loads(comp_pin_path.read_text(encoding="utf-8"))
-                repos_obj = doc.get("repos")
-                if isinstance(repos_obj, dict):
-                    for rid, rinfo in repos_obj.items():
-                        if not isinstance(rinfo, dict):
-                            continue
-                        sha = str(rinfo.get("source_commit_sha") or "").strip().lower()
-                        if GIT_SHA40_RE.fullmatch(sha) and sha != ZERO_GIT_SHA:
-                            sfiles = rinfo.get("source_files")
-                            pins[str(rid)] = {
-                                "pinned_sha": sha,
-                                "pinned_ref": str(rinfo.get("source_ref") or ""),
-                                "pinned_file_count": len(sfiles) if isinstance(sfiles, dict) else 0,
-                                "pin_source": "project/data/companions/companion-labs-pin.json",
-                            }
-            except (OSError, ValueError):
-                pass
+        comp_rel = "project/data/companions/companion-labs-pin.json"
+        comp_doc = _read_pin_manifest_json(sim_root, comp_rel)
+        if comp_doc is not None:
+            repos_obj = comp_doc.get("repos")
+            if not isinstance(repos_obj, dict):
+                LOGGER.warning("Pin manifest %s missing 'repos' object", comp_rel)
+            else:
+                for rid, rinfo in repos_obj.items():
+                    if not isinstance(rinfo, dict):
+                        continue
+                    sha = str(rinfo.get("source_commit_sha") or "").strip().lower()
+                    if GIT_SHA40_RE.fullmatch(sha) and sha != ZERO_GIT_SHA:
+                        sfiles = rinfo.get("source_files")
+                        pins[str(rid)] = {
+                            "pinned_sha": sha,
+                            "pinned_ref": str(rinfo.get("source_ref") or ""),
+                            "pinned_file_count": len(sfiles) if isinstance(sfiles, dict) else 0,
+                            "pin_source": comp_rel,
+                        }
 
         return pins
 
@@ -2585,9 +2651,9 @@ class WorktreeManager:
 
     async def get_sync_status(self) -> dict[str, Any]:
         """Build unified Outside->Inside & Inside->Outside sync and promotion status matrix (zero host paths)."""
-        pins = self.load_pinned_companion_refs()
-        ledger_counts = self.storage.get_promotion_counts_by_repo()
-        recent_promos = self.storage.list_promotions(limit=100)
+        pins = await asyncio.to_thread(self.load_pinned_companion_refs)
+        ledger_counts = await asyncio.to_thread(self.storage.get_promotion_counts_by_repo)
+        recent_promos = await asyncio.to_thread(self.storage.list_promotions, limit=100)
         latest_promo_by_repo: dict[str, dict[str, Any]] = {}
         for p in recent_promos:
             rid = p["repo_id"]
@@ -2608,10 +2674,26 @@ class WorktreeManager:
             "total_promotions": sum(ledger_counts.values()),
         }
 
+        wt_paths_by_id: dict[str, Path | None] = {
+            entry.id: ((self.worktrees_root / entry.id).resolve() if self._states[entry.id].worktree_ready else None)
+            for entry in self.registry.repos
+        }
+
+        def _collect_worktree_counts() -> dict[str, tuple[int, int, bool]]:
+            return {
+                rid: (
+                    count_repo_promotions(wtp),
+                    count_repo_telemetry_artifacts(wtp),
+                    has_repo_intake_contract(wtp),
+                )
+                for rid, wtp in wt_paths_by_id.items()
+            }
+
+        wt_counts_by_id = await asyncio.to_thread(_collect_worktree_counts)
+
         for entry in self.registry.repos:
             state = self._states[entry.id]
             user_repo = self._resolve_user_repo(entry)
-            wt_path = (self.worktrees_root / entry.id).resolve() if state.worktree_ready else None
             pin_info = pins.get(entry.id)
             pinned_sha = pin_info["pinned_sha"] if pin_info else None
             committed_rel = await self._classify_pin_relation(user_repo, pinned_sha, state.user_head)
@@ -2625,9 +2707,7 @@ class WorktreeManager:
             else:
                 drift_state = committed_rel
 
-            promoted_files_count = count_repo_promotions(wt_path)
-            telemetry_count = count_repo_telemetry_artifacts(wt_path)
-            intake_ready = has_repo_intake_contract(wt_path)
+            promoted_files_count, telemetry_count, intake_ready = wt_counts_by_id.get(entry.id, (0, 0, False))
             intake_action_id = "audit_settlement_run" if "audit_settlement_run" in entry.actions else None
             feed = state.last_feed or {}
             anchors = feed.get("verified_anchors") if isinstance(feed, dict) else {}
@@ -2673,11 +2753,16 @@ class WorktreeManager:
                 }
             )
 
+        registered_pinned = [entry.id for entry in self.registry.repos if entry.id in pins]
+        synced_companion_ids = (
+            (["humanoid-robotics"] if "humanoid-robotics" in registered_pinned else [])
+            + sorted(rid for rid in registered_pinned if rid != "humanoid-robotics")
+        )
         return {
             "ok": True,
             "generated_at": utc_now_iso(),
             "sim_sha": (await self.resolve_sim_sha()) or "",
-            "synced_companion_ids": list(SYNCED_COMPANION_REPO_IDS),
+            "synced_companion_ids": synced_companion_ids,
             "summary": summary_counts,
             "repos": repos_out,
         }

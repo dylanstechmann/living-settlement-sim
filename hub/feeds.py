@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from hub.json_guard import JsonDepthError, loads_bounded
 from hub.registry import RepoEntry
 
 ANTHRO_POLICY_SCHEMA = "humanoid-robotics/anthro-policy/1"
@@ -20,23 +21,27 @@ ANTHRO_POLICY_OBS_DIM = 1515
 ANTHRO_POLICY_ACTION_DIM = 416
 ANTHRO_POLICY_MIN_TRAINED_STEPS = 100000
 MAX_ANTHRO_POLICY_BYTES = 16 * 1024 * 1024  # 16 MiB
+MAX_FEED_JSON_BYTES = 4 * 1024 * 1024  # 4 MiB cap for regular domain feed JSON/XML files
+MAX_FEED_META_BYTES = 512 * 1024  # 512 KiB cap for recent run/session/pin metadata files
+MAX_FEED_META_SCAN_CANDIDATES = 256
 MAX_DISCOVERED_ANTHRO_POLICIES = 32
 MAX_ANTHRO_SCAN_CANDIDATES = 256
 MAX_RL_RUNS_DEPTH = 3
 MAX_POLICY_META_CACHE_ENTRIES = 256
 
 _POLICY_META_CACHE_LOCK = threading.Lock()
-_POLICY_META_CACHE: dict[tuple[str, int, int], dict[str, Any] | None] = {}
+_POLICY_META_CACHE: dict[tuple[str, int, int, int, int], dict[str, Any] | None] = {}
+_FEED_POLICY_SUMMARY_CACHE_LOCK = threading.Lock()
+_FEED_POLICY_SUMMARY_CACHE: dict[
+    tuple[str, int, int, int, int],
+    tuple[str | None, dict[str, Any] | None, bool, str | None],
+] = {}
 
 ANTHRO_POLICY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", re.ASCII)
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$", re.ASCII)
 FORBIDDEN_POLICY_IDS = frozenset({"__proto__", "constructor", "prototype"})
 VALID_POLICY_ACTIVATIONS = frozenset({"tanh", "relu", "linear"})
 GENERIC_POLICY_STEMS = frozenset({"policy", "exported_policy", "latest", "best", "checkpoint", "model"})
-
-
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"non-standard JSON constant not allowed: {token}")
 
 
 def _is_strict_int(value: Any) -> bool:
@@ -56,6 +61,22 @@ def _require_finite_float(value: Any, label: str) -> float:
     if not math.isfinite(fval):
         raise ValueError(f"{label} must be finite")
     return fval
+
+
+_FINITE_DECIMAL_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", re.ASCII)
+
+
+def _require_finite_decimal_float(value: Any, label: str) -> float:
+    """Parse a finite JSON number or strict ASCII numeric string (rejecting bool/NaN/Inf)."""
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned or len(cleaned) > 64 or _FINITE_DECIMAL_STR_RE.fullmatch(cleaned) is None:
+            raise ValueError(f"{label} must be a finite number")
+        fval = float(cleaned)
+        if not math.isfinite(fval):
+            raise ValueError(f"{label} must be finite")
+        return fval
+    return _require_finite_float(value, label)
 
 
 def _require_dwpm_status_boundary(doc: dict[str, Any], label: str) -> None:
@@ -101,7 +122,13 @@ def _sanitize_policy_id_token(raw: str) -> str:
 
 
 def _read_regular_file_bounded(path: Path, root_real: Path, max_bytes: int) -> tuple[bytes, os.stat_result] | None:
-    """Safely read a regular file strictly inside `root_real` without following symlinks escaping root."""
+    """Safely read a regular file strictly inside `root_real` without following symlinks."""
+    try:
+        st_l = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st_l.st_mode):
+        return None
     try:
         resolved = path.resolve(strict=True)
     except (RuntimeError, OSError):
@@ -113,9 +140,10 @@ def _read_regular_file_bounded(path: Path, root_real: Path, max_bytes: int) -> t
         return None
 
     nofollow = getattr(os, "O_NOFOLLOW", 0)
+    nonblock = getattr(os, "O_NONBLOCK", 0)
     try:
         if os.name != "nt":
-            fd = os.open(str(resolved), os.O_RDONLY | nofollow)
+            fd = os.open(str(resolved), os.O_RDONLY | nofollow | nonblock)
             try:
                 st = os.fstat(fd)
                 if not stat.S_ISREG(st.st_mode):
@@ -162,8 +190,15 @@ def _has_forbidden_policy_key_recursive(root_obj: Any) -> bool:
     return False
 
 
-def _get_cached_policy_meta(file_real: Path, st_mtime_ns: int, st_size: int) -> tuple[bool, dict[str, Any] | None]:
-    cache_key = (str(file_real), int(st_mtime_ns), int(st_size))
+def _get_cached_policy_meta(
+    file_real: Path,
+    st_mtime_ns: int,
+    st_size: int,
+    *,
+    st_dev: int = 0,
+    st_ino: int = 0,
+) -> tuple[bool, dict[str, Any] | None]:
+    cache_key = (str(file_real), int(st_dev), int(st_ino), int(st_mtime_ns), int(st_size))
     with _POLICY_META_CACHE_LOCK:
         if cache_key in _POLICY_META_CACHE:
             val = _POLICY_META_CACHE[cache_key]
@@ -171,8 +206,16 @@ def _get_cached_policy_meta(file_real: Path, st_mtime_ns: int, st_size: int) -> 
     return False, None
 
 
-def _put_cached_policy_meta(file_real: Path, st_mtime_ns: int, st_size: int, meta: dict[str, Any] | None) -> None:
-    cache_key = (str(file_real), int(st_mtime_ns), int(st_size))
+def _put_cached_policy_meta(
+    file_real: Path,
+    st_mtime_ns: int,
+    st_size: int,
+    meta: dict[str, Any] | None,
+    *,
+    st_dev: int = 0,
+    st_ino: int = 0,
+) -> None:
+    cache_key = (str(file_real), int(st_dev), int(st_ino), int(st_mtime_ns), int(st_size))
     with _POLICY_META_CACHE_LOCK:
         if len(_POLICY_META_CACHE) >= MAX_POLICY_META_CACHE_ENTRIES and cache_key not in _POLICY_META_CACHE:
             oldest_key = next(iter(_POLICY_META_CACHE))
@@ -180,12 +223,54 @@ def _put_cached_policy_meta(file_real: Path, st_mtime_ns: int, st_size: int, met
         _POLICY_META_CACHE[cache_key] = dict(meta) if meta is not None else None
 
 
+def _get_cached_feed_policy_summary(
+    file_real: Path,
+    st_mtime_ns: int,
+    st_size: int,
+    *,
+    st_dev: int = 0,
+    st_ino: int = 0,
+) -> tuple[bool, tuple[str | None, dict[str, Any] | None, bool, str | None]]:
+    cache_key = (str(file_real), int(st_dev), int(st_ino), int(st_mtime_ns), int(st_size))
+    with _FEED_POLICY_SUMMARY_CACHE_LOCK:
+        if cache_key in _FEED_POLICY_SUMMARY_CACHE:
+            psha, item, is_parity, perr = _FEED_POLICY_SUMMARY_CACHE[cache_key]
+            return True, (psha, (dict(item) if item is not None else None), is_parity, perr)
+    return False, (None, None, False, None)
+
+
+def _put_cached_feed_policy_summary(
+    file_real: Path,
+    st_mtime_ns: int,
+    st_size: int,
+    entry: tuple[str | None, dict[str, Any] | None, bool, str | None],
+    *,
+    st_dev: int = 0,
+    st_ino: int = 0,
+) -> None:
+    cache_key = (str(file_real), int(st_dev), int(st_ino), int(st_mtime_ns), int(st_size))
+    psha, item, is_parity, perr = entry
+    with _FEED_POLICY_SUMMARY_CACHE_LOCK:
+        if (
+            len(_FEED_POLICY_SUMMARY_CACHE) >= MAX_POLICY_META_CACHE_ENTRIES
+            and cache_key not in _FEED_POLICY_SUMMARY_CACHE
+        ):
+            oldest_key = next(iter(_FEED_POLICY_SUMMARY_CACHE))
+            _FEED_POLICY_SUMMARY_CACHE.pop(oldest_key, None)
+        _FEED_POLICY_SUMMARY_CACHE[cache_key] = (
+            psha,
+            (dict(item) if item is not None else None),
+            is_parity,
+            perr,
+        )
+
+
 def validate_anthro_policy_bytes(raw: bytes) -> dict[str, Any] | None:
     """Validate raw policy JSON bytes fail-closed; return normalized metadata dict or None."""
     if not raw or len(raw) > MAX_ANTHRO_POLICY_BYTES:
         return None
     try:
-        doc = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+        doc = loads_bounded(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(doc, dict):
@@ -412,7 +497,9 @@ def discover_anthro_policies(roots: list[Path]) -> list[tuple[dict[str, Any], Pa
             if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > MAX_ANTHRO_POLICY_BYTES:
                 continue
 
-            cache_hit, meta = _get_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size)
+            cache_hit, meta = _get_cached_policy_meta(
+                file_real, st.st_mtime_ns, st.st_size, st_dev=st.st_dev, st_ino=st.st_ino
+            )
             byte_len = int(st.st_size)
             if not cache_hit:
                 read_res = _read_regular_file_bounded(file_real, root_real, MAX_ANTHRO_POLICY_BYTES)
@@ -421,7 +508,9 @@ def discover_anthro_policies(roots: list[Path]) -> list[tuple[dict[str, Any], Pa
                 raw_bytes, st = read_res
                 byte_len = len(raw_bytes)
                 meta = validate_anthro_policy_bytes(raw_bytes)
-                _put_cached_policy_meta(file_real, st.st_mtime_ns, st.st_size, meta)
+                _put_cached_policy_meta(
+                    file_real, st.st_mtime_ns, st.st_size, meta, st_dev=st.st_dev, st_ino=st.st_ino
+                )
 
             if meta is None:
                 continue
@@ -545,51 +634,150 @@ def _sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _read_json_file(worktree: Path, rel_path: str) -> tuple[dict[str, Any] | None, str | None, str | None]:
-    """Read a JSON object from inside `worktree`, returning (data, sha256, error)."""
-    root_real = worktree.resolve()
-    target = (root_real / rel_path).resolve()
-    if not target.is_relative_to(root_real):
-        return None, None, f"path escapes worktree: {rel_path}"
-    if not target.is_file():
-        return None, None, f"missing file: {rel_path}"
+def _read_json_file_stat(
+    worktree: Path,
+    rel_path: str,
+    *,
+    max_bytes: int = MAX_FEED_JSON_BYTES,
+) -> tuple[dict[str, Any] | None, str | None, os.stat_result | None, str | None]:
+    """Read a bounded regular JSON object strictly inside `worktree`, returning (data, sha256, fstat, error)."""
     try:
-        raw = target.read_bytes()
-        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
-        return None, None, f"unreadable JSON in {rel_path}: {exc}"
+        root_real = worktree.resolve(strict=True)
+    except (RuntimeError, OSError):
+        return None, None, None, f"unreadable worktree for {rel_path}"
+
+    candidate = root_real / rel_path
+    try:
+        lexical_resolved = candidate.resolve()
+    except (RuntimeError, OSError):
+        return None, None, None, f"unreadable file: {rel_path}"
+    if not lexical_resolved.is_relative_to(root_real):
+        return None, None, None, f"path escapes worktree: {rel_path}"
+    if any(seg.lower() == ".git" for seg in lexical_resolved.relative_to(root_real).parts):
+        return None, None, None, f"path escapes worktree: {rel_path}"
+
+    try:
+        st_l = os.lstat(candidate)
+    except FileNotFoundError:
+        return None, None, None, f"missing file: {rel_path}"
+    except OSError:
+        return None, None, None, f"unreadable file: {rel_path}"
+
+    if stat.S_ISLNK(st_l.st_mode):
+        return None, None, None, f"symlink not allowed: {rel_path}"
+
+    try:
+        target = candidate.resolve(strict=True)
+    except FileNotFoundError:
+        return None, None, None, f"missing file: {rel_path}"
+    except (RuntimeError, OSError):
+        return None, None, None, f"unreadable file: {rel_path}"
+
+    if not target.is_relative_to(root_real):
+        return None, None, None, f"path escapes worktree: {rel_path}"
+    if any(seg.lower() == ".git" for seg in target.relative_to(root_real).parts):
+        return None, None, None, f"path escapes worktree: {rel_path}"
+
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    st: os.stat_result | None = None
+    try:
+        if os.name != "nt":
+            fd = os.open(str(target), os.O_RDONLY | nofollow | nonblock)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    return None, None, None, f"not a regular file: {rel_path}"
+                if st.st_size > max_bytes:
+                    return None, None, st, f"file exceeds size limit ({max_bytes} bytes): {rel_path}"
+                if st.st_size <= 0:
+                    return None, None, st, f"empty JSON file: {rel_path}"
+                with os.fdopen(fd, "rb") as fh:
+                    fd = -1
+                    raw = fh.read(max_bytes + 1)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+        else:
+            st = target.stat()
+            if not stat.S_ISREG(st.st_mode):
+                return None, None, None, f"not a regular file: {rel_path}"
+            if st.st_size > max_bytes:
+                return None, None, st, f"file exceeds size limit ({max_bytes} bytes): {rel_path}"
+            if st.st_size <= 0:
+                return None, None, st, f"empty JSON file: {rel_path}"
+            with target.open("rb") as fh:
+                raw = fh.read(max_bytes + 1)
+    except OSError:
+        return None, None, None, f"unreadable file: {rel_path}"
+
+    if not raw:
+        return None, None, st, f"empty JSON file: {rel_path}"
+    if len(raw) > max_bytes:
+        return None, None, st, f"file exceeds size limit ({max_bytes} bytes): {rel_path}"
+
+    try:
+        data = loads_bounded(raw.decode("utf-8"))
+    except JsonDepthError as exc:
+        return None, None, st, f"unreadable JSON in {rel_path}: {exc}"
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
+        return None, None, st, f"invalid JSON in {rel_path}"
+
     if not isinstance(data, dict):
-        return None, None, f"expected JSON object in {rel_path}"
-    return data, _sha256_bytes(raw), None
+        return None, None, st, f"expected JSON object in {rel_path}"
+    return data, _sha256_bytes(raw), st, None
+
+
+def _read_json_file(
+    worktree: Path,
+    rel_path: str,
+    *,
+    max_bytes: int = MAX_FEED_JSON_BYTES,
+) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """Read a bounded regular JSON object strictly inside `worktree`, returning (data, sha256, error)."""
+    data, sha, _st, err = _read_json_file_stat(worktree, rel_path, max_bytes=max_bytes)
+    return data, sha, err
 
 
 def _read_recent_runs(worktree: Path, *, limit: int = 20) -> list[dict[str, Any]]:
-    worktree_real = worktree.resolve()
-    runs_dir = worktree_real / "settlement-sim" / "runs"
     try:
-        runs_real = runs_dir.resolve()
+        worktree_real = worktree.resolve(strict=True)
+    except (RuntimeError, OSError):
+        return []
+    runs_dir = worktree_real / "settlement-sim" / "runs"
+    if runs_dir.is_symlink():
+        return []
+    try:
+        runs_real = runs_dir.resolve(strict=True)
     except (RuntimeError, OSError):
         return []
     if not runs_real.is_relative_to(worktree_real) or not runs_real.is_dir():
         return []
+    try:
+        children = sorted(runs_real.iterdir(), key=lambda p: p.name, reverse=True)
+    except OSError:
+        return []
+
     entries: list[dict[str, Any]] = []
-    for child in sorted(runs_real.iterdir(), key=lambda p: p.name, reverse=True):
+    for child in children[:MAX_FEED_META_SCAN_CANDIDATES]:
+        if child.is_symlink():
+            continue
         try:
-            child_real = child.resolve()
+            child_real = child.resolve(strict=True)
         except (RuntimeError, OSError):
             continue
         if not child_real.is_relative_to(worktree_real) or not child_real.is_dir():
             continue
         meta_path = child_real / "meta.json"
-        try:
-            meta_real = meta_path.resolve()
-        except (RuntimeError, OSError):
+        if meta_path.is_symlink():
             continue
-        if not meta_real.is_relative_to(worktree_real) or not meta_real.is_file():
+        read_res = _read_regular_file_bounded(meta_path, worktree_real, MAX_FEED_META_BYTES)
+        if read_res is None:
             continue
+        raw_bytes, _st = read_res
         try:
-            meta = json.loads(meta_real.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            meta = loads_bounded(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
             continue
         if isinstance(meta, dict):
             entries.append(
@@ -610,25 +798,35 @@ def _read_recent_runs(worktree: Path, *, limit: int = 20) -> list[dict[str, Any]
 
 
 def _read_recent_sessions(worktree: Path, *, limit: int = 20) -> list[dict[str, Any]]:
-    worktree_real = worktree.resolve()
-    sessions_dir = worktree_real / "settlement-sim" / "sessions"
     try:
-        sessions_real = sessions_dir.resolve()
+        worktree_real = worktree.resolve(strict=True)
+    except (RuntimeError, OSError):
+        return []
+    sessions_dir = worktree_real / "settlement-sim" / "sessions"
+    if sessions_dir.is_symlink():
+        return []
+    try:
+        sessions_real = sessions_dir.resolve(strict=True)
     except (RuntimeError, OSError):
         return []
     if not sessions_real.is_relative_to(worktree_real) or not sessions_real.is_dir():
         return []
+    try:
+        children = sorted(sessions_real.iterdir(), key=lambda p: p.name, reverse=True)
+    except OSError:
+        return []
+
     entries: list[dict[str, Any]] = []
-    for child in sorted(sessions_real.iterdir(), key=lambda p: p.name, reverse=True):
-        try:
-            child_real = child.resolve()
-        except (RuntimeError, OSError):
+    for child in children[:MAX_FEED_META_SCAN_CANDIDATES]:
+        if child.is_symlink() or child.suffix != ".json":
             continue
-        if not child_real.is_relative_to(worktree_real) or not child_real.is_file() or child_real.suffix != ".json":
+        read_res = _read_regular_file_bounded(child, worktree_real, MAX_FEED_META_BYTES)
+        if read_res is None:
             continue
+        raw_bytes, _st = read_res
         try:
-            payload = json.loads(child_real.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            payload = loads_bounded(raw_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
             continue
         if isinstance(payload, dict):
             entries.append(
@@ -684,21 +882,33 @@ def _adapt_rural_florida(worktree: Path) -> tuple[dict[str, Any], dict[str, Any]
             )
 
         anchors = {
-            "fl_day2_c_min_kwh": float(gov_summary["governing_day2_c_min_kwh"]),
+            "fl_day2_c_min_kwh": _require_finite_decimal_float(
+                gov_summary["governing_day2_c_min_kwh"], "governing_day2_c_min_kwh"
+            ),
             "fl_recommended_battery_kwh": (
                 140.0 if gov_summary.get("pack_140kwh_survives_all_6_cases_day2_7h") else 136.0
             ),
-            "fl_generator_kw": float(hyb["generator_rating_kw"]),
-            "fl_generator_fuel_l_per_kwh": float(hyb["declared_assumption_fuel_rate_l_per_kwh"]),
-            "fl_water_prefill_zero_shortfall_l": float(
-                water_targets["zero_shed_140kwh_or_hybrid_zero_shortfall_l"]
+            "fl_generator_kw": _require_finite_decimal_float(hyb["generator_rating_kw"], "generator_rating_kw"),
+            "fl_generator_fuel_l_per_kwh": _require_finite_decimal_float(
+                hyb["declared_assumption_fuel_rate_l_per_kwh"], "declared_assumption_fuel_rate_l_per_kwh"
             ),
-            "fl_water_prefill_reserve_protected_l": float(
-                water_targets["zero_shed_140kwh_or_hybrid_reserve_protected_l"]
+            "fl_water_prefill_zero_shortfall_l": _require_finite_decimal_float(
+                water_targets["zero_shed_140kwh_or_hybrid_zero_shortfall_l"],
+                "zero_shed_140kwh_or_hybrid_zero_shortfall_l",
             ),
-            "fl_water_reserve_floor_l": float(water_tank["reserve_floor_l"]),
-            "fl_water_tank_capacity_l": float(water_tank["tank_capacity_l"]),
-            "fl_squall_solar_mult": float(squall["day2_outage_solar_multiplier"]),
+            "fl_water_prefill_reserve_protected_l": _require_finite_decimal_float(
+                water_targets["zero_shed_140kwh_or_hybrid_reserve_protected_l"],
+                "zero_shed_140kwh_or_hybrid_reserve_protected_l",
+            ),
+            "fl_water_reserve_floor_l": _require_finite_decimal_float(
+                water_tank["reserve_floor_l"], "reserve_floor_l"
+            ),
+            "fl_water_tank_capacity_l": _require_finite_decimal_float(
+                water_tank["tank_capacity_l"], "tank_capacity_l"
+            ),
+            "fl_squall_solar_mult": _require_finite_decimal_float(
+                squall["day2_outage_solar_multiplier"], "day2_outage_solar_multiplier"
+            ),
             "fl_storm_day1_outage_hours": len(storm_days_by_idx[1]["outage_intervals"]),
             "fl_storm_day2_outage_hours": len(storm_days_by_idx[2]["outage_intervals"]),
         }
@@ -714,25 +924,171 @@ def _adapt_rural_florida(worktree: Path) -> tuple[dict[str, Any], dict[str, Any]
 
 
 def _adapt_follow_me_drone(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
-    rel = "examples/settlement-007/r3-spc-batch-and-lip-trade.json"
-    doc, sha, err = _read_json_file(worktree, rel)
-    if doc is None or sha is None:
-        return {}, {}, [], [err or f"missing {rel}"]
-
-    sources = [{"rel_path": rel, "sha256": sha}]
+    spc_rel = "examples/settlement-007/r3-spc-batch-and-lip-trade.json"
+    ops_rel = "examples/settlement-007/operations-contribution.json"
+    sources: list[dict[str, str]] = []
     errors: list[str] = []
     anchors: dict[str, Any] = {}
-    extra: dict[str, Any] = {}
-    try:
-        base_geom = doc["tag_enclosure_lip_trade_table"]["baseline_geometry"]
-        anchors["drone_tag_enclosure_pla_g"] = float(base_geom["baseline_r2_slicer_pla_grams"])
-        extra = {
-            "schema": str(doc.get("schema") or "follow-me-drone-r3-spc-batch-and-lip-trade/1"),
-            "scenario_id": str(doc.get("scenario_id") or "settlement-007"),
-            "baseline_geometry": base_geom,
-        }
-    except (KeyError, TypeError, ValueError) as exc:
-        errors.append(f"parse error in {rel}: {exc}")
+    extra: dict[str, Any] = {
+        "all_cad_parts_unprinted": True,
+        "measured_hardware_mass_or_time": False,
+        "nothing_has_flown": True,
+        "owner_measurement_pending": True,
+        "physical_flight_ready": False,
+        "physical_operation_authorized": False,
+        "r3_printed": False,
+        "r5_released": False,
+        "simulation_only": True,
+    }
+
+    spc_valid = False
+    spc_doc, spc_sha, spc_err = _read_json_file(worktree, spc_rel)
+    if spc_doc is not None and spc_sha is not None:
+        sources.append({"rel_path": spc_rel, "sha256": spc_sha})
+        try:
+            if spc_doc.get("schema") != "follow-me-drone-r3-spc-batch-and-lip-trade/1":
+                raise ValueError(f"unexpected spc schema {spc_doc.get('schema')!r}")
+            for flag in ("all_cad_parts_unprinted", "nothing_has_flown", "owner_measurement_pending", "synthetic"):
+                if spc_doc.get(flag) is not True:
+                    raise ValueError(f"{flag} must be True")
+            for flag in (
+                "measured_hardware_mass_or_time",
+                "physical_flight_ready",
+                "physical_operation_authorized",
+                "r3_printed",
+                "r4_tested",
+                "r5_released",
+                "resolves_human_gate",
+            ):
+                if spc_doc.get(flag) is not False:
+                    raise ValueError(f"{flag} must be False")
+
+            raw_readiness = spc_doc.get("hardware_readiness")
+            if (
+                not isinstance(raw_readiness, str)
+                or not raw_readiness.strip()
+                or not _is_printable_ascii(raw_readiness.strip())
+            ):
+                raise ValueError("hardware_readiness must be a non-empty printable ASCII string")
+            hardware_readiness = raw_readiness.strip()[:32]
+
+            harness = spc_doc.get("spc_batch_harness")
+            if not isinstance(harness, dict):
+                raise TypeError("spc_batch_harness must be an object")
+            if harness.get("mutates_repository_state") is not False:
+                raise ValueError("spc_batch_harness.mutates_repository_state must be False")
+            h_summary = harness.get("summary")
+            if not isinstance(h_summary, dict):
+                raise TypeError("spc_batch_harness.summary must be an object")
+            if h_summary.get("all_samples_preserve_r3_false_r5_false_flight_false") is not True:
+                raise ValueError(
+                    "spc_batch_harness.summary.all_samples_preserve_r3_false_r5_false_flight_false must be True"
+                )
+            adv_accepted = _require_nonneg_int(
+                h_summary.get("adversarial_samples_accepted"),
+                "spc_batch_harness.summary.adversarial_samples_accepted",
+            )
+            if adv_accepted != 0:
+                raise ValueError("adversarial_samples_accepted must be 0")
+            total_batches = _require_nonneg_int(
+                h_summary.get("total_batches"),
+                "spc_batch_harness.summary.total_batches",
+            )
+            evaluated_parts = harness.get("evaluated_parts")
+            adv_classes = harness.get("adversarial_attack_classes")
+            if not isinstance(evaluated_parts, list) or not evaluated_parts:
+                raise ValueError("spc_batch_harness.evaluated_parts must be a non-empty list")
+            if not isinstance(adv_classes, list) or not adv_classes:
+                raise ValueError("spc_batch_harness.adversarial_attack_classes must be a non-empty list")
+
+            lip = spc_doc.get("tag_enclosure_lip_trade_table")
+            if not isinstance(lip, dict):
+                raise TypeError("tag_enclosure_lip_trade_table must be an object")
+            if lip.get("auto_applied") is not False or lip.get("cad_file_modified") is not False:
+                raise ValueError("tag_enclosure_lip_trade_table requires auto_applied == False and cad_file_modified == False")
+            lip_rows = _require_nonneg_int(lip.get("row_count"), "tag_enclosure_lip_trade_table.row_count")
+            lip_clearing = _require_nonneg_int(
+                lip.get("clearing_row_count"),
+                "tag_enclosure_lip_trade_table.clearing_row_count",
+            )
+            if lip_clearing > lip_rows:
+                raise ValueError("clearing_row_count cannot exceed row_count")
+
+            pla_grams: float | None = None
+            base_geom = lip.get("baseline_geometry")
+            if base_geom is not None:
+                if not isinstance(base_geom, dict):
+                    raise TypeError("tag_enclosure_lip_trade_table.baseline_geometry must be an object")
+                if "baseline_r2_slicer_pla_grams" in base_geom:
+                    pla_grams = _require_finite_decimal_float(
+                        base_geom.get("baseline_r2_slicer_pla_grams"),
+                        "baseline_r2_slicer_pla_grams",
+                    )
+                    if pla_grams <= 0.0:
+                        raise ValueError("baseline_r2_slicer_pla_grams must be > 0")
+
+            raw_scenario = spc_doc.get("scenario_id")
+            if raw_scenario is None:
+                scenario_id = "settlement-007"
+            elif (
+                isinstance(raw_scenario, str)
+                and raw_scenario.strip()
+                and _is_printable_ascii(raw_scenario.strip())
+            ):
+                scenario_id = raw_scenario.strip()[:64]
+            else:
+                raise ValueError("scenario_id must be a non-empty printable ASCII string")
+
+            anchors.update(
+                {
+                    "fmd_lip_clearing_rows": lip_clearing,
+                    "fmd_lip_trade_rows": lip_rows,
+                    "fmd_spc_adversarial_accepted": adv_accepted,
+                    "fmd_spc_adversarial_classes": len(adv_classes),
+                    "fmd_spc_evaluated_parts": len(evaluated_parts),
+                    "fmd_spc_total_batches": total_batches,
+                }
+            )
+            if pla_grams is not None:
+                anchors["drone_tag_enclosure_pla_g"] = pla_grams
+                extra["baseline_geometry"] = {"baseline_r2_slicer_pla_grams": pla_grams}
+            extra["schema"] = str(spc_doc["schema"])
+            extra["spc_schema"] = str(spc_doc["schema"])
+            extra["scenario_id"] = scenario_id
+            extra["hardware_readiness"] = hardware_readiness
+            spc_valid = True
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {spc_rel}: {exc}")
+    else:
+        errors.append(spc_err or f"missing {spc_rel}")
+
+    ops_doc, ops_sha, ops_err = _read_json_file(worktree, ops_rel)
+    if ops_doc is not None and ops_sha is not None:
+        sources.append({"rel_path": ops_rel, "sha256": ops_sha})
+        try:
+            if ops_doc.get("schema") != "operations-contribution/5":
+                raise ValueError(f"unexpected ops schema {ops_doc.get('schema')!r}")
+            gates = ops_doc.get("gates")
+            tasks = ops_doc.get("tasks")
+            capabilities = ops_doc.get("capabilities")
+            if not (isinstance(gates, list) and isinstance(tasks, list) and isinstance(capabilities, list)):
+                raise TypeError("operations-contribution requires gates, tasks, and capabilities lists")
+            # operations-contribution.json does not repeat the flight/hardware safety flags;
+            # emit fmd_ops_* anchors only when the SPC safety-boundary file also verified clean.
+            if spc_valid:
+                anchors.update(
+                    {
+                        "fmd_ops_capability_count": len(capabilities),
+                        "fmd_ops_gate_count": len(gates),
+                        "fmd_ops_task_count": len(tasks),
+                    }
+                )
+                extra["ops_schema"] = str(ops_doc["schema"])
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {ops_rel}: {exc}")
+    elif ops_err and not ops_err.startswith("missing file:"):
+        errors.append(ops_err)
+
     return anchors, extra, sources, errors
 
 
@@ -758,16 +1114,26 @@ def _adapt_habitat_sandbox(worktree: Path) -> tuple[dict[str, Any], dict[str, An
             o2_fluxes = o2_base["passive_290k_fluxes_w_per_m2"]
             anchors.update(
                 {
-                    "o2_co2_ceiling_pct": float(o2_ceiling["o2_recovery_pct"]),
-                    "deep_space_stoichiometric_co2_ceiling_pct": float(
-                        o2_base["pure_chemical_co2_stoichiometric_ceiling_pct"]
+                    "o2_co2_ceiling_pct": _require_finite_decimal_float(
+                        o2_ceiling["o2_recovery_pct"], "o2_recovery_pct"
                     ),
-                    "deep_space_molar_rq": float(o2_base["molar_rq_8dp"]),
-                    "deep_space_radiator_flux_50k_w_m2": float(o2_fluxes["50K"]),
-                    "deep_space_radiator_flux_200k_w_m2": float(o2_fluxes["200K"]),
-                    "deep_space_radiator_flux_240k_w_m2": float(o2_fluxes["240K"]),
-                    "deep_space_carbon_cartridge_tare_kg_per_kg_c": float(
-                        o2_doc["declared_assumptions"]["carbon_cartridge_hardware_tare_kg_per_kg_c"]
+                    "deep_space_stoichiometric_co2_ceiling_pct": _require_finite_decimal_float(
+                        o2_base["pure_chemical_co2_stoichiometric_ceiling_pct"],
+                        "pure_chemical_co2_stoichiometric_ceiling_pct",
+                    ),
+                    "deep_space_molar_rq": _require_finite_decimal_float(o2_base["molar_rq_8dp"], "molar_rq_8dp"),
+                    "deep_space_radiator_flux_50k_w_m2": _require_finite_decimal_float(
+                        o2_fluxes["50K"], "passive_290k_fluxes_w_per_m2.50K"
+                    ),
+                    "deep_space_radiator_flux_200k_w_m2": _require_finite_decimal_float(
+                        o2_fluxes["200K"], "passive_290k_fluxes_w_per_m2.200K"
+                    ),
+                    "deep_space_radiator_flux_240k_w_m2": _require_finite_decimal_float(
+                        o2_fluxes["240K"], "passive_290k_fluxes_w_per_m2.240K"
+                    ),
+                    "deep_space_carbon_cartridge_tare_kg_per_kg_c": _require_finite_decimal_float(
+                        o2_doc["declared_assumptions"]["carbon_cartridge_hardware_tare_kg_per_kg_c"],
+                        "carbon_cartridge_hardware_tare_kg_per_kg_c",
                     ),
                 }
             )
@@ -796,17 +1162,25 @@ def _adapt_habitat_sandbox(worktree: Path) -> tuple[dict[str, Any], dict[str, An
 
             anchors.update(
                 {
-                    "moon_subsurface_fission_kwe": float(moon_n1["base_fission_kwe"]),
-                    "moon_subsurface_24h_battery_kwh": float(moon_n1["storage_sizing"]["nameplate_capacity_kwh"]),
-                    "moon_subsurface_horizon_hours": int(moon_n1["horizon_hours"]),
-                    "moon_subsurface_48h_scram_shortfall_ratio": float(
-                        moon_scram["dispatch_totals"]["shortfall_ratio"]
+                    "moon_subsurface_fission_kwe": _require_finite_decimal_float(
+                        moon_n1["base_fission_kwe"], "moon_n1.base_fission_kwe"
                     ),
-                    "mars_subsurface_fission_kwe": float(mars_n1["base_fission_kwe"]),
-                    "mars_subsurface_24h_battery_kwh": float(mars_n1["storage_sizing"]["nameplate_capacity_kwh"]),
+                    "moon_subsurface_24h_battery_kwh": _require_finite_decimal_float(
+                        moon_n1["storage_sizing"]["nameplate_capacity_kwh"], "moon_n1.nameplate_capacity_kwh"
+                    ),
+                    "moon_subsurface_horizon_hours": int(moon_n1["horizon_hours"]),
+                    "moon_subsurface_48h_scram_shortfall_ratio": _require_finite_decimal_float(
+                        moon_scram["dispatch_totals"]["shortfall_ratio"], "moon_scram.shortfall_ratio"
+                    ),
+                    "mars_subsurface_fission_kwe": _require_finite_decimal_float(
+                        mars_n1["base_fission_kwe"], "mars_n1.base_fission_kwe"
+                    ),
+                    "mars_subsurface_24h_battery_kwh": _require_finite_decimal_float(
+                        mars_n1["storage_sizing"]["nameplate_capacity_kwh"], "mars_n1.nameplate_capacity_kwh"
+                    ),
                     "mars_subsurface_horizon_hours": int(mars_n1["horizon_hours"]),
-                    "mars_subsurface_48h_scram_shortfall_ratio": float(
-                        mars_scram["dispatch_totals"]["shortfall_ratio"]
+                    "mars_subsurface_48h_scram_shortfall_ratio": _require_finite_decimal_float(
+                        mars_scram["dispatch_totals"]["shortfall_ratio"], "mars_scram.shortfall_ratio"
                     ),
                 }
             )
@@ -835,19 +1209,32 @@ def _adapt_oce(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[dic
             p["part_id"]: p
             for p in doc["honest_two_tier_bom"]["tier_1_quantified_r2_drone_filament_bom"]["parts"]
         }
-        fab_hours = float(
+        fab_hours = _require_finite_decimal_float(
             doc["phase3_hub_reconciliation"]["phase3_recurring_fab_bay_study_totals"][
                 "total_allocated_fab_bay_hours_per_week"
-            ]
+            ],
+            "total_allocated_fab_bay_hours_per_week",
         )
         anchors = {
             "oce_fab_hours_per_week": fab_hours,
-            "drone_tag_enclosure_pla_g": float(parts["tag_enclosure"]["per_print_r2_slicer"]["nominal_grams"]),
+            "drone_tag_enclosure_pla_g": _require_finite_decimal_float(
+                parts["tag_enclosure"]["per_print_r2_slicer"]["nominal_grams"],
+                "tag_enclosure.nominal_grams",
+            ),
             "drone_tag_enclosure_print_s": int(parts["tag_enclosure"]["per_print_r2_slicer"]["estimated_seconds"]),
-            "drone_thrust_stand_petg_g": float(parts["thrust_stand"]["per_print_r2_slicer"]["nominal_grams"]),
+            "drone_thrust_stand_petg_g": _require_finite_decimal_float(
+                parts["thrust_stand"]["per_print_r2_slicer"]["nominal_grams"],
+                "thrust_stand.nominal_grams",
+            ),
             "drone_thrust_stand_print_s": int(parts["thrust_stand"]["per_print_r2_slicer"]["estimated_seconds"]),
-            "drone_flex_test_bars_pla_g": float(parts["flex_test_bars"]["per_print_r2_slicer"]["nominal_grams"]),
-            "drone_fit_gauge_pla_g": float(parts["fit_gauge"]["per_print_r2_slicer"]["nominal_grams"]),
+            "drone_flex_test_bars_pla_g": _require_finite_decimal_float(
+                parts["flex_test_bars"]["per_print_r2_slicer"]["nominal_grams"],
+                "flex_test_bars.nominal_grams",
+            ),
+            "drone_fit_gauge_pla_g": _require_finite_decimal_float(
+                parts["fit_gauge"]["per_print_r2_slicer"]["nominal_grams"],
+                "fit_gauge.nominal_grams",
+            ),
         }
         extra = {
             "schema": str(
@@ -1046,50 +1433,121 @@ def _adapt_humanoid_robotics(worktree: Path) -> tuple[dict[str, Any], dict[str, 
         errors.append(manifest_err or f"missing {manifest_rel}")
 
     # Also track physics XML & rig-manifest hashes if present for comprehensive model change detection.
-    for opt_rel in ("robots/anthro-01/model/anthro01_physics.xml", "robots/anthro-01/model/rig-manifest.json"):
-        opt_path = (worktree.resolve() / opt_rel).resolve()
-        if opt_path.is_relative_to(worktree.resolve()) and opt_path.is_file():
+    try:
+        wt_real = worktree.resolve(strict=True)
+    except (RuntimeError, OSError):
+        wt_real = None
+
+    if wt_real is not None:
+        for opt_rel in ("robots/anthro-01/model/anthro01_physics.xml", "robots/anthro-01/model/rig-manifest.json"):
+            opt_candidate = wt_real / opt_rel
             try:
-                sha = _sha256_bytes(opt_path.read_bytes())
-                sources.append({"rel_path": opt_rel, "sha256": sha})
-                file_digests[opt_rel] = sha
-            except OSError as exc:
-                errors.append(f"unreadable {opt_rel}: {exc}")
+                st_opt = os.lstat(opt_candidate)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                errors.append(f"unreadable {opt_rel}")
+                continue
+            if stat.S_ISLNK(st_opt.st_mode):
+                errors.append(f"symlink not allowed: {opt_rel}")
+                continue
+            read_opt = _read_regular_file_bounded(opt_candidate, wt_real, MAX_FEED_JSON_BYTES)
+            if read_opt is None:
+                errors.append(f"unreadable {opt_rel}")
+                continue
+            opt_bytes, _st = read_opt
+            sha = _sha256_bytes(opt_bytes)
+            sources.append({"rel_path": opt_rel, "sha256": sha})
+            file_digests[opt_rel] = sha
 
     policies: list[dict[str, Any]] = []
     parity_fixtures: list[dict[str, Any]] = []
-    policies_dir = (worktree.resolve() / "robots" / "anthro-01" / "policies").resolve()
-    if policies_dir.is_relative_to(worktree.resolve()) and policies_dir.is_dir():
-        for pf in sorted(policies_dir.glob("*.json"), key=lambda p: p.name):
-            if not pf.is_file():
-                continue
-            rel = f"robots/anthro-01/policies/{pf.name}"
-            pdoc, psha, perr = _read_json_file(worktree, rel)
-            if pdoc is not None and psha is not None:
-                sources.append({"rel_path": rel, "sha256": psha})
-                file_digests[rel] = psha
-                schema_str = str(pdoc.get("schema", ""))
-                is_parity = (
-                    schema_str == "humanoid-robotics/anthro-policy-parity/1"
-                    or "policy-parity" in schema_str
-                )
-                item = {
-                    "name": pf.stem,
-                    "kind": "parity_fixture" if is_parity else "policy",
-                    "rel_path": rel,
-                    "sha256": psha,
-                    "schema": schema_str,
-                    "task": str(pdoc.get("task", "")),
-                    "quality": str(pdoc.get("quality", "")),
-                    "obs_dim": pdoc.get("obs_dim"),
-                    "action_dim": pdoc.get("action_dim"),
-                }
-                if is_parity:
-                    parity_fixtures.append(item)
-                else:
-                    policies.append(item)
-            elif perr:
-                errors.append(perr)
+    if wt_real is not None:
+        policies_candidate = wt_real / "robots" / "anthro-01" / "policies"
+        if not policies_candidate.is_symlink():
+            try:
+                policies_dir = policies_candidate.resolve(strict=True)
+            except (RuntimeError, OSError):
+                policies_dir = None
+            if policies_dir is not None and policies_dir.is_relative_to(wt_real) and policies_dir.is_dir():
+                try:
+                    policy_files = sorted(policies_dir.glob("*.json"), key=lambda p: p.name)
+                except OSError:
+                    policy_files = []
+                for pf in policy_files[:MAX_ANTHRO_SCAN_CANDIDATES]:
+                    rel = f"robots/anthro-01/policies/{pf.name}"
+                    try:
+                        st_l = os.lstat(pf)
+                    except OSError:
+                        errors.append(f"unreadable file: {rel}")
+                        continue
+                    if stat.S_ISLNK(st_l.st_mode):
+                        errors.append(f"symlink not allowed: {rel}")
+                        continue
+                    if not stat.S_ISREG(st_l.st_mode):
+                        continue
+                    try:
+                        pf_real = pf.resolve(strict=True)
+                    except (RuntimeError, OSError):
+                        errors.append(f"unreadable file: {rel}")
+                        continue
+                    if not pf_real.is_relative_to(wt_real):
+                        errors.append(f"path escapes worktree: {rel}")
+                        continue
+
+                    cache_hit, cached = _get_cached_feed_policy_summary(
+                        pf_real,
+                        st_l.st_mtime_ns,
+                        st_l.st_size,
+                        st_dev=st_l.st_dev,
+                        st_ino=st_l.st_ino,
+                    )
+                    if cache_hit:
+                        psha, item, is_parity, perr = cached
+                    else:
+                        pdoc, psha, st_fd, perr = _read_json_file_stat(
+                            worktree, rel, max_bytes=MAX_ANTHRO_POLICY_BYTES
+                        )
+                        item = None
+                        is_parity = False
+                        if pdoc is not None and psha is not None:
+                            schema_str = str(pdoc.get("schema", ""))
+                            is_parity = (
+                                schema_str == "humanoid-robotics/anthro-policy-parity/1"
+                                or "policy-parity" in schema_str
+                            )
+                            item = {
+                                "name": pf.stem,
+                                "kind": "parity_fixture" if is_parity else "policy",
+                                "rel_path": rel,
+                                "sha256": psha,
+                                "schema": schema_str,
+                                "task": str(pdoc.get("task", "")),
+                                "quality": str(pdoc.get("quality", "")),
+                                "obs_dim": pdoc.get("obs_dim"),
+                                "action_dim": pdoc.get("action_dim"),
+                            }
+                        # Cache only when an open regular file descriptor produced an authoritative fstat
+                        # (avoids pre-open stat TOCTOU and prevents sticky caching of transient I/O errors).
+                        if st_fd is not None:
+                            _put_cached_feed_policy_summary(
+                                pf_real,
+                                st_fd.st_mtime_ns,
+                                st_fd.st_size,
+                                (psha, item, is_parity, perr),
+                                st_dev=st_fd.st_dev,
+                                st_ino=st_fd.st_ino,
+                            )
+
+                    if item is not None and psha is not None:
+                        sources.append({"rel_path": rel, "sha256": psha})
+                        file_digests[rel] = psha
+                        if is_parity:
+                            parity_fixtures.append(item)
+                        else:
+                            policies.append(item)
+                    elif perr:
+                        errors.append(perr)
 
     anthro_digest: str | None = None
     if file_digests:

@@ -98,7 +98,7 @@ const VALID_STATES: Array[String] = [
 const BACKOFF_SCHEDULE_SEC: Array[float] = [1.0, 2.0, 4.0, 8.0, 15.0]
 const MAX_BACKOFF_SEC := 15.0
 
-## Static fallback catalog mirroring hub/registry.default.json (all 16 repos -> ZONE_WAYPOINTS).
+## Static fallback catalog mirroring hub/registry.default.json (all 17 repos -> ZONE_WAYPOINTS).
 const STATIC_REPO_CATALOG: Array[Dictionary] = [
 	{
 		"id": "humanoid-robotics",
@@ -144,7 +144,7 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"id": "uniStemCourseSimulators",
 		"title": "uniStem Course Simulators",
 		"zone_id": "satellite_desk",
-		"description": "Personal hobby AI-assisted interactive STEM course plans, Wave 14 nuclear expansion, 15 goal-driven self-study degree tracks, 10 pathways, 86 mapped courses, and 33 bench protocols (non-credential planning only).",
+		"description": "Personal hobby AI-assisted interactive STEM course plans, Wave 15 expansion, 15 goal-driven self-study degree tracks, 10 pathways, 86 mapped courses, and 35 bench labs (non-credential planning only).",
 		"feed_adapter": "unistem_course_simulators",
 		"ui_kind": "cli",
 		"hub_port": 8705,

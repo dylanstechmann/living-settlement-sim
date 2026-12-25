@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from hub.registry import DEFAULT_REGISTRY_PATH, load_registry
-from hub.tests.conftest import commit_file, git_run, init_temp_repo
+from hub.tests.conftest import commit_file, git_run, init_temp_repo, make_follow_me_drone_fixture_files
 from tools import (
     integration_pulse,
     sync_anthro_showcase,
@@ -867,6 +867,13 @@ def _create_bare_companion_remotes(tmp_path: Path, *, include_iris_stress: bool 
         branch="main",
     )
 
+    work_repos["follow-me-drone-agent"] = init_temp_repo(
+        work_root,
+        "follow-me-drone-agent",
+        make_follow_me_drone_fixture_files(include_baseline_geometry=False),
+        branch="main",
+    )
+
     for rid, wpath in work_repos.items():
         bare_path = remotes_dir / f"{rid}.git"
         subprocess.run(["git", "clone", "--bare", str(wpath), str(bare_path)], check=True, capture_output=True)
@@ -1092,7 +1099,7 @@ def test_sync_companion_labs_ci_gate_keep_pin_on_skip_and_integration_pulse(
     )
     out = capsys.readouterr().out
     assert rc == 0
-    assert f"SKIPPED (regen-workbench):" in out
+    assert "SKIPPED (regen-workbench):" in out
     assert f"(kept existing pin {old_regen_sha[:12]})" in out
     assert report["ok"] is True
     assert report["offline_check_verified"] is True
@@ -1105,6 +1112,7 @@ def test_sync_companion_labs_ci_gate_keep_pin_on_skip_and_integration_pulse(
         "artificial-womb-models",
         "bioprinting-workbench",
         "dog-walk-potty-machines",
+        "follow-me-drone-agent",
         "reversible-iris-color-change",
         "uniStemCourseSimulators",
     ]
@@ -1199,7 +1207,7 @@ def test_sync_humanoid_model_remote_ci_gate_and_keep_pin_on_skip(
         == 0
     )
     skip_out = capsys.readouterr().out
-    assert f"SKIPPED (humanoid-robotics):" in skip_out
+    assert "SKIPPED (humanoid-robotics):" in skip_out
     assert f"(kept existing pin {sha_v1[:12]})" in skip_out
     pin_after_skip = json.loads((dest_root / sync_humanoid_model.MODEL_MANIFEST_REL).read_text(encoding="ascii"))
     assert pin_after_skip["source_commit_sha"] == sha_v1
@@ -1339,7 +1347,7 @@ def test_partial_repo_sync_completeness_stale_key_pruning_and_include_humanoid_p
     )
     assert rc == 0 and report["ok"] is True
     assert report["include_humanoid"] is True
-    assert report["counts"]["total"] == 10
+    assert report["counts"]["total"] == 11
     assert "humanoid-robotics" in report["groups"]["advanced"]
 
     # 3. Stale/retired repo keys in companion-labs-pin.json are pruned during pulse rather than breaking --check.
@@ -1589,16 +1597,17 @@ def test_integration_pulse_include_humanoid_showcase_opt_in(tmp_path: Path) -> N
     assert (dest / sync_anthro_showcase.SHOWCASE_PIN_REL).is_file()
 
 
-def test_checked_in_15clip_anthro_showcase_pin_and_hierarchical_controller(tmp_path: Path) -> None:
-    """Verify vendored 15-clip showcase pin offline and hierarchical GRU schema acceptance."""
+def test_checked_in_16clip_anthro_showcase_pin_and_hierarchical_controller(tmp_path: Path) -> None:
+    """Verify vendored 16-clip showcase pin offline and hierarchical GRU schema acceptance."""
     assert sync_anthro_showcase.run_check(tmp_path / "missing-sibling", False, offline=True) == 0
     pin = json.loads(
         (sync_anthro_showcase.REPO_ROOT / sync_anthro_showcase.SHOWCASE_PIN_REL).read_text(encoding="ascii")
     )
-    assert pin["clip_count"] == 15
+    assert pin["clip_count"] == 16
     assert "pancake_cooking_gru" in pin["clip_ids"]
     assert "fruit_juicing_gru" in pin["clip_ids"]
     assert "sapling_planting_tamp" in pin["clip_ids"]
+    assert "sapling_planting_gru" in pin["clip_ids"]
     bundle = json.loads(
         (sync_anthro_showcase.REPO_ROOT / sync_anthro_showcase.SHOWCASE_DEST_REL).read_text(encoding="ascii")
     )
@@ -1606,6 +1615,12 @@ def test_checked_in_15clip_anthro_showcase_pin_and_hierarchical_controller(tmp_p
     assert by_id["fruit_juicing_gru"]["controller_type"] == "neural_hierarchical_gru"
     assert by_id["pancake_cooking_gru"]["controller_type"] == "neural_decoupled_gru"
     assert by_id["sapling_planting_tamp"]["controller_type"] == "qp_reference"
+    assert by_id["sapling_planting_gru"]["controller_type"] == "neural_hierarchical_gru"
+    assert by_id["sapling_planting_gru"]["venue_tag"] == "habitat_greenhouse"
+    assert by_id["sapling_planting_gru"]["metrics"]["passed"] is True
+    assert by_id["sapling_planting_gru"]["metrics"]["peak_rootball_n"] == 58.2
+    assert by_id["sapling_planting_gru"]["metrics"]["tamp_l"] == 1350
+    assert by_id["sapling_planting_gru"]["metrics"]["tamp_r"] == 888
 
 
 def test_companion_specs_default_refs_track_main_for_merged_labs() -> None:
@@ -1616,6 +1631,7 @@ def test_companion_specs_default_refs_track_main_for_merged_labs() -> None:
     assert sync_companion_labs.COMPANION_SPECS["dog-walk-potty-machines"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["uniStemCourseSimulators"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["aerial-workload-study"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["follow-me-drone-agent"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["regen-workbench"]["default_ref"] == "origin/agy/settlement-007"
     assert sync_companion_labs.COMPANION_SPECS["anagen"]["default_ref"] == "origin/agy/settlement-007"
 
@@ -2077,6 +2093,204 @@ def test_sync_companion_labs_unistem_wave14_and_aerial_workload_study_fail_close
             sync_companion_labs.run_sync(
                 absent_ws,
                 repo_filter=["aerial-workload-study"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
+
+
+def test_sync_companion_labs_follow_me_drone_agent_r3_spc_fail_closed(tmp_path: Path) -> None:
+    remotes_dir, work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=True)
+    absent_ws = tmp_path / "absent-ws"
+    dest = tmp_path / "sim-dest"
+    dest.mkdir()
+
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    assert sync_companion_labs.run_check(absent_ws, explicit_workspace=False, offline=True, dest_root=dest) == 0
+
+    fmd_sum = json.loads(
+        (dest / "project/data/companions/follow-me-drone-agent.summary.json").read_text(encoding="ascii")
+    )
+    assert fmd_sum["zone_id"] == "drone_lab"
+    va = fmd_sum["verified_anchors"]
+    assert va["fmd_spc_total_batches"] == 48
+    assert va["fmd_spc_evaluated_parts"] == 4
+    assert va["fmd_spc_adversarial_classes"] == 4
+    assert va["fmd_spc_adversarial_accepted"] == 0
+    assert va["fmd_lip_trade_rows"] == 15
+    assert va["fmd_lip_clearing_rows"] == 10
+    assert va["fmd_ops_gate_count"] == 7
+    assert va["fmd_ops_task_count"] == 4
+    assert va["fmd_ops_capability_count"] == 4
+    ds = fmd_sum["domain_summary"]
+    assert ds["hardware_readiness"] == "R0"
+    sb = ds["safety_boundaries"]
+    assert sb["all_cad_parts_unprinted"] is True
+    assert sb["nothing_has_flown"] is True
+    assert sb["physical_flight_ready"] is False
+    assert sb["physical_operation_authorized"] is False
+    assert sb["r3_printed"] is False
+    assert sb["r5_released"] is False
+    assert sb["simulation_only"] is True
+
+    # Fail closed on every top-level & nested safety boundary, strict-int invariant, and ops-contribution schema
+    fmd_work = work_repos["follow-me-drone-agent"]
+    spc_rel = "examples/settlement-007/r3-spc-batch-and-lip-trade.json"
+    ops_rel = "examples/settlement-007/operations-contribution.json"
+    orig_spc = (fmd_work / spc_rel).read_text(encoding="utf-8")
+    orig_ops = (fmd_work / ops_rel).read_text(encoding="utf-8")
+    spc_mutators = [
+        lambda d: d.__setitem__("nothing_has_flown", False),
+        lambda d: d.__setitem__("all_cad_parts_unprinted", False),
+        lambda d: d.__setitem__("physical_flight_ready", True),
+        lambda d: d.__setitem__("physical_operation_authorized", True),
+        lambda d: d.__setitem__("r3_printed", True),
+        lambda d: d.__setitem__("r5_released", True),
+        lambda d: d["spc_batch_harness"].__setitem__("mutates_repository_state", True),
+        lambda d: d["spc_batch_harness"]["summary"].__setitem__(
+            "all_samples_preserve_r3_false_r5_false_flight_false", False
+        ),
+        lambda d: d["spc_batch_harness"]["summary"].__setitem__("adversarial_samples_accepted", 1),
+        lambda d: d["spc_batch_harness"].__setitem__("evaluated_parts", []),
+        lambda d: d["spc_batch_harness"].__setitem__("adversarial_attack_classes", []),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("auto_applied", True),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("cad_file_modified", True),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("row_count", True),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("clearing_row_count", 20),
+        lambda d: d.__setitem__("hardware_readiness", 123),
+    ]
+
+    for idx, mutate in enumerate(spc_mutators):
+        bad_obj = json.loads(orig_spc)
+        mutate(bad_obj)
+        (fmd_work / spc_rel).write_text(json.dumps(bad_obj, indent=2) + "\n", encoding="utf-8")
+        git_run(fmd_work, "add", spc_rel)
+        git_run(fmd_work, "commit", "-m", f"bad fmd spc {idx}")
+        git_run(fmd_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["follow-me-drone-agent"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
+
+    # Restore valid SPC so operations-contribution.json mutations are tested in isolation
+    (fmd_work / spc_rel).write_text(orig_spc, encoding="utf-8")
+    git_run(fmd_work, "add", spc_rel)
+    git_run(fmd_work, "commit", "-m", "restore valid fmd spc")
+    git_run(fmd_work, "push", "origin", "main")
+
+    ops_mutators = [
+        lambda d: d.__setitem__("schema", "operations-contribution/4"),
+        lambda d: d.__setitem__("gates", {}),
+        lambda d: d.__setitem__("tasks", "not-a-list"),
+        lambda d: d.__setitem__("capabilities", None),
+    ]
+    for idx, mutate in enumerate(ops_mutators):
+        bad_ops = json.loads(orig_ops)
+        mutate(bad_ops)
+        (fmd_work / ops_rel).write_text(json.dumps(bad_ops, indent=2) + "\n", encoding="utf-8")
+        git_run(fmd_work, "add", ops_rel)
+        git_run(fmd_work, "commit", "-m", f"bad fmd ops {idx}")
+        git_run(fmd_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["follow-me-drone-agent"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
+
+    # Restore valid ops, verify baseline_geometry decimal string ('13.33') emits drone_tag_enclosure_pla_g,
+    # non-positive PLA grams / non-printable-ASCII hardware_readiness / depth-65 / float overflow fail closed,
+    # and missing optional operations-contribution.json succeeds cleanly.
+    (fmd_work / ops_rel).write_text(orig_ops, encoding="utf-8")
+    spc_bg = json.loads(orig_spc)
+    spc_bg["tag_enclosure_lip_trade_table"]["baseline_geometry"] = {"baseline_r2_slicer_pla_grams": "13.33"}
+    (fmd_work / spc_rel).write_text(json.dumps(spc_bg, indent=2) + "\n", encoding="utf-8")
+    git_run(fmd_work, "add", spc_rel, ops_rel)
+    git_run(fmd_work, "commit", "-m", "fmd baseline_geometry decimal string")
+    git_run(fmd_work, "push", "origin", "main")
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            repo_filter=["follow-me-drone-agent"],
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    fmd_sum_bg = json.loads(
+        (dest / "project/data/companions/follow-me-drone-agent.summary.json").read_text(encoding="ascii")
+    )
+    assert fmd_sum_bg["verified_anchors"]["drone_tag_enclosure_pla_g"] == 13.33
+    assert len(fmd_sum_bg["verified_anchors"]) == 10
+
+    # Missing optional operations-contribution.json succeeds with the 7 SPC/lip/PLA anchors
+    git_run(fmd_work, "rm", ops_rel)
+    git_run(fmd_work, "commit", "-m", "remove optional ops-contribution")
+    git_run(fmd_work, "push", "origin", "main")
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            repo_filter=["follow-me-drone-agent"],
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    fmd_sum_no_ops = json.loads(
+        (dest / "project/data/companions/follow-me-drone-agent.summary.json").read_text(encoding="ascii")
+    )
+    assert len(fmd_sum_no_ops["verified_anchors"]) == 7
+    assert "fmd_ops_gate_count" not in fmd_sum_no_ops["verified_anchors"]
+    assert "ops_schema" not in fmd_sum_no_ops["domain_summary"]
+
+    # Non-printable-ASCII hardware_readiness/scenario_id, non-positive PLA grams, depth-65, and float overflow fail closed
+    extra_bad_raws = [
+        json.dumps({**json.loads(orig_spc), "hardware_readiness": "R0\x07"}),
+        json.dumps({**json.loads(orig_spc), "scenario_id": "bad\x00scene"}),
+        json.dumps({**json.loads(orig_spc), "scenario_id": 12345}),
+        json.dumps(
+            {
+                **json.loads(orig_spc),
+                "tag_enclosure_lip_trade_table": {
+                    **json.loads(orig_spc)["tag_enclosure_lip_trade_table"],
+                    "baseline_geometry": {"baseline_r2_slicer_pla_grams": 0},
+                },
+            }
+        ),
+        ('{"a":' * 65) + "1" + ("}" * 65),
+        '{"schema":"follow-me-drone-r3-spc-batch-and-lip-trade/1","x":1e309}',
+    ]
+    for idx, raw_bad in enumerate(extra_bad_raws):
+        (fmd_work / spc_rel).write_text(raw_bad + "\n", encoding="utf-8")
+        git_run(fmd_work, "add", spc_rel)
+        git_run(fmd_work, "commit", "-m", f"bad fmd extra {idx}")
+        git_run(fmd_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["follow-me-drone-agent"],
                 dest_root=dest,
                 remote=True,
                 remote_base=str(remotes_dir),

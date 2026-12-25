@@ -6,6 +6,8 @@ Option 4A repo-aware contribution validation across 6 labs, SQLite promotions le
 from __future__ import annotations
 
 import json
+import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +22,14 @@ from hub.feeds import (
 )
 from hub.registry import load_registry
 from hub.settlement_hub import APP_AUTH, APP_WORKTREES, HubConfig, create_app
-from hub.tests.conftest import commit_file, git_run, init_temp_repo, make_repo_spec, write_registry_file
+from hub.tests.conftest import (
+    commit_file,
+    git_run,
+    init_temp_repo,
+    make_follow_me_drone_fixture_files,
+    make_repo_spec,
+    write_registry_file,
+)
 from hub.worktrees import (
     REPO_PROMOTION_DIRECTIONS,
     HubOperationError,
@@ -441,6 +450,12 @@ def _create_companion_source_repos(ws: Path) -> dict[str, Path]:
         },
     )
 
+    repos["follow-me-drone-agent"] = init_temp_repo(
+        ws,
+        "follow-me-drone-agent",
+        make_follow_me_drone_fixture_files(include_baseline_geometry=False),
+    )
+
     return repos
 
 
@@ -816,6 +831,12 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
                 zone_id="satellite_desk",
                 feed_adapter="unistem_course_simulators",
             ),
+            make_repo_spec(
+                "follow-me-drone-agent",
+                hub_port=8707,
+                zone_id="drone_lab",
+                feed_adapter="follow_me_drone_agent",
+            ),
             make_repo_spec("regen-workbench", hub_port=8708, zone_id="regen_lab"),
             make_repo_spec(
                 "artificial-womb-models",
@@ -994,12 +1015,16 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
         "dog-walk-potty-machines",
         "uniStemCourseSimulators",
         "aerial-workload-study",
+        "follow-me-drone-agent",
     ):
         assert by_id[ro_repo]["pinned"] is True
         assert by_id[ro_repo]["intake_ready"] is False
         assert ro_repo in sync_body["synced_companion_ids"]
-    assert sync_body["summary"]["pinned_repos"] == 10
-    assert len(sync_body["synced_companion_ids"]) == 10
+    assert by_id["follow-me-drone-agent"]["live_anchor_count"] == 9
+    assert sync_body["summary"]["pinned_repos"] == 11
+    assert len(sync_body["synced_companion_ids"]) == 11
+    assert sync_body["synced_companion_ids"][0] == "humanoid-robotics"
+    assert sync_body["synced_companion_ids"][1:] == sorted(sync_body["synced_companion_ids"][1:])
     assert sync_body["summary"]["total_promotions"] == 1
 
     # 7. Enriched /api/spectator/summary exposes read-only sync/promotion fields with zero leaks
@@ -1007,7 +1032,7 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
     assert r_spec.status == 200
     spec_text = await r_spec.text()
     spec_body = json.loads(spec_text)
-    assert spec_body["sync_summary"]["pinned_repos"] == 10
+    assert spec_body["sync_summary"]["pinned_repos"] == 11
     assert len(spec_body["recent_promotions"]) == 1
     spec_repos = {r["id"]: r for r in spec_body["repos"]}
     assert spec_repos["bioprinting-workbench"]["drift_state"] == "ahead"
@@ -1015,3 +1040,118 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
     assert spec_repos["bioprinting-workbench"]["promotion_count"] == 1
     assert str(tmp_path) not in spec_text
     assert _owner_token(auth) not in spec_text
+
+
+@pytest.mark.asyncio
+async def test_pin_manifest_errors_log_without_host_paths_and_subset_registry_filtering(
+    tmp_path: Path, aiohttp_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    from hub.feeds import MAX_FEED_META_BYTES
+    from hub.json_guard import MAX_HUB_JSON_DEPTH
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    hr_repo = init_temp_repo(ws, "humanoid-robotics", {"README.md": "hr\n"})
+    bp_repo = init_temp_repo(ws, "bioprinting-workbench", {"README.md": "bp\n"})
+    hr_sha = git_run(hr_repo, "rev-parse", "HEAD").stdout.strip()
+    bp_sha = git_run(bp_repo, "rev-parse", "HEAD").stdout.strip()
+
+    # Subset registry containing only humanoid-robotics & bioprinting-workbench,
+    # while companion-labs-pin.json also lists an extra repo not in this registry.
+    reg_path = write_registry_file(
+        tmp_path / "subset_registry.json",
+        [
+            make_repo_spec("bioprinting-workbench", hub_port=8705, zone_id="bioprinting_lab", feed_adapter="bioprinting_workbench"),
+            make_repo_spec("humanoid-robotics", hub_port=8701, zone_id="robot_workshop", feed_adapter="humanoid_robotics"),
+        ],
+    )
+    sim_repo = tmp_path / "sim-repo"
+    (sim_repo / "project" / "data" / "anthro").mkdir(parents=True, exist_ok=True)
+    (sim_repo / "project" / "data" / "companions").mkdir(parents=True, exist_ok=True)
+    anthro_pin = sim_repo / "project" / "data" / "anthro" / "anthro-model-pin.json"
+    comp_pin = sim_repo / "project" / "data" / "companions" / "companion-labs-pin.json"
+    anthro_pin.write_text(
+        json.dumps({"schema": "living-settlement-sim/anthro-model-pin/1", "source_commit_sha": hr_sha}) + "\n",
+        encoding="utf-8",
+    )
+    comp_pin.write_text(
+        json.dumps(
+            {
+                "schema": "living-settlement-sim/companion-labs-pin/1",
+                "repos": {
+                    "bioprinting-workbench": {"source_commit_sha": bp_sha, "source_ref": "origin/main", "source_files": {}},
+                    "unregistered-companion": {"source_commit_sha": "a" * 40, "source_ref": "origin/main", "source_files": {}},
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    web_dir = tmp_path / "web"
+    web_dir.mkdir()
+    (web_dir / "index.html").write_text("<html><body>OK</body></html>", encoding="utf-8")
+    cfg = HubConfig(
+        workspace_dir=ws,
+        data_dir=tmp_path / "hub-data",
+        registry_path=reg_path,
+        web_dir=web_dir,
+        spectators=True,
+        start_watcher=False,
+        sim_repo_dir=sim_repo,
+    )
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    wt = app[APP_WORKTREES]
+    client = await aiohttp_client(app)
+    headers = {"Authorization": f"Bearer {_owner_token(auth)}"}
+
+    # 1. Subset registry filters out unregistered pins and puts humanoid-robotics first
+    r_sync = await client.get("/api/sync-status", headers=headers)
+    assert r_sync.status == 200
+    sync_body = await r_sync.json()
+    assert sync_body["summary"]["pinned_repos"] == 2
+    assert sync_body["synced_companion_ids"] == ["humanoid-robotics", "bioprinting-workbench"]
+
+    # 2. Corrupt, non-dict, depth-65, oversized, and symlinked companion-labs-pin.json
+    #    must fail closed AND log path-free warnings in settlement_hub.worktrees.
+    depth_65_dict = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
+    bad_cases = [
+        ("corrupt", "{not-json"),
+        ("non_dict", '["list", "not", "dict"]'),
+        ("depth_65", depth_65_dict),
+        ("oversize", '{"pad":"' + ("z" * (MAX_FEED_META_BYTES + 64)) + '"}'),
+    ]
+    for label, raw_text in bad_cases:
+        comp_pin.write_text(raw_text, encoding="utf-8")
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="settlement_hub.worktrees"):
+            pins = wt.load_pinned_companion_refs()
+        assert "bioprinting-workbench" not in pins, f"failed on {label}"
+        assert "humanoid-robotics" in pins
+        msgs = [rec.getMessage() for rec in caplog.records if "companion-labs-pin.json" in rec.getMessage()]
+        assert len(msgs) >= 1, f"missing warning log for {label}"
+        for msg in msgs:
+            assert str(tmp_path) not in msg
+
+    # Symlinked pin manifest is refused and logged without leaking host paths
+    if os.name != "nt":
+        outside = tmp_path / "outside_pin.json"
+        outside.write_text('{"repos": {}}', encoding="utf-8")
+        comp_pin.unlink()
+        comp_pin.symlink_to(outside)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="settlement_hub.worktrees"):
+            pins = wt.load_pinned_companion_refs()
+        assert "bioprinting-workbench" not in pins
+        msgs = [rec.getMessage() for rec in caplog.records if "symlinked pin manifest" in rec.getMessage()]
+        assert len(msgs) == 1
+        assert str(tmp_path) not in msgs[0]
+
+    # /api/sync-status and /api/spectator/summary remain 200 OK even with corrupt companion-labs-pin.json
+    r_sync2 = await client.get("/api/sync-status", headers=headers)
+    assert r_sync2.status == 200
+    assert (await r_sync2.json())["summary"]["pinned_repos"] == 1
+    r_spec2 = await client.get("/api/spectator/summary")
+    assert r_spec2.status == 200
+    assert (await r_spec2.json())["sync_summary"]["pinned_repos"] == 1

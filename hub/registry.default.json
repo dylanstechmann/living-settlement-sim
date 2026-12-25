@@ -211,7 +211,7 @@
       "title": "uniStem Course Simulators",
       "rel_path": "uniStemCourseSimulators",
       "zone_id": "satellite_desk",
-      "description": "Personal hobby AI-assisted interactive STEM course plans, Wave 14 nuclear expansion, 15 goal-driven self-study degree tracks, 10 pathways, 86 mapped courses, and 33 bench protocols (non-credential planning only).",
+      "description": "Personal hobby AI-assisted interactive STEM course plans, Wave 15 expansion, 15 goal-driven self-study degree tracks, 10 pathways, 86 mapped courses, and 35 bench labs (non-credential planning only).",
       "feed_adapter": "unistem_course_simulators",
       "ui": {
         "kind": "cli",

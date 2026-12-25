@@ -69,6 +69,8 @@ def test_default_registry_loads_all_17_repos_cleanly() -> None:
     assert unistem.zone_id == "satellite_desk"
     assert unistem.feed_adapter == "unistem_course_simulators"
     assert unistem.ui.hub_port == 8705
+    assert "Wave 15" in unistem.description
+    assert "35 bench labs" in unistem.description
 
     aws = reg.by_id["aerial-workload-study"]
     assert aws.zone_id == "drone_lab"

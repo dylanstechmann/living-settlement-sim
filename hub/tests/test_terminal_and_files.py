@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -13,8 +14,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from aiohttp import WSMsgType
 from yarl import URL
 
+from hub.json_guard import MAX_HUB_JSON_DEPTH
 from hub.settlement_hub import (
     APP_AUTH,
     APP_TERMINALS,
@@ -24,8 +27,11 @@ from hub.settlement_hub import (
 )
 from hub.terminal import (
     HAS_POSIX_PTY,
+    MAX_INPUT_FRAME_BYTES,
+    MAX_WS_FRAME_BYTES,
     VENDOR_MANIFEST_NAME,
     VENDOR_XTERM_DIR,
+    _render_terminal_html,
     load_vendor_xterm_assets,
 )
 from hub.tests.conftest import init_temp_repo, make_repo_spec, write_registry_file
@@ -185,11 +191,11 @@ async def test_terminal_auth_origin_and_posix_pty_isolation_and_cleanup(
         while time.monotonic() < deadline:
             remaining = max(0.1, deadline - time.monotonic())
             msg = await asyncio.wait_for(ws.receive(), timeout=remaining)
-            if msg.type == 1:  # TEXT
+            if msg.type == WSMsgType.TEXT:
                 collected += msg.data
                 if "PTY_DONE_MARKER" in collected:
                     break
-            elif msg.type in (8, 257, 258):  # CLOSE / CLOSING / CLOSED
+            elif msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR):
                 break
 
     assert "HUB_PTY_ECHO_42" in collected
@@ -455,11 +461,141 @@ async def test_terminal_plain_text_session_limit_missing_repo_and_lab_port_ws(
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
                 msg = await asyncio.wait_for(ws_conn.receive(), timeout=max(0.1, deadline - time.monotonic()))
-                if msg.type == 1:
+                if msg.type == WSMsgType.TEXT:
                     buf += msg.data
                     if "PLAIN_FRAME_OK" in buf:
                         break
-                elif msg.type in (8, 257, 258):
+                elif msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR):
                     break
             assert "PLAIN_FRAME_OK" in buf
+
+
+@pytest.mark.asyncio
+async def test_terminal_ws_drops_deeply_nested_json_without_crashing_pty(
+    tmp_path: Path, aiohttp_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    if not HAS_POSIX_PTY:
+        pytest.skip("POSIX PTY not available on this OS")
+
+    app, _repo, _dd = _build_hub(tmp_path, spectators=False)
+    owner_token = app[APP_AUTH].owner_token_path.read_text(encoding="ascii").strip()
+    client = await aiohttp_client(app)
+    origin = f"http://{client.host}:{client.port}"
+    owner_hdrs = {"Authorization": f"Bearer {owner_token}", "Origin": origin}
+
+    deep_65_dict = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
+    deep_80 = '{"a":' + ("[" * 80) + ("]" * 80) + "}"
+    deep_25000 = '{"a":' + ("[" * 25000) + ("]" * 25000) + "}"
+    unclosed_25000 = '{"a":' + ("[" * 25000)
+    deep_input_ctrl = (
+        '{"type":"input","data":'
+        + json.dumps('echo DEEP_CTRL_""LEAKED\n')
+        + ',"nested":'
+        + ("[" * MAX_HUB_JSON_DEPTH)
+        + ("]" * MAX_HUB_JSON_DEPTH)
+        + "}"
+    )
+    # Exact boundary depth == 64 (outer dict = 1 + 63 nested arrays = 64) succeeds as valid control input
+    ok_depth_64_ctrl = (
+        '{"type":"input","data":'
+        + json.dumps('echo DEPTH64_""OK\n')
+        + ',"nested":'
+        + ("[" * (MAX_HUB_JSON_DEPTH - 1))
+        + ("]" * (MAX_HUB_JSON_DEPTH - 1))
+        + "}"
+    )
+
+    with caplog.at_level(logging.WARNING, logger="settlement_hub.terminal"):
+        async with client.ws_connect("/term/demo-repo/ws", headers=owner_hdrs) as ws:
+            # All depth > 64 frames (dicts, arrays, closed/unclosed, and {"type":"input"} envelopes)
+            # must be dropped cleanly without terminating the PTY or flooding shell stdin.
+            for bad_frame in (
+                deep_65_dict,
+                deep_80,
+                deep_25000,
+                unclosed_25000,
+                deep_input_ctrl,
+                deep_65_dict,
+            ):
+                await ws.send_str(bad_frame)
+
+            await ws.send_str(ok_depth_64_ctrl)
+            # Shallow non-JSON '{'-prefixed shell command MUST pass through to PTY stdin
+            await ws.send_str('{ echo BRACE_""SHELL_OK; }\n')
+            await ws.send_str(json.dumps({"type": "input", "data": 'echo WS_DEPTH_""SURVIVED\n'}))
+
+            buf = ""
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                msg = await asyncio.wait_for(ws.receive(), timeout=max(0.1, deadline - time.monotonic()))
+                if msg.type == WSMsgType.TEXT:
+                    buf += msg.data
+                    if "WS_DEPTH_SURVIVED" in buf and "DEPTH64_OK" in buf and "BRACE_SHELL_OK" in buf:
+                        break
+                elif msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR):
+                    break
+            assert "DEPTH64_OK" in buf
+            assert "BRACE_SHELL_OK" in buf
+            assert "WS_DEPTH_SURVIVED" in buf
+            assert "DEEP_CTRL_LEAKED" not in buf
+            assert ("[" * 40) not in buf
+            assert not ws.closed
+
+    # Bounded, payload-free warning logs: 6 dropped frames produce exactly 3 warning lines and leak zero payload
+    depth_warnings = [rec.getMessage() for rec in caplog.records if "Dropped deeply nested JSON frame" in rec.getMessage()]
+    assert len(depth_warnings) == 3
+    for wmsg in depth_warnings:
+        assert "DEEP_CTRL" not in wmsg
+        assert "[[[[" not in wmsg
+        assert "demo-repo" in wmsg
+
+    # Client-side terminal HTML chunks term.onData payloads so large pastes never exceed MAX_WS_FRAME_BYTES
+    term_html = _render_terminal_html("demo-repo", "Demo Repo", posix_pty_enabled=True)
+    assert "MAX_INPUT_CHUNK_CHARS" in term_html
+    assert MAX_WS_FRAME_BYTES >= MAX_INPUT_FRAME_BYTES * 6 + 1024
+
+    # Escape-heavy 64 KiB JSON control input (~192 KiB on wire) AND lone-surrogate JSON escape
+    # both succeed cleanly inside MAX_WS_FRAME_BYTES without crashing handle_ws_loop() or the PTY.
+    async with client.ws_connect("/term/demo-repo/ws", headers=owner_hdrs) as ws_esc:
+        # 30,000 control characters expand to 180,000+ JSON bytes (well past 128 KiB, inside 385 KiB)
+        esc_frame = json.dumps({"type": "input", "data": ("\x00" * 30000)})
+        assert len(esc_frame.encode("utf-8")) > 180000
+        await ws_esc.send_str(esc_frame)
+        # Unpaired UTF-16 surrogate JSON escape must NOT raise UnicodeEncodeError or kill the PTY
+        await ws_esc.send_str('{"type": "input", "data": "\\ud800\\n"}')
+        await ws_esc.send_str(json.dumps({"type": "input", "data": 'echo ESC_FRAME_""OK\n'}))
+        esc_buf = ""
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            msg = await asyncio.wait_for(ws_esc.receive(), timeout=max(0.1, deadline - time.monotonic()))
+            if msg.type == WSMsgType.TEXT:
+                esc_buf += msg.data
+                if "ESC_FRAME_OK" in esc_buf:
+                    break
+            elif msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR):
+                break
+        assert "ESC_FRAME_OK" in esc_buf
+        assert not ws_esc.closed
+
+    # Oversized frame exceeding MAX_WS_FRAME_BYTES is rejected by aiohttp's max_msg_size (1009 MESSAGE_TOO_BIG)
+    # and logs a payload-free warning via handle_ws_loop's WSMsgType.ERROR branch.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="settlement_hub.terminal"):
+        async with client.ws_connect("/term/demo-repo/ws", headers=owner_hdrs) as ws_big:
+            await ws_big.send_str("x" * (MAX_WS_FRAME_BYTES + 1024))
+            close_code = None
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                msg = await asyncio.wait_for(ws_big.receive(), timeout=max(0.1, deadline - time.monotonic()))
+                if msg.type == WSMsgType.CLOSE:
+                    close_code = msg.data
+                    break
+                if msg.type in (WSMsgType.CLOSED, WSMsgType.ERROR):
+                    close_code = ws_big.close_code
+                    break
+            assert close_code == 1009
+        await asyncio.sleep(0.05)
+    ws_err_logs = [rec.getMessage() for rec in caplog.records if "Terminal ws error for demo-repo" in rec.getMessage()]
+    assert len(ws_err_logs) >= 1
+    assert "xxxx" not in ws_err_logs[0]
 

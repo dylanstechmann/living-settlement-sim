@@ -11,7 +11,12 @@ import pytest
 
 from hub.registry import validate_registry_data
 from hub.storage import HubStorage
-from hub.tests.conftest import commit_file, init_temp_repo, make_repo_spec
+from hub.tests.conftest import (
+    commit_file,
+    init_temp_repo,
+    make_follow_me_drone_fixture_files,
+    make_repo_spec,
+)
 from hub.worktrees import WorktreeManager
 
 
@@ -38,13 +43,6 @@ def _portfolio_fixture_files() -> dict[str, dict[str, str]]:
             },
             "water_tank_parameters": {"reserve_floor_l": 40.0, "tank_capacity_l": 1200.0},
             "hurricane_squall_day2_sensitivity": {"day2_outage_solar_multiplier": 0.25},
-        },
-    }
-    drone = {
-        "schema": "follow-me-drone-r3-spc-batch-and-lip-trade/1",
-        "scenario_id": "settlement-007",
-        "tag_enclosure_lip_trade_table": {
-            "baseline_geometry": {"baseline_r2_slicer_pla_grams": 13.33},
         },
     }
     o2 = {
@@ -139,9 +137,7 @@ def _portfolio_fixture_files() -> dict[str, dict[str, str]]:
         "rural-florida-agriculture": {
             "examples/settlement-007/multiday-storm-and-30d-nutrient-ledger.json": json.dumps(rural)
         },
-        "follow-me-drone-agent": {
-            "examples/settlement-007/r3-spc-batch-and-lip-trade.json": json.dumps(drone)
-        },
+        "follow-me-drone-agent": make_follow_me_drone_fixture_files(include_baseline_geometry=True),
         "habitat-resource-sandbox": {
             "examples/settlement-007/deep-space-o2-pyrolysis-bosch-trade.json": json.dumps(o2),
             "examples/settlement-007/transient-bus-storage-study.json": json.dumps(tbus),
@@ -202,6 +198,15 @@ async def test_all_seven_portfolio_feed_adapters_match_catalog_anchor_keys(tmp_p
         assert anchors["fl_day2_c_min_kwh"] == 135.421655
         assert anchors["fl_recommended_battery_kwh"] == 140.0
         assert anchors["drone_tag_enclosure_pla_g"] == 13.33
+        assert anchors["fmd_spc_total_batches"] == 48
+        assert anchors["fmd_spc_evaluated_parts"] == 4
+        assert anchors["fmd_spc_adversarial_classes"] == 4
+        assert anchors["fmd_spc_adversarial_accepted"] == 0
+        assert anchors["fmd_lip_trade_rows"] == 15
+        assert anchors["fmd_lip_clearing_rows"] == 10
+        assert anchors["fmd_ops_gate_count"] == 7
+        assert anchors["fmd_ops_task_count"] == 4
+        assert anchors["fmd_ops_capability_count"] == 4
         assert anchors["drone_thrust_stand_petg_g"] == 36.16
         assert anchors["oce_fab_hours_per_week"] == 80.652354
         assert anchors["o2_co2_ceiling_pct"] == 83.095825
@@ -862,3 +867,430 @@ def test_unistem_and_aerial_workload_study_feeds_and_fail_closed(tmp_path: Path)
     assert "aws_leo_16orbit_downlinks_per_day" not in aws_bad_feed["verified_anchors"]
     assert "aws_preflight_check_count" not in aws_bad_feed["verified_anchors"]
     assert aws_bad_feed["data"]["controls_flight"] is False
+
+
+def test_follow_me_drone_feed_and_fail_closed(tmp_path: Path) -> None:
+    from hub.feeds import compute_repo_feed
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    # 1. Fixture WITHOUT baseline_geometry must emit all 9 fmd_* anchors with zero errors
+    fmd_repo = init_temp_repo(
+        ws,
+        "follow-me-drone-agent",
+        make_follow_me_drone_fixture_files(include_baseline_geometry=False),
+    )
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "follow-me-drone-agent",
+                    hub_port=8707,
+                    zone_id="drone_lab",
+                    feed_adapter="follow_me_drone_agent",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    spec = reg.by_id["follow-me-drone-agent"]
+
+    ok_feed = compute_repo_feed(spec, fmd_repo)
+    assert ok_feed["available"] is True
+    assert ok_feed["errors"] == []
+    va = ok_feed["verified_anchors"]
+    assert len(va) == 9
+    assert va["fmd_spc_total_batches"] == 48
+    assert va["fmd_spc_evaluated_parts"] == 4
+    assert va["fmd_spc_adversarial_classes"] == 4
+    assert va["fmd_spc_adversarial_accepted"] == 0
+    assert va["fmd_lip_trade_rows"] == 15
+    assert va["fmd_lip_clearing_rows"] == 10
+    assert va["fmd_ops_gate_count"] == 7
+    assert va["fmd_ops_task_count"] == 4
+    assert va["fmd_ops_capability_count"] == 4
+    assert ok_feed["data"]["hardware_readiness"] == "R0"
+    assert ok_feed["data"]["nothing_has_flown"] is True
+    assert ok_feed["data"]["physical_flight_ready"] is False
+    assert ok_feed["data"]["r3_printed"] is False
+    assert ok_feed["data"]["r5_released"] is False
+    assert ok_feed["data"]["ops_schema"] == "operations-contribution/5"
+
+    # 2. Fail-closed mutations on r3-spc-batch-and-lip-trade.json must error & suppress SPC anchors
+    spc_path = fmd_repo / "examples/settlement-007/r3-spc-batch-and-lip-trade.json"
+    ops_path = fmd_repo / "examples/settlement-007/operations-contribution.json"
+    orig_spc = spc_path.read_text(encoding="utf-8")
+    orig_ops = ops_path.read_text(encoding="utf-8")
+
+    spc_mutations = [
+        lambda d: d.__setitem__("all_cad_parts_unprinted", False),
+        lambda d: d.__setitem__("nothing_has_flown", False),
+        lambda d: d.__setitem__("physical_flight_ready", True),
+        lambda d: d.__setitem__("r3_printed", True),
+        lambda d: d.__setitem__("r5_released", True),
+        lambda d: d["spc_batch_harness"].__setitem__("mutates_repository_state", True),
+        lambda d: d["spc_batch_harness"]["summary"].__setitem__(
+            "all_samples_preserve_r3_false_r5_false_flight_false", False
+        ),
+        lambda d: d["spc_batch_harness"]["summary"].__setitem__("adversarial_samples_accepted", 1),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("auto_applied", True),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("cad_file_modified", True),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("clearing_row_count", 20),
+    ]
+    for mutate in spc_mutations:
+        doc = json.loads(orig_spc)
+        mutate(doc)
+        spc_path.write_text(json.dumps(doc), encoding="utf-8")
+        bad_feed = compute_repo_feed(spec, fmd_repo)
+        assert len(bad_feed["errors"]) >= 1
+        # Fail closed completely: operations-contribution.json has no independent safety flags,
+        # so ZERO fmd_* anchors (including fmd_ops_*) may be emitted when SPC validation fails.
+        assert bad_feed["verified_anchors"] == {}
+        assert bad_feed["data"]["nothing_has_flown"] is True
+        assert bad_feed["data"]["physical_flight_ready"] is False
+        assert bad_feed["data"]["r3_printed"] is False
+
+    # Missing SPC file while operations-contribution.json exists must also emit ZERO anchors
+    spc_path.unlink()
+    missing_spc_feed = compute_repo_feed(spec, fmd_repo)
+    assert len(missing_spc_feed["errors"]) >= 1
+    assert missing_spc_feed["verified_anchors"] == {}
+
+    # Restore valid SPC and mutate operations-contribution.json
+    spc_path.write_text(orig_spc, encoding="utf-8")
+    ops_mutations = [
+        lambda d: d.__setitem__("schema", "operations-contribution/4"),
+        lambda d: d.__setitem__("gates", {}),
+        lambda d: d.__setitem__("tasks", "not-a-list"),
+        lambda d: d.__setitem__("capabilities", None),
+    ]
+    for mutate in ops_mutations:
+        doc = json.loads(orig_ops)
+        mutate(doc)
+        ops_path.write_text(json.dumps(doc), encoding="utf-8")
+        bad_ops_feed = compute_repo_feed(spec, fmd_repo)
+        assert len(bad_ops_feed["errors"]) >= 1
+        assert "fmd_ops_gate_count" not in bad_ops_feed["verified_anchors"]
+        assert "fmd_ops_task_count" not in bad_ops_feed["verified_anchors"]
+        assert "fmd_ops_capability_count" not in bad_ops_feed["verified_anchors"]
+
+    # 3. Missing optional operations-contribution.json succeeds cleanly with the 6 SPC/lip anchors
+    ops_path.unlink()
+    no_ops_feed = compute_repo_feed(spec, fmd_repo)
+    assert no_ops_feed["available"] is True
+    assert no_ops_feed["errors"] == []
+    assert len(no_ops_feed["verified_anchors"]) == 6
+    assert "fmd_ops_gate_count" not in no_ops_feed["verified_anchors"]
+    assert "ops_schema" not in no_ops_feed["data"]
+
+    # 4. Decimal string baseline_r2_slicer_pla_grams ('13.33', matching real upstream) succeeds
+    #    and strips untrusted extra keys from extra["baseline_geometry"]
+    ops_path.write_text(orig_ops, encoding="utf-8")
+    doc_bg = json.loads(orig_spc)
+    doc_bg["tag_enclosure_lip_trade_table"]["baseline_geometry"] = {
+        "baseline_r2_slicer_pla_grams": "13.33",
+        "untrusted_host_key": str(tmp_path),
+    }
+    spc_path.write_text(json.dumps(doc_bg), encoding="utf-8")
+    bg_feed = compute_repo_feed(spec, fmd_repo)
+    assert bg_feed["errors"] == []
+    assert len(bg_feed["verified_anchors"]) == 10
+    assert bg_feed["verified_anchors"]["drone_tag_enclosure_pla_g"] == 13.33
+    assert bg_feed["data"]["baseline_geometry"] == {"baseline_r2_slicer_pla_grams": 13.33}
+    assert str(tmp_path) not in json.dumps(bg_feed, allow_nan=False)
+
+    # 5. Invalid baseline_geometry, non-positive/non-finite PLA grams, and non-ASCII scenario_id fail closed
+    bad_bg_cases: list[Any] = [
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", "not-a-dict"),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": 0}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": -1.5}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": "0"}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": "-2.5"}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": "NaN"}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": "Infinity"}),
+        lambda d: d["tag_enclosure_lip_trade_table"].__setitem__("baseline_geometry", {"baseline_r2_slicer_pla_grams": True}),
+        lambda d: d.__setitem__("scenario_id", "bad\x00scene"),
+        lambda d: d.__setitem__("scenario_id", 12345),
+    ]
+    for mutate in bad_bg_cases:
+        doc = json.loads(orig_spc)
+        mutate(doc)
+        spc_path.write_text(json.dumps(doc), encoding="utf-8")
+        bad_feed = compute_repo_feed(spec, fmd_repo)
+        assert len(bad_feed["errors"]) >= 1
+        assert bad_feed["verified_anchors"] == {}
+
+
+def test_recent_runs_and_sessions_fail_closed_on_deep_json_and_nan(tmp_path: Path) -> None:
+    from hub.feeds import (
+        MAX_FEED_JSON_BYTES,
+        MAX_FEED_META_BYTES,
+        MAX_FEED_META_SCAN_CANDIDATES,
+        _read_json_file,
+        compute_repo_feed,
+    )
+    from hub.json_guard import MAX_HUB_JSON_DEPTH
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    repo = init_temp_repo(
+        ws,
+        "follow-me-drone-agent",
+        make_follow_me_drone_fixture_files(include_baseline_geometry=False),
+    )
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "follow-me-drone-agent",
+                    hub_port=8707,
+                    zone_id="drone_lab",
+                    feed_adapter="follow_me_drone_agent",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    spec = reg.by_id["follow-me-drone-agent"]
+
+    depth_65_dict = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
+    unclosed_deep = '{"a":' + ("[" * 25000)
+
+    # Inject valid, depth-65, deeply nested (25000 brackets), unclosed, NaN, float-overflow, and >512 KiB run/session files
+    runs_root = repo / "settlement-sim" / "runs"
+    (runs_root / "run-ok").mkdir(parents=True)
+    (runs_root / "run-ok" / "meta.json").write_text(
+        json.dumps({"run_id": "run-ok", "action_id": "test", "status": "ok", "duration_ms": 12}),
+        encoding="utf-8",
+    )
+    for rname, body in (
+        ("run-depth65", depth_65_dict),
+        ("run-deep", '{"a":' + ("[" * 25000) + ("]" * 25000) + "}"),
+        ("run-unclosed", unclosed_deep),
+        ("run-nan", '{"run_id": "run-nan", "duration_ms": NaN}'),
+        ("run-overflow", '{"run_id": "run-overflow", "duration_ms": 1e309}'),
+        ("run-oversize", '{"run_id": "run-oversize", "pad": "' + ("x" * (MAX_FEED_META_BYTES + 64)) + '"}'),
+    ):
+        (runs_root / rname).mkdir(parents=True)
+        (runs_root / rname / "meta.json").write_text(body, encoding="utf-8")
+
+    sessions_root = repo / "settlement-sim" / "sessions"
+    sessions_root.mkdir(parents=True)
+    (sessions_root / "s-ok.json").write_text(
+        json.dumps({"session_id": "s-ok", "summary": "clean", "created_at": "2026-12-25T00:00:00Z"}),
+        encoding="utf-8",
+    )
+    for sname, body in (
+        ("s-depth65.json", depth_65_dict),
+        ("s-deep.json", '{"a":' + ("[" * 25000) + ("]" * 25000) + "}"),
+        ("s-unclosed.json", unclosed_deep),
+        ("s-nan.json", '{"session_id": "s-nan", "summary": "bad", "extra": Infinity}'),
+        ("s-overflow.json", '{"session_id": "s-overflow", "summary": "bad", "extra": -1e309}'),
+        ("s-oversize.json", '{"session_id": "s-oversize", "pad": "' + ("y" * (MAX_FEED_META_BYTES + 64)) + '"}'),
+    ):
+        (sessions_root / sname).write_text(body, encoding="utf-8")
+
+    feed = compute_repo_feed(spec, repo)
+    assert [r["run_id"] for r in feed["recent_runs"]] == ["run-ok"]
+    assert [s["session_id"] for s in feed["recent_sessions"]] == ["s-ok"]
+    # Strict RFC 8259 serialization must succeed without NaN/Infinity leakage
+    serialized = json.dumps(feed, allow_nan=False)
+    assert "run-ok" in serialized and "s-ok" in serialized
+
+    # Verify _read_json_file() bounded guards: depth-65, unclosed deep, float overflow, oversized,
+    # symlink (internal & escaping), non-regular directory, and ZERO resolved host path leakage.
+    (repo / "depth65.json").write_text(depth_65_dict, encoding="utf-8")
+    (repo / "unclosed.json").write_text(unclosed_deep, encoding="utf-8")
+    (repo / "overflow.json").write_text('{"x": 1e309}', encoding="utf-8")
+    (repo / "oversize.json").write_bytes(b'{"p":"' + (b"a" * (MAX_FEED_JSON_BYTES + 32)) + b'"}')
+    (repo / "real_ok.json").write_text('{"ok": true}', encoding="utf-8")
+    (repo / "internal_link.json").symlink_to(repo / "real_ok.json")
+    outside_json = tmp_path / "outside_secret.json"
+    outside_json.write_text('{"secret": true}', encoding="utf-8")
+    (repo / "escape_link.json").symlink_to(outside_json)
+    (repo / "dir_not_file.json").mkdir()
+
+    for rel_name in (
+        "depth65.json",
+        "unclosed.json",
+        "overflow.json",
+        "oversize.json",
+        "internal_link.json",
+        "escape_link.json",
+        "dir_not_file.json",
+    ):
+        doc, sha, err = _read_json_file(repo, rel_name)
+        assert doc is None and sha is None and err is not None
+        assert str(tmp_path) not in err
+
+    # Verify candidate scan cap stops scanning after MAX_FEED_META_SCAN_CANDIDATES entries
+    cap_repo = tmp_path / "cap-repo"
+    cap_sessions = cap_repo / "settlement-sim" / "sessions"
+    cap_sessions.mkdir(parents=True)
+    # Oldest file (sorts last in reverse name order, past the 256-entry cap) is valid;
+    # the newest 260 files are invalid JSON so scanning stops at MAX_FEED_META_SCAN_CANDIDATES.
+    (cap_sessions / "0000-oldest-valid.json").write_text(
+        json.dumps({"session_id": "oldest-valid", "summary": "past cap"}),
+        encoding="utf-8",
+    )
+    for idx in range(MAX_FEED_META_SCAN_CANDIDATES + 4):
+        (cap_sessions / f"9999-bad-{idx:04d}.json").write_text("{bad", encoding="utf-8")
+    cap_feed = compute_repo_feed(spec, cap_repo)
+    assert cap_feed["recent_sessions"] == []
+
+
+def test_feed_fifo_symlink_string_nonfinite_floats_and_policy_cache_invalidation(tmp_path: Path) -> None:
+    import os
+
+    from hub.feeds import (
+        _read_json_file,
+        _read_regular_file_bounded,
+        compute_repo_feed,
+    )
+    from hub.registry import RepoEntry
+
+    def _entry(rid: str, adapter: str) -> RepoEntry:
+        return RepoEntry(
+            id=rid,
+            title=rid,
+            rel_path=rid,
+            zone_id="zone",
+            description="",
+            feed_adapter=adapter,
+            ui=None,  # type: ignore[arg-type]
+        )
+
+    # 1. Direct internal symlink & POSIX FIFO must fail closed in both _read_json_file and _read_regular_file_bounded
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    real_f = wt / "real.json"
+    real_f.write_text('{"ok": true}', encoding="utf-8")
+    if os.name != "nt":
+        link_f = wt / "internal_link.json"
+        link_f.symlink_to(real_f)
+        assert _read_regular_file_bounded(link_f, wt.resolve(), 1024) is None
+
+        fifo_f = wt / "fifo.json"
+        os.mkfifo(fifo_f)
+        fdoc, fsha, ferr = _read_json_file(wt, "fifo.json")
+        assert fdoc is None and fsha is None and ferr is not None
+        assert "not a regular file" in ferr
+        assert str(tmp_path) not in ferr
+        assert _read_regular_file_bounded(fifo_f, wt.resolve(), 1024) is None
+
+    # 2. String "NaN" / "Infinity" / "1e309" in rural_florida, habitat_sandbox, and OCE must populate errors
+    #    instead of crashing compute_repo_feed()'s strict json.dumps(..., allow_nan=False).
+    fl = tmp_path / "fl"
+    (fl / "examples" / "settlement-007").mkdir(parents=True)
+    fl_doc = {
+        "schema": "floridafarm-multiday-storm-and-30d-nutrient-ledger/1",
+        "multiday_storm_sequence_analysis": {
+            "governing_day2_c_min_summary": {
+                "governing_day2_c_min_kwh": "NaN",
+                "pack_140kwh_survives_all_6_cases_day2_7h": True,
+            },
+            "sequence_days": [
+                {"day_index": 1, "label": "Day 1", "outage_intervals": [1, 2]},
+                {"day_index": 2, "label": "Day 2", "outage_intervals": [1, 2, 3]},
+            ],
+        },
+        "hybrid_generator_and_water_prefill_comparison": {
+            "generator_rating_kw": 10.0,
+            "declared_assumption_fuel_rate_l_per_kwh": 0.4,
+            "water_prefill_3day_governing_targets": {
+                "zero_shed_140kwh_or_hybrid_zero_shortfall_l": 100.0,
+                "zero_shed_140kwh_or_hybrid_reserve_protected_l": 120.0,
+            },
+            "water_tank_parameters": {"reserve_floor_l": 50.0, "tank_capacity_l": 500.0},
+            "hurricane_squall_day2_sensitivity": {"day2_outage_solar_multiplier": 0.5},
+        },
+    }
+    (fl / "examples" / "settlement-007" / "multiday-storm-and-30d-nutrient-ledger.json").write_text(
+        json.dumps(fl_doc), encoding="utf-8"
+    )
+    fl_feed = compute_repo_feed(_entry("rural-florida-agriculture", "rural_florida_agriculture"), fl)
+    assert len(fl_feed["errors"]) >= 1
+    assert fl_feed["verified_anchors"] == {}
+    json.dumps(fl_feed, allow_nan=False)
+
+    hab = tmp_path / "hab"
+    (hab / "examples" / "settlement-007").mkdir(parents=True)
+    o2_doc = {
+        "schema": "deep-space-o2-pyrolysis-bosch-trade/1",
+        "regimes": [{"regime_id": "regime_c2_co2_stoich_ceiling_83p10pct", "o2_recovery_pct": "Infinity"}],
+        "baseline_inputs": {
+            "pure_chemical_co2_stoichiometric_ceiling_pct": 83.1,
+            "molar_rq_8dp": 0.85,
+            "passive_290k_fluxes_w_per_m2": {"50K": 1.0, "200K": 2.0, "240K": 3.0},
+        },
+        "declared_assumptions": {"carbon_cartridge_hardware_tare_kg_per_kg_c": 0.5},
+    }
+    (hab / "examples" / "settlement-007" / "deep-space-o2-pyrolysis-bosch-trade.json").write_text(
+        json.dumps(o2_doc), encoding="utf-8"
+    )
+    hab_feed = compute_repo_feed(_entry("habitat-resource-sandbox", "habitat_resource_sandbox"), hab)
+    assert len(hab_feed["errors"]) >= 1
+    assert "o2_co2_ceiling_pct" not in hab_feed["verified_anchors"]
+    json.dumps(hab_feed, allow_nan=False)
+
+    oce = tmp_path / "oce"
+    (oce / "examples" / "settlement-007").mkdir(parents=True)
+    oce_doc = {
+        "schema": "open-construction-equipment/workshop-campaign-energy-and-bom-rollup/1",
+        "phase3_hub_reconciliation": {
+            "phase3_recurring_fab_bay_study_totals": {"total_allocated_fab_bay_hours_per_week": "1e309"}
+        },
+        "honest_two_tier_bom": {
+            "tier_1_quantified_r2_drone_filament_bom": {
+                "parts": [
+                    {"part_id": "tag_enclosure", "per_print_r2_slicer": {"nominal_grams": 13.33, "estimated_seconds": 100}},
+                    {"part_id": "thrust_stand", "per_print_r2_slicer": {"nominal_grams": 10.0, "estimated_seconds": 100}},
+                    {"part_id": "flex_test_bars", "per_print_r2_slicer": {"nominal_grams": 5.0, "estimated_seconds": 50}},
+                    {"part_id": "fit_gauge", "per_print_r2_slicer": {"nominal_grams": 3.0, "estimated_seconds": 30}},
+                ]
+            }
+        },
+    }
+    (oce / "examples" / "settlement-007" / "workshop-campaign-energy-and-bom-rollup.json").write_text(
+        json.dumps(oce_doc), encoding="utf-8"
+    )
+    oce_feed = compute_repo_feed(_entry("open-construction-equipment", "open_construction_equipment"), oce)
+    assert len(oce_feed["errors"]) >= 1
+    assert oce_feed["verified_anchors"] == {}
+    json.dumps(oce_feed, allow_nan=False)
+
+    # 3. _FEED_POLICY_SUMMARY_CACHE must invalidate on atomic replacement even when st_mtime_ns & st_size match
+    hr = tmp_path / "hr"
+    (hr / "robots" / "anthro-01" / "policies").mkdir(parents=True)
+    (hr / "robots" / "anthro-01" / "model").mkdir(parents=True)
+    (hr / "robots" / "anthro-01" / "profile.json").write_text('{"id":"anthro-01"}', encoding="utf-8")
+    (hr / "robots" / "anthro-01" / "model" / "build-manifest.json").write_text('{"files":{}}', encoding="utf-8")
+    pf = hr / "robots" / "anthro-01" / "policies" / "p1.json"
+    p1_v1 = json.dumps(
+        {"schema": "humanoid-robotics/anthro-policy/1", "task": "task_aaa", "quality": "q1", "obs_dim": 1515, "action_dim": 416}
+    )
+    p1_v2 = json.dumps(
+        {"schema": "humanoid-robotics/anthro-policy/1", "task": "task_bbb", "quality": "q2", "obs_dim": 1515, "action_dim": 416}
+    )
+    assert len(p1_v1) == len(p1_v2)
+    pf.write_text(p1_v1, encoding="utf-8")
+    st1 = os.stat(pf)
+    hr_entry = _entry("humanoid-robotics", "humanoid_robotics")
+    f1 = compute_repo_feed(hr_entry, hr)
+    assert f1["data"]["policies"][0]["task"] == "task_aaa"
+    # Second call with identical stat hits cache cleanly
+    f1_cached = compute_repo_feed(hr_entry, hr)
+    assert f1_cached["data"]["policies"][0]["task"] == "task_aaa"
+    assert f1_cached["digest"] == f1["digest"]
+
+    # Atomic replace with identical mtime_ns and byte length produces a new inode -> must NOT return stale cache
+    tmp_pf = hr / "robots" / "anthro-01" / "policies" / ".p1.tmp"
+    tmp_pf.write_text(p1_v2, encoding="utf-8")
+    os.utime(tmp_pf, ns=(st1.st_atime_ns, st1.st_mtime_ns))
+    os.replace(tmp_pf, pf)
+    f2 = compute_repo_feed(hr_entry, hr)
+    assert f2["data"]["policies"][0]["task"] == "task_bbb"
+    assert f2["digest"] != f1["digest"]

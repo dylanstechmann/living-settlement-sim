@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from hub.json_guard import MAX_HUB_JSON_DEPTH
 from hub.settlement_hub import APP_AUTH, APP_STORAGE, APP_WORKTREES, HubConfig, create_app
 from hub.tests.conftest import git_run, init_temp_repo, make_repo_spec, write_registry_file
 
@@ -817,39 +818,44 @@ async def test_artifact_rejects_deeply_nested_json_recursion_error_400(tmp_path:
     client = await aiohttp_client(app)
 
     headers = {"Authorization": f"Bearer {_owner_token(auth)}", "Origin": _same_origin_for(client)}
+    expected_detail = f"JSON nesting depth exceeds maximum ({MAX_HUB_JSON_DEPTH})"
     deep_json = ("[" * 25000) + ("]" * 25000)
-
-    # 1. Deeply nested inner .json content -> 400 (never 500!)
-    r_inner = await client.post(
-        "/api/repos/humanoid-robotics/artifacts",
-        headers=headers,
-        json={"filename": "deep.json", "content": deep_json},
-    )
-    assert r_inner.status == 400
-
-    # 2. Deeply nested outer request JSON body -> 400 (never 500!)
-    r_outer = await client.post(
-        "/api/repos/humanoid-robotics/artifacts",
-        headers={**headers, "Content-Type": "application/json"},
-        data=deep_json.encode("utf-8"),
-    )
-    assert r_outer.status == 400
-
-    # 3. Deterministic max-depth guard (> 64 levels) rejects moderate nesting even on Python 3.15+ iterative _json
+    depth_65_dict = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
     depth_80 = ("[" * 80) + ("]" * 80)
-    r_depth80 = await client.post(
-        "/api/repos/humanoid-robotics/artifacts",
-        headers=headers,
-        json={"filename": "depth80.json", "content": depth_80},
-    )
-    assert r_depth80.status == 400
+    unclosed_deep = '{"a":' + ("[" * 25000)
 
-    r_promo_depth80 = await client.post(
-        "/api/repos/humanoid-robotics/promote",
-        headers={**headers, "Content-Type": "application/json"},
-        data=('{"nested":' + depth_80 + "}").encode("utf-8"),
-    )
-    assert r_promo_depth80.status == 400
+    async def _assert_depth_400(resp: Any, expected_error: str) -> None:
+        assert resp.status == 400
+        body = await resp.json()
+        assert body["error"] == expected_error
+        assert body.get("detail") == expected_detail
+
+    # 1. Deeply nested inner .json content -> 400 invalid_artifact_json (never 500!)
+    for payload_str in (deep_json, depth_80, depth_65_dict, unclosed_deep):
+        r_inner = await client.post(
+            "/api/repos/humanoid-robotics/artifacts",
+            headers=headers,
+            json={"filename": "deep.json", "content": payload_str},
+        )
+        await _assert_depth_400(r_inner, "invalid_artifact_json")
+
+    # 2. Deeply nested outer request JSON body -> 400 invalid_json (never 500!)
+    for payload_str in (deep_json, depth_65_dict, unclosed_deep):
+        r_outer = await client.post(
+            "/api/repos/humanoid-robotics/artifacts",
+            headers={**headers, "Content-Type": "application/json"},
+            data=payload_str.encode("utf-8"),
+        )
+        await _assert_depth_400(r_outer, "invalid_json")
+
+    # 3. Promotion endpoint rejects arrays, dicts, and unclosed deep JSON deterministically
+    for payload_str in ('{"nested":' + depth_80 + "}", depth_65_dict, unclosed_deep):
+        r_promo = await client.post(
+            "/api/repos/humanoid-robotics/promote",
+            headers={**headers, "Content-Type": "application/json"},
+            data=payload_str.encode("utf-8"),
+        )
+        await _assert_depth_400(r_promo, "invalid_json")
 
 
 @pytest.mark.asyncio
@@ -967,3 +973,46 @@ async def test_spectator_rejects_bad_host_header_403(tmp_path: Path, aiohttp_cli
 
     r_sum = await client_on.get("/api/spectator/summary", headers={"Host": "evil.example:8700"})
     assert r_sum.status == 403
+
+
+@pytest.mark.asyncio
+async def test_anthro_policy_validator_and_discovery_reject_deep_unclosed_and_overflow_json(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    from hub.feeds import validate_anthro_policy_bytes
+    from hub.json_guard import MAX_HUB_JSON_DEPTH
+
+    depth_65_dict = (('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))).encode("ascii")
+    unclosed_deep = (b'{"a":' + (b"[" * 25000))
+    overflow_json = b'{"schema":"humanoid-robotics/anthro-policy/1","extra":1e309}'
+    nan_json = b'{"schema":"humanoid-robotics/anthro-policy/1","extra":NaN}'
+
+    for bad_raw in (depth_65_dict, unclosed_deep, overflow_json, nan_json):
+        assert validate_anthro_policy_bytes(bad_raw) is None
+
+    cfg, hr_repo, _bp, _dd = _setup_m9_hub(tmp_path)
+    pdir = hr_repo / "robots" / "anthro-01" / "policies"
+    (pdir / "depth65_bad.json").write_bytes(depth_65_dict)
+    (pdir / "unclosed_bad.json").write_bytes(unclosed_deep)
+    (pdir / "overflow_bad.json").write_bytes(overflow_json)
+
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    client = await aiohttp_client(app)
+
+    r_list = await client.get("/api/anthro/policies", headers={"Authorization": f"Bearer {_owner_token(auth)}"})
+    assert r_list.status == 200
+    ids = {p["policy_id"] for p in (await r_list.json())["policies"]}
+    assert "smoke_untrained" in ids
+    assert "depth65_bad" not in ids
+    assert "unclosed_bad" not in ids
+    assert "overflow_bad" not in ids
+
+    # Lone UTF-16 surrogate in artifact content must return 400 invalid_content (never 500 UnicodeEncodeError)
+    r_surr = await client.post(
+        "/api/repos/humanoid-robotics/artifacts",
+        data=b'{"filename":"surrogate_bad.md","content":"hello \\ud800 world"}',
+        headers={"Authorization": f"Bearer {_owner_token(auth)}", "Content-Type": "application/json"},
+    )
+    assert r_surr.status == 400
+    assert (await r_surr.json())["error"] == "invalid_content"

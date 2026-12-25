@@ -12,11 +12,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from aiohttp import WSMsgType
 
 from hub.auth import MAX_SPECTATOR_SESSIONS, SESSION_COOKIE_NAME
+from hub.json_guard import MAX_HUB_JSON_DEPTH
 from hub.settlement_hub import (
     APP_AUTH,
     APP_WORKTREES,
+    MAX_EVENTS_WS_FRAME_BYTES,
     EventBus,
     HubConfig,
     configure_hub_logging,
@@ -622,3 +625,202 @@ async def test_event_bus_drops_stalled_ws_client_and_corrupt_token_regenerates(t
     tok = mgr.owner_token_path.read_text(encoding="ascii").strip()
     assert len(tok) >= 32
     assert mgr.verify_raw_token(tok) == "owner"
+
+
+@pytest.mark.asyncio
+async def test_all_hub_json_endpoints_reject_deeply_nested_json_400(
+    tmp_path: Path, aiohttp_client: Any
+) -> None:
+    cfg, _hr, _dd = _setup_hub_config(tmp_path / "depth", spectators=False, push=False)
+    app = create_app(cfg)
+    owner_token = app[APP_AUTH].owner_token_path.read_text(encoding="ascii").strip()
+    client = await aiohttp_client(app)
+    hdrs = {
+        "Authorization": f"Bearer {owner_token}",
+        "Origin": _same_origin_for(client),
+        "Content-Type": "application/json",
+    }
+
+    expected_detail = f"JSON nesting depth exceeds maximum ({MAX_HUB_JSON_DEPTH})"
+    depth_64_dict_str = ('{"a":' * MAX_HUB_JSON_DEPTH) + "1" + ("}" * MAX_HUB_JSON_DEPTH)
+    depth_65_arr_str = ("[" * (MAX_HUB_JSON_DEPTH + 1)) + ("]" * (MAX_HUB_JSON_DEPTH + 1))
+    depth_65_dict_str = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
+    depth_80_str = ("[" * 80) + ("]" * 80)
+    depth_65_arr = depth_65_arr_str.encode("ascii")
+    depth_65_dict = depth_65_dict_str.encode("ascii")
+    depth_80 = depth_80_str.encode("ascii")
+    depth_3500 = (("[" * 3500) + ("]" * 3500)).encode("ascii")
+    depth_25000 = (("[" * 25000) + ("]" * 25000)).encode("ascii")
+    unclosed_3500 = (b'{"a":' + (b"[" * 3500))
+    unclosed_25000 = (b'{"a":' + (b"[" * 25000))
+
+    async def _assert_depth_400(resp: Any, expected_error: str) -> None:
+        assert resp.status == 400
+        body = await resp.json()
+        assert body["error"] == expected_error
+        assert body.get("detail") == expected_detail
+
+    # 1. POST /api/auth/login (8 KiB cap) -- arrays, dicts, unclosed, and object-wrapped valid token
+    for payload in (
+        depth_65_arr,
+        depth_65_dict,
+        depth_80,
+        depth_3500,
+        unclosed_3500,
+        ('{"token":"' + owner_token + '","x":' + depth_64_dict_str + "}").encode("ascii"),
+    ):
+        r = await client.post("/api/auth/login", data=payload, headers={"Content-Type": "application/json"})
+        await _assert_depth_400(r, "invalid_json")
+
+    # 2. POST /api/repos/<id>/actions/<action_id> (64 KiB cap)
+    # Asserting error == "invalid_json" ensures depth rejection triggers BEFORE downstream "invalid_params".
+    for payload in (
+        depth_65_arr,
+        depth_65_dict,
+        depth_80,
+        depth_3500,
+        unclosed_3500,
+        ('{"params":{"msg":"ok"},"x":' + depth_64_dict_str + "}").encode("ascii"),
+    ):
+        r = await client.post("/api/repos/humanoid-robotics/actions/echo_msg", data=payload, headers=hdrs)
+        await _assert_depth_400(r, "invalid_json")
+
+    # 3. POST /api/repos/<id>/commit-session (256 KiB cap)
+    for payload in (
+        depth_65_arr,
+        depth_65_dict,
+        depth_80,
+        depth_25000,
+        unclosed_25000,
+        ('{"summary":"ok","data":' + depth_64_dict_str + "}").encode("ascii"),
+    ):
+        r = await client.post("/api/repos/humanoid-robotics/commit-session", data=payload, headers=hdrs)
+        await _assert_depth_400(r, "invalid_json")
+
+    # 4. POST /api/repos/<id>/merge (8 KiB cap)
+    for payload in (
+        depth_65_arr,
+        depth_65_dict,
+        depth_80,
+        depth_3500,
+        unclosed_3500,
+        ('{"push":false,"x":' + depth_64_dict_str + "}").encode("ascii"),
+    ):
+        r = await client.post("/api/repos/humanoid-robotics/merge", data=payload, headers=hdrs)
+        await _assert_depth_400(r, "invalid_json")
+
+    # 5. PUT /api/saves/<slot> & GET /api/saves/<slot> (2 MiB cap, async to_thread offload)
+    # Exact boundary depth == 64 succeeds with 200; depth >= 65 fails with deterministic 400.
+    r_ok64 = await client.put("/api/saves/slot_depth64", data=depth_64_dict_str.encode("ascii"), headers=hdrs)
+    assert r_ok64.status == 200
+    r_get64 = await client.get("/api/saves/slot_depth64", headers=hdrs)
+    assert r_get64.status == 200
+    assert (await r_get64.json())["version"] == 1
+    r_hist64 = await client.get("/api/saves/slot_depth64?history=1", headers=hdrs)
+    assert r_hist64.status == 200
+    assert len((await r_hist64.json())["versions"]) == 1
+    for payload in (
+        depth_65_arr,
+        depth_65_dict,
+        depth_80,
+        depth_25000,
+        unclosed_25000,
+        ('{"schema":"living-settlement-sim/save/7","x":' + depth_64_dict_str + "}").encode("ascii"),
+    ):
+        r = await client.put("/api/saves/slot_depth", data=payload, headers=hdrs)
+        await _assert_depth_400(r, "invalid_save")
+
+    # 6. GET /api/events WebSocket caps client frames at MAX_EVENTS_WS_FRAME_BYTES (1009 MESSAGE_TOO_BIG)
+    #    and logs a payload-free warning on WSMsgType.ERROR.
+    async with client.ws_connect("/api/events", headers=hdrs) as ws_ev:
+        hello_msg = await asyncio.wait_for(ws_ev.receive(), timeout=5.0)
+        assert hello_msg.type == WSMsgType.TEXT
+        assert json.loads(hello_msg.data)["type"] == "hub.hello"
+        await ws_ev.send_str("x" * (MAX_EVENTS_WS_FRAME_BYTES + 1024))
+        close_code = None
+        for _ in range(5):
+            msg = await asyncio.wait_for(ws_ev.receive(), timeout=5.0)
+            if msg.type == WSMsgType.CLOSE:
+                close_code = msg.data
+                break
+            if msg.type in (WSMsgType.CLOSED, WSMsgType.ERROR):
+                close_code = ws_ev.close_code
+                break
+        assert close_code == 1009
+
+
+@pytest.mark.asyncio
+async def test_rest_rejects_float_overflow_and_commit_session_enforces_serialized_cap(
+    tmp_path: Path, aiohttp_client: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg, _repo, _dd = _setup_hub_config(tmp_path)
+    app = create_app(cfg)
+    auth = app[APP_AUTH]
+    wt = app[APP_WORKTREES]
+    client = await aiohttp_client(app)
+    owner_token = auth.owner_token_path.read_text(encoding="ascii").strip()
+    hdrs = {"Authorization": f"Bearer {owner_token}", "Content-Type": "application/json"}
+
+    # 1. Float64 overflow literals (1e309 / -1e309) return 400 (never 500) across REST endpoints
+    for raw_overflow in (b'{"token":"x","n":1e309}', b'{"token":"x","n":-1e309}'):
+        r_login = await client.post("/api/auth/login", data=raw_overflow, headers={"Content-Type": "application/json"})
+        assert r_login.status == 400
+        assert (await r_login.json())["error"] == "invalid_json"
+
+        r_save = await client.put("/api/saves/slot_inf", data=raw_overflow, headers=hdrs)
+        assert r_save.status == 400
+        assert (await r_save.json())["error"] == "invalid_save"
+
+        r_sess = await client.post(
+            "/api/repos/humanoid-robotics/commit-session",
+            data=b'{"summary":"ok","metrics":{"x":1e309}}',
+            headers=hdrs,
+        )
+        assert r_sess.status == 400
+        assert (await r_sess.json())["error"] == "invalid_json"
+
+    # 2. Compact <256 KiB session JSON whose pretty-printed ASCII expansion exceeds MAX_FEED_META_BYTES (512 KiB)
+    #    must fail closed with 413 payload_too_large and leave zero uncommitted session files.
+    compact_expand = json.dumps(
+        {"summary": "expanding session", "data": {"arr": [1] * 80000}},
+        separators=(",", ":"),
+    ).encode("ascii")
+    assert len(compact_expand) < 256 * 1024
+    r_expand = await client.post(
+        "/api/repos/humanoid-robotics/commit-session",
+        data=compact_expand,
+        headers=hdrs,
+    )
+    assert r_expand.status == 413
+    assert (await r_expand.json())["error"] == "payload_too_large"
+    wt_path = wt.get_worktree_path("humanoid-robotics")
+    sessions_dir = wt_path / "settlement-sim" / "sessions"
+    assert not sessions_dir.exists() or list(sessions_dir.glob("*.json")) == []
+
+    # 3. Valid session within 512 KiB serialized cap returns 201 AND appears in live feed recent_sessions
+    r_ok = await client.post(
+        "/api/repos/humanoid-robotics/commit-session",
+        json={"summary": "bounded session ok", "data": {"items": [1, 2, 3]}},
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert r_ok.status == 201
+    created_sid = (await r_ok.json())["session"]["session_id"]
+    r_feed = await client.get("/api/repos/humanoid-robotics/feed", headers={"Authorization": f"Bearer {owner_token}"})
+    assert r_feed.status == 200
+    feed_body = await r_feed.json()
+    assert any(s["session_id"] == created_sid for s in feed_body["recent_sessions"])
+
+    # 4. Oversized /api/events frame logs a payload-free WSMsgType.ERROR warning
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="settlement_hub"):
+        async with client.ws_connect("/api/events", headers={"Authorization": f"Bearer {owner_token}"}) as ws_ev:
+            _ = await asyncio.wait_for(ws_ev.receive(), timeout=5.0)
+            await ws_ev.send_str("z" * (MAX_EVENTS_WS_FRAME_BYTES + 1024))
+            for _ in range(5):
+                msg = await asyncio.wait_for(ws_ev.receive(), timeout=5.0)
+                if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.ERROR):
+                    break
+        await asyncio.sleep(0.05)
+    ev_err_logs = [rec.getMessage() for rec in caplog.records if "Events ws error for role=owner" in rec.getMessage()]
+    assert len(ev_err_logs) >= 1
+    assert "zzzz" not in ev_err_logs[0]

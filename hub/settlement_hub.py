@@ -46,6 +46,7 @@ from hub.auth import (  # noqa: E402
     resolve_data_dir,
 )
 from hub.file_viewer import make_file_viewer_handler  # noqa: E402
+from hub.json_guard import JsonDepthError, loads_bounded  # noqa: E402
 from hub.lab_ui import (  # noqa: E402
     DEFAULT_LAB_IDLE_TIMEOUT_SEC,
     DEFAULT_LAB_STARTUP_TIMEOUT_SEC,
@@ -78,6 +79,9 @@ from hub.worktrees import (  # noqa: E402
 LOGGER = logging.getLogger("settlement_hub")
 HUB_VERSION = "1"
 WS_SEND_TIMEOUT_SEC = 5.0
+# Cap client frames on the server-push /api/events WebSocket well below aiohttp's
+# 4 MiB default (clients do not send payloads on this read-only event stream).
+MAX_EVENTS_WS_FRAME_BYTES = 16 * 1024
 
 APP_CONFIG = web.AppKey("hub_config", "HubConfig")
 APP_AUTH = web.AppKey("hub_auth", AuthManager)
@@ -166,10 +170,6 @@ FALLBACK_INDEX_HTML = """<!DOCTYPE html>
 </body>
 </html>
 """
-
-
-def _reject_json_constant(token: str) -> Any:
-    raise ValueError(f"non-standard JSON constant not allowed: {token}")
 
 
 @dataclass(frozen=True)
@@ -261,6 +261,24 @@ def _json_response(payload: Any, *, status: int = 200, headers: dict[str, str] |
     )
 
 
+async def _json_response_async(
+    payload: Any, *, status: int = 200, headers: dict[str, str] | None = None
+) -> web.Response:
+    text = await asyncio.to_thread(
+        json.dumps,
+        payload,
+        sort_keys=True,
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    return web.Response(
+        status=status,
+        text=text,
+        content_type="application/json",
+        headers=headers or API_HEADERS,
+    )
+
+
 def _error_response(
     status: int,
     error: str,
@@ -272,6 +290,16 @@ def _error_response(
     if detail:
         body["detail"] = detail
     return _json_response(body, status=status, headers=headers)
+
+
+def _parse_json_body(raw: bytes) -> tuple[Any, web.Response | None]:
+    """Decode and parse a small UTF-8 JSON request body via loads_bounded()."""
+    try:
+        return loads_bounded(raw.decode("utf-8")), None
+    except JsonDepthError as exc:
+        return None, _error_response(400, "invalid_json", str(exc))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None, _error_response(400, "invalid_json", "request body must be valid UTF-8 JSON")
 
 
 def _loopback_only_for(cfg: HubConfig) -> bool:
@@ -363,11 +391,11 @@ async def handle_auth_login(request: web.Request) -> web.Response:
     auth = request.app[APP_AUTH]
     try:
         raw = await _read_bounded_body(request, 8192)
-        body = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
     except PayloadTooLargeError:
         return _error_response(413, "payload_too_large")
-    except (UnicodeDecodeError, ValueError):
-        return _error_response(400, "invalid_json")
+    body, err_resp = _parse_json_body(raw)
+    if err_resp is not None:
+        return err_resp
     if not isinstance(body, dict) or not isinstance(body.get("token"), str):
         return _error_response(400, "token_required")
 
@@ -481,7 +509,7 @@ async def handle_get_repo_feed(request: web.Request) -> web.Response:
     repo_id = request.match_info["repo_id"]
     wt = request.app[APP_WORKTREES]
     try:
-        return _json_response(wt.get_repo_feed(repo_id))
+        return await _json_response_async(await wt.get_repo_feed_async(repo_id))
     except HubOperationError as exc:
         return _error_response(exc.status, exc.reason, exc.detail)
 
@@ -489,7 +517,7 @@ async def handle_get_repo_feed(request: web.Request) -> web.Response:
 async def handle_get_all_feeds(request: web.Request) -> web.Response:
     request.app[APP_AUTH].require_auth(request)
     wt = request.app[APP_WORKTREES]
-    return _json_response(wt.get_all_feeds())
+    return await _json_response_async(await wt.get_all_feeds_async())
 
 
 async def handle_run_action(request: web.Request) -> web.Response:
@@ -505,10 +533,9 @@ async def handle_run_action(request: web.Request) -> web.Response:
 
     raw_params: Any = {}
     if raw.strip():
-        try:
-            parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-        except (UnicodeDecodeError, ValueError):
-            return _error_response(400, "invalid_json")
+        parsed, err_resp = _parse_json_body(raw)
+        if err_resp is not None:
+            return err_resp
         if not isinstance(parsed, dict):
             return _error_response(400, "invalid_params", "action request body must be a JSON object")
         if set(parsed.keys()) == {"params"} and isinstance(parsed["params"], dict):
@@ -795,10 +822,9 @@ async def handle_merge_repo(request: web.Request) -> web.Response:
         return _error_response(413, "payload_too_large", str(exc))
 
     if raw.strip():
-        try:
-            parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-        except (UnicodeDecodeError, ValueError):
-            return _error_response(400, "invalid_json")
+        parsed, err_resp = _parse_json_body(raw)
+        if err_resp is not None:
+            return err_resp
         if not isinstance(parsed, dict):
             return _error_response(400, "invalid_body", "merge body must be a JSON object")
         push_val = parsed.get("push", False)
@@ -823,7 +849,7 @@ async def handle_get_save(request: web.Request) -> web.Response:
 
     try:
         if history_param in ("1", "true", "yes"):
-            versions = storage.get_save_history(slot)
+            versions = await asyncio.to_thread(storage.get_save_history, slot)
             if not versions:
                 return _error_response(404, "save_not_found")
             return _json_response({"slot": slot, "versions": versions})
@@ -841,13 +867,13 @@ async def handle_get_save(request: web.Request) -> web.Response:
                     f"version must be between 1 and {MAX_SQLITE_INT}",
                 )
 
-        record = storage.get_save(slot, version=version)
+        record = await asyncio.to_thread(storage.get_save, slot, version=version)
     except StorageValidationError as exc:
         return _error_response(400, "invalid_slot", str(exc))
 
     if record is None:
         return _error_response(404, "save_not_found")
-    return _json_response(record)
+    return await _json_response_async(record)
 
 
 async def handle_put_save(request: web.Request) -> web.Response:
@@ -859,7 +885,7 @@ async def handle_put_save(request: web.Request) -> web.Response:
 
     try:
         raw = await _read_bounded_body(request, MAX_SAVE_BYTES)
-        record = storage.put_save(slot, raw, note=note)
+        record = await asyncio.to_thread(storage.put_save, slot, raw, note=note)
     except PayloadTooLargeError as exc:
         return _error_response(413, "payload_too_large", str(exc))
     except StorageValidationError as exc:
@@ -875,7 +901,7 @@ async def handle_put_save(request: web.Request) -> web.Response:
             "created_at": record["created_at"],
         },
     )
-    return _json_response(record)
+    return await _json_response_async(record)
 
 
 async def handle_events_ws(request: web.Request) -> web.WebSocketResponse:
@@ -883,7 +909,7 @@ async def handle_events_ws(request: web.Request) -> web.WebSocketResponse:
     bus = request.app[APP_BUS]
     wt = request.app[APP_WORKTREES]
 
-    ws = web.WebSocketResponse(heartbeat=30.0)
+    ws = web.WebSocketResponse(heartbeat=30.0, max_msg_size=MAX_EVENTS_WS_FRAME_BYTES)
     await ws.prepare(request)
     bus.register(ws)
     try:
@@ -902,6 +928,13 @@ async def handle_events_ws(request: web.Request) -> web.WebSocketResponse:
         await asyncio.wait_for(ws.send_str(hello), timeout=WS_SEND_TIMEOUT_SEC)
         async for msg in ws:
             if msg.type == WSMsgType.ERROR:
+                ws_exc = ws.exception()
+                LOGGER.warning(
+                    "Events ws error for role=%s (close_code=%s, error=%s)",
+                    principal.role,
+                    ws.close_code,
+                    type(ws_exc).__name__ if ws_exc is not None else "unknown",
+                )
                 break
     finally:
         bus.unregister(ws)
