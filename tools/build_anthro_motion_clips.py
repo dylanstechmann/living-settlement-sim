@@ -568,7 +568,7 @@ def cross_check_against_reference_gait(
             ph = idx / float(n_frames)
             q_emb = sample_raw_clip_qpos(rig, cname, ph, hp)
             q_ref = mod.sample_reference_qpos(rig, cname, ph, hp)
-            for a, b in zip(q_emb, q_ref):
+            for a, b in zip(q_emb, q_ref, strict=True):
                 max_diff = max(max_diff, abs(float(a) - float(b)))
     if max_diff > 1e-12:
         raise RuntimeError(

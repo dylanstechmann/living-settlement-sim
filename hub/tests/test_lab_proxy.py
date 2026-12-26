@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import socket
 import sys
@@ -207,7 +206,6 @@ async def test_static_lab_ui_port_headers_auth_and_confinement(tmp_path: Path, a
     client = await aiohttp_client(app)
     hub_origin = f"http://{client.host}:{client.port}"
     owner_hdrs = {"Authorization": f"Bearer {owner_token}", "Origin": hub_origin}
-    spec_hdrs = {"Authorization": f"Bearer {spectator_token}", "Origin": hub_origin}
 
     # Verify /api/repos, /api/repos/<id>, /api/repos/<id>/lab, and /hub.js include lab metadata
     r_repos = await client.get("/api/repos", headers=owner_hdrs)

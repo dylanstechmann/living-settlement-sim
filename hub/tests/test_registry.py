@@ -68,10 +68,11 @@ def test_default_registry_loads_all_17_repos_cleanly() -> None:
     assert unistem.zone_id == "satellite_desk"
     assert unistem.feed_adapter == "unistem_course_simulators"
     assert unistem.ui.hub_port == 8705
-    assert "Wave 16" in unistem.description
-    assert "18 goal-driven" in unistem.description
-    assert "90 mapped courses" in unistem.description
-    assert "37 bench labs" in unistem.description
+    assert "Wave 18" in unistem.description
+    assert "22 goal-driven" in unistem.description
+    assert "98 mapped courses" in unistem.description
+    assert "75 study tools" in unistem.description
+    assert "41 bench labs" in unistem.description
 
     gca = reg.by_id["geroscience-compound-atlas"]
     assert gca.zone_id == "bio_wing"

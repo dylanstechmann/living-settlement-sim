@@ -106,8 +106,11 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 	var iris_sum := RobotFleetSim.read_pinned_companion_summary("reversible-iris-color-change")
 	t.assert_eq(int((iris_sum.get("verified_anchors", {}) as Dictionary).get("iris_bace_triage_library_rows", 0)), 93, "Iris summary reports 93 BACE triage rows")
 	var uni_sum := RobotFleetSim.read_pinned_companion_summary("uniStemCourseSimulators")
-	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_degree_track_count", 0)), 18, "uniStem summary reports 18 degree tracks")
-	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_mapped_course_count", 0)), 90, "uniStem summary reports 90 mapped courses")
+	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_degree_track_count", 0)), 22, "uniStem summary reports 22 degree tracks")
+	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_mapped_course_count", 0)), 98, "uniStem summary reports 98 mapped courses")
+	var uni_tgc: Dictionary = (uni_sum.get("domain_summary", {}) as Dictionary).get("track_group_counts", {}) as Dictionary
+	t.assert_eq(int(uni_tgc.get("mission", -1)), 4, "uniStem summary reports 4 mission tracks")
+	t.assert_eq(int(uni_tgc.get("discipline", -1)), 18, "uniStem summary reports 18 discipline tracks")
 	var gca_sum := RobotFleetSim.read_pinned_companion_summary("geroscience-compound-atlas")
 	var gca_va: Dictionary = gca_sum.get("verified_anchors", {}) as Dictionary
 	var gca_ds: Dictionary = gca_sum.get("domain_summary", {}) as Dictionary
@@ -155,7 +158,7 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 	t.assert_eq(hub.resolve_repo_sha("anagen"), RobotFleetSim.read_pinned_companion_repo_sha("anagen"), "anagen resolves its own pin")
 	t.assert_eq(hub.resolve_repo_sha("grow"), "", "unpinned grow repo offline does not leak Anthro SHA")
 	var uni_repo_desc := str(hub.get_repo("uniStemCourseSimulators").get("description", ""))
-	t.assert_true(uni_repo_desc.contains("Wave 16") and uni_repo_desc.contains("18 goal-driven") and uni_repo_desc.contains("90 mapped courses") and uni_repo_desc.contains("37 bench labs"), "HubClient static catalog uniStem description reflects Wave 16 and 37 bench labs")
+	t.assert_true(uni_repo_desc.contains("Wave 18") and uni_repo_desc.contains("22 goal-driven") and uni_repo_desc.contains("98 mapped courses") and uni_repo_desc.contains("75 study tools") and uni_repo_desc.contains("41 bench labs"), "HubClient static catalog uniStem description reflects Wave 18, 75 study tools, and 41 bench labs")
 	var gca_repo := hub.get_repo("geroscience-compound-atlas")
 	t.assert_eq(str(gca_repo.get("feed_adapter", "")), "geroscience_compound_atlas", "HubClient static catalog wires geroscience_compound_atlas adapter")
 	t.assert_true(str(gca_repo.get("description", "")).to_lower().contains("no human administration"), "HubClient static catalog GCA description states no human administration")
@@ -465,7 +468,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_eq(sat_pin_lbl.mouse_filter, Control.MOUSE_FILTER_PASS, "SatDeskPinnedLabel passes mouse clicks to focusable SatDeskPinnedCard")
 		var stxt := sat_pin_lbl.text
 		t.assert_true(_is_pure_ascii(stxt), "SatDeskPinnedLabel is pure ASCII")
-		t.assert_true(stxt.contains("18 degree tracks") and stxt.contains("90 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 16 counts")
+		t.assert_true(stxt.contains("22 degree tracks (4 mission, 18 discipline)") and stxt.contains("98 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 18 counts and track groups")
 		t.assert_true(stxt.contains("non-credential"), "SatDeskPinnedLabel states non-credential boundary")
 		t.assert_true(stxt.contains("0 eclipse collisions") and stxt.contains("18 downlinks/day") and stxt.contains("12 preflight checks"), "SatDeskPinnedLabel shows aerial-workload-study counts")
 		t.assert_true(stxt.contains("controls_flight: false"), "SatDeskPinnedLabel states controls_flight=false")
@@ -585,6 +588,35 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	var sat_empty := HudController._format_sat_desk_pinned_bbcode_from({}, {}, {})
 	t.assert_true(sat_empty.contains("[b]aerial-workload-study[/b]: (offline pin unavailable)"), "empty SatDesk card reports AWS unavailable")
 	t.assert_true(sat_empty.contains("[b]follow-me-drone-agent[/b]: (offline pin unavailable)"), "empty SatDesk card reports FMD unavailable")
+	var sat_bad_tg := HudController._format_sat_desk_pinned_bbcode_from(
+		{
+			"source_commit_sha": "3333333333333333333333333333333333333333",
+			"verified_anchors": {"unistem_degree_track_count": 22, "unistem_pathway_count": 10, "unistem_mapped_course_count": 98},
+			"domain_summary": {"track_group_counts": {"mission": -1, "discipline": null}},
+		},
+		{},
+		{}
+	)
+	t.assert_true(sat_bad_tg.contains("22 degree tracks, 10 pathways, 98 mapped courses"), "malformed track_group_counts omitted cleanly without negative numbers")
+	t.assert_false(sat_bad_tg.contains("-1 mission"), "malformed negative mission track count never rendered")
+
+	# Milestone 17 read-only pinnedEvidenceSummary snapshot and tab-switching helpers
+	var pes := hud.get_pinned_evidence_summary()
+	t.assert_eq(int(pes.get("pinnedLabCount", 0)), 12, "pinnedEvidenceSummary reports 12 pinned labs")
+	t.assert_eq(int(pes.get("cardCount", 0)), 5, "pinnedEvidenceSummary tracks all 5 pinned evidence cards")
+	t.assert_true(bool(pes.get("allCardsPopulated", false)), "pinnedEvidenceSummary confirms all 5 cards populated")
+	t.assert_true(bool(pes.get("allCardsPureAscii", false)), "pinnedEvidenceSummary confirms all 5 cards pure ASCII")
+	t.assert_true(bool(pes.get("workbenchHas12PinnedHeader", false)), "pinnedEvidenceSummary confirms 12 PINNED LABS workbench header")
+	t.assert_true(bool(pes.get("workbenchSummaryNonEmpty", false)), "pinnedEvidenceSummary confirms workbench offline summary non-empty")
+	t.assert_true(bool(pes.get("workbenchSummaryPureAscii", false)), "pinnedEvidenceSummary confirms workbench offline summary pure ASCII")
+	t.assert_eq(int(pes.get("unistemDegreeTracks", 0)), 22, "pinnedEvidenceSummary reports 22 uniStem degree tracks")
+	t.assert_eq(int(pes.get("unistemMappedCourses", 0)), 98, "pinnedEvidenceSummary reports 98 uniStem mapped courses")
+	t.assert_true(bool(pes.get("satDeskMentionsWaveTracks", false)), "pinnedEvidenceSummary confirms SatDesk card shows uniStem Wave 18 counts")
+	t.assert_eq(int(pes.get("gcaRecordCount", 0)), 28, "pinnedEvidenceSummary reports 28 GCA records")
+	t.assert_true(bool(pes.get("wombCardMentionsGca", false)), "pinnedEvidenceSummary confirms Womb card shows GCA counts and boundary")
+	t.assert_true(bool(pes.get("anagenCardIsolated", false)), "pinnedEvidenceSummary confirms Anagen card stays isolated")
+	t.assert_true(hud.open_satellite_desk_tab("research") and hud._sat_tabs.current_tab == 2, "open_satellite_desk_tab(research) selects Tab 3 (index 2)")
+	t.assert_true(hud.open_bio_labs_tab("2") and hud._bio_tabs.current_tab == 2, "open_bio_labs_tab(2) selects Bio-Wing Tab 2")
 
 	# Offline pinned-lab evidence cards must be populated once at modal build time, even when sim == null
 	var hud_no_sim := HudController.new()
@@ -598,7 +630,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_true(rg_lbl0 != null and rg_lbl0.text.contains("11 virtual-cell adapters") and rg_lbl0.text.contains("vdphl01"), "RegenPinnedEvidenceLabel populated at build time with sim == null")
 	t.assert_true(wb_lbl0 != null and wb_lbl0.text.contains("54 sources") and wb_lbl0.text.contains("26 loci") and wb_lbl0.text.contains("10 programs"), "WombPinnedEvidenceLabel populated at build time with sim == null")
 	t.assert_true(pen_lbl0 != null and pen_lbl0.text.contains("D01-D06"), "AnimalPenPinnedLabel populated at build time with sim == null")
-	t.assert_true(sat_lbl0 != null and sat_lbl0.text.contains("18 degree tracks"), "SatDeskPinnedLabel populated at build time with sim == null")
+	t.assert_true(sat_lbl0 != null and sat_lbl0.text.contains("22 degree tracks"), "SatDeskPinnedLabel populated at build time with sim == null")
 	_free_node(hud_no_sim)
 
 	_free_node(hud)

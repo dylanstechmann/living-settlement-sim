@@ -1764,3 +1764,125 @@ def test_regen_workbench_live_feed_rejects_corrupt_primary_and_remote_exec(tmp_p
     bad_primary_with_fb = compute_repo_feed(spec, regen_repo)
     assert any(primary_rel in e for e in bad_primary_with_fb["errors"]), bad_primary_with_fb["errors"]
     assert bad_primary_with_fb["verified_anchors"] == {}
+
+
+def test_milestone17_shared_companion_validators_and_unistem_track_groups(tmp_path: Path) -> None:
+    from hub.companion_validators import (
+        parse_aerial_workload_study_docs,
+        parse_dog_walk_potty_machines_docs,
+        parse_follow_me_drone_docs,
+        parse_unistem_curriculum_map,
+    )
+    from hub.feeds import compute_repo_feed
+    from tools import sync_companion_labs
+
+    # 1. Wave 17/18 track_group validation & shared ASCII/length/duplicate enforcement across live feed & offline pin
+    valid_unistem: dict[str, Any] = {
+        "schema_version": "1.0",
+        "pathways": [
+            {"id": "pw-01", "course_ids": ["c-01", "c-02"]},
+            {"id": "pw-02", "course_ids": ["c-03"]},
+        ],
+        "alignment_maps": [{"id": "map-01"}],
+        "degree_tracks": [
+            {
+                "id": "track-mission-01",
+                "track_group": "mission",
+                "non_credential_disclaimer": "Self-study planning only; no academic credit.",
+                "foundation_course_ids": ["c-01"],
+                "core_course_ids": ["c-02"],
+                "advanced_or_queued_course_ids": ["c-04"],
+            },
+            {
+                "id": "track-discipline-01",
+                "track_group": "discipline",
+                "non_credential_disclaimer": "Self-study planning only; no academic credit.",
+                "foundation_course_ids": ["c-01"],
+                "core_course_ids": ["c-03"],
+                "advanced_or_queued_course_ids": [],
+            },
+        ],
+    }
+    anchors, meta = parse_unistem_curriculum_map(valid_unistem)
+    assert anchors == {
+        "unistem_alignment_map_count": 1,
+        "unistem_degree_track_count": 2,
+        "unistem_mapped_course_count": 4,
+        "unistem_pathway_count": 2,
+    }
+    assert meta["track_group_counts"] == {"discipline": 1, "mission": 1}
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    uni_repo = init_temp_repo(ws, "uniStemCourseSimulators", {"content/curriculum-map.json": json.dumps(valid_unistem)})
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "uniStemCourseSimulators",
+                    hub_port=8705,
+                    zone_id="satellite_desk",
+                    feed_adapter="unistem_course_simulators",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    spec = reg.by_id["uniStemCourseSimulators"]
+    live_ok = compute_repo_feed(spec, uni_repo)
+    assert live_ok["errors"] == []
+    assert live_ok["verified_anchors"] == anchors
+    assert live_ok["data"]["track_group_counts"] == {"discipline": 1, "mission": 1}
+
+    bad_unistem_cases: list[dict[str, Any]] = [
+        # Invalid track_group value
+        {
+            **valid_unistem,
+            "degree_tracks": [{**valid_unistem["degree_tracks"][0], "track_group": "capstone"}],
+        },
+        # Mixed track_group presence (one track has it, another omits it)
+        {
+            **valid_unistem,
+            "degree_tracks": [
+                valid_unistem["degree_tracks"][0],
+                {k: v for k, v in valid_unistem["degree_tracks"][1].items() if k != "track_group"},
+            ],
+        },
+        # Untrimmed / non-ASCII / over-length IDs and course IDs
+        {**valid_unistem, "pathways": [{"id": " pw-padded ", "course_ids": ["c-01"]}]},
+        {**valid_unistem, "pathways": [{"id": "pw-\u2014bad", "course_ids": ["c-01"]}]},
+        {**valid_unistem, "pathways": [{"id": "p" * 81, "course_ids": ["c-01"]}]},
+        {**valid_unistem, "pathways": [{"id": "pw-01", "course_ids": ["c-\x07"]}]},
+        {**valid_unistem, "pathways": [{"id": "pw-01", "course_ids": [123]}]},
+        # Duplicate pathway and degree_track IDs
+        {**valid_unistem, "pathways": [valid_unistem["pathways"][0], valid_unistem["pathways"][0]]},
+        {
+            **valid_unistem,
+            "degree_tracks": [valid_unistem["degree_tracks"][0], valid_unistem["degree_tracks"][0]],
+        },
+        # Non-ASCII disclaimer
+        {
+            **valid_unistem,
+            "degree_tracks": [
+                {**valid_unistem["degree_tracks"][0], "non_credential_disclaimer": "Not credit \u2014 bad"}
+            ],
+        },
+    ]
+    for bad_doc in bad_unistem_cases:
+        with pytest.raises(ValueError):
+            parse_unistem_curriculum_map(bad_doc)
+        with pytest.raises(ValueError):
+            sync_companion_labs._extract_unistem({"content/curriculum-map.json": bad_doc})
+        (uni_repo / "content/curriculum-map.json").write_text(json.dumps(bad_doc), encoding="utf-8")
+        bad_feed = compute_repo_feed(spec, uni_repo)
+        assert len(bad_feed["errors"]) >= 1
+        assert bad_feed["verified_anchors"] == {}
+
+    # 2. Combined shared parsers reject non-object roots cleanly
+    with pytest.raises(ValueError):
+        parse_follow_me_drone_docs(["not-an-object"])
+    with pytest.raises(ValueError):
+        parse_dog_walk_potty_machines_docs("bad", {}, {})
+    with pytest.raises(ValueError):
+        parse_aerial_workload_study_docs({}, "bad")

@@ -2656,3 +2656,57 @@ def test_sync_tools_share_ci_checker_and_enforce_loads_bounded(
                 {**iris_docs_base, sync_companion_labs.IRIS_STRESS_SUMMARY_REL: bad_stress}
             )
 
+
+def test_sync_tools_share_common_git_file_primitives_and_unistem_wave18_pin(tmp_path: Path) -> None:
+    from tools import _sync_common
+
+    shared_names = (
+        "sha256_bytes",
+        "render_json",
+        "write_bytes_atomic",
+        "validate_git_ref",
+        "normalize_remote_fetch_ref",
+        "fetch_remote_commit_into_bare",
+        "is_git_repo",
+        "resolve_source_commit_sha",
+        "commit_exists_in_repo",
+        "read_git_blob",
+    )
+    for name in shared_names:
+        common_fn = getattr(_sync_common, name)
+        assert getattr(sync_humanoid_model, name) is common_fn, f"sync_humanoid_model.{name} drifted from _sync_common"
+        assert getattr(sync_companion_labs, name) is common_fn, f"sync_companion_labs.{name} drifted from _sync_common"
+
+    # Verify fetch_remote_commit_into_bare supports both 3-arg (humanoid/showcase) and 4-arg (companion) callers
+    src_repo = init_temp_repo(tmp_path, "sample-src", {"hello.txt": "ok\n"}, branch="main")
+    expected_sha = git_run(src_repo, "rev-parse", "HEAD").stdout.strip()
+    bare_3 = tmp_path / "bare-3.git"
+    bare_4 = tmp_path / "bare-4.git"
+    bare_3.mkdir()
+    bare_4.mkdir()
+    assert sync_humanoid_model.fetch_remote_commit_into_bare(bare_3, str(src_repo), "origin/main") == expected_sha
+    assert (
+        sync_companion_labs.fetch_remote_commit_into_bare(bare_4, str(src_repo), "origin/main", "sample-src")
+        == expected_sha
+    )
+    assert _sync_common.read_git_blob(bare_3, expected_sha, "hello.txt") == b"ok\n"
+
+    # Verify checked-in uniStemCourseSimulators Wave 18 summary pin
+    uni_sum_path = _sync_common.REPO_ROOT / "project" / "data" / "companions" / "uniStemCourseSimulators.summary.json"
+    uni_sum = json.loads(uni_sum_path.read_text(encoding="ascii"))
+    va = uni_sum["verified_anchors"]
+    ds = uni_sum["domain_summary"]
+    assert va["unistem_degree_track_count"] == 22
+    assert va["unistem_pathway_count"] == 10
+    assert va["unistem_alignment_map_count"] == 1
+    assert va["unistem_mapped_course_count"] == 98
+    assert ds["track_group_counts"] == {"discipline": 18, "mission": 4}
+    assert "track-semiconductors-photonics-microsystems" in ds["degree_track_ids"]
+    assert "track-water-environmental-regenerative-infrastructure" in ds["degree_track_ids"]
+    assert "track-biomedical-imaging-quantitative-diagnostics" in ds["degree_track_ids"]
+    assert "track-geroscience-epigenetics-longevity-systems" in ds["degree_track_ids"]
+    assert ds["safety_boundaries"] == {
+        "academic_credit_or_equivalency_claimed": False,
+        "non_credential_planning_only": True,
+    }
+

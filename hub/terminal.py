@@ -100,8 +100,8 @@ def load_vendor_xterm_assets(vendor_dir: Path = VENDOR_XTERM_DIR) -> VendorXterm
         raise RuntimeError(f"Missing vendored xterm manifest: {VENDOR_MANIFEST_NAME}")
 
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="ascii"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        manifest = loads_bounded(manifest_path.read_text(encoding="ascii"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise RuntimeError(f"Invalid vendored xterm manifest: {exc}") from exc
 
     if not isinstance(manifest, dict) or manifest.get("schema") != VENDOR_MANIFEST_SCHEMA:

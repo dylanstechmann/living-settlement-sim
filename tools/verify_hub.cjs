@@ -556,10 +556,17 @@ async function main() {
   process.on('SIGTERM', onSigTerm);
 
   try {
-    const [hubPort, staticLabPort, cliLabPort, spectatorHubPort, spectatorLabPort] =
-      await allocateFreePorts(5);
+    const [
+      hubPort,
+      staticLabPort,
+      cliLabPort,
+      gcaLabPort,
+      unistemLabPort,
+      spectatorHubPort,
+      spectatorLabPort,
+    ] = await allocateFreePorts(7);
 
-    // Create 2 fresh temporary git repos strictly inside os.tmpdir() (NEVER touching sibling repos).
+    // Create 4 fresh temporary git repos strictly inside os.tmpdir() (NEVER touching sibling repos).
     const staticRepoDir = initTempGitRepo(tmpWs, 'demo-static-lab', {
       'README.md': '# Demo Static Lab\n\nTemporary E2E repository.\n',
       'site/index.html':
@@ -576,6 +583,96 @@ async function main() {
     initTempGitRepo(tmpWs, 'demo-cli-lab', {
       'README.md': '# Demo CLI Lab\n\nTemporary E2E CLI repository with vendored xterm.js and file viewer.\n',
       'notes/protocol.txt': 'Simulated protocol notes for CLI workbench.\n',
+    });
+
+    initTempGitRepo(tmpWs, 'geroscience-compound-atlas', {
+      'README.md': '# Temporary Geroscience Compound Atlas E2E Fixture\n',
+      'site/index.html': '<!DOCTYPE html><html><body><h1>GCA Fixture</h1></body></html>\n',
+      'site/research-catalog.json':
+        JSON.stringify(
+          {
+            schema_version: 1,
+            status: 'review_navigation_and_decision_branches_not_drug_or_evidence_ranking',
+            snapshot_date: '2026-10-09',
+            programs: [
+              { id: 'prog-longevity-review', title: 'Longevity Review Branch' },
+              { id: 'prog-epigenetic-check', title: 'Epigenetic Audit Branch' },
+            ],
+            records: [
+              { id: 'rec-001', dataset_id: 'ds-alpha', graph_role: 'candidate_branch' },
+              { id: 'rec-002', dataset_id: 'ds-alpha', graph_role: 'candidate_branch' },
+              { id: 'rec-003', dataset_id: 'ds-beta', graph_role: 'control_boundary' },
+            ],
+            role_counts: {
+              candidate_branch: 2,
+              control_boundary: 1,
+            },
+            role_definitions: {
+              candidate_branch: 'Review-navigation branch only; not drug ranking.',
+              control_boundary: 'Negative boundary reference; not clinical advice.',
+            },
+            input_provenance: [
+              {
+                path: 'data/snapshot-alpha.json',
+                sha256: 'a'.repeat(64),
+                archive_limits: ['Synthetic E2E fixture archive; non-clinical.'],
+              },
+            ],
+            limits: [
+              'Review navigation only; not drug or evidence ranking.',
+              'No compound in this catalog is selected for human administration.',
+            ],
+          },
+          null,
+          2
+        ) + '\n',
+    });
+
+    initTempGitRepo(tmpWs, 'uniStemCourseSimulators', {
+      'README.md': '# Temporary uniStemCourseSimulators E2E Fixture\n',
+      'content/curriculum-map.json':
+        JSON.stringify(
+          {
+            schema_version: '1.0',
+            description: 'Temporary E2E self-study planning map; non-credential only.',
+            pathways: [
+              { id: 'pw-foundations', title: 'Foundations', course_ids: ['stem-101', 'stem-102'] },
+              { id: 'pw-bio', title: 'Bio Systems', course_ids: ['bio-201', 'bio-202'] },
+            ],
+            alignment_maps: [{ id: 'map-e2e-01', title: 'E2E Topic Alignment' }],
+            degree_tracks: [
+              {
+                id: 'track-mission-core',
+                title: 'Mission Core',
+                track_group: 'mission',
+                non_credential_disclaimer: 'Self-study planning only; no academic credit or degree.',
+                foundation_course_ids: ['stem-101'],
+                core_course_ids: ['bio-201'],
+                advanced_or_queued_course_ids: ['lab-301'],
+              },
+              {
+                id: 'track-disc-ee',
+                title: 'Discipline EE',
+                track_group: 'discipline',
+                non_credential_disclaimer: 'Self-study planning only; no academic credit or degree.',
+                foundation_course_ids: ['stem-102'],
+                core_course_ids: ['ee-201'],
+                advanced_or_queued_course_ids: [],
+              },
+              {
+                id: 'track-disc-bio',
+                title: 'Discipline Bio',
+                track_group: 'discipline',
+                non_credential_disclaimer: 'Self-study planning only; no academic credit or degree.',
+                foundation_course_ids: ['stem-101'],
+                core_course_ids: ['bio-202'],
+                advanced_or_queued_course_ids: [],
+              },
+            ],
+          },
+          null,
+          2
+        ) + '\n',
     });
 
     const registryDoc = {
@@ -626,6 +723,33 @@ async function main() {
             },
           ],
         },
+        {
+          id: 'geroscience-compound-atlas',
+          title: 'Geroscience Compound Atlas (E2E Fixture)',
+          rel_path: 'geroscience-compound-atlas',
+          zone_id: 'bio_wing',
+          description: 'Temporary isolated GCA fixture for live HTTP feed and sync-status verification.',
+          feed_adapter: 'geroscience_compound_atlas',
+          ui: {
+            kind: 'static',
+            hub_port: gcaLabPort,
+            static_dir: 'site',
+          },
+          actions: [],
+        },
+        {
+          id: 'uniStemCourseSimulators',
+          title: 'uniStem Course Simulators (E2E Fixture)',
+          rel_path: 'uniStemCourseSimulators',
+          zone_id: 'satellite_desk',
+          description: 'Temporary isolated uniStem fixture for live HTTP feed and sync-status verification.',
+          feed_adapter: 'unistem_course_simulators',
+          ui: {
+            kind: 'cli',
+            hub_port: unistemLabPort,
+          },
+          actions: [],
+        },
       ],
     };
     fs.writeFileSync(tmpReg, JSON.stringify(registryDoc, null, 2) + '\n', 'utf8');
@@ -671,9 +795,13 @@ async function main() {
       `http://127.0.0.1:${hubPort}`,
       `http://127.0.0.1:${staticLabPort}`,
       `http://127.0.0.1:${cliLabPort}`,
+      `http://127.0.0.1:${gcaLabPort}`,
+      `http://127.0.0.1:${unistemLabPort}`,
       `ws://127.0.0.1:${hubPort}`,
       `ws://127.0.0.1:${staticLabPort}`,
       `ws://127.0.0.1:${cliLabPort}`,
+      `ws://127.0.0.1:${gcaLabPort}`,
+      `ws://127.0.0.1:${unistemLabPort}`,
     ];
 
     browser = await pw.chromium.launch({
@@ -769,7 +897,7 @@ async function main() {
         const s = window.__LIVING_SETTLEMENT__;
         const h = window.__LIVING_SETTLEMENT_HUB__;
         if (!s || !s.ready || !h) return null;
-        if (s.hubState !== 'connected' || s.hubRepoCount !== 2) return null;
+        if (s.hubState !== 'connected' || s.hubRepoCount !== 4) return null;
         return {
           crossOriginIsolated: Boolean(window.crossOriginIsolated),
           bootMode: window.__LIVING_SETTLEMENT_BOOT__ ? window.__LIVING_SETTLEMENT_BOOT__.mode : '',
@@ -779,7 +907,7 @@ async function main() {
       },
       null,
       scaleTimeout(opts.timeoutMs),
-      'post-reload Godot ready + hubState === connected + hubRepoCount === 2'
+      'post-reload Godot ready + hubState === connected + hubRepoCount === 4'
     );
     assert(bootCheck.crossOriginIsolated === true, 'window.crossOriginIsolated must remain true');
     assert(bootCheck.bootMode === 'mt', `expected MT boot under hub COOP/COEP, got ${bootCheck.bootMode}`);
@@ -1162,12 +1290,20 @@ async function main() {
       `user checkout mutated by M10 promote (head ${userHeadBeforePromote} -> ${userHeadAfterPromote}, status=${userStatusAfterPromote})`
     );
 
-    // Milestone 11 Hub Sync & Promotion Status Panel, Ledger, /api/sync-status, /api/promotions, /api/saves
+    // Milestone 11 & 17 Hub Sync Status, Ledger, /api/sync-status, /api/promotions, /api/saves & Live GCA/uniStem Feeds
     const m11Apis = await page.evaluate(async () => {
-      const [rSync, rPromos, rSaves] = await Promise.all([
+      const [rSync, rPromos, rSaves, rGcaFeed, rUniFeed] = await Promise.all([
         fetch('/api/sync-status', { credentials: 'same-origin', headers: { Accept: 'application/json' } }),
         fetch('/api/promotions?limit=20', { credentials: 'same-origin', headers: { Accept: 'application/json' } }),
         fetch('/api/saves', { credentials: 'same-origin', headers: { Accept: 'application/json' } }),
+        fetch('/api/repos/geroscience-compound-atlas/feed', {
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        }),
+        fetch('/api/repos/uniStemCourseSimulators/feed', {
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        }),
       ]);
       return {
         syncStatus: rSync.status,
@@ -1176,6 +1312,10 @@ async function main() {
         promosBody: await rPromos.json(),
         savesStatus: rSaves.status,
         savesBody: await rSaves.json(),
+        gcaFeedStatus: rGcaFeed.status,
+        gcaFeedBody: await rGcaFeed.json(),
+        uniFeedStatus: rUniFeed.status,
+        uniFeedBody: await rUniFeed.json(),
       };
     });
     assert(
@@ -1183,10 +1323,49 @@ async function main() {
         m11Apis.syncBody &&
         m11Apis.syncBody.ok === true &&
         Array.isArray(m11Apis.syncBody.repos) &&
-        m11Apis.syncBody.repos.length >= 2 &&
+        m11Apis.syncBody.repos.length === 4 &&
+        m11Apis.syncBody.repos.some((r) => r && r.repo_id === 'geroscience-compound-atlas' && r.pinned === true) &&
+        m11Apis.syncBody.repos.some((r) => r && r.repo_id === 'uniStemCourseSimulators' && r.pinned === true) &&
         m11Apis.syncBody.summary &&
         Number(m11Apis.syncBody.summary.total_promotions) >= 1,
-      `M11 GET /api/sync-status failed: ${JSON.stringify(m11Apis.syncBody)}`
+      `M11/M17 GET /api/sync-status failed: ${JSON.stringify(m11Apis.syncBody)}`
+    );
+    assert(
+      m11Apis.gcaFeedStatus === 200 &&
+        m11Apis.gcaFeedBody &&
+        m11Apis.gcaFeedBody.available === true &&
+        Array.isArray(m11Apis.gcaFeedBody.errors) &&
+        m11Apis.gcaFeedBody.errors.length === 0 &&
+        m11Apis.gcaFeedBody.verified_anchors &&
+        m11Apis.gcaFeedBody.verified_anchors.gca_record_count === 3 &&
+        m11Apis.gcaFeedBody.verified_anchors.gca_program_count === 2 &&
+        m11Apis.gcaFeedBody.verified_anchors.gca_dataset_count === 2 &&
+        m11Apis.gcaFeedBody.verified_anchors.gca_role_category_count === 2 &&
+        m11Apis.gcaFeedBody.data &&
+        m11Apis.gcaFeedBody.data.human_administration_selected === false &&
+        m11Apis.gcaFeedBody.data.drug_or_evidence_ranking === false &&
+        m11Apis.gcaFeedBody.data.clinical_or_therapeutic_authorized === false &&
+        m11Apis.gcaFeedBody.data.simulation_only === true,
+      `M17 GET /api/repos/geroscience-compound-atlas/feed failed: ${JSON.stringify(m11Apis.gcaFeedBody)}`
+    );
+    assert(
+      m11Apis.uniFeedStatus === 200 &&
+        m11Apis.uniFeedBody &&
+        m11Apis.uniFeedBody.available === true &&
+        Array.isArray(m11Apis.uniFeedBody.errors) &&
+        m11Apis.uniFeedBody.errors.length === 0 &&
+        m11Apis.uniFeedBody.verified_anchors &&
+        m11Apis.uniFeedBody.verified_anchors.unistem_degree_track_count === 3 &&
+        m11Apis.uniFeedBody.verified_anchors.unistem_pathway_count === 2 &&
+        m11Apis.uniFeedBody.verified_anchors.unistem_alignment_map_count === 1 &&
+        m11Apis.uniFeedBody.verified_anchors.unistem_mapped_course_count === 6 &&
+        m11Apis.uniFeedBody.data &&
+        m11Apis.uniFeedBody.data.non_credential_planning_only === true &&
+        m11Apis.uniFeedBody.data.academic_credit_or_equivalency_claimed === false &&
+        m11Apis.uniFeedBody.data.track_group_counts &&
+        m11Apis.uniFeedBody.data.track_group_counts.mission === 1 &&
+        m11Apis.uniFeedBody.data.track_group_counts.discipline === 2,
+      `M17 GET /api/repos/uniStemCourseSimulators/feed failed: ${JSON.stringify(m11Apis.uniFeedBody)}`
     );
     assert(
       m11Apis.promosStatus === 200 &&
@@ -1412,6 +1591,16 @@ async function main() {
         promotedSimSha: promoteRes.body.sim_sha.slice(0, 8),
         zeroShaRejectedStatus: zeroShaPromoteRes.status,
         promoteUserCheckoutUntouched: true,
+      },
+      milestone17LiveFeedChecks: {
+        syncStatusRepoCount: m11Apis.syncBody.repos.length,
+        gcaFeedStatus: m11Apis.gcaFeedStatus,
+        gcaRecordCount: m11Apis.gcaFeedBody.verified_anchors.gca_record_count,
+        gcaHumanAdminSelected: m11Apis.gcaFeedBody.data.human_administration_selected,
+        unistemFeedStatus: m11Apis.uniFeedStatus,
+        unistemDegreeTrackCount: m11Apis.uniFeedBody.verified_anchors.unistem_degree_track_count,
+        unistemMappedCourseCount: m11Apis.uniFeedBody.verified_anchors.unistem_mapped_course_count,
+        unistemTrackGroups: m11Apis.uniFeedBody.data.track_group_counts,
       },
       screenshots: {
         staticLab: shot1Stats,

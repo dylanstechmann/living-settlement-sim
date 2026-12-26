@@ -599,3 +599,21 @@ async def test_terminal_ws_drops_deeply_nested_json_without_crashing_pty(
     assert len(ws_err_logs) >= 1
     assert "xxxx" not in ws_err_logs[0]
 
+
+def test_load_vendor_xterm_assets_enforces_loads_bounded(tmp_path: Path) -> None:
+    from hub.terminal import VENDOR_MANIFEST_NAME
+
+    deep_val = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
+    bad_manifests = [
+        ("depth", f'{{"schema":"living-settlement-hub/vendor-manifest/1","license":"MIT","files":{{}},"_x":{deep_val}}}'),
+        ("nan", '{"schema":"living-settlement-hub/vendor-manifest/1","license":"MIT","files":{},"_x":NaN}'),
+        ("inf", '{"schema":"living-settlement-hub/vendor-manifest/1","license":"MIT","files":{},"_x":Infinity}'),
+        ("overflow", '{"schema":"living-settlement-hub/vendor-manifest/1","license":"MIT","files":{},"_x":1e309}'),
+    ]
+    for label, raw in bad_manifests:
+        vdir = tmp_path / f"vendor-{label}"
+        vdir.mkdir()
+        (vdir / VENDOR_MANIFEST_NAME).write_text(raw, encoding="ascii")
+        with pytest.raises(RuntimeError, match="Invalid vendored xterm manifest"):
+            load_vendor_xterm_assets(vdir)
+

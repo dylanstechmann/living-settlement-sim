@@ -513,10 +513,12 @@ var _wb_commit_btn: Button = null
 var _wb_merge_btn: Button = null
 var _wb_live_status_label: Label = null
 var _wb_sync_card: PanelContainer = null
+var _wb_sync_title_label: Label = null
 var _wb_sync_summary_label: RichTextLabel = null
 var _wb_sync_refresh_btn: Button = null
 var _wb_open_sync_tab_btn: Button = null
 var _wb_last_actions_sig: String = ""
+var _pinned_card_labels: Dictionary = {}
 
 # Satellite Desk controls
 var _sat_status_badge: Label = null
@@ -1155,9 +1157,27 @@ func open_panel(panel_name: String) -> bool:
 
 
 func open_satellite_research_tab() -> void:
-	open_panel("satellite_desk")
-	if _sat_tabs != null and _sat_tabs.get_tab_count() >= 3:
-		_sat_tabs.current_tab = 2
+	open_satellite_desk_tab("research")
+
+
+func open_satellite_desk_tab(tab_key: String) -> bool:
+	var ok := open_panel("satellite_desk")
+	if not ok or _sat_tabs == null:
+		return ok
+	var clean := tab_key.strip_edges().to_lower()
+	var idx := 0
+	match clean:
+		"contracts", "freelance", "0":
+			idx = 0
+		"supplies", "supply", "1":
+			idx = 1
+		"research", "closed_loop", "pinned", "2":
+			idx = 2
+		_:
+			idx = 0
+	if idx >= 0 and idx < _sat_tabs.get_tab_count():
+		_sat_tabs.current_tab = idx
+	return true
 
 
 func open_bio_labs_tab(tab_key: String) -> bool:
@@ -1167,13 +1187,13 @@ func open_bio_labs_tab(tab_key: String) -> bool:
 	var clean := tab_key.strip_edges().to_lower()
 	var idx := 0
 	match clean:
-		"bioprinting", "bioprint", "bioprint_bench":
+		"bioprinting", "bioprint", "bioprint_bench", "0":
 			idx = 0
-		"regen", "virtual_cell", "regen_bench":
+		"regen", "virtual_cell", "regen_bench", "1":
 			idx = 1
-		"womb", "artificial_womb", "womb_bench":
+		"womb", "artificial_womb", "womb_bench", "2":
 			idx = 2
-		"diaper", "diaper_machine", "diaper_bench":
+		"diaper", "diaper_machine", "diaper_bench", "3":
 			idx = 3
 		_:
 			idx = 0
@@ -1189,11 +1209,11 @@ func open_activities_tab(tab_key: String) -> bool:
 	var clean := tab_key.strip_edges().to_lower()
 	var idx := 0
 	match clean:
-		"animals", "animal_pen", "pen":
+		"animals", "animal_pen", "pen", "0":
 			idx = 0
-		"sports", "sports_court", "court":
+		"sports", "sports_court", "court", "1":
 			idx = 1
-		"gym", "gym_rack", "weightlifting":
+		"gym", "gym_rack", "weightlifting", "2":
 			idx = 2
 		_:
 			idx = 0
@@ -11125,6 +11145,7 @@ func _build_lab_workbench_modal() -> void:
 	sync_title.add_theme_font_size_override("font_size", 12)
 	sync_title.add_theme_color_override("font_color", COL_CYAN)
 	sync_hdr_row.add_child(sync_title)
+	_wb_sync_title_label = sync_title
 
 	_wb_sync_refresh_btn = Button.new()
 	_wb_sync_refresh_btn.name = "WorkbenchRefreshSyncBtn"
@@ -11157,6 +11178,7 @@ func _build_lab_workbench_modal() -> void:
 	sync_vb.add_child(_wb_sync_summary_label)
 
 	_populate_workbench_repo_selectors()
+	_refresh_workbench_sync_summary(false)
 
 
 func _populate_workbench_repo_selectors() -> void:
@@ -11489,7 +11511,90 @@ func _create_pinned_evidence_card(
 	lbl.text = bbcode_text
 	card.accessibility_description = lbl.get_parsed_text()
 	card.add_child(lbl)
+	_pinned_card_labels[label_name] = lbl
 	return card
+
+
+func get_pinned_evidence_summary() -> Dictionary:
+	var pinned_ids: Array[String] = RobotFleetSim.get_pinned_companion_repo_ids()
+	var expected_labels: Array[String] = [
+		"BioprintPinnedEvidenceLabel",
+		"RegenPinnedEvidenceLabel",
+		"WombPinnedEvidenceLabel",
+		"AnimalPenPinnedLabel",
+		"SatDeskPinnedLabel",
+	]
+	var cards: Dictionary = {}
+	var all_cards_populated := true
+	var all_cards_pure_ascii := true
+	for lbl_name in expected_labels:
+		var lbl_var: Variant = _pinned_card_labels.get(lbl_name, null)
+		var lbl: RichTextLabel = lbl_var as RichTextLabel if lbl_var is RichTextLabel else null
+		var raw_txt := lbl.text if lbl != null else ""
+		var plain_txt := lbl.get_parsed_text() if lbl != null else ""
+		var non_empty := not plain_txt.strip_edges().is_empty()
+		var pure_ascii := non_empty and _is_printable_ascii(raw_txt.replace("\n", " "))
+		if not non_empty:
+			all_cards_populated = false
+		if not pure_ascii:
+			all_cards_pure_ascii = false
+		cards[lbl_name] = {
+			"nonEmpty": non_empty,
+			"pureAscii": pure_ascii,
+			"charLength": plain_txt.length(),
+		}
+	var wb_title_text := _wb_sync_title_label.text if _wb_sync_title_label != null else ""
+	var wb_raw := _wb_sync_summary_label.text if _wb_sync_summary_label != null else ""
+	var wb_plain := _wb_sync_summary_label.get_parsed_text() if _wb_sync_summary_label != null else ""
+	var wb_non_empty := not wb_plain.strip_edges().is_empty()
+	var wb_pure_ascii := wb_non_empty and _is_printable_ascii(wb_raw.replace("\n", " "))
+	var uni_sum := RobotFleetSim.read_pinned_companion_summary("uniStemCourseSimulators")
+	var uni_va: Dictionary = uni_sum.get("verified_anchors", {}) if uni_sum.get("verified_anchors", null) is Dictionary else {}
+	var uni_ds: Dictionary = uni_sum.get("domain_summary", {}) if uni_sum.get("domain_summary", null) is Dictionary else {}
+	var uni_tgc: Dictionary = uni_ds.get("track_group_counts", {}) if uni_ds.get("track_group_counts", null) is Dictionary else {}
+	var gca_sum := RobotFleetSim.read_pinned_companion_summary("geroscience-compound-atlas")
+	var gca_va: Dictionary = gca_sum.get("verified_anchors", {}) if gca_sum.get("verified_anchors", null) is Dictionary else {}
+	var regen_lbl: RichTextLabel = _pinned_card_labels.get("RegenPinnedEvidenceLabel", null) as RichTextLabel
+	var sat_lbl: RichTextLabel = _pinned_card_labels.get("SatDeskPinnedLabel", null) as RichTextLabel
+	var womb_lbl: RichTextLabel = _pinned_card_labels.get("WombPinnedEvidenceLabel", null) as RichTextLabel
+	var regen_plain := regen_lbl.get_parsed_text() if regen_lbl != null else ""
+	var sat_plain := sat_lbl.get_parsed_text() if sat_lbl != null else ""
+	var womb_plain := womb_lbl.get_parsed_text() if womb_lbl != null else ""
+	var uni_tracks := int(uni_va.get("unistem_degree_track_count", 0))
+	var uni_courses := int(uni_va.get("unistem_mapped_course_count", 0))
+	var gca_records := int(gca_va.get("gca_record_count", 0))
+	return {
+		"pinnedLabCount": pinned_ids.size(),
+		"pinnedRepoIds": pinned_ids,
+		"cardCount": cards.size(),
+		"allCardsPopulated": all_cards_populated,
+		"allCardsPureAscii": all_cards_pure_ascii,
+		"cards": cards,
+		"workbenchHeader": wb_title_text,
+		"workbenchHas12PinnedHeader": wb_title_text.contains("%d PINNED LABS" % pinned_ids.size()) and pinned_ids.size() == 12,
+		"workbenchSummaryNonEmpty": wb_non_empty,
+		"workbenchSummaryPureAscii": wb_pure_ascii,
+		"unistemDegreeTracks": uni_tracks,
+		"unistemMappedCourses": uni_courses,
+		"unistemTrackGroups": uni_tgc.duplicate(true),
+		"satDeskMentionsWaveTracks": (
+			uni_tracks > 0
+			and uni_courses > 0
+			and sat_plain.contains("%d degree tracks" % uni_tracks)
+			and sat_plain.contains("%d mapped courses" % uni_courses)
+		),
+		"gcaRecordCount": gca_records,
+		"wombCardMentionsGca": (
+			gca_records > 0
+			and womb_plain.contains("geroscience-compound-atlas")
+			and womb_plain.contains("%d records" % gca_records)
+			and womb_plain.contains("human_admin: false")
+		),
+		"anagenCardIsolated": (
+			not regen_plain.strip_edges().is_empty()
+			and not regen_plain.to_lower().contains("geroscience" + "-compound-atlas")
+		),
+	}
 
 
 static func _format_bioprint_pinned_bbcode_from(bp: Dictionary) -> String:
@@ -11706,11 +11811,21 @@ static func _format_sat_desk_pinned_bbcode_from(uni: Dictionary, aws: Dictionary
 	var lines: Array[String] = ["[b]Pinned Satellite Desk, Orbital & Drone Companion Studies (Read-Only Offline Pins)[/b]"]
 	if not uni.is_empty():
 		var u_va: Dictionary = uni.get("verified_anchors", {}) if uni.get("verified_anchors", null) is Dictionary else {}
+		var u_ds: Dictionary = uni.get("domain_summary", {}) if uni.get("domain_summary", null) is Dictionary else {}
 		var u_sha := _short_pin_sha(uni)
+		var tg_suffix := ""
+		var tgc_var: Variant = u_ds.get("track_group_counts", null)
+		if tgc_var is Dictionary:
+			var tgc := tgc_var as Dictionary
+			var m_str := _safe_int_str(tgc, "mission", "")
+			var d_str := _safe_int_str(tgc, "discipline", "")
+			if not m_str.is_empty() and not d_str.is_empty() and int(m_str) >= 0 and int(d_str) >= 0:
+				tg_suffix = " (%s mission, %s discipline)" % [m_str, d_str]
 		lines.append(
-			"  - [b]uniStemCourseSimulators[/b] (%s): %s degree tracks, %s pathways, %s mapped courses | non-credential self-study planning only" % [
+			"  - [b]uniStemCourseSimulators[/b] (%s): %s degree tracks%s, %s pathways, %s mapped courses | non-credential self-study planning only" % [
 				_escape_bbcode(u_sha),
 				_safe_int_str(u_va, "unistem_degree_track_count"),
+				tg_suffix,
 				_safe_int_str(u_va, "unistem_pathway_count"),
 				_safe_int_str(u_va, "unistem_mapped_course_count"),
 			]
