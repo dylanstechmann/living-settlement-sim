@@ -1488,6 +1488,17 @@ def test_geroscience_compound_atlas_feed_and_fail_closed(tmp_path: Path) -> None
         lambda d: d.__setitem__("limits", ["No human administration restrictions apply."]),
         lambda d: d.__setitem__("limits", ["Human administration is cleared for Program X."]),
         lambda d: d.__setitem__("limits", ["Human administration is intended for Program X."]),
+        lambda d: d.__setitem__("limits", ["This catalog does not, in fact, prohibit human administration."]),
+        lambda d: d.__setitem__(
+            "limits",
+            ["No graph is selected for human administration.", "Human administration: approved for ss31."],
+        ),
+        lambda d: d.__setitem__("limits", ["This catalog does not explicitly prohibit human administration."]),
+        lambda d: d.__setitem__("limits", ["No rule prohibits human administration."]),
+        lambda d: d.__setitem__(
+            "limits",
+            ["No graph is selected for human administration.", "Human administration may be permitted for ss31."],
+        ),
     ]
     for idx, mutate in enumerate(mutators):
         doc = json.loads(orig_cat)
@@ -1517,6 +1528,7 @@ def test_geroscience_compound_atlas_feed_and_fail_closed(tmp_path: Path) -> None
         "Human administration is prohibited.",
         "Prohibits human administration.",
         "None of these programs are selected for human administration.",
+        "No graph, dataset, or program is selected for human administration.",
     ):
         doc = json.loads(orig_cat)
         doc["limits"] = [alt_limit]
@@ -1599,7 +1611,7 @@ def test_anagen_live_feed_enforces_cross_atlas_isolation(tmp_path: Path, caplog:
     # Contaminate vdphl01.json -> fail closed completely (withhold ALL anchors & sibling data + log warning)
     bad_vdphl = {**valid_vdphl, "note": f"cross-link to {forbidden_slug}"}
     (anagen_repo / vdphl_rel).write_text(json.dumps(bad_vdphl), encoding="utf-8")
-    with caplog.at_level(logging.WARNING, logger="living_settlement_hub.feeds"):
+    with caplog.at_level(logging.WARNING, logger="settlement_hub.feeds"):
         f_bad1 = compute_repo_feed(spec, anagen_repo)
     assert any("cross-atlas" in e for e in f_bad1["errors"])
     assert f_bad1["verified_anchors"] == {}
@@ -1624,7 +1636,28 @@ def test_anagen_live_feed_enforces_cross_atlas_isolation(tmp_path: Path, caplog:
     assert any("cross-atlas" in e for e in f_bad3["errors"])
     assert f_bad3["verified_anchors"] == {}
 
-    # Digest must reflect errors when only errors change
+    # Corrupt checklist JSON must surface in feed["errors"] (not be silently dropped)
+    (anagen_repo / chk_rel).write_text("{corrupt", encoding="utf-8")
+    f_corrupt_chk = compute_repo_feed(spec, anagen_repo)
+    assert any(chk_rel in e for e in f_corrupt_chk["errors"]), f_corrupt_chk["errors"]
+    assert "anagen_atlas_2026_09_28_entries" not in f_corrupt_chk["verified_anchors"]
+
+    # Boolean count or missing trailing summary key must fail closed without leaking partial checklist anchors
+    for bad_summary in (
+        {**valid_chk["summary"], "atlas_2026_09_28_entry_count": True},
+        {
+            "atlas_2026_09_28_entry_count": 21,
+            "atlas_2026_11_12_entry_count": 18,
+            "earliest_days_remaining": 25,
+        },
+    ):
+        (anagen_repo / chk_rel).write_text(json.dumps({**valid_chk, "summary": bad_summary}), encoding="utf-8")
+        f_bad_sum = compute_repo_feed(spec, anagen_repo)
+        assert any(chk_rel in e for e in f_bad_sum["errors"]), f_bad_sum["errors"]
+        assert "anagen_atlas_2026_09_28_entries" not in f_bad_sum["verified_anchors"]
+        assert "anagen_atlas_2026_11_12_entries" not in f_bad_sum["verified_anchors"]
+
+    # Digest must reflect errors when only errors change and log preview scrubs control characters
     from unittest.mock import patch
 
     with patch.dict(
@@ -1634,16 +1667,100 @@ def test_anagen_live_feed_enforces_cross_atlas_isolation(tmp_path: Path, caplog:
         },
     ):
         d_clean = compute_repo_feed(spec, anagen_repo)["digest"]
-    with patch.dict(
-        "hub.feeds._ADAPTER_DISPATCH",
-        {
-            "anagen": lambda _wt: (
-                {},
-                {"authorizing": False},
-                [{"rel_path": "a.json", "sha256": "0" * 64}],
-                ["parse error in a.json: bad"],
-            ),
-        },
+    caplog.clear()
+    with (
+        caplog.at_level(logging.WARNING, logger="settlement_hub.feeds"),
+        patch.dict(
+            "hub.feeds._ADAPTER_DISPATCH",
+            {
+                "anagen": lambda _wt: (
+                    {},
+                    {"authorizing": False},
+                    [{"rel_path": "a.json", "sha256": "0" * 64}],
+                    ["parse error in a.json: bad\x1b[31m\nline2"],
+                ),
+            },
+        ),
     ):
         d_err = compute_repo_feed(spec, anagen_repo)["digest"]
     assert d_clean != d_err
+    assert len(caplog.records) == 1
+    assert "\x1b" not in caplog.records[0].message
+    assert "\n" not in caplog.records[0].message
+
+
+def test_regen_workbench_live_feed_rejects_corrupt_primary_and_remote_exec(tmp_path: Path) -> None:
+    from hub.feeds import compute_repo_feed
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    primary_rel = "config/virtual-cell-adapters.json"
+    fallback_rel = "examples/settlement-007/regen-virtual-cell-adapters.json"
+    valid_doc = {
+        "schema_version": "regen-virtual-cell-adapters/1",
+        "remote_execution_via_desk_allowed": False,
+        "adapters": [
+            {
+                "adapter_id": "tahoe-x1",
+                "foundation_model_id": "tahoe-x1-70m",
+                "request_schema": "regen/req/1",
+                "providers": ["local-dry-run"],
+                "loopback_http_allowed": False,
+                "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+                "confirmatory_claim_allowed": False,
+                "clinical_or_cosmetic_intervention_authorized": False,
+            },
+            {
+                "adapter_id": "tahoe-x1",
+                "foundation_model_id": "tahoe-x1-1b",
+                "request_schema": "regen/req/1",
+                "providers": ["local-dry-run"],
+                "loopback_http_allowed": False,
+                "evidence_tier_ceiling": "in_silico_or_synthetic_only",
+                "confirmatory_claim_allowed": False,
+                "clinical_or_cosmetic_intervention_authorized": False,
+            },
+        ],
+    }
+    regen_repo = init_temp_repo(ws, "regen-workbench", {primary_rel: json.dumps(valid_doc)})
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "regen-workbench",
+                    hub_port=8708,
+                    zone_id="regen_lab",
+                    feed_adapter="regen_workbench",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    spec = reg.by_id["regen-workbench"]
+
+    ok_feed = compute_repo_feed(spec, regen_repo)
+    assert ok_feed["errors"] == []
+    assert ok_feed["verified_anchors"]["regen_virtual_cell_adapter_count"] == 2
+    assert ok_feed["verified_anchors"]["regen_unique_adapter_ids"] == 1
+
+    # remote_execution_via_desk_allowed=True must fail closed with empty anchors
+    (regen_repo / primary_rel).write_text(
+        json.dumps({**valid_doc, "remote_execution_via_desk_allowed": True}),
+        encoding="utf-8",
+    )
+    bad_remote = compute_repo_feed(spec, regen_repo)
+    assert any("remote_execution_via_desk_allowed" in e for e in bad_remote["errors"]), bad_remote["errors"]
+    assert bad_remote["verified_anchors"] == {}
+
+    # Corrupt primary must report primary error even when fallback does not exist or exists
+    (regen_repo / primary_rel).write_text("{corrupt", encoding="utf-8")
+    bad_primary_no_fb = compute_repo_feed(spec, regen_repo)
+    assert any(primary_rel in e for e in bad_primary_no_fb["errors"]), bad_primary_no_fb["errors"]
+    assert bad_primary_no_fb["verified_anchors"] == {}
+
+    (regen_repo / fallback_rel).parent.mkdir(parents=True, exist_ok=True)
+    (regen_repo / fallback_rel).write_text(json.dumps(valid_doc), encoding="utf-8")
+    bad_primary_with_fb = compute_repo_feed(spec, regen_repo)
+    assert any(primary_rel in e for e in bad_primary_with_fb["errors"]), bad_primary_with_fb["errors"]
+    assert bad_primary_with_fb["verified_anchors"] == {}

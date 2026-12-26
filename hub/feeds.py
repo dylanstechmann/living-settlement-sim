@@ -22,7 +22,11 @@ from hub.companion_validators import (
 from hub.json_guard import JsonDepthError, loads_bounded
 from hub.registry import RepoEntry
 
-LOG = logging.getLogger("living_settlement_hub.feeds")
+LOG = logging.getLogger("settlement_hub.feeds")
+
+
+def _sanitize_log_preview(msg: Any, limit: int = 160) -> str:
+    return "".join(ch if 0x20 <= ord(ch) <= 0x7E else "?" for ch in str(msg)[:limit])
 
 ANTHRO_POLICY_SCHEMA = "humanoid-robotics/anthro-policy/1"
 ANTHRO_POLICY_OBS_DIM = 1515
@@ -1374,6 +1378,9 @@ def _adapt_regen_workbench(worktree: Path) -> tuple[dict[str, Any], dict[str, An
         if doc is not None and sha is not None:
             used_rel = rel
             break
+        if last_err and not last_err.startswith("missing file:"):
+            used_rel = rel
+            break
     if doc is None or sha is None:
         return {}, {}, [], [last_err or f"missing {used_rel}"]
 
@@ -1383,9 +1390,10 @@ def _adapt_regen_workbench(worktree: Path) -> tuple[dict[str, Any], dict[str, An
     extra: dict[str, Any] = {}
     try:
         raw_adapters = doc["adapters"]
-        if not isinstance(raw_adapters, list):
-            raise TypeError("adapters must be a list")
-        anchors["regen_virtual_cell_adapter_count"] = len(raw_adapters)
+        if not isinstance(raw_adapters, list) or not raw_adapters:
+            raise ValueError("adapters must be a non-empty list")
+        if doc.get("remote_execution_via_desk_allowed", False) is not False:
+            raise ValueError("remote_execution_via_desk_allowed must be False")
 
         grouped: dict[str, dict[str, Any]] = {}
         for entry in raw_adapters:
@@ -1403,12 +1411,14 @@ def _adapt_regen_workbench(worktree: Path) -> tuple[dict[str, Any], dict[str, An
                     "clinical_or_cosmetic_intervention_authorized": bool(
                         entry["clinical_or_cosmetic_intervention_authorized"]
                     ),
-                    "remote_execution_allowed": bool(doc.get("remote_execution_via_desk_allowed", False)),
+                    "remote_execution_allowed": False,
                     "provenance": "verified_settlement_007",
                 }
             elif model_id not in grouped[aid]["foundation_models"]:
                 grouped[aid]["foundation_models"].append(model_id)
 
+        anchors["regen_virtual_cell_adapter_count"] = len(raw_adapters)
+        anchors["regen_unique_adapter_ids"] = len(grouped)
         extra = {
             "schema": str(doc.get("schema_version") or doc.get("schema") or "regen-virtual-cell-adapters/1"),
             "regen_adapters": list(grouped.values()),
@@ -1881,7 +1891,7 @@ def _adapt_anagen(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[
     else:
         errors.append(vdphl_err or f"missing {vdphl_rel}")
 
-    chk_doc, chk_sha, _chk_err = _read_json_file(worktree, checklist_rel)
+    chk_doc, chk_sha, chk_err = _read_json_file(worktree, checklist_rel)
     if chk_doc is not None and chk_sha is not None:
         sources.append({"rel_path": checklist_rel, "sha256": chk_sha})
         try:
@@ -1891,14 +1901,32 @@ def _adapt_anagen(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[
             summary = chk_doc["summary"]
             if not isinstance(summary, dict):
                 raise TypeError("summary must be an object")
-            anchors["anagen_atlas_2026_09_28_entries"] = int(summary["atlas_2026_09_28_entry_count"])
-            anchors["anagen_atlas_2026_11_12_entries"] = int(summary["atlas_2026_11_12_entry_count"])
-            anchors["anagen_earliest_days_remaining"] = int(summary["earliest_days_remaining"])
-            anchors["anagen_imminent_deadlines_30d"] = int(summary["imminent_deadlines_within_30_days"])
+            c_0928 = _require_nonneg_int(
+                summary["atlas_2026_09_28_entry_count"], "summary.atlas_2026_09_28_entry_count"
+            )
+            c_1112 = _require_nonneg_int(
+                summary["atlas_2026_11_12_entry_count"], "summary.atlas_2026_11_12_entry_count"
+            )
+            raw_earliest = summary["earliest_days_remaining"]
+            if not _is_strict_int(raw_earliest):
+                raise ValueError("summary.earliest_days_remaining must be an integer")
+            c_imm = _require_nonneg_int(
+                summary["imminent_deadlines_within_30_days"], "summary.imminent_deadlines_within_30_days"
+            )
+            anchors.update(
+                {
+                    "anagen_atlas_2026_09_28_entries": c_0928,
+                    "anagen_atlas_2026_11_12_entries": c_1112,
+                    "anagen_earliest_days_remaining": raw_earliest,
+                    "anagen_imminent_deadlines_30d": c_imm,
+                }
+            )
             extra["checklist_schema"] = str(chk_doc.get("schema") or "anagen-owner-review-refresh-checklist/1")
             extra["as_of_date"] = str(chk_doc.get("as_of_date") or "")
         except (KeyError, TypeError, ValueError) as exc:
             errors.append(f"parse error in {checklist_rel}: {exc}")
+    elif chk_err and not chk_err.startswith("missing file:"):
+        errors.append(chk_err)
 
     if isolation_violated:
         anchors.clear()
@@ -2244,6 +2272,7 @@ def compute_repo_feed(
     worktree_path: Path | None,
     *,
     repo_status: dict[str, Any] | None = None,
+    log_errors: bool = True,
 ) -> dict[str, Any]:
     """Compute a read-only structured live feed for a repository worktree."""
     if worktree_path is None or not worktree_path.is_dir():
@@ -2269,13 +2298,13 @@ def compute_repo_feed(
 
     if adapter_fn is not None:
         anchors, data, sources, errors = adapter_fn(worktree_path)
-        if errors:
+        if log_errors and errors:
             LOG.warning(
                 "Live feed adapter %s for %s reported %d error(s): %s",
                 repo.feed_adapter,
                 repo.id,
                 len(errors),
-                str(errors[0])[:160],
+                _sanitize_log_preview(errors[0]),
             )
 
     recent_runs = _read_recent_runs(worktree_path)

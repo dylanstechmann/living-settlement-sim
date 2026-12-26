@@ -642,13 +642,21 @@ def _extract_anagen(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], di
     if not isinstance(summary, dict):
         raise ValueError("anagen checklist missing summary object")
 
+    c_0928 = _require_nonneg_int(summary.get("atlas_2026_09_28_entry_count"), "anagen atlas_2026_09_28_entry_count")
+    c_1112 = _require_nonneg_int(summary.get("atlas_2026_11_12_entry_count"), "anagen atlas_2026_11_12_entry_count")
+    raw_earliest = summary.get("earliest_days_remaining")
+    if isinstance(raw_earliest, bool) or not isinstance(raw_earliest, int):
+        raise ValueError("anagen earliest_days_remaining must be an integer")
+    c_imm = _require_nonneg_int(
+        summary.get("imminent_deadlines_within_30_days"), "anagen imminent_deadlines_within_30_days"
+    )
     anchors: dict[str, Any] = {
         "anagen_vdphl01_registry_study_count": len(reg_ids) if isinstance(reg_ids, list) else 0,
         "anagen_vdphl01_source_count": len(sources) if isinstance(sources, list) else 0,
-        "anagen_atlas_2026_09_28_entries": int(summary["atlas_2026_09_28_entry_count"]),
-        "anagen_atlas_2026_11_12_entries": int(summary["atlas_2026_11_12_entry_count"]),
-        "anagen_earliest_days_remaining": int(summary["earliest_days_remaining"]),
-        "anagen_imminent_deadlines_30d": int(summary["imminent_deadlines_within_30_days"]),
+        "anagen_atlas_2026_09_28_entries": c_0928,
+        "anagen_atlas_2026_11_12_entries": c_1112,
+        "anagen_earliest_days_remaining": raw_earliest,
+        "anagen_imminent_deadlines_30d": c_imm,
     }
     domain_summary: dict[str, Any] = {
         "checklist_schema": _ascii_safe(checklist.get("schema", "")),

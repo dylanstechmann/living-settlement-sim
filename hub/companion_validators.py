@@ -18,20 +18,24 @@ _GCA_HOST_PATH_TOKENS: tuple[str, ...] = (
 _GCA_WINDOWS_DRIVE_RE = re.compile(r"(?:^|[^A-Za-z0-9_])[A-Za-z]:\\")
 _GCA_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
 _GCA_LOWER_SHA256_RE = re.compile(r"^[0-9a-f]{64}$", re.ASCII)
-_GCA_CLAUSE_SPLIT_RE = re.compile(r"[.;,?!:]+")
+_GCA_CLAUSE_SPLIT_RE = re.compile(r"[.;?!]+")
 
 _GCA_NEGATED_PROHIBIT_RE = re.compile(
-    r"\b(?:not|never|nothing|no\s+longer|hardly|scarcely|cannot|can't|doesn't|don't|didn't|"
-    r"won't|wouldn't|shouldn't|isn't|aren't)\s+"
-    r"(?:actually\s+|currently\s+|strictly\s+)?(?:prohibit(?:s|ed|ing)?|forbid(?:s|ding|den)?|"
-    r"exclude(?:s|d|ing)?|bar(?:s|red|ring)?|disallow(?:s|ed|ing)?)\s+human\s+administration\b|"
-    r"\bhuman\s+administration\s+(?:is|remains)\s+not\s+(?:prohibited|forbidden|excluded|disallowed|barred)\b",
+    r"\b(?:not|never|nothing|neither|none|without|no\s+longer|hardly|scarcely|cannot|can't|"
+    r"doesn't|don't|didn't|won't|wouldn't|shouldn't|isn't|aren't|no\s+[a-z0-9_-]+)"
+    r"(?:(?:\s*,\s*|\s+)[a-z0-9_-]+){0,4}\s*,?\s+"
+    r"(?:prohibit(?:s|ed|ing)?|forbid(?:s|ding|den)?|exclude(?:s|d|ing)?|"
+    r"bar(?:s|red|ring)?|disallow(?:s|ed|ing)?)\s+human\s+administration\b|"
+    r"\bhuman\s+administration(?:\s*,\s*[a-z0-9_\s-]{1,40},\s*|\s+)"
+    r"(?:is|are|remains)\s+(?:[a-z0-9_-]+\s+){0,2}not\s+(?:[a-z0-9_-]+\s+){0,2}"
+    r"(?:prohibited|forbidden|excluded|disallowed|barred)\b",
     re.ASCII,
 )
 
 _GCA_PROHIBIT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"\b(?:no|none\s+of(?:\s+(?:the|these))?)\s+(?:[a-z0-9_-]+(?:\s+or\s+|\s+)){1,5}"
+        r"\b(?:no|none\s+of(?:\s+(?:the|these))?)\s+"
+        r"(?:[a-z0-9_-]+(?:\s*,\s*(?:or\s+|and\s+)?|\s+(?:or|and)\s+|\s+)){1,6}"
         r"(?:is|are)\s+(?:selected|approved|authorized|intended|recommended|permitted|cleared|allowed)\s+"
         r"for\s+human\s+administration\b",
         re.ASCII,
@@ -60,7 +64,8 @@ _GCA_PROHIBIT_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _GCA_AFFIRMATIVE_ADMIN_RE = re.compile(
     r"\b(?:selected|approved|authorized|intended|recommended|cleared|permitted|allowed)\s+for\s+human\s+administration\b|"
-    r"\bhuman\s+administration\s+(?:is|remains)\s+"
+    r"\bhuman\s+administration(?:\s*,\s*[a-z0-9_\s-]{1,40},\s*|\s*)"
+    r"(?::\s*|(?:is|are|remains|may\s+be|can\s+be|will\s+be|has\s+been|have\s+been)(?:\s+[a-z0-9_-]+){0,2}\s+)"
     r"(?:selected|approved|authorized|intended|cleared|permitted|allowed|recommended)\b",
     re.ASCII,
 )

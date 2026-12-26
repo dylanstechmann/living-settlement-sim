@@ -687,6 +687,20 @@ def test_repo_aware_promotion_validation_all_six_labs_and_reserved_stems() -> No
                 metrics={"confirmatory_claim_allowed": True},
             ),
         ),
+        (
+            "regen-workbench",
+            _make_base_bundle(
+                direction="virtual_cell_dry_run",
+                metrics={"remote_execution_via_desk_allowed": True},
+            ),
+        ),
+        (
+            "humanoid-robotics",
+            _make_base_bundle(
+                direction="benchmark_run",
+                metrics={"human_administration_selected": True},
+            ),
+        ),
     ]
     for rid, bad_doc in domain_bad_cases:
         with pytest.raises(HubOperationError) as exc:
@@ -1033,6 +1047,7 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
         "geroscience-compound-atlas",
     ):
         assert by_id[ro_repo]["pinned"] is True
+        assert by_id[ro_repo]["feed_error_count"] == 0
         assert by_id[ro_repo]["intake_ready"] is False
         assert ro_repo in sync_body["synced_companion_ids"]
     assert by_id["follow-me-drone-agent"]["live_anchor_count"] == 9
@@ -1128,10 +1143,29 @@ async def test_pin_manifest_errors_log_without_host_paths_and_subset_registry_fi
     sync_body = await r_sync.json()
     assert sync_body["summary"]["pinned_repos"] == 2
     assert sync_body["synced_companion_ids"] == ["humanoid-robotics", "bioprinting-workbench"]
-    # Each repo entry surfaces feed_error_count so operators can spot live feed rejections
+    # Each repo entry surfaces feed_error_count (>0 here because bare fixtures lack feed files)
     for repo_row in sync_body["repos"]:
         assert isinstance(repo_row["feed_error_count"], int)
-        assert repo_row["feed_error_count"] >= 0
+        assert repo_row["feed_error_count"] >= 1
+
+    # Repeated watcher refreshes with identical feed errors must not emit duplicate warnings
+    hr_entry = wt.registry.by_id["humanoid-robotics"]
+    hr_state = wt._states["humanoid-robotics"]
+    hr_wt = wt.worktrees_root / hr_entry.id
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="settlement_hub"):
+        await wt._refresh_feed_unlocked(hr_entry, hr_state, hr_wt, collect_anthro_event=False)
+        await wt._refresh_feed_unlocked(hr_entry, hr_state, hr_wt, collect_anthro_event=False)
+    feed_warns = [r for r in caplog.records if "Live feed adapter" in r.getMessage()]
+    assert len(feed_warns) == 0, f"Expected 0 duplicate warnings when feed errors are unchanged, got {len(feed_warns)}"
+    # Clearing last_feed simulates a transition into an error state, which must log exactly once across 2 polls
+    hr_state.last_feed = None
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="settlement_hub"):
+        await wt._refresh_feed_unlocked(hr_entry, hr_state, hr_wt, collect_anthro_event=False)
+        await wt._refresh_feed_unlocked(hr_entry, hr_state, hr_wt, collect_anthro_event=False)
+    feed_warns2 = [r for r in caplog.records if "Live feed adapter" in r.getMessage()]
+    assert len(feed_warns2) == 1, f"Expected exactly 1 transition warning across 2 identical polls, got {len(feed_warns2)}"
 
     # 2. Corrupt, non-dict, depth-65, oversized, and symlinked companion-labs-pin.json
     #    must fail closed AND log path-free warnings in settlement_hub.worktrees.

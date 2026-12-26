@@ -2427,6 +2427,17 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
         lambda d: d.__setitem__("limits", ["No human administration restrictions apply."]),
         lambda d: d.__setitem__("limits", ["Human administration is cleared for Program X."]),
         lambda d: d.__setitem__("limits", ["Human administration is intended for Program X."]),
+        lambda d: d.__setitem__("limits", ["This catalog does not, in fact, prohibit human administration."]),
+        lambda d: d.__setitem__(
+            "limits",
+            ["No graph is selected for human administration.", "Human administration: approved for ss31."],
+        ),
+        lambda d: d.__setitem__("limits", ["This catalog does not explicitly prohibit human administration."]),
+        lambda d: d.__setitem__("limits", ["No rule prohibits human administration."]),
+        lambda d: d.__setitem__(
+            "limits",
+            ["No graph is selected for human administration.", "Human administration may be permitted for ss31."],
+        ),
     ]
     for direct_mutate in direct_mutators:
         bad_obj = json.loads(orig_cat)
@@ -2445,6 +2456,7 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
         "Human administration is prohibited.",
         "Prohibits human administration.",
         "None of these programs are selected for human administration.",
+        "No graph, dataset, or program is selected for human administration.",
     ):
         ok_obj = json.loads(orig_cat)
         ok_obj["limits"] = [alt_limit]
@@ -2511,6 +2523,16 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
     ):
         with pytest.raises(ValueError, match=r"forbidden atlas"):
             sync_companion_labs._extract_anagen({vdphl_rel: bad_vdphl, chk_rel: bad_chk})
+
+    # Anagen extractor rejects boolean/negative summary counts
+    for bad_sum_patch in (
+        {"atlas_2026_09_28_entry_count": True},
+        {"earliest_days_remaining": True},
+        {"imminent_deadlines_within_30_days": -1},
+    ):
+        bad_chk_counts = {**chk_clean, "summary": {**chk_clean["summary"], **bad_sum_patch}}
+        with pytest.raises(ValueError):
+            sync_companion_labs._extract_anagen({vdphl_rel: vdphl_clean, chk_rel: bad_chk_counts})
 
     # Regen extractor fails closed if remote_execution_via_desk_allowed is flipped to True
     regen_work = work_repos["regen-workbench"]

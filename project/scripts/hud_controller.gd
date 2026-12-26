@@ -512,6 +512,7 @@ var _wb_commit_notes_input: LineEdit = null
 var _wb_commit_btn: Button = null
 var _wb_merge_btn: Button = null
 var _wb_live_status_label: Label = null
+var _wb_sync_card: PanelContainer = null
 var _wb_sync_summary_label: RichTextLabel = null
 var _wb_sync_refresh_btn: Button = null
 var _wb_open_sync_tab_btn: Button = null
@@ -6245,6 +6246,7 @@ func _build_satellite_desk_modal() -> void:
 	ms_scroll.name = "Closed-Loop Research"
 	ms_scroll.follow_focus = true
 	_sat_tabs.add_child(ms_scroll)
+	_sat_tabs.set_tab_tooltip(2, "Closed-Loop Research & Pinned Satellite Desk, Orbital, and Drone Studies")
 	# ClosedLoopTabRoot keeps SatDeskPinnedCard outside MilestoneList so
 	# _populate_satellite_lists() can clear/rebuild MilestoneList without deleting it.
 	# Placing SatDeskPinnedCard below MilestoneList matches BioLabsPanel and
@@ -11097,6 +11099,7 @@ func _build_lab_workbench_modal() -> void:
 
 	# 4. Multi-Repo Sync & Promotion Status Summary Card (works offline via pins & live via Hub)
 	var sync_card := PanelContainer.new()
+	_wb_sync_card = sync_card
 	sync_card.name = "WorkbenchSyncCard"
 	sync_card.focus_mode = Control.FOCUS_ALL
 	sync_card.accessibility_name = "Multi-Repo Sync and Promotion Status"
@@ -11377,6 +11380,8 @@ func _refresh_workbench_sync_summary(is_live: bool) -> void:
 	var rendered := "\n".join(lines)
 	if _wb_sync_summary_label.text != rendered:
 		_wb_sync_summary_label.text = rendered
+	if _wb_sync_card != null:
+		_wb_sync_card.accessibility_description = _wb_sync_summary_label.get_parsed_text()
 
 
 static func _format_offline_wb_sync_lines(synced_ids: Array[String]) -> PackedStringArray:

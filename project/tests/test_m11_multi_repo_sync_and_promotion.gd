@@ -19,6 +19,8 @@ func _assert_pinned_card_focus_parity(
 	t.assert_eq(card.focus_mode, Control.FOCUS_ALL, "%s sets FOCUS_ALL" % label_name)
 	t.assert_eq(lbl.mouse_filter, Control.MOUSE_FILTER_PASS, "%s label sets MOUSE_FILTER_PASS" % label_name)
 	t.assert_false(card.accessibility_name.strip_edges().is_empty(), "%s sets non-empty accessibility_name" % label_name)
+	t.assert_false(card.accessibility_description.strip_edges().is_empty(), "%s sets non-empty accessibility_description" % label_name)
+	t.assert_false(card.accessibility_description.contains("[b]"), "%s accessibility_description strips BBCode tags" % label_name)
 	card.grab_focus()
 	t.assert_true(card.has_focus(), "%s accepts keyboard focus" % label_name)
 	var fsb := card.get_theme_stylebox("panel") as StyleBoxFlat
@@ -411,6 +413,8 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_true(wb_scroll2 != null and wb_scroll2.follow_focus, "LabWorkbenchPanel ScrollContainer enables follow_focus")
 		t.assert_eq(wb_sync_card.focus_mode, Control.FOCUS_ALL, "WorkbenchSyncCard sets FOCUS_ALL for offline keyboard scroll")
 		t.assert_false(wb_sync_card.accessibility_name.strip_edges().is_empty(), "WorkbenchSyncCard sets accessibility_name")
+		t.assert_false(wb_sync_card.accessibility_description.strip_edges().is_empty(), "WorkbenchSyncCard populates accessibility_description")
+		t.assert_false(wb_sync_card.accessibility_description.contains("[b]"), "WorkbenchSyncCard accessibility_description strips BBCode tags")
 		wb_sync_card.grab_focus()
 		t.assert_true(wb_sync_card.has_focus(), "WorkbenchSyncCard accepts keyboard focus")
 		var wbs_fsb := wb_sync_card.get_theme_stylebox("panel") as StyleBoxFlat
@@ -418,6 +422,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		wb_sync_card.release_focus()
 
 	hud.open_panel("satellite_desk")
+	t.assert_true(hud._sat_tabs.get_tab_tooltip(2).to_lower().contains("drone"), "SatelliteDeskPanel Tab 2 tooltip surfaces co-located drone and orbital companion pins")
 	var sat_pin_card := hud.find_child("SatDeskPinnedCard", true, false) as PanelContainer
 	var closed_loop_root := hud.find_child("ClosedLoopTabRoot", true, false) as VBoxContainer
 	var ms_list := hud.find_child("MilestoneList", true, false) as VBoxContainer
