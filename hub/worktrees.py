@@ -25,6 +25,7 @@ from hub.feeds import (
     _get_cached_policy_meta,
     _put_cached_policy_meta,
     _read_regular_file_bounded,
+    _sanitize_log_preview,
     compute_repo_feed,
     count_repo_artifacts,
     count_repo_promotions,
@@ -168,6 +169,13 @@ FORBIDDEN_TRUE_FLAGS = frozenset(
         "missing_strata_coerced_to_zero",
         "coerced_unknown_denominator_to_zero",
         "pooled_across_scenarios",
+        "human_administration_selected",
+        "drug_or_evidence_ranking",
+        "remote_execution_via_desk_allowed",
+        "controls_flight",
+        "academic_credit_or_equivalency_claimed",
+        "veterinary_or_animal_tested",
+        "candidate_promotion_allowed",
     }
 )
 ARTIFACT_SUBDIR = "settlement_artifacts"
@@ -1478,8 +1486,20 @@ class WorktreeManager:
         collect_anthro_event: bool,
     ) -> list[tuple[str, dict[str, Any]]]:
         repo_status = state.to_status_dict(entry)
-        feed = await asyncio.to_thread(compute_repo_feed, entry, wt_path, repo_status=repo_status)
+        prev_errors = tuple((state.last_feed or {}).get("errors") or ())
+        feed = await asyncio.to_thread(
+            compute_repo_feed, entry, wt_path, repo_status=repo_status, log_errors=False
+        )
         state.last_feed = feed
+        new_errors = tuple(feed.get("errors") or ())
+        if new_errors and new_errors != prev_errors:
+            LOGGER.warning(
+                "Live feed adapter %s for %s reported %d error(s): %s",
+                entry.feed_adapter,
+                entry.id,
+                len(new_errors),
+                _sanitize_log_preview(new_errors[0]),
+            )
         pending: list[tuple[str, dict[str, Any]]] = []
 
         if entry.feed_adapter == "humanoid_robotics":
@@ -2712,6 +2732,8 @@ class WorktreeManager:
             feed = state.last_feed or {}
             anchors = feed.get("verified_anchors") if isinstance(feed, dict) else {}
             live_anchor_count = len(anchors) if isinstance(anchors, dict) else 0
+            raw_feed_errors = feed.get("errors") if isinstance(feed, dict) else []
+            feed_error_count = len(raw_feed_errors) if isinstance(raw_feed_errors, list) else 0
             allowed_dirs = sorted(REPO_PROMOTION_DIRECTIONS.get(entry.id, ALL_VALID_PROMOTION_DIRECTIONS))
 
             summary_counts["total"] += 1
@@ -2749,6 +2771,7 @@ class WorktreeManager:
                     "intake_action_id": intake_action_id,
                     "latest_promotion": latest_promo_by_repo.get(entry.id),
                     "live_anchor_count": live_anchor_count,
+                    "feed_error_count": feed_error_count,
                     "allowed_directions": allowed_dirs,
                 }
             )

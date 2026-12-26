@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import json
 import math
 import struct
 import sys
@@ -36,6 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from hub.json_guard import loads_bounded  # noqa: E402
 from tools import sync_humanoid_model as shm  # noqa: E402
 
 SOURCE_REPO_NAME = shm.SOURCE_REPO_NAME
@@ -81,7 +81,7 @@ def validate_showcase_bundle_bytes(raw: bytes, rel_label: str = SHOWCASE_DEST_RE
             f"{rel_label}: size {len(raw)} bytes exceeds strict <= {MAX_BUNDLE_BYTES} byte budget"
         )
     shm.validate_payload_hygiene(rel_label, raw)
-    bundle = json.loads(raw.decode("ascii"))
+    bundle = loads_bounded(raw.decode("ascii"))
     if not isinstance(bundle, dict):
         raise ValueError(f"{rel_label}: top-level JSON must be an object")
 
@@ -197,7 +197,7 @@ def _existing_showcase_pin_valid(dest: Path) -> str | None:
     try:
         pin_raw = pin_path.read_bytes()
         shm.validate_payload_hygiene(SHOWCASE_PIN_REL, pin_raw)
-        pin = json.loads(pin_raw.decode("ascii"))
+        pin = loads_bounded(pin_raw.decode("ascii"))
     except Exception:
         return None
     if pin.get("schema") != SHOWCASE_PIN_SCHEMA or pin.get("source_repo") != SOURCE_REPO_NAME:
@@ -403,7 +403,7 @@ def run_check(
     pin_raw = pin_path.read_bytes()
     try:
         shm.validate_payload_hygiene(SHOWCASE_PIN_REL, pin_raw)
-        pin = json.loads(pin_raw.decode("ascii"))
+        pin = loads_bounded(pin_raw.decode("ascii"))
     except Exception as exc:
         print(f"FAIL: invalid {SHOWCASE_PIN_REL}: {exc}", file=sys.stderr)
         return 1

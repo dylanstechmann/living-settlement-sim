@@ -27,6 +27,7 @@ from hub.tests.conftest import (
     git_run,
     init_temp_repo,
     make_follow_me_drone_fixture_files,
+    make_geroscience_compound_atlas_fixture_files,
     make_repo_spec,
     write_registry_file,
 )
@@ -456,6 +457,12 @@ def _create_companion_source_repos(ws: Path) -> dict[str, Path]:
         make_follow_me_drone_fixture_files(include_baseline_geometry=False),
     )
 
+    repos["geroscience-compound-atlas"] = init_temp_repo(
+        ws,
+        "geroscience-compound-atlas",
+        make_geroscience_compound_atlas_fixture_files(),
+    )
+
     return repos
 
 
@@ -680,6 +687,20 @@ def test_repo_aware_promotion_validation_all_six_labs_and_reserved_stems() -> No
                 metrics={"confirmatory_claim_allowed": True},
             ),
         ),
+        (
+            "regen-workbench",
+            _make_base_bundle(
+                direction="virtual_cell_dry_run",
+                metrics={"remote_execution_via_desk_allowed": True},
+            ),
+        ),
+        (
+            "humanoid-robotics",
+            _make_base_bundle(
+                direction="benchmark_run",
+                metrics={"human_administration_selected": True},
+            ),
+        ),
     ]
     for rid, bad_doc in domain_bad_cases:
         with pytest.raises(HubOperationError) as exc:
@@ -760,6 +781,7 @@ def test_default_registry_m11_actions_and_adapters() -> None:
     assert reg.by_id["anagen"].feed_adapter == "anagen"
     assert reg.by_id["reversible-iris-color-change"].feed_adapter == "reversible_iris_color_change"
     assert reg.by_id["base-editing-hub"].feed_adapter == "base_editing_hub"
+    assert reg.by_id["geroscience-compound-atlas"].feed_adapter == "geroscience_compound_atlas"
 
     iris_actions = set(reg.by_id["reversible-iris-color-change"].actions.keys())
     assert {"verify_wave_receipts", "verify_artifacts", "audit_settlement_run"} <= iris_actions
@@ -830,6 +852,12 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
                 hub_port=8705,
                 zone_id="satellite_desk",
                 feed_adapter="unistem_course_simulators",
+            ),
+            make_repo_spec(
+                "geroscience-compound-atlas",
+                hub_port=8706,
+                zone_id="bio_wing",
+                feed_adapter="geroscience_compound_atlas",
             ),
             make_repo_spec(
                 "follow-me-drone-agent",
@@ -1016,13 +1044,16 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
         "uniStemCourseSimulators",
         "aerial-workload-study",
         "follow-me-drone-agent",
+        "geroscience-compound-atlas",
     ):
         assert by_id[ro_repo]["pinned"] is True
+        assert by_id[ro_repo]["feed_error_count"] == 0
         assert by_id[ro_repo]["intake_ready"] is False
         assert ro_repo in sync_body["synced_companion_ids"]
     assert by_id["follow-me-drone-agent"]["live_anchor_count"] == 9
-    assert sync_body["summary"]["pinned_repos"] == 11
-    assert len(sync_body["synced_companion_ids"]) == 11
+    assert by_id["geroscience-compound-atlas"]["live_anchor_count"] == 6
+    assert sync_body["summary"]["pinned_repos"] == 12
+    assert len(sync_body["synced_companion_ids"]) == 12
     assert sync_body["synced_companion_ids"][0] == "humanoid-robotics"
     assert sync_body["synced_companion_ids"][1:] == sorted(sync_body["synced_companion_ids"][1:])
     assert sync_body["summary"]["total_promotions"] == 1
@@ -1032,7 +1063,7 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
     assert r_spec.status == 200
     spec_text = await r_spec.text()
     spec_body = json.loads(spec_text)
-    assert spec_body["sync_summary"]["pinned_repos"] == 11
+    assert spec_body["sync_summary"]["pinned_repos"] == 12
     assert len(spec_body["recent_promotions"]) == 1
     spec_repos = {r["id"]: r for r in spec_body["repos"]}
     assert spec_repos["bioprinting-workbench"]["drift_state"] == "ahead"
@@ -1112,6 +1143,29 @@ async def test_pin_manifest_errors_log_without_host_paths_and_subset_registry_fi
     sync_body = await r_sync.json()
     assert sync_body["summary"]["pinned_repos"] == 2
     assert sync_body["synced_companion_ids"] == ["humanoid-robotics", "bioprinting-workbench"]
+    # Each repo entry surfaces feed_error_count (>0 here because bare fixtures lack feed files)
+    for repo_row in sync_body["repos"]:
+        assert isinstance(repo_row["feed_error_count"], int)
+        assert repo_row["feed_error_count"] >= 1
+
+    # Repeated watcher refreshes with identical feed errors must not emit duplicate warnings
+    hr_entry = wt.registry.by_id["humanoid-robotics"]
+    hr_state = wt._states["humanoid-robotics"]
+    hr_wt = wt.worktrees_root / hr_entry.id
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="settlement_hub"):
+        await wt._refresh_feed_unlocked(hr_entry, hr_state, hr_wt, collect_anthro_event=False)
+        await wt._refresh_feed_unlocked(hr_entry, hr_state, hr_wt, collect_anthro_event=False)
+    feed_warns = [r for r in caplog.records if "Live feed adapter" in r.getMessage()]
+    assert len(feed_warns) == 0, f"Expected 0 duplicate warnings when feed errors are unchanged, got {len(feed_warns)}"
+    # Clearing last_feed simulates a transition into an error state, which must log exactly once across 2 polls
+    hr_state.last_feed = None
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="settlement_hub"):
+        await wt._refresh_feed_unlocked(hr_entry, hr_state, hr_wt, collect_anthro_event=False)
+        await wt._refresh_feed_unlocked(hr_entry, hr_state, hr_wt, collect_anthro_event=False)
+    feed_warns2 = [r for r in caplog.records if "Live feed adapter" in r.getMessage()]
+    assert len(feed_warns2) == 1, f"Expected exactly 1 transition warning across 2 identical polls, got {len(feed_warns2)}"
 
     # 2. Corrupt, non-dict, depth-65, oversized, and symlinked companion-labs-pin.json
     #    must fail closed AND log path-free warnings in settlement_hub.worktrees.

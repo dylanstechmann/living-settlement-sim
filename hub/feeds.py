@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -13,8 +14,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from hub.companion_validators import (
+    FORBIDDEN_ANAGEN_ATLAS_SLUG as _FORBIDDEN_ANAGEN_ATLAS_SLUG,
+    contains_forbidden_slug as _contains_forbidden_slug,
+    parse_geroscience_compound_atlas_catalog,
+)
 from hub.json_guard import JsonDepthError, loads_bounded
 from hub.registry import RepoEntry
+
+LOG = logging.getLogger("settlement_hub.feeds")
+
+
+def _sanitize_log_preview(msg: Any, limit: int = 160) -> str:
+    return "".join(ch if 0x20 <= ord(ch) <= 0x7E else "?" for ch in str(msg)[:limit])
 
 ANTHRO_POLICY_SCHEMA = "humanoid-robotics/anthro-policy/1"
 ANTHRO_POLICY_OBS_DIM = 1515
@@ -1366,6 +1378,9 @@ def _adapt_regen_workbench(worktree: Path) -> tuple[dict[str, Any], dict[str, An
         if doc is not None and sha is not None:
             used_rel = rel
             break
+        if last_err and not last_err.startswith("missing file:"):
+            used_rel = rel
+            break
     if doc is None or sha is None:
         return {}, {}, [], [last_err or f"missing {used_rel}"]
 
@@ -1375,9 +1390,10 @@ def _adapt_regen_workbench(worktree: Path) -> tuple[dict[str, Any], dict[str, An
     extra: dict[str, Any] = {}
     try:
         raw_adapters = doc["adapters"]
-        if not isinstance(raw_adapters, list):
-            raise TypeError("adapters must be a list")
-        anchors["regen_virtual_cell_adapter_count"] = len(raw_adapters)
+        if not isinstance(raw_adapters, list) or not raw_adapters:
+            raise ValueError("adapters must be a non-empty list")
+        if doc.get("remote_execution_via_desk_allowed", False) is not False:
+            raise ValueError("remote_execution_via_desk_allowed must be False")
 
         grouped: dict[str, dict[str, Any]] = {}
         for entry in raw_adapters:
@@ -1395,12 +1411,14 @@ def _adapt_regen_workbench(worktree: Path) -> tuple[dict[str, Any], dict[str, An
                     "clinical_or_cosmetic_intervention_authorized": bool(
                         entry["clinical_or_cosmetic_intervention_authorized"]
                     ),
-                    "remote_execution_allowed": bool(doc.get("remote_execution_via_desk_allowed", False)),
+                    "remote_execution_allowed": False,
                     "provenance": "verified_settlement_007",
                 }
             elif model_id not in grouped[aid]["foundation_models"]:
                 grouped[aid]["foundation_models"].append(model_id)
 
+        anchors["regen_virtual_cell_adapter_count"] = len(raw_adapters)
+        anchors["regen_unique_adapter_ids"] = len(grouped)
         extra = {
             "schema": str(doc.get("schema_version") or doc.get("schema") or "regen-virtual-cell-adapters/1"),
             "regen_adapters": list(grouped.values()),
@@ -1658,6 +1676,30 @@ def _adapt_reversible_iris(worktree: Path) -> tuple[dict[str, Any], dict[str, An
     else:
         errors.append(gates_err or f"missing {gates_rel}")
 
+    stress_rel = "analysis/structural-regimen-stress-run-2026-12-07/summary.json"
+    stress_doc, stress_sha, stress_err = _read_json_file(worktree, stress_rel)
+    if stress_doc is not None and stress_sha is not None:
+        sources.append({"rel_path": stress_rel, "sha256": stress_sha})
+        try:
+            stress_schema = stress_doc.get("schema")
+            if (
+                not isinstance(stress_schema, str)
+                or not stress_schema.strip()
+                or not _is_printable_ascii(stress_schema.strip())
+            ):
+                raise ValueError("schema must be a non-empty printable ASCII string")
+            pulsed = _require_nonneg_int(stress_doc.get("pulsed_dosing_row_count"), "pulsed_dosing_row_count")
+            recycling = _require_nonneg_int(stress_doc.get("recycling_q_row_count"), "recycling_q_row_count")
+            optical = _require_nonneg_int(stress_doc.get("optical_pathway_row_count"), "optical_pathway_row_count")
+            anchors["iris_stress_pulsed_rows"] = pulsed
+            anchors["iris_stress_recycling_rows"] = recycling
+            anchors["iris_stress_optical_rows"] = optical
+            extra["iris_stress_schema"] = stress_schema.strip()[:120]
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {stress_rel}: {exc}")
+    elif stress_err and not stress_err.startswith("missing file:"):
+        errors.append(stress_err)
+
     mst_rel = "analysis/mst-cross-source-run-2026-12-11/summary.json"
     mst_doc, mst_sha, mst_err = _read_json_file(worktree, mst_rel)
     if mst_doc is not None and mst_sha is not None:
@@ -1822,15 +1864,20 @@ def _adapt_anagen(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[
     sources: list[dict[str, str]] = []
     errors: list[str] = []
     anchors: dict[str, Any] = {}
-    extra: dict[str, Any] = {
+    safe_extra: dict[str, Any] = {
         "authorizing": False,
         "human_owner_approval_required": True,
     }
+    extra: dict[str, Any] = dict(safe_extra)
+    isolation_violated = False
 
     vdphl_doc, vdphl_sha, vdphl_err = _read_json_file(worktree, vdphl_rel)
     if vdphl_doc is not None and vdphl_sha is not None:
         sources.append({"rel_path": vdphl_rel, "sha256": vdphl_sha})
         try:
+            if _contains_forbidden_slug(vdphl_doc, _FORBIDDEN_ANAGEN_ATLAS_SLUG):
+                isolation_violated = True
+                raise ValueError("anagen strictly forbids cross-atlas references")
             reg_ids = vdphl_doc.get("registryIds", [])
             review = vdphl_doc.get("review", {})
             rev_sources = review.get("sources", []) if isinstance(review, dict) else []
@@ -1844,21 +1891,46 @@ def _adapt_anagen(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[
     else:
         errors.append(vdphl_err or f"missing {vdphl_rel}")
 
-    chk_doc, chk_sha, _chk_err = _read_json_file(worktree, checklist_rel)
+    chk_doc, chk_sha, chk_err = _read_json_file(worktree, checklist_rel)
     if chk_doc is not None and chk_sha is not None:
         sources.append({"rel_path": checklist_rel, "sha256": chk_sha})
         try:
+            if _contains_forbidden_slug(chk_doc, _FORBIDDEN_ANAGEN_ATLAS_SLUG):
+                isolation_violated = True
+                raise ValueError("anagen strictly forbids cross-atlas references")
             summary = chk_doc["summary"]
             if not isinstance(summary, dict):
                 raise TypeError("summary must be an object")
-            anchors["anagen_atlas_2026_09_28_entries"] = int(summary["atlas_2026_09_28_entry_count"])
-            anchors["anagen_atlas_2026_11_12_entries"] = int(summary["atlas_2026_11_12_entry_count"])
-            anchors["anagen_earliest_days_remaining"] = int(summary["earliest_days_remaining"])
-            anchors["anagen_imminent_deadlines_30d"] = int(summary["imminent_deadlines_within_30_days"])
+            c_0928 = _require_nonneg_int(
+                summary["atlas_2026_09_28_entry_count"], "summary.atlas_2026_09_28_entry_count"
+            )
+            c_1112 = _require_nonneg_int(
+                summary["atlas_2026_11_12_entry_count"], "summary.atlas_2026_11_12_entry_count"
+            )
+            raw_earliest = summary["earliest_days_remaining"]
+            if not _is_strict_int(raw_earliest):
+                raise ValueError("summary.earliest_days_remaining must be an integer")
+            c_imm = _require_nonneg_int(
+                summary["imminent_deadlines_within_30_days"], "summary.imminent_deadlines_within_30_days"
+            )
+            anchors.update(
+                {
+                    "anagen_atlas_2026_09_28_entries": c_0928,
+                    "anagen_atlas_2026_11_12_entries": c_1112,
+                    "anagen_earliest_days_remaining": raw_earliest,
+                    "anagen_imminent_deadlines_30d": c_imm,
+                }
+            )
             extra["checklist_schema"] = str(chk_doc.get("schema") or "anagen-owner-review-refresh-checklist/1")
             extra["as_of_date"] = str(chk_doc.get("as_of_date") or "")
         except (KeyError, TypeError, ValueError) as exc:
             errors.append(f"parse error in {checklist_rel}: {exc}")
+    elif chk_err and not chk_err.startswith("missing file:"):
+        errors.append(chk_err)
+
+    if isolation_violated:
+        anchors.clear()
+        extra = dict(safe_extra)
 
     return anchors, extra, sources, errors
 
@@ -2147,6 +2219,35 @@ def _adapt_aerial_workload_study(
     return anchors, extra, sources, errors
 
 
+def _adapt_geroscience_compound_atlas(
+    worktree: Path,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
+    rel = "site/research-catalog.json"
+    sources: list[dict[str, str]] = []
+    errors: list[str] = []
+    anchors: dict[str, Any] = {}
+    extra: dict[str, Any] = {
+        "clinical_or_therapeutic_authorized": False,
+        "drug_or_evidence_ranking": False,
+        "human_administration_selected": False,
+        "simulation_only": True,
+    }
+
+    doc, sha, err = _read_json_file(worktree, rel)
+    if doc is None or sha is None:
+        return anchors, extra, sources, [err or f"missing {rel}"]
+
+    sources.append({"rel_path": rel, "sha256": sha})
+    try:
+        parsed_anchors, parsed_meta = parse_geroscience_compound_atlas_catalog(doc)
+        anchors.update(parsed_anchors)
+        extra.update(parsed_meta)
+    except (KeyError, TypeError, ValueError) as exc:
+        errors.append(f"parse error in {rel}: {exc}")
+
+    return anchors, extra, sources, errors
+
+
 _ADAPTER_DISPATCH = {
     "rural_florida_agriculture": _adapt_rural_florida,
     "follow_me_drone_agent": _adapt_follow_me_drone,
@@ -2162,6 +2263,7 @@ _ADAPTER_DISPATCH = {
     "dog_walk_potty_machines": _adapt_dog_walk_potty_machines,
     "unistem_course_simulators": _adapt_unistem_course_simulators,
     "aerial_workload_study": _adapt_aerial_workload_study,
+    "geroscience_compound_atlas": _adapt_geroscience_compound_atlas,
 }
 
 
@@ -2170,6 +2272,7 @@ def compute_repo_feed(
     worktree_path: Path | None,
     *,
     repo_status: dict[str, Any] | None = None,
+    log_errors: bool = True,
 ) -> dict[str, Any]:
     """Compute a read-only structured live feed for a repository worktree."""
     if worktree_path is None or not worktree_path.is_dir():
@@ -2195,6 +2298,14 @@ def compute_repo_feed(
 
     if adapter_fn is not None:
         anchors, data, sources, errors = adapter_fn(worktree_path)
+        if log_errors and errors:
+            LOG.warning(
+                "Live feed adapter %s for %s reported %d error(s): %s",
+                repo.feed_adapter,
+                repo.id,
+                len(errors),
+                _sanitize_log_preview(errors[0]),
+            )
 
     recent_runs = _read_recent_runs(worktree_path)
     recent_sessions = _read_recent_sessions(worktree_path)
@@ -2214,6 +2325,7 @@ def compute_repo_feed(
         {
             "anchors": anchors,
             "data": data,
+            "errors": errors,
             "sources": sources,
             "recent_runs": [r["run_id"] for r in recent_runs],
             "recent_sessions": [s["session_id"] for s in recent_sessions],

@@ -1,0 +1,55 @@
+{
+  "domain_summary": {
+    "catalog_schema_version": 1,
+    "dataset_ids": [
+      "peptides",
+      "slu915",
+      "ss31"
+    ],
+    "program_ids": [
+      "biological_age",
+      "caffeine_reversal",
+      "epitalon_oral",
+      "mots_oral",
+      "other_stimulants",
+      "rapamycin_reproduction",
+      "slu915_oral",
+      "ss31_cost",
+      "ss31_duration",
+      "ss31_oral"
+    ],
+    "role_counts": {
+      "confirmed_transformation_product": 3,
+      "identity_reference_only": 1,
+      "published_biological_reference": 10,
+      "unvalidated_comparison": 14
+    },
+    "safety_boundaries": {
+      "clinical_or_therapeutic_authorized": false,
+      "drug_or_evidence_ranking": false,
+      "human_administration_selected": false,
+      "simulation_only": true
+    },
+    "snapshot_date": "2026-10-09",
+    "status": "review_navigation_and_decision_branches_not_drug_or_evidence_ranking"
+  },
+  "schema": "living-settlement-sim/companion-lab-summary/1",
+  "source_commit_sha": "c424221dc5400546bc9925bd8e25147908455fbb",
+  "source_files": {
+    "site/research-catalog.json": {
+      "source_bytes": 42822,
+      "source_sha256": "0eb014ab86b3bb42e8b601c84674473fd2ce5cb29441907782fd0a347de32b83"
+    }
+  },
+  "source_ref": "origin/main",
+  "source_repo": "geroscience-compound-atlas",
+  "verified_anchors": {
+    "gca_dataset_count": 3,
+    "gca_input_provenance_count": 3,
+    "gca_limit_count": 5,
+    "gca_program_count": 10,
+    "gca_record_count": 28,
+    "gca_role_category_count": 4
+  },
+  "zone_id": "bio_wing"
+}

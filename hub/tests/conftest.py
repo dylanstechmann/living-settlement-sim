@@ -157,3 +157,66 @@ def make_follow_me_drone_fixture_files(*, include_baseline_geometry: bool = Fals
         "examples/settlement-007/r3-spc-batch-and-lip-trade.json": json.dumps(spc_doc, indent=2) + "\n",
         "examples/settlement-007/operations-contribution.json": json.dumps(ops_doc, indent=2) + "\n",
     }
+
+
+def make_geroscience_compound_atlas_fixture_files() -> dict[str, str]:
+    """Return a valid fail-closed geroscience-compound-atlas site/research-catalog.json fixture."""
+    program_ids = [
+        "biological_age",
+        "caffeine_reversal",
+        "epitalon_oral",
+        "mots_oral",
+        "other_stimulants",
+        "rapamycin_reproduction",
+        "slu915_oral",
+        "ss31_cost",
+        "ss31_duration",
+        "ss31_oral",
+    ]
+    role_specs = [
+        ("confirmed_transformation_product", 3, "slu915"),
+        ("identity_reference_only", 1, "peptides"),
+        ("published_biological_reference", 10, "ss31"),
+        ("unvalidated_comparison", 14, "peptides"),
+    ]
+    records: list[dict[str, Any]] = []
+    rec_idx = 0
+    for role_name, count, default_ds in role_specs:
+        for i in range(count):
+            ds_id = default_ds if i > 0 or role_name != "unvalidated_comparison" else "slu915"
+            records.append(
+                {
+                    "id": f"{ds_id}:rec_{rec_idx:02d}",
+                    "dataset_id": ds_id,
+                    "graph_role": role_name,
+                }
+            )
+            rec_idx += 1
+
+    catalog_doc = {
+        "schema_version": 1,
+        "status": "review_navigation_and_decision_branches_not_drug_or_evidence_ranking",
+        "snapshot_date": "2026-10-09",
+        "programs": [{"id": pid, "name": pid.replace("_", " ").title()} for pid in program_ids],
+        "records": records,
+        "role_counts": {role_name: count for role_name, count, _ds in role_specs},
+        "role_definitions": {role_name: f"Definition for {role_name}" for role_name, _c, _ds in role_specs},
+        "input_provenance": [
+            {
+                "path": f"studies/study-{i}/structural_comparators.json",
+                "sha256": f"{i}" * 64,
+                "archive_limits": ["Simulation and archive review only; no clinical claim."],
+            }
+            for i in range(1, 4)
+        ],
+        "limits": [
+            "No new literature search, human validation or owner source review is implied.",
+            "Roles are explicit reviewed mappings, not atlas evidence grades or efficacy rankings.",
+            "Archive qualifications retain their original field names and scope.",
+            "Descriptors, exact/monoisotopic masses and nominal charges are not pooled across conventions.",
+            "No graph or program is selected for human administration.",
+        ],
+    }
+    return {
+        "site/research-catalog.json": json.dumps(catalog_doc, indent=2) + "\n",
+    }

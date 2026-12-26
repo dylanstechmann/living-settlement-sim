@@ -626,6 +626,8 @@ func _test_zone_lookup_all_17_repos_and_main_scene_integration(t: TestHarness) -
 	t.assert_eq(hub.get_repos_for_zone("animal_pen").size(), 1, "animal_pen has 1 repo (dog-walk-potty-machines)")
 	t.assert_eq(hub.get_repos_for_zone("drone_lab").size(), 2, "drone_lab has 2 repos (follow-me-drone-agent + aerial-workload-study)")
 	t.assert_eq(str(hub.get_repo("uniStemCourseSimulators").get("feed_adapter", "")), "unistem_course_simulators", "uniStem uses dedicated adapter")
+	t.assert_eq(str(hub.get_repo("geroscience-compound-atlas").get("feed_adapter", "")), "geroscience_compound_atlas", "geroscience-compound-atlas uses dedicated adapter")
+	t.assert_eq(int(hub.get_repo("geroscience-compound-atlas").get("hub_port", 0)), 8706, "geroscience-compound-atlas uses port 8706")
 	t.assert_eq(int(hub.get_repo("aerial-workload-study").get("hub_port", 0)), 8717, "aerial-workload-study uses port 8717")
 
 	# Proximity lookup inside and outside 9.0 m + elevation filtering

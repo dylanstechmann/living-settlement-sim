@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-import json
 import math
+import os
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from hub.json_guard import JsonDepthError, loads_bounded
+
 REGISTRY_SCHEMA = "living-settlement-hub/registry/1"
 DEFAULT_REGISTRY_PATH = Path(__file__).resolve().parent / "registry.default.json"
+MAX_REGISTRY_BYTES = 2 * 1024 * 1024
 
 REPO_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 ACTION_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
@@ -38,6 +42,7 @@ VALID_FEED_ADAPTERS = frozenset(
         "dog_walk_potty_machines",
         "unistem_course_simulators",
         "aerial_workload_study",
+        "geroscience_compound_atlas",
     }
 )
 
@@ -635,11 +640,39 @@ def load_registry(path: Path | None = None, *, workspace_dir: Path | None = None
     """Load and validate a registry JSON file."""
     target = path if path is not None else DEFAULT_REGISTRY_PATH
     try:
-        raw_text = target.read_text(encoding="utf-8")
-    except OSError as exc:
+        if os.name != "nt":
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(str(target), flags)
+            try:
+                fst = os.fstat(fd)
+                if not stat.S_ISREG(fst.st_mode):
+                    raise RegistryError(f"registry path is not a regular file: {target.name}")
+                if fst.st_size > MAX_REGISTRY_BYTES:
+                    raise RegistryError(f"registry file exceeds {MAX_REGISTRY_BYTES} bytes: {target.name}")
+                with os.fdopen(fd, "rb") as fh:
+                    fd = -1
+                    raw_bytes = fh.read(MAX_REGISTRY_BYTES + 1)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+        else:
+            st = target.stat()
+            if not stat.S_ISREG(st.st_mode):
+                raise RegistryError(f"registry path is not a regular file: {target.name}")
+            if st.st_size > MAX_REGISTRY_BYTES:
+                raise RegistryError(f"registry file exceeds {MAX_REGISTRY_BYTES} bytes: {target.name}")
+            with target.open("rb") as fh:
+                fst = os.fstat(fh.fileno())
+                if not stat.S_ISREG(fst.st_mode):
+                    raise RegistryError(f"registry path is not a regular file: {target.name}")
+                raw_bytes = fh.read(MAX_REGISTRY_BYTES + 1)
+        if len(raw_bytes) > MAX_REGISTRY_BYTES:
+            raise RegistryError(f"registry file exceeds {MAX_REGISTRY_BYTES} bytes: {target.name}")
+        raw_text = raw_bytes.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
         raise RegistryError(f"unable to read registry file {target.name}: {exc}") from exc
     try:
-        data = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
+        data = loads_bounded(raw_text)
+    except (JsonDepthError, ValueError) as exc:
         raise RegistryError(f"invalid JSON in registry file {target.name}: {exc}") from exc
     return validate_registry_data(data, workspace_dir=workspace_dir)
