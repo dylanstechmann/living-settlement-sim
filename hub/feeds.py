@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
 import stat
 import threading
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from hub.companion_validators import (
+    FORBIDDEN_ANAGEN_ATLAS_SLUG as _FORBIDDEN_ANAGEN_ATLAS_SLUG,
+    contains_forbidden_slug as _contains_forbidden_slug,
+    parse_geroscience_compound_atlas_catalog,
+)
 from hub.json_guard import JsonDepthError, loads_bounded
 from hub.registry import RepoEntry
+
+LOG = logging.getLogger("living_settlement_hub.feeds")
 
 ANTHRO_POLICY_SCHEMA = "humanoid-robotics/anthro-policy/1"
 ANTHRO_POLICY_OBS_DIM = 1515
@@ -1840,54 +1848,25 @@ def _adapt_base_editing_hub(worktree: Path) -> tuple[dict[str, Any], dict[str, A
     return anchors, extra, sources, errors
 
 
-_FORBIDDEN_ANAGEN_ATLAS_SLUG = "-".join(("geroscience", "compound", "atlas"))
-_GCA_HOST_PATH_TOKENS: tuple[str, ...] = (
-    "/" + "workspace/",
-    "/" + "home/",
-    "/" + "Users/",
-    "C:" + "\\",
-)
-_GCA_WINDOWS_DRIVE_RE = re.compile(r"(?:^|[^A-Za-z0-9_])[A-Za-z]:\\")
-
-
-def _contains_forbidden_slug(node: Any, slug: str) -> bool:
-    needle = slug.lower()
-    stack: list[Any] = [node]
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, dict):
-            for k, v in cur.items():
-                if isinstance(k, str) and needle in k.lower():
-                    return True
-                if isinstance(v, (dict, list)):
-                    stack.append(v)
-                elif isinstance(v, str) and needle in v.lower():
-                    return True
-        elif isinstance(cur, list):
-            for item in cur:
-                if isinstance(item, (dict, list)):
-                    stack.append(item)
-                elif isinstance(item, str) and needle in item.lower():
-                    return True
-    return False
-
-
 def _adapt_anagen(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
     vdphl_rel = "docs/data/vdphl01.json"
     checklist_rel = "examples/settlement-007/owner-review-refresh-checklist.json"
     sources: list[dict[str, str]] = []
     errors: list[str] = []
     anchors: dict[str, Any] = {}
-    extra: dict[str, Any] = {
+    safe_extra: dict[str, Any] = {
         "authorizing": False,
         "human_owner_approval_required": True,
     }
+    extra: dict[str, Any] = dict(safe_extra)
+    isolation_violated = False
 
     vdphl_doc, vdphl_sha, vdphl_err = _read_json_file(worktree, vdphl_rel)
     if vdphl_doc is not None and vdphl_sha is not None:
         sources.append({"rel_path": vdphl_rel, "sha256": vdphl_sha})
         try:
             if _contains_forbidden_slug(vdphl_doc, _FORBIDDEN_ANAGEN_ATLAS_SLUG):
+                isolation_violated = True
                 raise ValueError("anagen strictly forbids cross-atlas references")
             reg_ids = vdphl_doc.get("registryIds", [])
             review = vdphl_doc.get("review", {})
@@ -1907,6 +1886,7 @@ def _adapt_anagen(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[
         sources.append({"rel_path": checklist_rel, "sha256": chk_sha})
         try:
             if _contains_forbidden_slug(chk_doc, _FORBIDDEN_ANAGEN_ATLAS_SLUG):
+                isolation_violated = True
                 raise ValueError("anagen strictly forbids cross-atlas references")
             summary = chk_doc["summary"]
             if not isinstance(summary, dict):
@@ -1919,6 +1899,10 @@ def _adapt_anagen(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], list[
             extra["as_of_date"] = str(chk_doc.get("as_of_date") or "")
         except (KeyError, TypeError, ValueError) as exc:
             errors.append(f"parse error in {checklist_rel}: {exc}")
+
+    if isolation_violated:
+        anchors.clear()
+        extra = dict(safe_extra)
 
     return anchors, extra, sources, errors
 
@@ -2207,64 +2191,6 @@ def _adapt_aerial_workload_study(
     return anchors, extra, sources, errors
 
 
-_GCA_REQUIRED_STATUS = "review_navigation_and_decision_branches_not_drug_or_evidence_ranking"
-_GCA_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
-_GCA_CLAUSE_SPLIT_RE = re.compile(r"[.;]+")
-_GCA_PROHIBIT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r"\b(?:no|none\s+of(?:\s+(?:the|these))?)\s+(?:[a-z0-9_-]+(?:\s+or\s+|\s+)){1,5}"
-        r"(?:is|are)\s+(?:selected|approved|authorized|intended|recommended|permitted)\s+for\s+human\s+administration\b",
-        re.ASCII,
-    ),
-    re.compile(
-        r"\bnot\s+(?:selected|approved|authorized|intended|recommended|cleared|permitted|allowed|for)\s+"
-        r"(?:for\s+)?human\s+administration\b",
-        re.ASCII,
-    ),
-    re.compile(r"\b(?:no|prohibits?|forbids?|excludes?|bars?)\s+human\s+administration\b", re.ASCII),
-    re.compile(
-        r"\bhuman\s+administration\s+(?:is|remains)\s+(?:prohibited|forbidden|excluded|disallowed|barred|"
-        r"not\s+(?:selected|approved|authorized|permitted|intended|recommended|allowed))\b",
-        re.ASCII,
-    ),
-)
-_GCA_AFFIRMATIVE_ADMIN_RE = re.compile(
-    r"\b(?:selected|approved|authorized|intended|recommended|cleared|permitted|allowed)\s+for\s+human\s+administration\b|"
-    r"\bhuman\s+administration\s+(?:is|remains)\s+(?:selected|approved|authorized|permitted|allowed|recommended)\b",
-    re.ASCII,
-)
-
-
-def _gca_limits_prohibit_human_admin(clean_limits: list[str]) -> bool:
-    has_prohibition = False
-    for lim in clean_limits:
-        for raw_clause in _GCA_CLAUSE_SPLIT_RE.split(lim.lower()):
-            clause = raw_clause.strip()
-            if not clause:
-                continue
-            if any(pat.search(clause) for pat in _GCA_PROHIBIT_PATTERNS):
-                has_prohibition = True
-            elif _GCA_AFFIRMATIVE_ADMIN_RE.search(clause):
-                return False
-    return has_prohibition
-
-
-def _gca_valid_rel_path(raw_path: Any) -> str:
-    if (
-        not isinstance(raw_path, str)
-        or not raw_path
-        or raw_path != raw_path.strip()
-        or len(raw_path) > 240
-        or not _is_printable_ascii(raw_path)
-    ):
-        raise ValueError("input_provenance entry requires trimmed printable ASCII path")
-    if raw_path.startswith("/") or "\\" in raw_path or ".." in raw_path.split("/"):
-        raise ValueError("input_provenance path must be a safe repo-relative POSIX path")
-    if any(tok in raw_path for tok in _GCA_HOST_PATH_TOKENS) or _GCA_WINDOWS_DRIVE_RE.search(raw_path):
-        raise ValueError("input_provenance path must not contain host path tokens")
-    return raw_path
-
-
 def _adapt_geroscience_compound_atlas(
     worktree: Path,
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
@@ -2285,163 +2211,9 @@ def _adapt_geroscience_compound_atlas(
 
     sources.append({"rel_path": rel, "sha256": sha})
     try:
-        sv = doc.get("schema_version")
-        if not _is_strict_int(sv) or sv != 1:
-            raise ValueError(f"schema_version must be 1, got {sv!r}")
-        if doc.get("status") != _GCA_REQUIRED_STATUS:
-            raise ValueError(f"unexpected status {doc.get('status')!r}")
-
-        raw_date = doc.get("snapshot_date")
-        if (
-            not isinstance(raw_date, str)
-            or raw_date != raw_date.strip()
-            or _GCA_ISO_DATE_RE.fullmatch(raw_date) is None
-        ):
-            raise ValueError("snapshot_date must be a valid YYYY-MM-DD date string")
-        try:
-            date.fromisoformat(raw_date)
-        except ValueError as exc:
-            raise ValueError("snapshot_date must be a valid calendar date") from exc
-        snapshot_date = raw_date
-
-        programs = doc.get("programs")
-        if not isinstance(programs, list) or not programs:
-            raise TypeError("programs must be a non-empty list")
-        program_ids: list[str] = []
-        seen_programs: set[str] = set()
-        for pr in programs:
-            if not isinstance(pr, dict):
-                raise TypeError("program entry must be an object")
-            raw_pid = pr.get("id")
-            if (
-                not isinstance(raw_pid, str)
-                or not raw_pid
-                or raw_pid != raw_pid.strip()
-                or len(raw_pid) > 80
-                or not _is_printable_ascii(raw_pid)
-            ):
-                raise ValueError("program entry requires trimmed printable ASCII string id")
-            if raw_pid in seen_programs:
-                raise ValueError(f"duplicate program id {raw_pid!r}")
-            seen_programs.add(raw_pid)
-            program_ids.append(raw_pid)
-
-        records = doc.get("records")
-        if not isinstance(records, list) or not records:
-            raise TypeError("records must be a non-empty list")
-        seen_record_ids: set[str] = set()
-        dataset_ids_set: set[str] = set()
-        observed_roles: dict[str, int] = {}
-        for rec in records:
-            if not isinstance(rec, dict):
-                raise TypeError("record entry must be an object")
-            raw_rid = rec.get("id")
-            raw_ds = rec.get("dataset_id")
-            raw_role = rec.get("graph_role")
-            for label, raw_val in (("id", raw_rid), ("dataset_id", raw_ds), ("graph_role", raw_role)):
-                if (
-                    not isinstance(raw_val, str)
-                    or not raw_val
-                    or raw_val != raw_val.strip()
-                    or len(raw_val) > 80
-                    or not _is_printable_ascii(raw_val)
-                ):
-                    raise ValueError(f"record entry requires trimmed printable ASCII string {label}")
-            if raw_rid in seen_record_ids:
-                raise ValueError(f"duplicate record id {raw_rid!r}")
-            seen_record_ids.add(raw_rid)
-            dataset_ids_set.add(raw_ds)
-            observed_roles[raw_role] = observed_roles.get(raw_role, 0) + 1
-
-        raw_role_counts = doc.get("role_counts")
-        if not isinstance(raw_role_counts, dict) or not raw_role_counts:
-            raise TypeError("role_counts must be a non-empty object")
-        parsed_role_counts: dict[str, int] = {}
-        for rk, rv in raw_role_counts.items():
-            if (
-                not isinstance(rk, str)
-                or not rk
-                or rk != rk.strip()
-                or len(rk) > 80
-                or not _is_printable_ascii(rk)
-            ):
-                raise ValueError("role_counts keys must be trimmed printable ASCII strings")
-            if rk in parsed_role_counts:
-                raise ValueError(f"duplicate role_counts key {rk!r}")
-            parsed_role_counts[rk] = _require_nonneg_int(rv, f"role_counts.{rk}")
-        if parsed_role_counts != observed_roles:
-            raise ValueError("role_counts must match observed record graph_role tally")
-
-        role_defs = doc.get("role_definitions")
-        if not isinstance(role_defs, dict) or not role_defs:
-            raise TypeError("role_definitions must be a non-empty object")
-        for rdk, rdv in role_defs.items():
-            if (
-                not isinstance(rdk, str)
-                or not rdk
-                or rdk != rdk.strip()
-                or len(rdk) > 80
-                or not _is_printable_ascii(rdk)
-            ):
-                raise ValueError("role_definitions keys must be trimmed printable ASCII strings")
-            if not isinstance(rdv, str) or not rdv.strip() or not _is_printable_ascii(rdv.strip()):
-                raise ValueError("role_definitions values must be non-empty printable ASCII strings")
-        if not set(parsed_role_counts.keys()).issubset(set(role_defs.keys())):
-            raise ValueError("role_definitions must cover all role_counts keys")
-
-        input_prov = doc.get("input_provenance")
-        if not isinstance(input_prov, list) or not input_prov:
-            raise TypeError("input_provenance must be a non-empty list")
-        seen_prov_paths: set[str] = set()
-        for ip in input_prov:
-            if not isinstance(ip, dict):
-                raise TypeError("input_provenance entry must be an object")
-            prov_path = _gca_valid_rel_path(ip.get("path"))
-            if prov_path in seen_prov_paths:
-                raise ValueError(f"duplicate input_provenance path {prov_path!r}")
-            seen_prov_paths.add(prov_path)
-            raw_sha = ip.get("sha256")
-            if (
-                not isinstance(raw_sha, str)
-                or SHA256_HEX_RE.fullmatch(raw_sha) is None
-                or raw_sha != raw_sha.lower()
-            ):
-                raise ValueError("input_provenance entry requires lowercase 64-hex sha256")
-            arc_limits = ip.get("archive_limits")
-            if not isinstance(arc_limits, list) or not arc_limits:
-                raise TypeError("input_provenance entry requires non-empty archive_limits list")
-            for al in arc_limits:
-                if not isinstance(al, str) or not al.strip() or not _is_printable_ascii(al.strip()):
-                    raise ValueError("archive_limits entries must be printable ASCII strings")
-
-        limits = doc.get("limits")
-        if not isinstance(limits, list) or not limits:
-            raise TypeError("limits must be a non-empty list")
-        clean_limits: list[str] = []
-        for lim in limits:
-            if not isinstance(lim, str) or not lim.strip() or not _is_printable_ascii(lim.strip()):
-                raise ValueError("limits entries must be printable ASCII strings")
-            clean_limits.append(lim.strip())
-        if not _gca_limits_prohibit_human_admin(clean_limits):
-            raise ValueError("limits must explicitly prohibit human administration")
-
-        dataset_ids = sorted(dataset_ids_set)
-        anchors.update(
-            {
-                "gca_dataset_count": len(dataset_ids),
-                "gca_input_provenance_count": len(input_prov),
-                "gca_limit_count": len(clean_limits),
-                "gca_program_count": len(program_ids),
-                "gca_record_count": len(records),
-                "gca_role_category_count": len(parsed_role_counts),
-            }
-        )
-        extra["catalog_schema_version"] = 1
-        extra["snapshot_date"] = snapshot_date
-        extra["status"] = _GCA_REQUIRED_STATUS
-        extra["dataset_ids"] = dataset_ids
-        extra["program_ids"] = sorted(program_ids)
-        extra["role_counts"] = {k: parsed_role_counts[k] for k in sorted(parsed_role_counts.keys())}
+        parsed_anchors, parsed_meta = parse_geroscience_compound_atlas_catalog(doc)
+        anchors.update(parsed_anchors)
+        extra.update(parsed_meta)
     except (KeyError, TypeError, ValueError) as exc:
         errors.append(f"parse error in {rel}: {exc}")
 
@@ -2497,6 +2269,14 @@ def compute_repo_feed(
 
     if adapter_fn is not None:
         anchors, data, sources, errors = adapter_fn(worktree_path)
+        if errors:
+            LOG.warning(
+                "Live feed adapter %s for %s reported %d error(s): %s",
+                repo.feed_adapter,
+                repo.id,
+                len(errors),
+                str(errors[0])[:160],
+            )
 
     recent_runs = _read_recent_runs(worktree_path)
     recent_sessions = _read_recent_sessions(worktree_path)
@@ -2516,6 +2296,7 @@ def compute_repo_feed(
         {
             "anchors": anchors,
             "data": data,
+            "errors": errors,
             "sources": sources,
             "recent_runs": [r["run_id"] for r in recent_runs],
             "recent_sessions": [s["session_id"] for s in recent_sessions],

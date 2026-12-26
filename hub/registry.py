@@ -640,16 +640,32 @@ def load_registry(path: Path | None = None, *, workspace_dir: Path | None = None
     """Load and validate a registry JSON file."""
     target = path if path is not None else DEFAULT_REGISTRY_PATH
     try:
-        st = target.stat()
-        if not stat.S_ISREG(st.st_mode):
-            raise RegistryError(f"registry path is not a regular file: {target.name}")
-        if st.st_size > MAX_REGISTRY_BYTES:
-            raise RegistryError(f"registry file exceeds {MAX_REGISTRY_BYTES} bytes: {target.name}")
-        with target.open("rb") as fh:
-            fst = os.fstat(fh.fileno())
-            if not stat.S_ISREG(fst.st_mode):
+        if os.name != "nt":
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(str(target), flags)
+            try:
+                fst = os.fstat(fd)
+                if not stat.S_ISREG(fst.st_mode):
+                    raise RegistryError(f"registry path is not a regular file: {target.name}")
+                if fst.st_size > MAX_REGISTRY_BYTES:
+                    raise RegistryError(f"registry file exceeds {MAX_REGISTRY_BYTES} bytes: {target.name}")
+                with os.fdopen(fd, "rb") as fh:
+                    fd = -1
+                    raw_bytes = fh.read(MAX_REGISTRY_BYTES + 1)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+        else:
+            st = target.stat()
+            if not stat.S_ISREG(st.st_mode):
                 raise RegistryError(f"registry path is not a regular file: {target.name}")
-            raw_bytes = fh.read(MAX_REGISTRY_BYTES + 1)
+            if st.st_size > MAX_REGISTRY_BYTES:
+                raise RegistryError(f"registry file exceeds {MAX_REGISTRY_BYTES} bytes: {target.name}")
+            with target.open("rb") as fh:
+                fst = os.fstat(fh.fileno())
+                if not stat.S_ISREG(fst.st_mode):
+                    raise RegistryError(f"registry path is not a regular file: {target.name}")
+                raw_bytes = fh.read(MAX_REGISTRY_BYTES + 1)
         if len(raw_bytes) > MAX_REGISTRY_BYTES:
             raise RegistryError(f"registry file exceeds {MAX_REGISTRY_BYTES} bytes: {target.name}")
         raw_text = raw_bytes.decode("utf-8")

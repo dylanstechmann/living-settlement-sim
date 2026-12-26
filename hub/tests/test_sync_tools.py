@@ -2360,18 +2360,40 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
     cat_rel = "site/research-catalog.json"
     orig_cat = (gca_work / cat_rel).read_text(encoding="utf-8")
 
-    mutators = [
+    # Representative end-to-end remote sync negative check (avoids ~250 redundant git subprocesses)
+    e2e_bad = json.loads(orig_cat)
+    e2e_bad["status"] = "drug_ranking"
+    (gca_work / cat_rel).write_text(json.dumps(e2e_bad, indent=2) + "\n", encoding="utf-8")
+    git_run(gca_work, "add", cat_rel)
+    git_run(gca_work, "commit", "-m", "bad gca e2e status")
+    git_run(gca_work, "push", "origin", "main")
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            repo_filter=["geroscience-compound-atlas"],
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 1
+    )
+
+    # Full semantic + bypass matrix validated directly in-process via shared GCA validator
+    direct_mutators = [
         lambda d: d.__setitem__("schema_version", 2),
         lambda d: d.__setitem__("schema_version", True),
         lambda d: d.__setitem__("schema_version", 1.0),
         lambda d: d.__setitem__("status", "drug_ranking"),
         lambda d: d.__setitem__("snapshot_date", ""),
         lambda d: d.__setitem__("snapshot_date", "2026-10-09\x07"),
+        lambda d: d.__setitem__("snapshot_date", "not-a-date"),
         lambda d: d.__setitem__("snapshot_date", "2026-99-99"),
         lambda d: d.__setitem__("programs", []),
         lambda d: d["programs"].append({"id": d["programs"][0]["id"]}),
+        lambda d: d["programs"][0].__setitem__("id", " " + d["programs"][0]["id"] + " "),
         lambda d: d.__setitem__("records", []),
         lambda d: d["records"].append(dict(d["records"][0])),
+        lambda d: d["records"][0].__setitem__("id", " " + d["records"][0]["id"] + " "),
         lambda d: d["role_counts"].__setitem__("unvalidated_comparison", 99),
         lambda d: d["role_counts"].__setitem__("identity_reference_only", True),
         lambda d: d.__setitem__(
@@ -2380,46 +2402,44 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
         ),
         lambda d: d.pop("role_definitions"),
         lambda d: d["role_definitions"].pop("identity_reference_only"),
+        lambda d: d["role_definitions"].__setitem__("identity_reference_only", ""),
         lambda d: d["input_provenance"][0].__setitem__("sha256", "badsha"),
+        lambda d: d["input_provenance"][0].__setitem__("sha256", "A" * 64),
         lambda d: d["input_provenance"].append(dict(d["input_provenance"][0])),
         lambda d: d["input_provenance"][0].__setitem__("path", "../../etc/passwd"),
         lambda d: d["input_provenance"][0].__setitem__("archive_limits", []),
         lambda d: d.__setitem__("limits", ["Generic limit without administration boundary."]),
         lambda d: d.__setitem__("limits", ["Program selected for human administration."]),
         lambda d: d.__setitem__("limits", ["Not tested in rodents; selected for human administration."]),
+        lambda d: d.__setitem__("limits", ["Not tested in rodents, selected for human administration."]),
         lambda d: d.__setitem__("limits", ["No delay before human administration."]),
         lambda d: d["limits"].append("Program X is approved for human administration."),
+        lambda d: d.__setitem__(
+            "limits",
+            ["No peptide is selected for human administration, except ss31 is approved for human administration."],
+        ),
+        lambda d: d.__setitem__(
+            "limits",
+            ["Program X is approved for human administration and prohibits human administration of Program Y."],
+        ),
+        lambda d: d.__setitem__("limits", ["This catalog does not prohibit human administration."]),
+        lambda d: d.__setitem__("limits", ["Nothing forbids human administration."]),
+        lambda d: d.__setitem__("limits", ["No human administration restrictions apply."]),
+        lambda d: d.__setitem__("limits", ["Human administration is cleared for Program X."]),
+        lambda d: d.__setitem__("limits", ["Human administration is intended for Program X."]),
     ]
-    for idx, mutate in enumerate(mutators):
-        bad_obj = json.loads(orig_cat)
-        mutate(bad_obj)
-        (gca_work / cat_rel).write_text(json.dumps(bad_obj, indent=2) + "\n", encoding="utf-8")
-        git_run(gca_work, "add", cat_rel)
-        git_run(gca_work, "commit", "-m", f"bad gca {idx}")
-        git_run(gca_work, "push", "origin", "main")
-        assert (
-            sync_companion_labs.run_sync(
-                absent_ws,
-                repo_filter=["geroscience-compound-atlas"],
-                dest_root=dest,
-                remote=True,
-                remote_base=str(remotes_dir),
-            )
-            == 1
-        ), f"Expected fail-closed exit 1 for GCA mutation {idx}"
-
-    # Direct extractor parity checks for whitespace-padded IDs, empty role_definitions values, and valid alt phrasings
-    for direct_mutate in (
-        lambda d: d.__setitem__("snapshot_date", "not-a-date"),
-        lambda d: d["programs"][0].__setitem__("id", " " + d["programs"][0]["id"] + " "),
-        lambda d: d["records"][0].__setitem__("id", " " + d["records"][0]["id"] + " "),
-        lambda d: d["role_definitions"].__setitem__("identity_reference_only", ""),
-        lambda d: d.__setitem__("limits", ["Not tested in rodents, selected for human administration."]),
-    ):
+    for direct_mutate in direct_mutators:
         bad_obj = json.loads(orig_cat)
         direct_mutate(bad_obj)
         with pytest.raises(ValueError):
             sync_companion_labs._extract_geroscience_compound_atlas({cat_rel: bad_obj})
+
+    # Oversized status error message stays bounded
+    huge_obj = json.loads(orig_cat)
+    huge_obj["status"] = "Z" * 20000
+    with pytest.raises(ValueError) as exc_info:
+        sync_companion_labs._extract_geroscience_compound_atlas({cat_rel: huge_obj})
+    assert len(str(exc_info.value)) < 400
 
     for alt_limit in (
         "Human administration is prohibited.",
@@ -2431,29 +2451,37 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
         a_alt, _ds_alt = sync_companion_labs._extract_geroscience_compound_atlas({cat_rel: ok_obj})
         assert a_alt["gca_program_count"] == 10
 
-    # Depth-65 and float overflow fail closed cleanly
-    for idx, raw_bad in enumerate(
+    # Depth-65 and float overflow inside an otherwise valid GCA catalog fail closed via loads_bounded
+    valid_prefix = orig_cat.rstrip()
+    assert valid_prefix.endswith("}")
+    valid_prefix = valid_prefix[:-1]
+    deep_val = ('{"a":' * 65) + "1" + ("}" * 65)
+    for idx, (raw_bad, expected_err) in enumerate(
         (
-            ('{"a":' * 65) + "1" + ("}" * 65),
-            '{"schema_version":1,"x":1e309}',
+            (f'{valid_prefix},"_extra":{deep_val}}}', "nesting depth"),
+            (f'{valid_prefix},"_extra":1e309}}', "non-finite"),
         )
     ):
         (gca_work / cat_rel).write_text(raw_bad + "\n", encoding="utf-8")
         git_run(gca_work, "add", cat_rel)
         git_run(gca_work, "commit", "-m", f"bad gca raw {idx}")
         git_run(gca_work, "push", "origin", "main")
-        assert (
-            sync_companion_labs.run_sync(
+        import io
+        from contextlib import redirect_stderr
+
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf):
+            rc = sync_companion_labs.run_sync(
                 absent_ws,
                 repo_filter=["geroscience-compound-atlas"],
                 dest_root=dest,
                 remote=True,
                 remote_base=str(remotes_dir),
             )
-            == 1
-        )
+        assert rc == 1
+        assert expected_err in err_buf.getvalue().lower(), err_buf.getvalue()
 
-    # Restore valid GCA and verify anagen's cross-atlas isolation guard stays strictly enforced
+    # Restore valid GCA and verify anagen's cross-atlas isolation guard stays strictly enforced (case-insensitive, both files)
     (gca_work / cat_rel).write_text(orig_cat, encoding="utf-8")
     git_run(gca_work, "add", cat_rel)
     git_run(gca_work, "commit", "-m", "restore valid gca")
@@ -2471,8 +2499,28 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
 
     anagen_work = work_repos["anagen"]
     vdphl_rel = "docs/data/vdphl01.json"
-    vdphl_doc = json.loads((anagen_work / vdphl_rel).read_text(encoding="utf-8"))
-    vdphl_doc["note"] = "forbidden link to " + sync_companion_labs.FORBIDDEN_ATLAS_SLUG
+    chk_rel = "examples/settlement-007/owner-review-refresh-checklist.json"
+    vdphl_clean = json.loads((anagen_work / vdphl_rel).read_text(encoding="utf-8"))
+    chk_clean = json.loads((anagen_work / chk_rel).read_text(encoding="utf-8"))
+
+    # Case-insensitive + key-level + checklist-side direct extractor checks
+    for bad_vdphl, bad_chk in (
+        ({**vdphl_clean, "note": sync_companion_labs.FORBIDDEN_ATLAS_SLUG.upper()}, chk_clean),
+        (vdphl_clean, {**chk_clean, "notes": [sync_companion_labs.FORBIDDEN_ATLAS_SLUG.title()]}),
+        (vdphl_clean, {**chk_clean, sync_companion_labs.FORBIDDEN_ATLAS_SLUG.upper(): True}),
+    ):
+        with pytest.raises(ValueError, match=r"forbidden atlas"):
+            sync_companion_labs._extract_anagen({vdphl_rel: bad_vdphl, chk_rel: bad_chk})
+
+    # Regen extractor fails closed if remote_execution_via_desk_allowed is flipped to True
+    regen_work = work_repos["regen-workbench"]
+    regen_rel = "config/virtual-cell-adapters.json"
+    regen_bad = json.loads((regen_work / regen_rel).read_text(encoding="utf-8"))
+    regen_bad["remote_execution_via_desk_allowed"] = True
+    with pytest.raises(ValueError, match=r"remote_execution_via_desk_allowed"):
+        sync_companion_labs._extract_regen({regen_rel: regen_bad})
+
+    vdphl_doc = {**vdphl_clean, "note": "forbidden link to " + sync_companion_labs.FORBIDDEN_ATLAS_SLUG.upper()}
     (anagen_work / vdphl_rel).write_text(json.dumps(vdphl_doc, indent=2) + "\n", encoding="utf-8")
     git_run(anagen_work, "add", vdphl_rel)
     git_run(anagen_work, "commit", "-m", "forbidden anagen cross-atlas ref")
@@ -2489,34 +2537,69 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
     )
 
 
-def test_sync_tools_share_ci_checker_and_enforce_loads_bounded(tmp_path: Path) -> None:
+def test_sync_tools_share_ci_checker_and_enforce_loads_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from hub.json_guard import MAX_HUB_JSON_DEPTH
+    from tools import _sync_common
 
-    # 1. check_github_commit_ci is deduplicated across sync tools
-    assert sync_companion_labs.check_github_commit_ci is sync_humanoid_model.check_github_commit_ci
-    assert sync_companion_labs._resolve_latest_suite_check_runs is sync_humanoid_model._resolve_latest_suite_check_runs
+    # 1. check_github_commit_ci is shared from tools._sync_common without lateral private re-export
+    assert sync_companion_labs.check_github_commit_ci is _sync_common.check_github_commit_ci
+    assert sync_humanoid_model.check_github_commit_ci is _sync_common.check_github_commit_ci
+    assert not hasattr(sync_companion_labs, "_resolve_latest_suite_check_runs")
 
-    # 2. sync_humanoid_model & sync_anthro_showcase reject depth-65, NaN, and float overflow
-    deep_bytes = (('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))).encode("ascii")
-    nan_bytes = b'{"x": NaN}'
-    inf_bytes = b'{"x": 1e309}'
-    for bad in (deep_bytes, nan_bytes, inf_bytes):
-        with pytest.raises(ValueError):
-            sync_humanoid_model.validate_payload_hygiene("bad.json", bad)
-        with pytest.raises(ValueError):
-            sync_anthro_showcase.validate_showcase_bundle_bytes(bad, "bad.json")
+    # 2. sync_humanoid_model & sync_anthro_showcase reject depth-65, NaN, and float overflow on otherwise schema-valid JSON
+    deep_val = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
+    showcase_path = Path(__file__).resolve().parents[2] / sync_anthro_showcase.SHOWCASE_DEST_REL
+    showcase_prefix = showcase_path.read_text(encoding="utf-8").rstrip()
+    assert showcase_prefix.endswith("}")
+    showcase_prefix = showcase_prefix[:-1]
 
-    # 3. sync_portfolio_data.load_tier1_build_report rejects depth-65 and float overflow via loads_bounded
-    orig_report = sync_portfolio_data.TIER1_REPORT_PATH
-    try:
-        for idx, raw in enumerate((deep_bytes.decode("ascii"), '{"schema":"living-settlement-sim/tier1-build-report/1","x":1e309}')):
-            bad_rep = tmp_path / f"bad_tier1_{idx}.json"
-            bad_rep.write_text(raw, encoding="utf-8")
-            sync_portfolio_data.TIER1_REPORT_PATH = bad_rep
-            with pytest.raises(ValueError):
-                sync_portfolio_data.load_tier1_build_report()
-    finally:
-        sync_portfolio_data.TIER1_REPORT_PATH = orig_report
+    for suffix, pattern in (
+        (f',"_extra":{deep_val}}}', r"nesting depth"),
+        (',"_extra":NaN}', r"non-standard JSON constant"),
+        (',"_extra":1e309}', r"non-finite JSON float"),
+    ):
+        hm_bytes = ('{"ok":true' + suffix).encode("ascii")
+        with pytest.raises(ValueError, match=pattern):
+            sync_humanoid_model.validate_payload_hygiene("bad.json", hm_bytes)
+        sc_bytes = (showcase_prefix + suffix).encode("ascii")
+        with pytest.raises(ValueError, match=pattern):
+            sync_anthro_showcase.validate_showcase_bundle_bytes(sc_bytes, "bad.json")
+
+    # 3. sync_portfolio_data.load_tier1_build_report rejects depth-65, overflow, and non-dict [] cleanly
+    tier1_orig = sync_portfolio_data.TIER1_REPORT_PATH.read_text(encoding="utf-8").rstrip()
+    assert tier1_orig.endswith("}")
+    tier1_prefix = tier1_orig[:-1]
+    for idx, (raw, pattern) in enumerate(
+        (
+            (f'{tier1_prefix},"_extra":{deep_val}}}', r"nesting depth"),
+            (f'{tier1_prefix},"_extra":1e309}}', r"non-finite JSON float"),
+            ("[]", r"Expected JSON object"),
+        )
+    ):
+        bad_rep = tmp_path / f"bad_tier1_{idx}.json"
+        bad_rep.write_text(raw, encoding="utf-8")
+        monkeypatch.setattr(sync_portfolio_data, "TIER1_REPORT_PATH", bad_rep)
+        with pytest.raises(ValueError, match=pattern):
+            sync_portfolio_data.load_tier1_build_report()
+
+    # 4. sync_portfolio_data.render_json enforces allow_nan=False
+    with pytest.raises(ValueError):
+        sync_portfolio_data.render_json({"bad": float("nan")})
+
+    # 5. check_github_commit_ci rejects depth-65 and NaN payloads from gh api via loads_bounded
+    sha = "b" * 40
+    for bad_stdout, substr in (
+        (f'{{"total_count":0,"check_runs":[],"_extra":{deep_val}}}', "nesting depth"),
+        ('{"total_count":0,"check_runs":[],"_extra":NaN}', "non-standard"),
+    ):
+        def _bad_gh(*_args: Any, _out: str = bad_stdout, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(args=["gh", "api"], returncode=0, stdout=_out, stderr="")
+
+        monkeypatch.setattr(subprocess, "run", _bad_gh)
+        ok_ci, msg_ci = _sync_common.check_github_commit_ci("dylanstechmann", "anagen", sha)
+        assert ok_ci is False and substr in msg_ci.lower(), msg_ci
 
     # 4. Iris stress summary extractor rejects bool/negative row counts and non-ASCII schema
     iris_docs_base = {

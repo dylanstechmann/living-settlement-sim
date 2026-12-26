@@ -380,29 +380,48 @@ def test_resolve_data_dir_priority_and_external_default(tmp_path: Path) -> None:
 
 
 def test_load_registry_uses_loads_bounded_rejecting_depth_nan_and_overflow(tmp_path: Path) -> None:
+    import json
+
     from hub.json_guard import MAX_HUB_JSON_DEPTH
     from hub.registry import MAX_REGISTRY_BYTES
 
-    deep_json = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
+    valid_base = json.dumps(_base_registry(make_repo_spec("humanoid-robotics", hub_port=8701)))
+    assert valid_base.endswith("}")
+    valid_prefix = valid_base[:-1]
+
+    deep_val = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
     bad_payloads = [
-        ("depth", deep_json),
-        ("nan", '{"schema":"living-settlement-hub/registry/1","repos":[],"x":NaN}'),
-        ("inf", '{"schema":"living-settlement-hub/registry/1","repos":[],"x":Infinity}'),
-        ("overflow", '{"schema":"living-settlement-hub/registry/1","repos":[],"x":1e309}'),
+        ("depth", f'{valid_prefix},"_extra":{deep_val}}}', r"nesting depth"),
+        ("nan", f'{valid_prefix},"_extra":NaN}}', r"non-standard JSON constant"),
+        ("inf", f'{valid_prefix},"_extra":Infinity}}', r"non-standard JSON constant"),
+        ("overflow", f'{valid_prefix},"_extra":1e309}}', r"non-finite JSON float"),
     ]
-    for label, raw in bad_payloads:
+    for label, raw, pattern in bad_payloads:
         p = tmp_path / f"bad_{label}.json"
         p.write_text(raw, encoding="utf-8")
-        with pytest.raises(RegistryError):
+        with pytest.raises(RegistryError, match=pattern):
             load_registry(p)
 
-    # Invalid UTF-8 and oversized registry files must raise RegistryError cleanly
+    # Invalid UTF-8 and oversized valid JSON registry files must raise RegistryError cleanly
     bad_utf8 = tmp_path / "bad_utf8.json"
     bad_utf8.write_bytes(b"\xff\xfe{}")
-    with pytest.raises(RegistryError):
+    with pytest.raises(RegistryError, match=r"unable to read registry file"):
         load_registry(bad_utf8)
 
     oversized = tmp_path / "oversized.json"
-    oversized.write_bytes(b" " * (MAX_REGISTRY_BYTES + 1))
-    with pytest.raises(RegistryError):
+    pad_len = MAX_REGISTRY_BYTES - len(valid_base) + 64
+    oversized.write_bytes((valid_prefix + (" " * pad_len) + "}").encode("ascii"))
+    with pytest.raises(RegistryError, match=r"exceeds"):
         load_registry(oversized)
+
+    # Non-regular paths (directory and POSIX FIFO) must be rejected without blocking
+    dir_target = tmp_path / "reg_dir"
+    dir_target.mkdir()
+    with pytest.raises(RegistryError, match=r"not a regular file"):
+        load_registry(dir_target)
+
+    if hasattr(os, "mkfifo"):
+        fifo_target = tmp_path / "reg_fifo.json"
+        os.mkfifo(fifo_target)
+        with pytest.raises(RegistryError, match=r"not a regular file"):
+            load_registry(fifo_target)

@@ -1128,6 +1128,10 @@ async def test_pin_manifest_errors_log_without_host_paths_and_subset_registry_fi
     sync_body = await r_sync.json()
     assert sync_body["summary"]["pinned_repos"] == 2
     assert sync_body["synced_companion_ids"] == ["humanoid-robotics", "bioprinting-workbench"]
+    # Each repo entry surfaces feed_error_count so operators can spot live feed rejections
+    for repo_row in sync_body["repos"]:
+        assert isinstance(repo_row["feed_error_count"], int)
+        assert repo_row["feed_error_count"] >= 0
 
     # 2. Corrupt, non-dict, depth-65, oversized, and symlinked companion-labs-pin.json
     #    must fail closed AND log path-free warnings in settlement_hub.worktrees.

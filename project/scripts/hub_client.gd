@@ -154,7 +154,7 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"id": "geroscience-compound-atlas",
 		"title": "Geroscience Compound Atlas",
 		"zone_id": "bio_wing",
-		"description": "Personal hobby AI-assisted geroscience research catalog and decision-branch navigator (10 programs, 28 comparator records across 3 datasets, 5 explicit limits; non-clinical, not drug or evidence ranking, no human administration).",
+		"description": "Personal hobby AI-assisted geroscience research catalog and decision-branch navigator (non-clinical, not drug or evidence ranking, no human administration).",
 		"feed_adapter": "geroscience_compound_atlas",
 		"ui_kind": "static",
 		"hub_port": 8706,

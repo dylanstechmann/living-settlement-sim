@@ -1739,8 +1739,12 @@ def load_tier1_build_report() -> dict[str, dict[str, Any]]:
             raise ValueError(f"Forbidden host path token {forbidden!r} found in tier1-build-report.json")
 
     report = loads_bounded(raw_text)
-    if not isinstance(report, dict) or report.get("schema") != "living-settlement-sim/tier1-build-report/1":
-        raise ValueError(f"Unexpected tier1-build-report schema: {report.get('schema') if isinstance(report, dict) else type(report).__name__!r}")
+    if not isinstance(report, dict):
+        raise ValueError(f"Expected JSON object in tier1-build-report.json, got {type(report).__name__}")
+    if report.get("schema") != "living-settlement-sim/tier1-build-report/1":
+        raw_schema = report.get("schema")
+        schema_preview = repr(raw_schema[:120]) if isinstance(raw_schema, str) and len(raw_schema) > 120 else repr(raw_schema)[:120]
+        raise ValueError(f"Unexpected tier1-build-report schema: {schema_preview}")
 
     rep_assets = report.get("assets", {})
     if not isinstance(rep_assets, dict):

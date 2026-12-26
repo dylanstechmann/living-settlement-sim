@@ -26,7 +26,6 @@ import re
 import subprocess
 import sys
 import tempfile
-from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
@@ -34,11 +33,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from hub.json_guard import loads_bounded  # noqa: E402
-from tools.sync_humanoid_model import (  # noqa: E402
-    _resolve_latest_suite_check_runs as _resolve_latest_suite_check_runs,
-    check_github_commit_ci as check_github_commit_ci,
+from hub.companion_validators import (  # noqa: E402
+    GCA_REQUIRED_STATUS as GCA_REQUIRED_STATUS,
+    contains_forbidden_slug,
+    parse_geroscience_compound_atlas_catalog,
 )
+from hub.json_guard import loads_bounded  # noqa: E402
+from tools._sync_common import check_github_commit_ci as check_github_commit_ci  # noqa: E402
 
 DEFAULT_WORKSPACE_DIR = REPO_ROOT.parent
 DEFAULT_REMOTE_BASE = "https://github.com/dylanstechmann"
@@ -628,8 +629,10 @@ def _extract_anagen(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], di
     vdphl = docs["docs/data/vdphl01.json"]
     checklist = docs["examples/settlement-007/owner-review-refresh-checklist.json"]
 
-    # Guard against forbidden cross-repo coupling in extracted data.
-    if FORBIDDEN_ATLAS_SLUG in json.dumps(vdphl) or FORBIDDEN_ATLAS_SLUG in json.dumps(checklist):
+    # Guard against forbidden cross-repo coupling in extracted data (case-insensitive, keys & values).
+    if contains_forbidden_slug(vdphl, FORBIDDEN_ATLAS_SLUG) or contains_forbidden_slug(
+        checklist, FORBIDDEN_ATLAS_SLUG
+    ):
         raise ValueError("anagen extract must not couple to forbidden atlas slug")
 
     reg_ids = vdphl.get("registryIds", [])
@@ -681,6 +684,8 @@ def _extract_regen(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dic
         "regen_virtual_cell_adapter_count": len(raw_adapters),
         "regen_unique_adapter_ids": len(adapter_ids),
     }
+    if adapters_doc.get("remote_execution_via_desk_allowed", False) is not False:
+        raise ValueError("regen virtual-cell-adapters.json must not allow remote_execution_via_desk_allowed")
     domain_summary: dict[str, Any] = {
         "schema_version": _ascii_safe(adapters_doc.get("schema_version", "")),
         "evidence_tier_ceiling": _ascii_safe(adapters_doc.get("evidence_tier_ceiling", "")),
@@ -690,7 +695,7 @@ def _extract_regen(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dic
             "clinical_or_cosmetic_intervention_authorized": False,
             "confirmatory_claim_allowed": False,
             "physical_or_clinical_authorization": False,
-            "remote_execution_via_desk_allowed": bool(adapters_doc.get("remote_execution_via_desk_allowed", False)),
+            "remote_execution_via_desk_allowed": False,
             "scientific_review": _ascii_safe(
                 adapters_doc.get("scientific_review", "not_established_by_this_tool")
             ),
@@ -1169,224 +1174,20 @@ def _extract_follow_me_drone(docs: dict[str, dict[str, Any]]) -> tuple[dict[str,
     return anchors, domain_summary
 
 
-GCA_REQUIRED_STATUS = "review_navigation_and_decision_branches_not_drug_or_evidence_ranking"
-_GCA_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
-_GCA_CLAUSE_SPLIT_RE = re.compile(r"[.;]+")
-_GCA_PROHIBIT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r"\b(?:no|none\s+of(?:\s+(?:the|these))?)\s+(?:[a-z0-9_-]+(?:\s+or\s+|\s+)){1,5}"
-        r"(?:is|are)\s+(?:selected|approved|authorized|intended|recommended|permitted)\s+for\s+human\s+administration\b",
-        re.ASCII,
-    ),
-    re.compile(
-        r"\bnot\s+(?:selected|approved|authorized|intended|recommended|cleared|permitted|allowed|for)\s+"
-        r"(?:for\s+)?human\s+administration\b",
-        re.ASCII,
-    ),
-    re.compile(r"\b(?:no|prohibits?|forbids?|excludes?|bars?)\s+human\s+administration\b", re.ASCII),
-    re.compile(
-        r"\bhuman\s+administration\s+(?:is|remains)\s+(?:prohibited|forbidden|excluded|disallowed|barred|"
-        r"not\s+(?:selected|approved|authorized|permitted|intended|recommended|allowed))\b",
-        re.ASCII,
-    ),
-)
-_GCA_AFFIRMATIVE_ADMIN_RE = re.compile(
-    r"\b(?:selected|approved|authorized|intended|recommended|cleared|permitted|allowed)\s+for\s+human\s+administration\b|"
-    r"\bhuman\s+administration\s+(?:is|remains)\s+(?:selected|approved|authorized|permitted|allowed|recommended)\b",
-    re.ASCII,
-)
-
-
-def _gca_limits_prohibit_human_admin(clean_limits: list[str]) -> bool:
-    has_prohibition = False
-    for lim in clean_limits:
-        for raw_clause in _GCA_CLAUSE_SPLIT_RE.split(lim.lower()):
-            clause = raw_clause.strip()
-            if not clause:
-                continue
-            if any(pat.search(clause) for pat in _GCA_PROHIBIT_PATTERNS):
-                has_prohibition = True
-            elif _GCA_AFFIRMATIVE_ADMIN_RE.search(clause):
-                return False
-    return has_prohibition
-
-
-def _gca_valid_rel_path(raw_path: Any) -> str:
-    if (
-        not isinstance(raw_path, str)
-        or not raw_path
-        or raw_path != raw_path.strip()
-        or len(raw_path) > 240
-        or not _is_printable_ascii(raw_path)
-    ):
-        raise ValueError("geroscience-compound-atlas input_provenance requires trimmed printable ASCII path")
-    if raw_path.startswith("/") or "\\" in raw_path or ".." in raw_path.split("/"):
-        raise ValueError("geroscience-compound-atlas input_provenance path must be a safe repo-relative POSIX path")
-    if _has_host_path(raw_path):
-        raise ValueError("geroscience-compound-atlas input_provenance path must not contain host path tokens")
-    return raw_path
-
-
 def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     cat = docs["site/research-catalog.json"]
-
-    sv = cat.get("schema_version")
-    if isinstance(sv, bool) or not isinstance(sv, int) or sv != 1:
-        raise ValueError(f"geroscience-compound-atlas requires schema_version == 1, got {sv!r}")
-    if cat.get("status") != GCA_REQUIRED_STATUS:
-        raise ValueError(f"geroscience-compound-atlas unexpected status={cat.get('status')!r}")
-
-    raw_date = cat.get("snapshot_date")
-    if (
-        not isinstance(raw_date, str)
-        or raw_date != raw_date.strip()
-        or _GCA_ISO_DATE_RE.fullmatch(raw_date) is None
-    ):
-        raise ValueError("geroscience-compound-atlas requires valid YYYY-MM-DD snapshot_date")
     try:
-        date.fromisoformat(raw_date)
+        anchors, meta = parse_geroscience_compound_atlas_catalog(cat)
     except ValueError as exc:
-        raise ValueError("geroscience-compound-atlas snapshot_date must be a valid calendar date") from exc
-    snapshot_date = raw_date
-
-    programs = cat.get("programs")
-    if not isinstance(programs, list) or not programs:
-        raise ValueError("geroscience-compound-atlas requires non-empty programs list")
-    program_ids: list[str] = []
-    seen_programs: set[str] = set()
-    for pr in programs:
-        if not isinstance(pr, dict):
-            raise ValueError("geroscience-compound-atlas program entry must be a dict")
-        raw_pid = pr.get("id")
-        if (
-            not isinstance(raw_pid, str)
-            or not raw_pid
-            or raw_pid != raw_pid.strip()
-            or len(raw_pid) > 80
-            or not _is_printable_ascii(raw_pid)
-        ):
-            raise ValueError("geroscience-compound-atlas program requires trimmed printable ASCII string id")
-        if raw_pid in seen_programs:
-            raise ValueError(f"geroscience-compound-atlas duplicate program id {raw_pid!r}")
-        seen_programs.add(raw_pid)
-        program_ids.append(raw_pid)
-
-    records = cat.get("records")
-    if not isinstance(records, list) or not records:
-        raise ValueError("geroscience-compound-atlas requires non-empty records list")
-    seen_record_ids: set[str] = set()
-    dataset_ids_set: set[str] = set()
-    observed_roles: dict[str, int] = {}
-    for rec in records:
-        if not isinstance(rec, dict):
-            raise ValueError("geroscience-compound-atlas record entry must be a dict")
-        raw_rid = rec.get("id")
-        raw_ds = rec.get("dataset_id")
-        raw_role = rec.get("graph_role")
-        for label, raw_val in (("id", raw_rid), ("dataset_id", raw_ds), ("graph_role", raw_role)):
-            if (
-                not isinstance(raw_val, str)
-                or not raw_val
-                or raw_val != raw_val.strip()
-                or len(raw_val) > 80
-                or not _is_printable_ascii(raw_val)
-            ):
-                raise ValueError(f"geroscience-compound-atlas record requires trimmed printable ASCII string {label}")
-        if raw_rid in seen_record_ids:
-            raise ValueError(f"geroscience-compound-atlas duplicate record id {raw_rid!r}")
-        seen_record_ids.add(raw_rid)
-        dataset_ids_set.add(raw_ds)
-        observed_roles[raw_role] = observed_roles.get(raw_role, 0) + 1
-
-    raw_role_counts = cat.get("role_counts")
-    if not isinstance(raw_role_counts, dict) or not raw_role_counts:
-        raise ValueError("geroscience-compound-atlas requires non-empty role_counts dict")
-    parsed_role_counts: dict[str, int] = {}
-    for rk, rv in raw_role_counts.items():
-        if (
-            not isinstance(rk, str)
-            or not rk
-            or rk != rk.strip()
-            or len(rk) > 80
-            or not _is_printable_ascii(rk)
-        ):
-            raise ValueError("geroscience-compound-atlas role_counts keys must be trimmed printable ASCII strings")
-        if rk in parsed_role_counts:
-            raise ValueError(f"geroscience-compound-atlas duplicate role_counts key {rk!r}")
-        parsed_role_counts[rk] = _require_nonneg_int(rv, f"gca role_counts.{rk}")
-    if parsed_role_counts != observed_roles:
-        raise ValueError("geroscience-compound-atlas role_counts must match observed record graph_role tally")
-
-    role_defs = cat.get("role_definitions")
-    if not isinstance(role_defs, dict) or not role_defs:
-        raise ValueError("geroscience-compound-atlas requires non-empty role_definitions dict")
-    for rdk, rdv in role_defs.items():
-        if (
-            not isinstance(rdk, str)
-            or not rdk
-            or rdk != rdk.strip()
-            or len(rdk) > 80
-            or not _is_printable_ascii(rdk)
-        ):
-            raise ValueError("geroscience-compound-atlas role_definitions keys must be trimmed printable ASCII strings")
-        if not isinstance(rdv, str) or not rdv.strip() or not _is_printable_ascii(rdv.strip()):
-            raise ValueError("geroscience-compound-atlas role_definitions values must be non-empty printable ASCII strings")
-    if not set(parsed_role_counts.keys()).issubset(set(role_defs.keys())):
-        raise ValueError("geroscience-compound-atlas role_definitions must cover all role_counts keys")
-
-    input_prov = cat.get("input_provenance")
-    if not isinstance(input_prov, list) or not input_prov:
-        raise ValueError("geroscience-compound-atlas requires non-empty input_provenance list")
-    seen_prov_paths: set[str] = set()
-    for ip in input_prov:
-        if not isinstance(ip, dict):
-            raise ValueError("geroscience-compound-atlas input_provenance entry must be a dict")
-        prov_path = _gca_valid_rel_path(ip.get("path"))
-        if prov_path in seen_prov_paths:
-            raise ValueError(f"geroscience-compound-atlas duplicate input_provenance path {prov_path!r}")
-        seen_prov_paths.add(prov_path)
-        if not is_hex(ip.get("sha256"), 64):
-            raise ValueError("geroscience-compound-atlas input_provenance requires 64-hex sha256")
-        arc_limits = ip.get("archive_limits")
-        if not isinstance(arc_limits, list) or not arc_limits:
-            raise ValueError("geroscience-compound-atlas requires non-empty archive_limits list")
-        for al in arc_limits:
-            if not isinstance(al, str) or not al.strip() or not _is_printable_ascii(al.strip()):
-                raise ValueError("geroscience-compound-atlas archive_limits entries must be printable ASCII strings")
-
-    limits = cat.get("limits")
-    if not isinstance(limits, list) or not limits:
-        raise ValueError("geroscience-compound-atlas requires non-empty limits list")
-    clean_limits: list[str] = []
-    for lim in limits:
-        if not isinstance(lim, str) or not lim.strip() or not _is_printable_ascii(lim.strip()):
-            raise ValueError("geroscience-compound-atlas limits entries must be printable ASCII strings")
-        clean_limits.append(lim.strip())
-    if not _gca_limits_prohibit_human_admin(clean_limits):
-        raise ValueError("geroscience-compound-atlas limits must explicitly prohibit human administration")
-
-    dataset_ids = sorted(dataset_ids_set)
-    anchors: dict[str, Any] = {
-        "gca_dataset_count": len(dataset_ids),
-        "gca_input_provenance_count": len(input_prov),
-        "gca_limit_count": len(clean_limits),
-        "gca_program_count": len(program_ids),
-        "gca_record_count": len(records),
-        "gca_role_category_count": len(parsed_role_counts),
-    }
+        raise ValueError(f"geroscience-compound-atlas {exc}") from exc
     domain_summary: dict[str, Any] = {
-        "catalog_schema_version": 1,
-        "dataset_ids": dataset_ids,
-        "program_ids": sorted(program_ids),
-        "role_counts": {k: parsed_role_counts[k] for k in sorted(parsed_role_counts.keys())},
+        **meta,
         "safety_boundaries": {
             "clinical_or_therapeutic_authorized": False,
             "drug_or_evidence_ranking": False,
             "human_administration_selected": False,
             "simulation_only": True,
         },
-        "snapshot_date": snapshot_date,
-        "status": GCA_REQUIRED_STATUS,
     }
     return anchors, domain_summary
 

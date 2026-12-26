@@ -1474,6 +1474,20 @@ def test_geroscience_compound_atlas_feed_and_fail_closed(tmp_path: Path) -> None
         lambda d: d.__setitem__("limits", ["Not tested in rodents, selected for human administration."]),
         lambda d: d.__setitem__("limits", ["No delay before human administration."]),
         lambda d: d["limits"].append("Program X is approved for human administration."),
+        # Bypass regressions: comma/conjunction exception clauses, negated prohibitions, restriction removals, cleared/intended
+        lambda d: d.__setitem__(
+            "limits",
+            ["No peptide is selected for human administration, except ss31 is approved for human administration."],
+        ),
+        lambda d: d.__setitem__(
+            "limits",
+            ["Program X is approved for human administration and prohibits human administration of Program Y."],
+        ),
+        lambda d: d.__setitem__("limits", ["This catalog does not prohibit human administration."]),
+        lambda d: d.__setitem__("limits", ["Nothing forbids human administration."]),
+        lambda d: d.__setitem__("limits", ["No human administration restrictions apply."]),
+        lambda d: d.__setitem__("limits", ["Human administration is cleared for Program X."]),
+        lambda d: d.__setitem__("limits", ["Human administration is intended for Program X."]),
     ]
     for idx, mutate in enumerate(mutators):
         doc = json.loads(orig_cat)
@@ -1487,6 +1501,17 @@ def test_geroscience_compound_atlas_feed_and_fail_closed(tmp_path: Path) -> None
         assert bad_feed["data"]["clinical_or_therapeutic_authorized"] is False
         assert bad_feed["data"]["simulation_only"] is True
 
+    # Oversized untrusted status/schema_version values must be truncated in feed["errors"] (no MB bloat)
+    huge_doc = json.loads(orig_cat)
+    huge_doc["status"] = "Z" * 20000
+    cat_path.write_text(json.dumps(huge_doc), encoding="utf-8")
+    huge_feed = compute_repo_feed(spec, gca_repo)
+    assert len(huge_feed["errors"]) == 1
+    assert len(huge_feed["errors"][0]) < 400
+    assert huge_feed["verified_anchors"] == {}
+
+    # Error-only transition on the same source bytes? Verify error changes update feed["digest"] too
+    cat_path.write_text(orig_cat, encoding="utf-8")
     # Valid alternative explicit prohibition phrasings succeed cleanly
     for alt_limit in (
         "Human administration is prohibited.",
@@ -1500,18 +1525,25 @@ def test_geroscience_compound_atlas_feed_and_fail_closed(tmp_path: Path) -> None
         assert alt_feed["errors"] == [], f"Expected valid prohibition phrasing to pass: {alt_limit!r}"
         assert alt_feed["verified_anchors"]["gca_program_count"] == 10
 
-    # Depth-65 and float overflow must fail closed cleanly too
-    for raw_bad in (
-        ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1)),
-        '{"schema_version":1,"x":1e309}',
+    # Depth-65 and float overflow inside an otherwise schema-valid catalog must fail via loads_bounded
+    valid_prefix = orig_cat.rstrip()
+    assert valid_prefix.endswith("}")
+    valid_prefix = valid_prefix[:-1]
+    deep_val = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
+    for raw_bad, expected_substr in (
+        (f'{valid_prefix},"_extra":{deep_val}}}', "nesting depth"),
+        (f'{valid_prefix},"_extra":1e309}}', "invalid json"),
     ):
         cat_path.write_text(raw_bad, encoding="utf-8")
         bad_feed = compute_repo_feed(spec, gca_repo)
         assert len(bad_feed["errors"]) >= 1
+        assert any(expected_substr in err.lower() for err in bad_feed["errors"]), bad_feed["errors"]
         assert bad_feed["verified_anchors"] == {}
 
 
-def test_anagen_live_feed_enforces_cross_atlas_isolation(tmp_path: Path) -> None:
+def test_anagen_live_feed_enforces_cross_atlas_isolation(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
     from hub.feeds import compute_repo_feed
 
     ws = tmp_path / "ws"
@@ -1564,17 +1596,54 @@ def test_anagen_live_feed_enforces_cross_atlas_isolation(tmp_path: Path) -> None
     assert ok_feed["verified_anchors"]["anagen_vdphl01_registry_study_count"] == 2
     assert ok_feed["verified_anchors"]["anagen_atlas_2026_09_28_entries"] == 21
 
-    # Contaminate vdphl01.json -> fail closed & withhold vdphl anchors
+    # Contaminate vdphl01.json -> fail closed completely (withhold ALL anchors & sibling data + log warning)
     bad_vdphl = {**valid_vdphl, "note": f"cross-link to {forbidden_slug}"}
     (anagen_repo / vdphl_rel).write_text(json.dumps(bad_vdphl), encoding="utf-8")
-    f_bad1 = compute_repo_feed(spec, anagen_repo)
+    with caplog.at_level(logging.WARNING, logger="living_settlement_hub.feeds"):
+        f_bad1 = compute_repo_feed(spec, anagen_repo)
     assert any("cross-atlas" in e for e in f_bad1["errors"])
-    assert "anagen_vdphl01_registry_study_count" not in f_bad1["verified_anchors"]
+    assert f_bad1["verified_anchors"] == {}
+    assert "as_of_date" not in f_bad1["data"]
+    assert "vdphl01_id" not in f_bad1["data"]
+    assert any("anagen" in rec.message and "error" in rec.message.lower() for rec in caplog.records)
 
-    # Restore vdphl01.json and contaminate checklist -> fail closed & withhold checklist anchors
+    # Restore vdphl01.json and contaminate checklist (uppercase) -> fail closed completely
     (anagen_repo / vdphl_rel).write_text(json.dumps(valid_vdphl), encoding="utf-8")
     bad_chk = {**valid_chk, "notes": [f"see {forbidden_slug.upper()}"]}
     (anagen_repo / chk_rel).write_text(json.dumps(bad_chk), encoding="utf-8")
     f_bad2 = compute_repo_feed(spec, anagen_repo)
     assert any("cross-atlas" in e for e in f_bad2["errors"])
-    assert "anagen_atlas_2026_09_28_entries" not in f_bad2["verified_anchors"]
+    assert f_bad2["verified_anchors"] == {}
+    assert "vdphl01_id" not in f_bad2["data"]
+    assert "as_of_date" not in f_bad2["data"]
+
+    # Contaminate nested dict key (mixed case) -> fail closed completely
+    bad_key_chk = {**valid_chk, "nested": {f"ref_{forbidden_slug.title()}": "ok"}}
+    (anagen_repo / chk_rel).write_text(json.dumps(bad_key_chk), encoding="utf-8")
+    f_bad3 = compute_repo_feed(spec, anagen_repo)
+    assert any("cross-atlas" in e for e in f_bad3["errors"])
+    assert f_bad3["verified_anchors"] == {}
+
+    # Digest must reflect errors when only errors change
+    from unittest.mock import patch
+
+    with patch.dict(
+        "hub.feeds._ADAPTER_DISPATCH",
+        {
+            "anagen": lambda _wt: ({}, {"authorizing": False}, [{"rel_path": "a.json", "sha256": "0" * 64}], []),
+        },
+    ):
+        d_clean = compute_repo_feed(spec, anagen_repo)["digest"]
+    with patch.dict(
+        "hub.feeds._ADAPTER_DISPATCH",
+        {
+            "anagen": lambda _wt: (
+                {},
+                {"authorizing": False},
+                [{"rel_path": "a.json", "sha256": "0" * 64}],
+                ["parse error in a.json: bad"],
+            ),
+        },
+    ):
+        d_err = compute_repo_feed(spec, anagen_repo)["digest"]
+    assert d_clean != d_err
