@@ -13,7 +13,13 @@ from typing import Any
 import pytest
 
 from hub.registry import DEFAULT_REGISTRY_PATH, load_registry
-from hub.tests.conftest import commit_file, git_run, init_temp_repo, make_follow_me_drone_fixture_files
+from hub.tests.conftest import (
+    commit_file,
+    git_run,
+    init_temp_repo,
+    make_follow_me_drone_fixture_files,
+    make_geroscience_compound_atlas_fixture_files,
+)
 from tools import (
     integration_pulse,
     sync_anthro_showcase,
@@ -874,6 +880,13 @@ def _create_bare_companion_remotes(tmp_path: Path, *, include_iris_stress: bool 
         branch="main",
     )
 
+    work_repos["geroscience-compound-atlas"] = init_temp_repo(
+        work_root,
+        "geroscience-compound-atlas",
+        make_geroscience_compound_atlas_fixture_files(),
+        branch="main",
+    )
+
     for rid, wpath in work_repos.items():
         bare_path = remotes_dir / f"{rid}.git"
         subprocess.run(["git", "clone", "--bare", str(wpath), str(bare_path)], check=True, capture_output=True)
@@ -1113,6 +1126,7 @@ def test_sync_companion_labs_ci_gate_keep_pin_on_skip_and_integration_pulse(
         "bioprinting-workbench",
         "dog-walk-potty-machines",
         "follow-me-drone-agent",
+        "geroscience-compound-atlas",
         "reversible-iris-color-change",
         "uniStemCourseSimulators",
     ]
@@ -1347,7 +1361,7 @@ def test_partial_repo_sync_completeness_stale_key_pruning_and_include_humanoid_p
     )
     assert rc == 0 and report["ok"] is True
     assert report["include_humanoid"] is True
-    assert report["counts"]["total"] == 11
+    assert report["counts"]["total"] == 12
     assert "humanoid-robotics" in report["groups"]["advanced"]
 
     # 3. Stale/retired repo keys in companion-labs-pin.json are pruned during pulse rather than breaking --check.
@@ -1632,6 +1646,7 @@ def test_companion_specs_default_refs_track_main_for_merged_labs() -> None:
     assert sync_companion_labs.COMPANION_SPECS["uniStemCourseSimulators"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["aerial-workload-study"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["follow-me-drone-agent"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["geroscience-compound-atlas"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["regen-workbench"]["default_ref"] == "origin/agy/settlement-007"
     assert sync_companion_labs.COMPANION_SPECS["anagen"]["default_ref"] == "origin/agy/settlement-007"
 
@@ -2297,4 +2312,325 @@ def test_sync_companion_labs_follow_me_drone_agent_r3_spc_fail_closed(tmp_path: 
             )
             == 1
         )
+
+
+def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp_path: Path) -> None:
+    remotes_dir, work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=True)
+    absent_ws = tmp_path / "absent-ws"
+    dest = tmp_path / "sim-dest"
+    dest.mkdir()
+
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+    assert sync_companion_labs.run_check(absent_ws, explicit_workspace=False, offline=True, dest_root=dest) == 0
+
+    gca_sum = json.loads(
+        (dest / "project/data/companions/geroscience-compound-atlas.summary.json").read_text(encoding="ascii")
+    )
+    assert gca_sum["zone_id"] == "bio_wing"
+    assert gca_sum["verified_anchors"] == {
+        "gca_dataset_count": 3,
+        "gca_input_provenance_count": 3,
+        "gca_limit_count": 5,
+        "gca_program_count": 10,
+        "gca_record_count": 28,
+        "gca_role_category_count": 4,
+    }
+    ds = gca_sum["domain_summary"]
+    assert ds["catalog_schema_version"] == 1
+    assert ds["snapshot_date"] == "2026-10-09"
+    assert ds["status"] == "review_navigation_and_decision_branches_not_drug_or_evidence_ranking"
+    assert ds["dataset_ids"] == ["peptides", "slu915", "ss31"]
+    assert len(ds["program_ids"]) == 10
+    sb = ds["safety_boundaries"]
+    assert sb["human_administration_selected"] is False
+    assert sb["drug_or_evidence_ranking"] is False
+    assert sb["clinical_or_therapeutic_authorized"] is False
+    assert sb["simulation_only"] is True
+
+    # Fail-closed mutations on site/research-catalog.json
+    gca_work = work_repos["geroscience-compound-atlas"]
+    cat_rel = "site/research-catalog.json"
+    orig_cat = (gca_work / cat_rel).read_text(encoding="utf-8")
+
+    # Representative end-to-end remote sync negative check (avoids ~250 redundant git subprocesses)
+    e2e_bad = json.loads(orig_cat)
+    e2e_bad["status"] = "drug_ranking"
+    (gca_work / cat_rel).write_text(json.dumps(e2e_bad, indent=2) + "\n", encoding="utf-8")
+    git_run(gca_work, "add", cat_rel)
+    git_run(gca_work, "commit", "-m", "bad gca e2e status")
+    git_run(gca_work, "push", "origin", "main")
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            repo_filter=["geroscience-compound-atlas"],
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 1
+    )
+
+    # Full semantic + bypass matrix validated directly in-process via shared GCA validator
+    direct_mutators = [
+        lambda d: d.__setitem__("schema_version", 2),
+        lambda d: d.__setitem__("schema_version", True),
+        lambda d: d.__setitem__("schema_version", 1.0),
+        lambda d: d.__setitem__("status", "drug_ranking"),
+        lambda d: d.__setitem__("snapshot_date", ""),
+        lambda d: d.__setitem__("snapshot_date", "2026-10-09\x07"),
+        lambda d: d.__setitem__("snapshot_date", "not-a-date"),
+        lambda d: d.__setitem__("snapshot_date", "2026-99-99"),
+        lambda d: d.__setitem__("programs", []),
+        lambda d: d["programs"].append({"id": d["programs"][0]["id"]}),
+        lambda d: d["programs"][0].__setitem__("id", " " + d["programs"][0]["id"] + " "),
+        lambda d: d.__setitem__("records", []),
+        lambda d: d["records"].append(dict(d["records"][0])),
+        lambda d: d["records"][0].__setitem__("id", " " + d["records"][0]["id"] + " "),
+        lambda d: d["role_counts"].__setitem__("unvalidated_comparison", 99),
+        lambda d: d["role_counts"].__setitem__("identity_reference_only", True),
+        lambda d: d.__setitem__(
+            "role_counts",
+            {**d["role_counts"], "unvalidated_comparison": 999, " unvalidated_comparison ": 14},
+        ),
+        lambda d: d.pop("role_definitions"),
+        lambda d: d["role_definitions"].pop("identity_reference_only"),
+        lambda d: d["role_definitions"].__setitem__("identity_reference_only", ""),
+        lambda d: d["input_provenance"][0].__setitem__("sha256", "badsha"),
+        lambda d: d["input_provenance"][0].__setitem__("sha256", "A" * 64),
+        lambda d: d["input_provenance"].append(dict(d["input_provenance"][0])),
+        lambda d: d["input_provenance"][0].__setitem__("path", "../../etc/passwd"),
+        lambda d: d["input_provenance"][0].__setitem__("archive_limits", []),
+        lambda d: d.__setitem__("limits", ["Generic limit without administration boundary."]),
+        lambda d: d.__setitem__("limits", ["Program selected for human administration."]),
+        lambda d: d.__setitem__("limits", ["Not tested in rodents; selected for human administration."]),
+        lambda d: d.__setitem__("limits", ["Not tested in rodents, selected for human administration."]),
+        lambda d: d.__setitem__("limits", ["No delay before human administration."]),
+        lambda d: d["limits"].append("Program X is approved for human administration."),
+        lambda d: d.__setitem__(
+            "limits",
+            ["No peptide is selected for human administration, except ss31 is approved for human administration."],
+        ),
+        lambda d: d.__setitem__(
+            "limits",
+            ["Program X is approved for human administration and prohibits human administration of Program Y."],
+        ),
+        lambda d: d.__setitem__("limits", ["This catalog does not prohibit human administration."]),
+        lambda d: d.__setitem__("limits", ["Nothing forbids human administration."]),
+        lambda d: d.__setitem__("limits", ["No human administration restrictions apply."]),
+        lambda d: d.__setitem__("limits", ["Human administration is cleared for Program X."]),
+        lambda d: d.__setitem__("limits", ["Human administration is intended for Program X."]),
+    ]
+    for direct_mutate in direct_mutators:
+        bad_obj = json.loads(orig_cat)
+        direct_mutate(bad_obj)
+        with pytest.raises(ValueError):
+            sync_companion_labs._extract_geroscience_compound_atlas({cat_rel: bad_obj})
+
+    # Oversized status error message stays bounded
+    huge_obj = json.loads(orig_cat)
+    huge_obj["status"] = "Z" * 20000
+    with pytest.raises(ValueError) as exc_info:
+        sync_companion_labs._extract_geroscience_compound_atlas({cat_rel: huge_obj})
+    assert len(str(exc_info.value)) < 400
+
+    for alt_limit in (
+        "Human administration is prohibited.",
+        "Prohibits human administration.",
+        "None of these programs are selected for human administration.",
+    ):
+        ok_obj = json.loads(orig_cat)
+        ok_obj["limits"] = [alt_limit]
+        a_alt, _ds_alt = sync_companion_labs._extract_geroscience_compound_atlas({cat_rel: ok_obj})
+        assert a_alt["gca_program_count"] == 10
+
+    # Depth-65 and float overflow inside an otherwise valid GCA catalog fail closed via loads_bounded
+    valid_prefix = orig_cat.rstrip()
+    assert valid_prefix.endswith("}")
+    valid_prefix = valid_prefix[:-1]
+    deep_val = ('{"a":' * 65) + "1" + ("}" * 65)
+    for idx, (raw_bad, expected_err) in enumerate(
+        (
+            (f'{valid_prefix},"_extra":{deep_val}}}', "nesting depth"),
+            (f'{valid_prefix},"_extra":1e309}}', "non-finite"),
+        )
+    ):
+        (gca_work / cat_rel).write_text(raw_bad + "\n", encoding="utf-8")
+        git_run(gca_work, "add", cat_rel)
+        git_run(gca_work, "commit", "-m", f"bad gca raw {idx}")
+        git_run(gca_work, "push", "origin", "main")
+        import io
+        from contextlib import redirect_stderr
+
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf):
+            rc = sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["geroscience-compound-atlas"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+        assert rc == 1
+        assert expected_err in err_buf.getvalue().lower(), err_buf.getvalue()
+
+    # Restore valid GCA and verify anagen's cross-atlas isolation guard stays strictly enforced (case-insensitive, both files)
+    (gca_work / cat_rel).write_text(orig_cat, encoding="utf-8")
+    git_run(gca_work, "add", cat_rel)
+    git_run(gca_work, "commit", "-m", "restore valid gca")
+    git_run(gca_work, "push", "origin", "main")
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            repo_filter=["geroscience-compound-atlas"],
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 0
+    )
+
+    anagen_work = work_repos["anagen"]
+    vdphl_rel = "docs/data/vdphl01.json"
+    chk_rel = "examples/settlement-007/owner-review-refresh-checklist.json"
+    vdphl_clean = json.loads((anagen_work / vdphl_rel).read_text(encoding="utf-8"))
+    chk_clean = json.loads((anagen_work / chk_rel).read_text(encoding="utf-8"))
+
+    # Case-insensitive + key-level + checklist-side direct extractor checks
+    for bad_vdphl, bad_chk in (
+        ({**vdphl_clean, "note": sync_companion_labs.FORBIDDEN_ATLAS_SLUG.upper()}, chk_clean),
+        (vdphl_clean, {**chk_clean, "notes": [sync_companion_labs.FORBIDDEN_ATLAS_SLUG.title()]}),
+        (vdphl_clean, {**chk_clean, sync_companion_labs.FORBIDDEN_ATLAS_SLUG.upper(): True}),
+    ):
+        with pytest.raises(ValueError, match=r"forbidden atlas"):
+            sync_companion_labs._extract_anagen({vdphl_rel: bad_vdphl, chk_rel: bad_chk})
+
+    # Regen extractor fails closed if remote_execution_via_desk_allowed is flipped to True
+    regen_work = work_repos["regen-workbench"]
+    regen_rel = "config/virtual-cell-adapters.json"
+    regen_bad = json.loads((regen_work / regen_rel).read_text(encoding="utf-8"))
+    regen_bad["remote_execution_via_desk_allowed"] = True
+    with pytest.raises(ValueError, match=r"remote_execution_via_desk_allowed"):
+        sync_companion_labs._extract_regen({regen_rel: regen_bad})
+
+    vdphl_doc = {**vdphl_clean, "note": "forbidden link to " + sync_companion_labs.FORBIDDEN_ATLAS_SLUG.upper()}
+    (anagen_work / vdphl_rel).write_text(json.dumps(vdphl_doc, indent=2) + "\n", encoding="utf-8")
+    git_run(anagen_work, "add", vdphl_rel)
+    git_run(anagen_work, "commit", "-m", "forbidden anagen cross-atlas ref")
+    git_run(anagen_work, "push", "origin", "agy/settlement-007")
+    assert (
+        sync_companion_labs.run_sync(
+            absent_ws,
+            repo_filter=["anagen"],
+            dest_root=dest,
+            remote=True,
+            remote_base=str(remotes_dir),
+        )
+        == 1
+    )
+
+
+def test_sync_tools_share_ci_checker_and_enforce_loads_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hub.json_guard import MAX_HUB_JSON_DEPTH
+    from tools import _sync_common
+
+    # 1. check_github_commit_ci is shared from tools._sync_common without lateral private re-export
+    assert sync_companion_labs.check_github_commit_ci is _sync_common.check_github_commit_ci
+    assert sync_humanoid_model.check_github_commit_ci is _sync_common.check_github_commit_ci
+    assert not hasattr(sync_companion_labs, "_resolve_latest_suite_check_runs")
+
+    # 2. sync_humanoid_model & sync_anthro_showcase reject depth-65, NaN, and float overflow on otherwise schema-valid JSON
+    deep_val = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
+    showcase_path = Path(__file__).resolve().parents[2] / sync_anthro_showcase.SHOWCASE_DEST_REL
+    showcase_prefix = showcase_path.read_text(encoding="utf-8").rstrip()
+    assert showcase_prefix.endswith("}")
+    showcase_prefix = showcase_prefix[:-1]
+
+    for suffix, pattern in (
+        (f',"_extra":{deep_val}}}', r"nesting depth"),
+        (',"_extra":NaN}', r"non-standard JSON constant"),
+        (',"_extra":1e309}', r"non-finite JSON float"),
+    ):
+        hm_bytes = ('{"ok":true' + suffix).encode("ascii")
+        with pytest.raises(ValueError, match=pattern):
+            sync_humanoid_model.validate_payload_hygiene("bad.json", hm_bytes)
+        sc_bytes = (showcase_prefix + suffix).encode("ascii")
+        with pytest.raises(ValueError, match=pattern):
+            sync_anthro_showcase.validate_showcase_bundle_bytes(sc_bytes, "bad.json")
+
+    # 3. sync_portfolio_data.load_tier1_build_report rejects depth-65, overflow, and non-dict [] cleanly
+    tier1_orig = sync_portfolio_data.TIER1_REPORT_PATH.read_text(encoding="utf-8").rstrip()
+    assert tier1_orig.endswith("}")
+    tier1_prefix = tier1_orig[:-1]
+    for idx, (raw, pattern) in enumerate(
+        (
+            (f'{tier1_prefix},"_extra":{deep_val}}}', r"nesting depth"),
+            (f'{tier1_prefix},"_extra":1e309}}', r"non-finite JSON float"),
+            ("[]", r"Expected JSON object"),
+        )
+    ):
+        bad_rep = tmp_path / f"bad_tier1_{idx}.json"
+        bad_rep.write_text(raw, encoding="utf-8")
+        monkeypatch.setattr(sync_portfolio_data, "TIER1_REPORT_PATH", bad_rep)
+        with pytest.raises(ValueError, match=pattern):
+            sync_portfolio_data.load_tier1_build_report()
+
+    # 4. sync_portfolio_data.render_json enforces allow_nan=False
+    with pytest.raises(ValueError):
+        sync_portfolio_data.render_json({"bad": float("nan")})
+
+    # 5. check_github_commit_ci rejects depth-65 and NaN payloads from gh api via loads_bounded
+    sha = "b" * 40
+    for bad_stdout, substr in (
+        (f'{{"total_count":0,"check_runs":[],"_extra":{deep_val}}}', "nesting depth"),
+        ('{"total_count":0,"check_runs":[],"_extra":NaN}', "non-standard"),
+    ):
+        def _bad_gh(*_args: Any, _out: str = bad_stdout, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(args=["gh", "api"], returncode=0, stdout=_out, stderr="")
+
+        monkeypatch.setattr(subprocess, "run", _bad_gh)
+        ok_ci, msg_ci = _sync_common.check_github_commit_ci("dylanstechmann", "anagen", sha)
+        assert ok_ci is False and substr in msg_ci.lower(), msg_ci
+
+    # 4. Iris stress summary extractor rejects bool/negative row counts and non-ASCII schema
+    iris_docs_base = {
+        "analysis/coupled-pk-optics-run-2026-12-06/summary.json": {
+            "schema": "reversible-iris-color-change/coupled-pk-optics/1",
+            "scenario_count": 1,
+            "scenarios": [{"scenario_id": "s1", "peak_delta_E00": 6.0, "crosses_clear_shift_de00_ge_5": True}],
+        },
+        "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": {
+            "schema": "reversible-iris-color-change/pk-optics-uncertainty/1",
+            "sample_count_per_regimen": 10,
+            "ode_integration_count": 20,
+            "evaluation_row_count": 30,
+            "parameter_order": ["k1"],
+        },
+        "analysis/gate_criteria.json": {"schema_version": "1.1", "gates": {"G1": {}}},
+    }
+    valid_stress = {
+        "schema": "reversible-iris-color-change/structural-regimen-stress/1",
+        "pulsed_dosing_row_count": 40,
+        "recycling_q_row_count": 40,
+        "optical_pathway_row_count": 36,
+    }
+    for bad_stress in (
+        {**valid_stress, "schema": "bad\x07"},
+        {**valid_stress, "pulsed_dosing_row_count": True},
+        {**valid_stress, "recycling_q_row_count": -1},
+        {**valid_stress, "optical_pathway_row_count": "36"},
+    ):
+        with pytest.raises(ValueError):
+            sync_companion_labs._extract_iris(
+                {**iris_docs_base, sync_companion_labs.IRIS_STRESS_SUMMARY_REL: bad_stress}
+            )
 

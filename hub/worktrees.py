@@ -2712,6 +2712,8 @@ class WorktreeManager:
             feed = state.last_feed or {}
             anchors = feed.get("verified_anchors") if isinstance(feed, dict) else {}
             live_anchor_count = len(anchors) if isinstance(anchors, dict) else 0
+            raw_feed_errors = feed.get("errors") if isinstance(feed, dict) else []
+            feed_error_count = len(raw_feed_errors) if isinstance(raw_feed_errors, list) else 0
             allowed_dirs = sorted(REPO_PROMOTION_DIRECTIONS.get(entry.id, ALL_VALID_PROMOTION_DIRECTIONS))
 
             summary_counts["total"] += 1
@@ -2749,6 +2751,7 @@ class WorktreeManager:
                     "intake_action_id": intake_action_id,
                     "latest_promotion": latest_promo_by_repo.get(entry.id),
                     "live_anchor_count": live_anchor_count,
+                    "feed_error_count": feed_error_count,
                     "allowed_directions": allowed_dirs,
                 }
             )

@@ -10,13 +10,16 @@
       "track-civil-structural-closed-loop-habitats",
       "track-computer-science-scientific-ai-labs",
       "track-electrical-computer-engineering",
+      "track-energy-systems-electrochemistry-thermal",
       "track-foundational-stem-engineering-core",
       "track-lab-facilities-energy-nuclear-materials",
+      "track-materials-manufacturing-open-hardware",
       "track-mechanical-thermal-materials-engineering",
       "track-molecular-drug-discovery-pharmacology",
       "track-nuclear-engineering-radiation-systems",
       "track-physics-optics-applied-biophysics",
-      "track-regenerative-medicine-bioengineering"
+      "track-regenerative-medicine-bioengineering",
+      "track-synthetic-biology-biomanufacturing"
     ],
     "pathway_ids": [
       "agriculture-construction-habitat-systems",
@@ -36,19 +39,19 @@
     }
   },
   "schema": "living-settlement-sim/companion-lab-summary/1",
-  "source_commit_sha": "2942aec4bda54554c2edffea43fcda8c9dd5c711",
+  "source_commit_sha": "131882b89f78cbb08297a3a43f357ffecf227f52",
   "source_files": {
     "content/curriculum-map.json": {
-      "source_bytes": 75286,
-      "source_sha256": "72bc7fd982b703688cba9372331d89b0c3ded3dc55f592d643e69a509ee1d02d"
+      "source_bytes": 91489,
+      "source_sha256": "ebdff700f5e3215a25ae5d6e9301d0d732ec9a1263f3617b7237c157f644f10e"
     }
   },
   "source_ref": "origin/main",
   "source_repo": "uniStemCourseSimulators",
   "verified_anchors": {
     "unistem_alignment_map_count": 1,
-    "unistem_degree_track_count": 15,
-    "unistem_mapped_course_count": 86,
+    "unistem_degree_track_count": 18,
+    "unistem_mapped_course_count": 90,
     "unistem_pathway_count": 10
   },
   "zone_id": "satellite_desk"

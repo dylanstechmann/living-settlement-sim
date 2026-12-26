@@ -276,7 +276,6 @@ var _womb_temp_slider: HSlider = null
 var _womb_temp_spin: SpinBox = null
 var _womb_readout_label: RichTextLabel = null
 var _womb_warnings_label: RichTextLabel = null
-var _womb_pinned_evidence_label: RichTextLabel = null
 
 var _diaper_concept_opt: OptionButton = null
 var _diaper_concept_ids: Array[String] = []
@@ -304,7 +303,6 @@ var _act_tabs: TabContainer = null
 var _animal_readout_labels: Dictionary = {}
 var _animal_shelter_chk: CheckBox = null
 var _animal_warnings_label: RichTextLabel = null
-var _animal_pen_pinned_label: RichTextLabel = null
 var _sport_soccer_btn: Button = null
 var _sport_tennis_btn: Button = null
 var _sports_readout_label: RichTextLabel = null
@@ -526,7 +524,6 @@ var _sat_pay_bill_btn: Button = null
 var _sat_tabs: TabContainer = null
 var _sat_storm_banner: Label = null
 var _sat_status_label: Label = null
-var _sat_desk_pinned_label: RichTextLabel = null
 var _sat_consumable_stock_labels: Dictionary = {}
 var _sat_consumable_eta_labels: Dictionary = {}
 var _sat_pending_box: VBoxContainer = null
@@ -5166,6 +5163,7 @@ func _build_grow_console_modal() -> void:
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.follow_focus = true
 	outer.add_child(scroll)
 
 	var content := VBoxContainer.new()
@@ -5640,6 +5638,7 @@ func _build_workshop_modal() -> void:
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.follow_focus = true
 	outer.add_child(scroll)
 
 	var slots_box := VBoxContainer.new()
@@ -6264,26 +6263,14 @@ func _build_satellite_desk_modal() -> void:
 	ms_box.add_theme_constant_override("separation", 6)
 	cl_root.add_child(ms_box)
 
-	var sat_pin_card := PanelContainer.new()
-	sat_pin_card.name = "SatDeskPinnedCard"
-	sat_pin_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sat_pin_card.focus_mode = Control.FOCUS_ALL
-	var sat_pin_style_normal := _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 5)
-	var sat_pin_style_focused := _make_panel_style(COL_BG_CARD, COL_CYAN, 6, 2, 10, 5)
-	sat_pin_card.add_theme_stylebox_override("panel", sat_pin_style_normal)
-	sat_pin_card.focus_entered.connect(func() -> void: sat_pin_card.add_theme_stylebox_override("panel", sat_pin_style_focused))
-	sat_pin_card.focus_exited.connect(func() -> void: sat_pin_card.add_theme_stylebox_override("panel", sat_pin_style_normal))
-	cl_root.add_child(sat_pin_card)
-	_sat_desk_pinned_label = RichTextLabel.new()
-	_sat_desk_pinned_label.name = "SatDeskPinnedLabel"
-	_sat_desk_pinned_label.bbcode_enabled = true
-	_sat_desk_pinned_label.fit_content = true
-	_sat_desk_pinned_label.scroll_active = false
-	_sat_desk_pinned_label.mouse_filter = Control.MOUSE_FILTER_PASS
-	_sat_desk_pinned_label.add_theme_font_size_override("normal_font_size", 11)
-	_sat_desk_pinned_label.add_theme_font_size_override("bold_font_size", 11)
-	_sat_desk_pinned_label.text = _format_sat_desk_pinned_bbcode()
-	sat_pin_card.add_child(_sat_desk_pinned_label)
+	cl_root.add_child(
+		_create_pinned_evidence_card(
+			"SatDeskPinnedCard",
+			"SatDeskPinnedLabel",
+			_format_sat_desk_pinned_bbcode(),
+			"Pinned Satellite Desk, Orbital, and Drone Companion Studies"
+		)
+	)
 
 	_sat_status_label = Label.new()
 	_sat_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -6305,6 +6292,7 @@ func _build_gig_modal() -> void:
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.follow_focus = true
 	outer.add_child(scroll)
 
 	var gig_list := VBoxContainer.new()
@@ -6324,6 +6312,7 @@ func _build_settings_save_modal() -> void:
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.follow_focus = true
 	outer.add_child(scroll)
 
 	var body := VBoxContainer.new()
@@ -6693,6 +6682,7 @@ func _build_bio_labs_modal() -> void:
 	# --- Tab 0: Bioprinting ---
 	var bp_scroll := ScrollContainer.new()
 	bp_scroll.name = "Bioprinting"
+	bp_scroll.follow_focus = true
 	_bio_tabs.add_child(bp_scroll)
 	var bp_box := VBoxContainer.new()
 	bp_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -6828,11 +6818,22 @@ func _build_bio_labs_modal() -> void:
 	_bp_promote_status_label.add_theme_color_override("font_color", COL_MUTED)
 	bp_box.add_child(_bp_promote_status_label)
 
+	bp_box.add_child(
+		_create_pinned_evidence_card(
+			"BioprintPinnedEvidenceCard",
+			"BioprintPinnedEvidenceLabel",
+			_format_bioprint_pinned_bbcode(),
+			"Pinned Companion Study: Bioprinting Workbench"
+		)
+	)
+
 	# --- Tab 1: Regen / Virtual Cell ---
 	var rg_scroll := ScrollContainer.new()
 	rg_scroll.name = "RegenTab"
+	rg_scroll.follow_focus = true
 	_bio_tabs.add_child(rg_scroll)
 	_bio_tabs.set_tab_title(1, "Regen / Virtual Cell")
+	_bio_tabs.set_tab_tooltip(1, "Regen / Virtual Cell & Anagen Pinned Companion Studies")
 	var rg_box := VBoxContainer.new()
 	rg_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rg_box.add_theme_constant_override("separation", 7)
@@ -6959,10 +6960,21 @@ func _build_bio_labs_modal() -> void:
 	_regen_promote_status_label.add_theme_color_override("font_color", COL_MUTED)
 	rg_box.add_child(_regen_promote_status_label)
 
+	rg_box.add_child(
+		_create_pinned_evidence_card(
+			"RegenPinnedEvidenceCard",
+			"RegenPinnedEvidenceLabel",
+			_format_regen_and_anagen_pinned_bbcode(),
+			"Pinned Companion Regen Lab Studies: Regen Workbench and Anagen"
+		)
+	)
+
 	# --- Tab 2: Artificial Womb (Synthetic Failover & Hysteresis Bench) ---
 	var wb_scroll := ScrollContainer.new()
 	wb_scroll.name = "Artificial Womb"
+	wb_scroll.follow_focus = true
 	_bio_tabs.add_child(wb_scroll)
+	_bio_tabs.set_tab_tooltip(2, "Artificial Womb, Reversible Iris, Base Editing & Geroscience Pinned Evidence")
 	var wb_box := VBoxContainer.new()
 	wb_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	wb_box.add_theme_constant_override("separation", 7)
@@ -7039,23 +7051,19 @@ func _build_bio_labs_modal() -> void:
 	_womb_warnings_label.scroll_active = false
 	wb_wc.add_child(_womb_warnings_label)
 
-	var wb_pc := PanelContainer.new()
-	wb_pc.name = "WombPinnedEvidenceCard"
-	wb_pc.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
-	wb_box.add_child(wb_pc)
-	_womb_pinned_evidence_label = RichTextLabel.new()
-	_womb_pinned_evidence_label.name = "WombPinnedEvidenceLabel"
-	_womb_pinned_evidence_label.bbcode_enabled = true
-	_womb_pinned_evidence_label.fit_content = true
-	_womb_pinned_evidence_label.scroll_active = false
-	_womb_pinned_evidence_label.add_theme_font_size_override("normal_font_size", 11)
-	_womb_pinned_evidence_label.add_theme_font_size_override("bold_font_size", 11)
-	_womb_pinned_evidence_label.text = _format_womb_and_iris_pinned_bbcode()
-	wb_pc.add_child(_womb_pinned_evidence_label)
+	wb_box.add_child(
+		_create_pinned_evidence_card(
+			"WombPinnedEvidenceCard",
+			"WombPinnedEvidenceLabel",
+			_format_bio_wing_pinned_bbcode(),
+			"Pinned Companion Bio-Wing Evidence: Artificial Womb, Reversible Iris, Base Editing, and Geroscience"
+		)
+	)
 
 	# --- Tab 3: Diaper Machine (M01-M09 Open-Reference Concept Bench) ---
 	var dp_scroll := ScrollContainer.new()
 	dp_scroll.name = "Diaper Machine"
+	dp_scroll.follow_focus = true
 	_bio_tabs.add_child(dp_scroll)
 	var dp_box := VBoxContainer.new()
 	dp_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -7286,6 +7294,7 @@ func _build_activities_modal() -> void:
 	# --- Tab 0: Animal Training Pen ---
 	var an_scroll := ScrollContainer.new()
 	an_scroll.name = "Animal Training Pen"
+	an_scroll.follow_focus = true
 	_act_tabs.add_child(an_scroll)
 	var an_box := VBoxContainer.new()
 	an_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -7355,23 +7364,19 @@ func _build_activities_modal() -> void:
 	_animal_warnings_label.scroll_active = false
 	an_wc.add_child(_animal_warnings_label)
 
-	var an_pc := PanelContainer.new()
-	an_pc.name = "AnimalPenPinnedCard"
-	an_pc.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 6))
-	an_box.add_child(an_pc)
-	_animal_pen_pinned_label = RichTextLabel.new()
-	_animal_pen_pinned_label.name = "AnimalPenPinnedLabel"
-	_animal_pen_pinned_label.bbcode_enabled = true
-	_animal_pen_pinned_label.fit_content = true
-	_animal_pen_pinned_label.scroll_active = false
-	_animal_pen_pinned_label.add_theme_font_size_override("normal_font_size", 11)
-	_animal_pen_pinned_label.add_theme_font_size_override("bold_font_size", 11)
-	_animal_pen_pinned_label.text = _format_animal_pen_pinned_bbcode()
-	an_pc.add_child(_animal_pen_pinned_label)
+	an_box.add_child(
+		_create_pinned_evidence_card(
+			"AnimalPenPinnedCard",
+			"AnimalPenPinnedLabel",
+			_format_animal_pen_pinned_bbcode(),
+			"Pinned Companion Study: Dog Walk and Potty Machines"
+		)
+	)
 
 	# --- Tab 1: Sports Court ---
 	var sp_scroll := ScrollContainer.new()
 	sp_scroll.name = "Sports Court"
+	sp_scroll.follow_focus = true
 	_act_tabs.add_child(sp_scroll)
 	var sp_box := VBoxContainer.new()
 	sp_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -7449,6 +7454,7 @@ func _build_activities_modal() -> void:
 	# --- Tab 2: Weightlifting Rack ---
 	var gm_scroll := ScrollContainer.new()
 	gm_scroll.name = "Weightlifting Rack"
+	gm_scroll.follow_focus = true
 	_act_tabs.add_child(gm_scroll)
 	var gm_box := VBoxContainer.new()
 	gm_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -7533,6 +7539,7 @@ func _build_soft_contact_modal() -> void:
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.follow_focus = true
 	outer.add_child(scroll)
 
 	var body := VBoxContainer.new()
@@ -7847,6 +7854,7 @@ func _build_offworld_biome_modal() -> void:
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.follow_focus = true
 	outer.add_child(scroll)
 
 	var body := VBoxContainer.new()
@@ -9606,6 +9614,7 @@ func _build_motor_lab_modal() -> void:
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.follow_focus = true
 	outer.add_child(scroll)
 
 	var body := VBoxContainer.new()
@@ -10885,6 +10894,7 @@ func _build_lab_workbench_modal() -> void:
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.follow_focus = true
 	outer.add_child(scroll)
 
 	var body := VBoxContainer.new()
@@ -11088,7 +11098,13 @@ func _build_lab_workbench_modal() -> void:
 	# 4. Multi-Repo Sync & Promotion Status Summary Card (works offline via pins & live via Hub)
 	var sync_card := PanelContainer.new()
 	sync_card.name = "WorkbenchSyncCard"
-	sync_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_CYAN, 8, 1, 12, 8))
+	sync_card.focus_mode = Control.FOCUS_ALL
+	sync_card.accessibility_name = "Multi-Repo Sync and Promotion Status"
+	var sync_style_normal := _make_panel_style(COL_BG_CARD, COL_CYAN, 8, 1, 12, 8)
+	var sync_style_focused := _make_panel_style(COL_BG_CARD, COL_CYAN, 8, 2, 12, 8)
+	sync_card.add_theme_stylebox_override("panel", sync_style_normal)
+	sync_card.focus_entered.connect(func() -> void: sync_card.add_theme_stylebox_override("panel", sync_style_focused))
+	sync_card.focus_exited.connect(func() -> void: sync_card.add_theme_stylebox_override("panel", sync_style_normal))
 	body.add_child(sync_card)
 
 	var sync_vb := VBoxContainer.new()
@@ -11134,6 +11150,7 @@ func _build_lab_workbench_modal() -> void:
 	_wb_sync_summary_label.bbcode_enabled = true
 	_wb_sync_summary_label.fit_content = true
 	_wb_sync_summary_label.scroll_active = false
+	_wb_sync_summary_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	sync_vb.add_child(_wb_sync_summary_label)
 
 	_populate_workbench_repo_selectors()
@@ -11387,13 +11404,21 @@ static func _format_offline_wb_sync_lines(synced_ids: Array[String]) -> PackedSt
 	return out
 
 
+static func _is_printable_ascii(s: String) -> bool:
+	for i in range(s.length()):
+		var code := s.unicode_at(i)
+		if code < 32 or code > 126:
+			return false
+	return true
+
+
 static func _safe_int_str(d: Dictionary, key: String, unavailable: String = "n/a") -> String:
 	var v: Variant = d.get(key, null)
 	if typeof(v) == TYPE_INT:
 		return str(int(v))
 	if typeof(v) == TYPE_FLOAT:
 		var fv := float(v)
-		if is_finite(fv):
+		if is_finite(fv) and absf(fv) <= 9.0e15 and fv == floor(fv):
 			return str(int(fv))
 	return unavailable
 
@@ -11409,11 +11434,18 @@ static func _safe_float_str(d: Dictionary, key: String, fmt: String = "%.4f", un
 	return unavailable
 
 
+static func _safe_bool_str(d: Dictionary, key: String, unavailable: String = "unknown") -> String:
+	var v: Variant = d.get(key, null)
+	if typeof(v) == TYPE_BOOL:
+		return "true" if bool(v) else "false"
+	return unavailable
+
+
 static func _safe_str(d: Dictionary, key: String, fallback: String = "") -> String:
 	var v: Variant = d.get(key, null)
 	if typeof(v) == TYPE_STRING:
 		var s := str(v).strip_edges()
-		if not s.is_empty():
+		if not s.is_empty() and _is_printable_ascii(s):
 			return s
 	return fallback
 
@@ -11423,7 +11455,125 @@ static func _short_pin_sha(summary: Dictionary) -> String:
 	return raw.left(8) if not raw.is_empty() else "unpinned"
 
 
-static func _format_womb_and_iris_pinned_bbcode_from(awm: Dictionary, iris: Dictionary) -> String:
+static func _safety_boundaries_dict(domain_summary: Dictionary) -> Dictionary:
+	var sb_var: Variant = domain_summary.get("safety_boundaries", null)
+	return sb_var as Dictionary if sb_var is Dictionary else {}
+
+
+func _create_pinned_evidence_card(
+	card_name: String, label_name: String, bbcode_text: String, accessible_name: String = ""
+) -> PanelContainer:
+	var card := PanelContainer.new()
+	card.name = card_name
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.focus_mode = Control.FOCUS_ALL
+	card.accessibility_name = accessible_name if not accessible_name.is_empty() else card_name
+	var style_normal := _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 5)
+	var style_focused := _make_panel_style(COL_BG_CARD, COL_CYAN, 6, 2, 10, 5)
+	card.add_theme_stylebox_override("panel", style_normal)
+	card.focus_entered.connect(func() -> void: card.add_theme_stylebox_override("panel", style_focused))
+	card.focus_exited.connect(func() -> void: card.add_theme_stylebox_override("panel", style_normal))
+	var lbl := RichTextLabel.new()
+	lbl.name = label_name
+	lbl.bbcode_enabled = true
+	lbl.fit_content = true
+	lbl.scroll_active = false
+	lbl.mouse_filter = Control.MOUSE_FILTER_PASS
+	lbl.add_theme_font_size_override("normal_font_size", 11)
+	lbl.add_theme_font_size_override("bold_font_size", 11)
+	lbl.text = bbcode_text
+	card.accessibility_description = lbl.get_parsed_text()
+	card.add_child(lbl)
+	return card
+
+
+static func _format_bioprint_pinned_bbcode_from(bp: Dictionary) -> String:
+	var lines: Array[String] = ["[b]Pinned Companion Study: Bioprinting Workbench (Read-Only Offline Pin)[/b]"]
+	if not bp.is_empty():
+		var va: Dictionary = bp.get("verified_anchors", {}) if bp.get("verified_anchors", null) is Dictionary else {}
+		var ds: Dictionary = bp.get("domain_summary", {}) if bp.get("domain_summary", null) is Dictionary else {}
+		var sb := _safety_boundaries_dict(ds)
+		var sha := _short_pin_sha(bp)
+		lines.append(
+			"  - [b]bioprinting-workbench[/b] (%s): %s hypotheses, %s exchange artifacts, %s queries | review: %s | claimsPrintability: %s, biologicalMaterialPresent: %s, simulation-only" % [
+				_escape_bbcode(sha),
+				_safe_int_str(va, "bioprint_hypothesis_count"),
+				_safe_int_str(va, "bioprint_exchange_artifact_count"),
+				_safe_int_str(va, "bioprint_exchange_query_count"),
+				_escape_bbcode(_safe_str(ds, "publication_review_status", "unknown")),
+				_safe_bool_str(sb, "claimsPrintability"),
+				_safe_bool_str(sb, "biologicalMaterialPresent"),
+			]
+		)
+	else:
+		lines.append("  - [b]bioprinting-workbench[/b]: (offline pin unavailable)")
+	return "\n".join(lines)
+
+
+func _format_bioprint_pinned_bbcode() -> String:
+	return _format_bioprint_pinned_bbcode_from(
+		RobotFleetSim.read_pinned_companion_summary("bioprinting-workbench")
+	)
+
+
+static func _format_regen_and_anagen_pinned_bbcode_from(regen: Dictionary, anagen: Dictionary) -> String:
+	var lines: Array[String] = ["[b]Pinned Companion Regen Lab Studies (Read-Only Offline Pins)[/b]"]
+	if not regen.is_empty():
+		var r_va: Dictionary = regen.get("verified_anchors", {}) if regen.get("verified_anchors", null) is Dictionary else {}
+		var r_ds: Dictionary = regen.get("domain_summary", {}) if regen.get("domain_summary", null) is Dictionary else {}
+		var r_sb := _safety_boundaries_dict(r_ds)
+		var r_sha := _short_pin_sha(regen)
+		lines.append(
+			"  - [b]regen-workbench[/b] (%s): %s virtual-cell adapters (%s unique IDs) | tier ceiling: %s | confirmatory: %s, non-clinical, remote_exec: %s" % [
+				_escape_bbcode(r_sha),
+				_safe_int_str(r_va, "regen_virtual_cell_adapter_count"),
+				_safe_int_str(r_va, "regen_unique_adapter_ids"),
+				_escape_bbcode(_safe_str(r_ds, "evidence_tier_ceiling", "unknown")),
+				_safe_bool_str(r_sb, "confirmatory_claim_allowed"),
+				_safe_bool_str(r_sb, "remote_execution_via_desk_allowed"),
+			]
+		)
+	else:
+		lines.append("  - [b]regen-workbench[/b]: (offline pin unavailable)")
+	if not anagen.is_empty():
+		var a_va: Dictionary = anagen.get("verified_anchors", {}) if anagen.get("verified_anchors", null) is Dictionary else {}
+		var a_ds: Dictionary = anagen.get("domain_summary", {}) if anagen.get("domain_summary", null) is Dictionary else {}
+		var a_sb := _safety_boundaries_dict(a_ds)
+		var a_sha := _short_pin_sha(anagen)
+		var as_of := _safe_str(a_ds, "as_of_date", "")
+		var as_of_suffix := (" (as of %s)" % _escape_bbcode(as_of)) if not as_of.is_empty() else ""
+		lines.append(
+			"  - [b]anagen[/b] (%s): %s (%s; %s trials, %s sources) | atlas 2026-09-28: %s, 2026-11-12: %s | imminent <=30d: %s deadlines%s | authorizing: %s, non-clinical, owner approval required" % [
+				_escape_bbcode(a_sha),
+				_escape_bbcode(_safe_str(a_ds, "vdphl01_id", "unknown")),
+				_escape_bbcode(_safe_str(a_ds, "vdphl01_status", "unknown")),
+				_safe_int_str(a_va, "anagen_vdphl01_registry_study_count"),
+				_safe_int_str(a_va, "anagen_vdphl01_source_count"),
+				_safe_int_str(a_va, "anagen_atlas_2026_09_28_entries"),
+				_safe_int_str(a_va, "anagen_atlas_2026_11_12_entries"),
+				_safe_int_str(a_va, "anagen_imminent_deadlines_30d"),
+				as_of_suffix,
+				_safe_bool_str(a_sb, "authorizing"),
+			]
+		)
+	else:
+		lines.append("  - [b]anagen[/b]: (offline pin unavailable)")
+	return "\n".join(lines)
+
+
+func _format_regen_and_anagen_pinned_bbcode() -> String:
+	return _format_regen_and_anagen_pinned_bbcode_from(
+		RobotFleetSim.read_pinned_companion_summary("regen-workbench"),
+		RobotFleetSim.read_pinned_companion_summary("anagen")
+	)
+
+
+static func _format_bio_wing_pinned_bbcode_from(
+	awm: Dictionary,
+	iris: Dictionary,
+	beh: Dictionary = {},
+	gca: Dictionary = {}
+) -> String:
 	var lines: Array[String] = ["[b]Pinned Companion Bio-Wing Evidence (Read-Only Offline Pins)[/b]"]
 	if not awm.is_empty():
 		var a_va: Dictionary = awm.get("verified_anchors", {}) if awm.get("verified_anchors", null) is Dictionary else {}
@@ -11444,26 +11594,68 @@ static func _format_womb_and_iris_pinned_bbcode_from(awm: Dictionary, iris: Dict
 	if not iris.is_empty():
 		var i_va: Dictionary = iris.get("verified_anchors", {}) if iris.get("verified_anchors", null) is Dictionary else {}
 		var i_ds: Dictionary = iris.get("domain_summary", {}) if iris.get("domain_summary", null) is Dictionary else {}
+		var i_sb := _safety_boundaries_dict(i_ds)
 		var i_sha := _short_pin_sha(iris)
 		lines.append(
-			"  - [b]reversible-iris-color-change[/b] (%s): MST %s probes | BACE triage %s rows (%s eligible / %s excluded) | assay: %s | non-clinical, candidate_promotion_allowed: false" % [
+			"  - [b]reversible-iris-color-change[/b] (%s): MST %s probes | BACE triage %s rows (%s eligible / %s excluded) | assay: %s | non-clinical, candidate_promotion_allowed: %s" % [
 				_escape_bbcode(i_sha),
 				_safe_int_str(i_va, "iris_mst_probe_count"),
 				_safe_int_str(i_va, "iris_bace_triage_library_rows"),
 				_safe_int_str(i_va, "iris_bace_triage_docking_eligible"),
 				_safe_int_str(i_va, "iris_bace_triage_docking_excluded"),
 				_escape_bbcode(_safe_str(i_ds, "iris_bace_assay_status", "unknown")),
+				_safe_bool_str(i_sb, "candidate_promotion_allowed"),
 			]
 		)
 	else:
 		lines.append("  - [b]reversible-iris-color-change[/b]: (offline pin unavailable)")
+	if not beh.is_empty():
+		var b_va: Dictionary = beh.get("verified_anchors", {}) if beh.get("verified_anchors", null) is Dictionary else {}
+		var b_ds: Dictionary = beh.get("domain_summary", {}) if beh.get("domain_summary", null) is Dictionary else {}
+		var b_sb := _safety_boundaries_dict(b_ds)
+		var b_sha := _short_pin_sha(beh)
+		lines.append(
+			"  - [b]base-editing-hub[/b] (%s): %s loci (%s, Ensembl %s), %s studies, %s observations, %s fixtures | guide_design: %s, non-clinical" % [
+				_escape_bbcode(b_sha),
+				_safe_int_str(b_va, "beh_loci_count"),
+				_escape_bbcode(_safe_str(b_ds, "assembly", "unknown")),
+				_safe_int_str(b_va, "beh_ensembl_release"),
+				_safe_int_str(b_va, "beh_study_count"),
+				_safe_int_str(b_va, "beh_observation_count"),
+				_safe_int_str(b_va, "beh_perturbation_fixture_count"),
+				_safe_bool_str(b_sb, "guide_design_or_protocol_provided"),
+			]
+		)
+	else:
+		lines.append("  - [b]base-editing-hub[/b]: (offline pin unavailable)")
+	if not gca.is_empty():
+		var g_va: Dictionary = gca.get("verified_anchors", {}) if gca.get("verified_anchors", null) is Dictionary else {}
+		var g_ds: Dictionary = gca.get("domain_summary", {}) if gca.get("domain_summary", null) is Dictionary else {}
+		var g_sb := _safety_boundaries_dict(g_ds)
+		var g_sha := _short_pin_sha(gca)
+		lines.append(
+			"  - [b]geroscience-compound-atlas[/b] (%s): %s programs, %s records (%s datasets, %s roles, %s limits; snapshot %s) | human_admin: %s, not drug ranking, simulation-only" % [
+				_escape_bbcode(g_sha),
+				_safe_int_str(g_va, "gca_program_count"),
+				_safe_int_str(g_va, "gca_record_count"),
+				_safe_int_str(g_va, "gca_dataset_count"),
+				_safe_int_str(g_va, "gca_role_category_count"),
+				_safe_int_str(g_va, "gca_limit_count"),
+				_escape_bbcode(_safe_str(g_ds, "snapshot_date", "unknown")),
+				_safe_bool_str(g_sb, "human_administration_selected"),
+			]
+		)
+	else:
+		lines.append("  - [b]geroscience-compound-atlas[/b]: (offline pin unavailable)")
 	return "\n".join(lines)
 
 
-func _format_womb_and_iris_pinned_bbcode() -> String:
-	return _format_womb_and_iris_pinned_bbcode_from(
+func _format_bio_wing_pinned_bbcode() -> String:
+	return _format_bio_wing_pinned_bbcode_from(
 		RobotFleetSim.read_pinned_companion_summary("artificial-womb-models"),
-		RobotFleetSim.read_pinned_companion_summary("reversible-iris-color-change")
+		RobotFleetSim.read_pinned_companion_summary("reversible-iris-color-change"),
+		RobotFleetSim.read_pinned_companion_summary("base-editing-hub"),
+		RobotFleetSim.read_pinned_companion_summary("geroscience-compound-atlas")
 	)
 
 
@@ -11472,6 +11664,7 @@ static func _format_animal_pen_pinned_bbcode_from(dwpm: Dictionary) -> String:
 	if not dwpm.is_empty():
 		var va: Dictionary = dwpm.get("verified_anchors", {}) if dwpm.get("verified_anchors", null) is Dictionary else {}
 		var ds: Dictionary = dwpm.get("domain_summary", {}) if dwpm.get("domain_summary", null) is Dictionary else {}
+		var sb := _safety_boundaries_dict(ds)
 		var sha := _short_pin_sha(dwpm)
 		lines.append(
 			"  - [b]dog-walk-potty-machines[/b] (%s): %s concepts (D01-D06; Tier A %s / B %s / C %s) | HIL %s/%s (%s) | %s CTP fixtures | %s bench measurements" % [
@@ -11488,7 +11681,10 @@ static func _format_animal_pen_pinned_bbcode_from(dwpm: Dictionary) -> String:
 			]
 		)
 		lines.append(
-			"  - Safety boundary: hardware_status: unmeasured | veterinary/animal tested: false | simulation-only concept study"
+			"  - Safety boundary: hardware_status: %s | veterinary/animal tested: %s | simulation-only concept study" % [
+				_escape_bbcode(_safe_str(sb, "hardware_status", "unknown")),
+				_safe_bool_str(sb, "veterinary_or_animal_tested"),
+			]
 		)
 	else:
 		lines.append("  - [b]dog-walk-potty-machines[/b]: (offline pin unavailable)")
@@ -11518,14 +11714,17 @@ static func _format_sat_desk_pinned_bbcode_from(uni: Dictionary, aws: Dictionary
 		lines.append("  - [b]uniStemCourseSimulators[/b]: (offline pin unavailable)")
 	if not aws.is_empty():
 		var w_va: Dictionary = aws.get("verified_anchors", {}) if aws.get("verified_anchors", null) is Dictionary else {}
+		var w_ds: Dictionary = aws.get("domain_summary", {}) if aws.get("domain_summary", null) is Dictionary else {}
+		var w_sb := _safety_boundaries_dict(w_ds)
 		var w_sha := _short_pin_sha(aws)
 		lines.append(
-			"  - [b]aerial-workload-study[/b] (%s): LEO 16-orbit %s eclipse collisions, %s downlinks/day, %s preflight checks (%s pins) | controls_flight: false, simulation-only" % [
+			"  - [b]aerial-workload-study[/b] (%s): LEO 16-orbit %s eclipse collisions, %s downlinks/day, %s preflight checks (%s pins) | controls_flight: %s, simulation-only" % [
 				_escape_bbcode(w_sha),
 				_safe_int_str(w_va, "aws_leo_16orbit_eclipse_collisions"),
 				_safe_int_str(w_va, "aws_leo_16orbit_downlinks_per_day"),
 				_safe_int_str(w_va, "aws_preflight_check_count"),
 				_safe_int_str(w_va, "aws_preflight_pin_count"),
+				_safe_bool_str(w_sb, "controls_flight"),
 			]
 		)
 	else:
@@ -11533,15 +11732,17 @@ static func _format_sat_desk_pinned_bbcode_from(uni: Dictionary, aws: Dictionary
 	if not fmd.is_empty():
 		var f_va: Dictionary = fmd.get("verified_anchors", {}) if fmd.get("verified_anchors", null) is Dictionary else {}
 		var f_ds: Dictionary = fmd.get("domain_summary", {}) if fmd.get("domain_summary", null) is Dictionary else {}
+		var f_sb := _safety_boundaries_dict(f_ds)
 		var f_sha := _short_pin_sha(fmd)
 		lines.append(
-			"  - [b]follow-me-drone-agent[/b] (%s): R3 SPC %s batches (%s adversarial accepted) | lip trade %s/%s clearing | hardware_readiness: %s | nothing_has_flown: true, simulation-only" % [
+			"  - [b]follow-me-drone-agent[/b] (%s): R3 SPC %s batches (%s adversarial accepted) | lip trade %s/%s clearing | hardware_readiness: %s | nothing_has_flown: %s, simulation-only" % [
 				_escape_bbcode(f_sha),
 				_safe_int_str(f_va, "fmd_spc_total_batches"),
 				_safe_int_str(f_va, "fmd_spc_adversarial_accepted"),
 				_safe_int_str(f_va, "fmd_lip_clearing_rows"),
 				_safe_int_str(f_va, "fmd_lip_trade_rows"),
 				_escape_bbcode(_safe_str(f_ds, "hardware_readiness", "unknown")),
+				_safe_bool_str(f_sb, "nothing_has_flown"),
 			]
 		)
 	else:

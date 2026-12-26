@@ -211,7 +211,7 @@
       "title": "uniStem Course Simulators",
       "rel_path": "uniStemCourseSimulators",
       "zone_id": "satellite_desk",
-      "description": "Personal hobby AI-assisted interactive STEM course plans, Wave 15 expansion, 15 goal-driven self-study degree tracks, 10 pathways, 86 mapped courses, and 35 bench labs (non-credential planning only).",
+      "description": "Personal hobby AI-assisted interactive STEM course plans, Wave 16 expansion, 18 goal-driven self-study degree tracks, 10 pathways, 90 mapped courses, and 37 bench labs (non-credential planning only).",
       "feed_adapter": "unistem_course_simulators",
       "ui": {
         "kind": "cli",
@@ -249,8 +249,8 @@
       "title": "Geroscience Compound Atlas",
       "rel_path": "geroscience-compound-atlas",
       "zone_id": "bio_wing",
-      "description": "Graded geroscience compound-to-mechanism evidence atlas and predictive benchmark.",
-      "feed_adapter": "generic",
+      "description": "Personal hobby AI-assisted geroscience research catalog and decision-branch navigator (non-clinical, not drug or evidence ranking, no human administration).",
+      "feed_adapter": "geroscience_compound_atlas",
       "ui": {
         "kind": "static",
         "hub_port": 8706,

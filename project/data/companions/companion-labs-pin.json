@@ -200,6 +200,29 @@
       },
       "zone_id": "drone_lab"
     },
+    "geroscience-compound-atlas": {
+      "source_commit_sha": "c424221dc5400546bc9925bd8e25147908455fbb",
+      "source_files": {
+        "site/research-catalog.json": {
+          "source_bytes": 42822,
+          "source_sha256": "0eb014ab86b3bb42e8b601c84674473fd2ce5cb29441907782fd0a347de32b83"
+        }
+      },
+      "source_ref": "origin/main",
+      "source_repo": "geroscience-compound-atlas",
+      "summary_bytes": 1535,
+      "summary_relpath": "project/data/companions/geroscience-compound-atlas.summary.json",
+      "summary_sha256": "8b53147a1f78e80d18559696413a2468be06c5ef3096bbd85e550f2b9bb76d9e",
+      "verified_anchors": {
+        "gca_dataset_count": 3,
+        "gca_input_provenance_count": 3,
+        "gca_limit_count": 5,
+        "gca_program_count": 10,
+        "gca_record_count": 28,
+        "gca_role_category_count": 4
+      },
+      "zone_id": "bio_wing"
+    },
     "regen-workbench": {
       "source_commit_sha": "18ae42adb51345035a620dfe2548ecb54d69c206",
       "source_files": {
@@ -282,22 +305,22 @@
       "zone_id": "bio_wing"
     },
     "uniStemCourseSimulators": {
-      "source_commit_sha": "2942aec4bda54554c2edffea43fcda8c9dd5c711",
+      "source_commit_sha": "131882b89f78cbb08297a3a43f357ffecf227f52",
       "source_files": {
         "content/curriculum-map.json": {
-          "source_bytes": 75286,
-          "source_sha256": "72bc7fd982b703688cba9372331d89b0c3ded3dc55f592d643e69a509ee1d02d"
+          "source_bytes": 91489,
+          "source_sha256": "ebdff700f5e3215a25ae5d6e9301d0d732ec9a1263f3617b7237c157f644f10e"
         }
       },
       "source_ref": "origin/main",
       "source_repo": "uniStemCourseSimulators",
-      "summary_bytes": 2025,
+      "summary_bytes": 2183,
       "summary_relpath": "project/data/companions/uniStemCourseSimulators.summary.json",
-      "summary_sha256": "4bf9bfc0e6ef93947cc26a4bf81f2ceae03a94b8edde5b413bf65213787e6833",
+      "summary_sha256": "534130b7116c0d8705cfe8ed1048794a188236af868b54067184eaf69322403c",
       "verified_anchors": {
         "unistem_alignment_map_count": 1,
-        "unistem_degree_track_count": 15,
-        "unistem_mapped_course_count": 86,
+        "unistem_degree_track_count": 18,
+        "unistem_mapped_course_count": 90,
         "unistem_pathway_count": 10
       },
       "zone_id": "satellite_desk"
