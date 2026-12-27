@@ -5,6 +5,7 @@
       "track-applied-mathematics-quantitative-modeling",
       "track-autonomous-labs-robotics",
       "track-biomedical-engineering",
+      "track-biomedical-imaging-quantitative-diagnostics",
       "track-chemical-bioprocess-materials-engineering",
       "track-chemistry-analytical-materials-science",
       "track-civil-structural-closed-loop-habitats",
@@ -12,6 +13,7 @@
       "track-electrical-computer-engineering",
       "track-energy-systems-electrochemistry-thermal",
       "track-foundational-stem-engineering-core",
+      "track-geroscience-epigenetics-longevity-systems",
       "track-lab-facilities-energy-nuclear-materials",
       "track-materials-manufacturing-open-hardware",
       "track-mechanical-thermal-materials-engineering",
@@ -19,7 +21,9 @@
       "track-nuclear-engineering-radiation-systems",
       "track-physics-optics-applied-biophysics",
       "track-regenerative-medicine-bioengineering",
-      "track-synthetic-biology-biomanufacturing"
+      "track-semiconductors-photonics-microsystems",
+      "track-synthetic-biology-biomanufacturing",
+      "track-water-environmental-regenerative-infrastructure"
     ],
     "pathway_ids": [
       "agriculture-construction-habitat-systems",
@@ -36,22 +40,26 @@
     "safety_boundaries": {
       "academic_credit_or_equivalency_claimed": false,
       "non_credential_planning_only": true
+    },
+    "track_group_counts": {
+      "discipline": 18,
+      "mission": 4
     }
   },
   "schema": "living-settlement-sim/companion-lab-summary/1",
-  "source_commit_sha": "131882b89f78cbb08297a3a43f357ffecf227f52",
+  "source_commit_sha": "12942c0516f122e9553c7b51d96d3d2c7655ded8",
   "source_files": {
     "content/curriculum-map.json": {
-      "source_bytes": 91489,
-      "source_sha256": "ebdff700f5e3215a25ae5d6e9301d0d732ec9a1263f3617b7237c157f644f10e"
+      "source_bytes": 117957,
+      "source_sha256": "87da06668d0c8e7d4bed5a132bd404a002c576928642d8fe009431e6d0a16009"
     }
   },
   "source_ref": "origin/main",
   "source_repo": "uniStemCourseSimulators",
   "verified_anchors": {
     "unistem_alignment_map_count": 1,
-    "unistem_degree_track_count": 18,
-    "unistem_mapped_course_count": 90,
+    "unistem_degree_track_count": 22,
+    "unistem_mapped_course_count": 98,
     "unistem_pathway_count": 10
   },
   "zone_id": "satellite_desk"

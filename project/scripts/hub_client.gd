@@ -144,7 +144,7 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"id": "uniStemCourseSimulators",
 		"title": "uniStem Course Simulators",
 		"zone_id": "satellite_desk",
-		"description": "Personal hobby AI-assisted interactive STEM course plans, Wave 16 expansion, 18 goal-driven self-study degree tracks, 10 pathways, 90 mapped courses, and 37 bench labs (non-credential planning only).",
+		"description": "Personal hobby AI-assisted interactive STEM course plans, goal-driven self-study degree tracks, pathways, mapped courses, study tools, and bench labs (non-credential self-study planning only).",
 		"feed_adapter": "unistem_course_simulators",
 		"ui_kind": "cli",
 		"hub_port": 8705,

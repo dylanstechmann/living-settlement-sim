@@ -2,12 +2,108 @@
 
 from __future__ import annotations
 
+import math
 import re
+from collections.abc import Mapping
 from datetime import date
+from types import MappingProxyType
 from typing import Any
+
+__all__ = [
+    "AWS_SAFETY_BOUNDARIES",
+    "DWPM_BASE_SAFETY_BOUNDARIES",
+    "DWPM_SAFETY_BOUNDARIES",
+    "FMD_SAFETY_BOUNDARIES",
+    "FORBIDDEN_ANAGEN_ATLAS_SLUG",
+    "GCA_REQUIRED_STATUS",
+    "GCA_SAFETY_BOUNDARIES",
+    "UNISTEM_SAFETY_BOUNDARIES",
+    "UNISTEM_VALID_TRACK_GROUPS",
+    "ascii_safe",
+    "contains_forbidden_slug",
+    "gca_limits_prohibit_human_admin",
+    "gca_valid_rel_path",
+    "is_printable_ascii",
+    "is_strict_int",
+    "parse_aerial_workload_audit",
+    "parse_aerial_workload_preflight",
+    "parse_aerial_workload_study_docs",
+    "parse_dog_walk_potty_machines_docs",
+    "parse_dwpm_ctp_rig",
+    "parse_dwpm_home_fit",
+    "parse_dwpm_safety_hil",
+    "parse_follow_me_drone_docs",
+    "parse_follow_me_drone_ops",
+    "parse_follow_me_drone_spc",
+    "parse_geroscience_compound_atlas_catalog",
+    "parse_unistem_curriculum_map",
+    "require_finite_decimal_float",
+    "require_finite_float",
+    "require_nonneg_int",
+]
 
 FORBIDDEN_ANAGEN_ATLAS_SLUG = "-".join(("geroscience", "compound", "atlas"))
 GCA_REQUIRED_STATUS = "review_navigation_and_decision_branches_not_drug_or_evidence_ranking"
+UNISTEM_VALID_TRACK_GROUPS = frozenset({"mission", "discipline"})
+
+# Live Hub feeds start from DWPM_BASE_SAFETY_BOUNDARIES and add simulation_rehearsal_only
+# only when optional machines/ctp-test-rig-summary.json validates; offline sync requires all 3 docs.
+DWPM_BASE_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "hardware_status": "unmeasured",
+        "human_review_required": True,
+        "manufacturing_release": False,
+        "physical_operation_authorized": False,
+        "simulation_only": True,
+        "veterinary_or_animal_tested": False,
+    }
+)
+DWPM_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        **DWPM_BASE_SAFETY_BOUNDARIES,
+        "simulation_rehearsal_only": True,
+    }
+)
+UNISTEM_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "academic_credit_or_equivalency_claimed": False,
+        "non_credential_planning_only": True,
+    }
+)
+AWS_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "construction_authorized": False,
+        "controls_flight": False,
+        "controls_robot": False,
+        "habitability_assessed": False,
+        "human_review_still_required": True,
+        "physical_flight_ready": False,
+        "physical_operation_authorized": False,
+        "simulation_only": True,
+    }
+)
+FMD_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "all_cad_parts_unprinted": True,
+        "measured_hardware_mass_or_time": False,
+        "nothing_has_flown": True,
+        "owner_measurement_pending": True,
+        "physical_flight_ready": False,
+        "physical_operation_authorized": False,
+        "r3_printed": False,
+        "r5_released": False,
+        "simulation_only": True,
+    }
+)
+GCA_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "clinical_or_therapeutic_authorized": False,
+        "drug_or_evidence_ranking": False,
+        "human_administration_selected": False,
+        "simulation_only": True,
+    }
+)
+_FINITE_DECIMAL_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", re.ASCII)
 
 _GCA_HOST_PATH_TOKENS: tuple[str, ...] = (
     "/" + "workspace/",
@@ -71,17 +167,72 @@ _GCA_AFFIRMATIVE_ADMIN_RE = re.compile(
 )
 
 
-def _is_printable_ascii(text: str) -> bool:
+def is_printable_ascii(text: str) -> bool:
     return all(0x20 <= ord(ch) <= 0x7E for ch in text)
 
 
-def _is_strict_int(value: Any) -> bool:
+def is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _require_nonneg_int(value: Any, label: str) -> int:
-    if not _is_strict_int(value) or value < 0:
+def require_nonneg_int(value: Any, label: str) -> int:
+    if not is_strict_int(value) or value < 0:
         raise ValueError(f"{label} must be a non-negative integer")
+    return value
+
+
+def require_finite_float(value: Any, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a finite number")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"{label} must be finite")
+    return fval
+
+
+def require_finite_decimal_float(value: Any, label: str) -> float:
+    """Parse a finite JSON number or strict ASCII numeric string (rejecting bool/NaN/Inf)."""
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned or len(cleaned) > 64 or _FINITE_DECIMAL_STR_RE.fullmatch(cleaned) is None:
+            raise ValueError(f"{label} must be a finite number")
+        fval = float(cleaned)
+        if not math.isfinite(fval):
+            raise ValueError(f"{label} must be finite")
+        return fval
+    return require_finite_float(value, label)
+
+
+def ascii_safe(text: Any, max_len: int = 240) -> str:
+    """Sanitize a JSON string to bounded printable ASCII (0x20..0x7E), rejecting non-str containers."""
+    if not isinstance(text, str) or max_len <= 0:
+        return ""
+    raw = text.lstrip()[: max_len * 4]
+    cleaned = "".join(
+        " " if ch in ("\r", "\n", "\t") else (ch if 0x20 <= ord(ch) <= 0x7E else "?")
+        for ch in raw
+    ).strip()
+    return cleaned[:max_len]
+
+
+# Internal aliases retained for readability inside this module.
+_is_printable_ascii = is_printable_ascii
+_is_strict_int = is_strict_int
+_require_nonneg_int = require_nonneg_int
+_require_finite_float = require_finite_float
+_require_finite_decimal_float = require_finite_decimal_float
+_ascii_safe = ascii_safe
+
+
+def _require_trimmed_ascii(value: Any, label: str, max_len: int = 80) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value != value.strip()
+        or len(value) > max_len
+        or not _is_printable_ascii(value)
+    ):
+        raise ValueError(f"{label} must be a trimmed printable ASCII string (<= {max_len} chars)")
     return value
 
 
@@ -332,3 +483,501 @@ def parse_geroscience_compound_atlas_catalog(doc: Any) -> tuple[dict[str, Any], 
         "status": GCA_REQUIRED_STATUS,
     }
     return anchors, metadata
+
+
+def parse_unistem_curriculum_map(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for uniStemCourseSimulators content/curriculum-map.json."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"curriculum-map root must be a JSON object, got {type(doc).__name__}")
+    if doc.get("schema_version") != "1.0":
+        raise ValueError(f"unexpected schema_version {_short_repr(doc.get('schema_version'))}")
+
+    pathways = doc.get("pathways")
+    degree_tracks = doc.get("degree_tracks")
+    alignment_maps = doc.get("alignment_maps")
+    if not isinstance(pathways, list) or not pathways:
+        raise ValueError("pathways must be a non-empty list")
+    if not isinstance(degree_tracks, list) or not degree_tracks:
+        raise ValueError("degree_tracks must be a non-empty list")
+    if not isinstance(alignment_maps, list):
+        raise ValueError("alignment_maps must be a list")
+
+    pathway_ids: list[str] = []
+    seen_pathways: set[str] = set()
+    mapped_courses: set[str] = set()
+    for idx, pw in enumerate(pathways):
+        if not isinstance(pw, dict):
+            raise ValueError(f"pathways[{idx}] must be an object")
+        pid = _require_trimmed_ascii(pw.get("id"), f"pathways[{idx}].id", max_len=80)
+        if pid in seen_pathways:
+            raise ValueError(f"duplicate pathway id {_short_repr(pid)} at pathways[{idx}]")
+        seen_pathways.add(pid)
+        pathway_ids.append(pid)
+
+        cids = pw.get("course_ids", [])
+        if not isinstance(cids, list):
+            raise ValueError(f"pathways[{idx}].course_ids must be a list")
+        for c_idx, cid in enumerate(cids):
+            mapped_courses.add(_require_trimmed_ascii(cid, f"pathways[{idx}].course_ids[{c_idx}]", max_len=80))
+
+    degree_track_ids: list[str] = []
+    seen_tracks: set[str] = set()
+    track_group_counts: dict[str, int] = {}
+    missing_track_group_ids: list[str] = []
+    for idx, dt in enumerate(degree_tracks):
+        if not isinstance(dt, dict):
+            raise ValueError(f"degree_tracks[{idx}] must be an object")
+        dtid = _require_trimmed_ascii(dt.get("id"), f"degree_tracks[{idx}].id", max_len=80)
+        if dtid in seen_tracks:
+            raise ValueError(f"duplicate degree_track id {_short_repr(dtid)} at degree_tracks[{idx}]")
+        seen_tracks.add(dtid)
+
+        raw_disc = dt.get("non_credential_disclaimer")
+        if (
+            not isinstance(raw_disc, str)
+            or not raw_disc.strip()
+            or len(raw_disc.strip()) > 2048
+            or not _is_printable_ascii(raw_disc.strip())
+        ):
+            raise ValueError(
+                f"degree_tracks[{idx}] requires non-empty printable ASCII non_credential_disclaimer (<= 2048 chars)"
+            )
+
+        if "track_group" in dt:
+            tg = _require_trimmed_ascii(dt.get("track_group"), f"degree_tracks[{idx}].track_group", max_len=32)
+            if tg not in UNISTEM_VALID_TRACK_GROUPS:
+                raise ValueError(
+                    f"degree_tracks[{idx}].track_group must be one of {sorted(UNISTEM_VALID_TRACK_GROUPS)}, got {_short_repr(tg)}"
+                )
+            track_group_counts[tg] = track_group_counts.get(tg, 0) + 1
+        else:
+            missing_track_group_ids.append(dtid)
+
+        degree_track_ids.append(dtid)
+        for key in ("foundation_course_ids", "core_course_ids", "advanced_or_queued_course_ids"):
+            cids = dt.get(key, [])
+            if not isinstance(cids, list):
+                raise ValueError(f"degree_tracks[{idx}].{key} must be a list")
+            for c_idx, cid in enumerate(cids):
+                mapped_courses.add(_require_trimmed_ascii(cid, f"degree_tracks[{idx}].{key}[{c_idx}]", max_len=80))
+
+    if track_group_counts and missing_track_group_ids:
+        raise ValueError(
+            f"degree_tracks missing track_group on {len(missing_track_group_ids)}/{len(degree_tracks)} "
+            f"track(s): {missing_track_group_ids[:6]}"
+        )
+
+    anchors: dict[str, Any] = {
+        "unistem_alignment_map_count": len(alignment_maps),
+        "unistem_degree_track_count": len(degree_tracks),
+        "unistem_mapped_course_count": len(mapped_courses),
+        "unistem_pathway_count": len(pathways),
+    }
+    metadata: dict[str, Any] = {
+        "curriculum_schema_version": "1.0",
+        "degree_track_ids": sorted(degree_track_ids),
+        "pathway_ids": sorted(pathway_ids),
+    }
+    if track_group_counts:
+        metadata["track_group_counts"] = {
+            k: track_group_counts.get(k, 0) for k in sorted(UNISTEM_VALID_TRACK_GROUPS)
+        }
+    return anchors, metadata
+
+
+def parse_follow_me_drone_spc(spc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for follow-me-drone-agent r3-spc-batch-and-lip-trade.json."""
+    if not isinstance(spc, dict):
+        raise ValueError(f"spc root must be a JSON object, got {type(spc).__name__}")
+    if spc.get("schema") != "follow-me-drone-r3-spc-batch-and-lip-trade/1":
+        raise ValueError(f"unexpected spc schema {_short_repr(spc.get('schema'))}")
+
+    for flag in ("all_cad_parts_unprinted", "nothing_has_flown", "owner_measurement_pending", "synthetic"):
+        if spc.get(flag) is not True:
+            raise ValueError(f"{flag} must be True")
+    for flag in (
+        "measured_hardware_mass_or_time",
+        "physical_flight_ready",
+        "physical_operation_authorized",
+        "r3_printed",
+        "r4_tested",
+        "r5_released",
+        "resolves_human_gate",
+    ):
+        if spc.get(flag) is not False:
+            raise ValueError(f"{flag} must be False")
+
+    raw_readiness = spc.get("hardware_readiness")
+    if (
+        not isinstance(raw_readiness, str)
+        or not raw_readiness.strip()
+        or not _is_printable_ascii(raw_readiness.strip())
+    ):
+        raise ValueError("hardware_readiness must be a non-empty printable ASCII string")
+    hardware_readiness = raw_readiness.strip()[:32]
+
+    harness = spc.get("spc_batch_harness")
+    if not isinstance(harness, dict):
+        raise ValueError("spc_batch_harness must be an object")
+    if harness.get("mutates_repository_state") is not False:
+        raise ValueError("spc_batch_harness.mutates_repository_state must be False")
+    h_summary = harness.get("summary")
+    if not isinstance(h_summary, dict):
+        raise ValueError("spc_batch_harness.summary must be an object")
+    if h_summary.get("all_samples_preserve_r3_false_r5_false_flight_false") is not True:
+        raise ValueError(
+            "spc_batch_harness.summary.all_samples_preserve_r3_false_r5_false_flight_false must be True"
+        )
+    adv_accepted = _require_nonneg_int(
+        h_summary.get("adversarial_samples_accepted"),
+        "spc_batch_harness.summary.adversarial_samples_accepted",
+    )
+    if adv_accepted != 0:
+        raise ValueError("adversarial_samples_accepted must be 0")
+    total_batches = _require_nonneg_int(
+        h_summary.get("total_batches"),
+        "spc_batch_harness.summary.total_batches",
+    )
+    evaluated_parts = harness.get("evaluated_parts")
+    adv_classes = harness.get("adversarial_attack_classes")
+    if not isinstance(evaluated_parts, list) or not evaluated_parts:
+        raise ValueError("spc_batch_harness.evaluated_parts must be a non-empty list")
+    if not isinstance(adv_classes, list) or not adv_classes:
+        raise ValueError("spc_batch_harness.adversarial_attack_classes must be a non-empty list")
+
+    lip = spc.get("tag_enclosure_lip_trade_table")
+    if not isinstance(lip, dict):
+        raise ValueError("tag_enclosure_lip_trade_table must be an object")
+    if lip.get("auto_applied") is not False or lip.get("cad_file_modified") is not False:
+        raise ValueError("tag_enclosure_lip_trade_table requires auto_applied == False and cad_file_modified == False")
+    lip_rows = _require_nonneg_int(lip.get("row_count"), "tag_enclosure_lip_trade_table.row_count")
+    lip_clearing = _require_nonneg_int(
+        lip.get("clearing_row_count"),
+        "tag_enclosure_lip_trade_table.clearing_row_count",
+    )
+    if lip_clearing > lip_rows:
+        raise ValueError("clearing_row_count cannot exceed row_count")
+
+    pla_grams: float | None = None
+    base_geom = lip.get("baseline_geometry")
+    if base_geom is not None:
+        if not isinstance(base_geom, dict):
+            raise ValueError("tag_enclosure_lip_trade_table.baseline_geometry must be an object")
+        if "baseline_r2_slicer_pla_grams" in base_geom:
+            pla_grams = _require_finite_decimal_float(
+                base_geom.get("baseline_r2_slicer_pla_grams"),
+                "baseline_r2_slicer_pla_grams",
+            )
+            if pla_grams <= 0.0:
+                raise ValueError("baseline_r2_slicer_pla_grams must be > 0")
+
+    raw_scenario = spc.get("scenario_id")
+    if raw_scenario is None:
+        scenario_id = "settlement-007"
+    elif (
+        isinstance(raw_scenario, str)
+        and raw_scenario.strip()
+        and _is_printable_ascii(raw_scenario.strip())
+    ):
+        scenario_id = raw_scenario.strip()[:64]
+    else:
+        raise ValueError("scenario_id must be a non-empty printable ASCII string")
+
+    anchors: dict[str, Any] = {
+        "fmd_lip_clearing_rows": lip_clearing,
+        "fmd_lip_trade_rows": lip_rows,
+        "fmd_spc_adversarial_accepted": adv_accepted,
+        "fmd_spc_adversarial_classes": len(adv_classes),
+        "fmd_spc_evaluated_parts": len(evaluated_parts),
+        "fmd_spc_total_batches": total_batches,
+    }
+    metadata: dict[str, Any] = {
+        "hardware_readiness": hardware_readiness,
+        "scenario_id": scenario_id,
+        "spc_schema": _ascii_safe(spc["schema"]),
+    }
+    if pla_grams is not None:
+        anchors["drone_tag_enclosure_pla_g"] = pla_grams
+        metadata["baseline_geometry"] = {"baseline_r2_slicer_pla_grams": pla_grams}
+    return anchors, metadata
+
+
+def parse_follow_me_drone_ops(ops: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for follow-me-drone-agent operations-contribution.json."""
+    if not isinstance(ops, dict):
+        raise ValueError(f"ops root must be a JSON object, got {type(ops).__name__}")
+    if ops.get("schema") != "operations-contribution/5":
+        raise ValueError(f"unexpected ops schema {_short_repr(ops.get('schema'))}")
+    gates = ops.get("gates")
+    tasks = ops.get("tasks")
+    capabilities = ops.get("capabilities")
+    if not (isinstance(gates, list) and isinstance(tasks, list) and isinstance(capabilities, list)):
+        raise ValueError("operations-contribution requires gates, tasks, and capabilities lists")
+    anchors: dict[str, Any] = {
+        "fmd_ops_capability_count": len(capabilities),
+        "fmd_ops_gate_count": len(gates),
+        "fmd_ops_task_count": len(tasks),
+    }
+    metadata: dict[str, Any] = {
+        "ops_schema": _ascii_safe(ops["schema"]),
+    }
+    return anchors, metadata
+
+
+def parse_follow_me_drone_docs(spc: Any, ops: Any = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed combined validator for follow-me-drone-agent SPC + optional operations docs."""
+    anchors, metadata = parse_follow_me_drone_spc(spc)
+    if ops is not None:
+        ops_anchors, ops_meta = parse_follow_me_drone_ops(ops)
+        anchors.update(ops_anchors)
+        metadata.update(ops_meta)
+    return anchors, metadata
+
+
+def _require_dwpm_status_boundary(doc: dict[str, Any], label: str) -> None:
+    sb = doc.get("status_boundary")
+    if not isinstance(sb, dict):
+        raise ValueError(f"{label} missing status_boundary")
+    if sb.get("simulation_only") is not True:
+        raise ValueError(f"{label} requires simulation_only == True")
+    if sb.get("human_review_required") is not True:
+        raise ValueError(f"{label} requires human_review_required == True")
+    for flag in ("physical_operation_authorized", "manufacturing_release", "veterinary_or_animal_tested"):
+        if sb.get(flag) is not False:
+            raise ValueError(f"{label} requires {flag} == False")
+
+
+def parse_dwpm_home_fit(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for dog-walk-potty-machines machines/home-fit-summary.json."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"home-fit-summary root must be a JSON object, got {type(doc).__name__}")
+    if doc.get("schema") != "dog-walk-potty-machines/home-fit/1":
+        raise ValueError(f"unexpected home-fit schema {_short_repr(doc.get('schema'))}")
+    _require_dwpm_status_boundary(doc, "home-fit-summary.json")
+
+    machines = doc.get("machines")
+    if not isinstance(machines, list) or not machines:
+        raise ValueError("home-fit-summary requires non-empty machines list")
+    tier_summary = doc.get("tier_summary")
+    if not isinstance(tier_summary, dict):
+        raise ValueError("home-fit-summary requires tier_summary object")
+    tier_a = tier_summary.get("Tier A", [])
+    tier_b = tier_summary.get("Tier B", [])
+    tier_c = tier_summary.get("Tier C", [])
+    if not (isinstance(tier_a, list) and isinstance(tier_b, list) and isinstance(tier_c, list)):
+        raise ValueError("home-fit-summary tier_summary entries must be lists")
+
+    machine_ids = sorted(
+        mid
+        for m in machines
+        if isinstance(m, dict)
+        for mid in (ascii_safe(m.get("id") or m.get("machine_id") or "", 32),)
+        if mid
+    )
+    anchors: dict[str, Any] = {
+        "dwpm_machine_count": len(machines),
+        "dwpm_tier_a_count": len(tier_a),
+        "dwpm_tier_b_count": len(tier_b),
+        "dwpm_tier_c_count": len(tier_c),
+    }
+    metadata: dict[str, Any] = {
+        "home_fit_schema": ascii_safe(doc["schema"]),
+        "machine_ids": machine_ids,
+        "tier_summary": {
+            ascii_safe(k, 32): [ascii_safe(item, 32) for item in v if isinstance(item, str)]
+            for k, v in sorted(
+                (item for item in tier_summary.items() if isinstance(item[0], str) and isinstance(item[1], list))
+            )
+        },
+    }
+    return anchors, metadata
+
+
+def parse_dwpm_safety_hil(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for dog-walk-potty-machines machines/safety-hil-report.json."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"safety-hil-report root must be a JSON object, got {type(doc).__name__}")
+    if doc.get("schema") != "dog-walk-potty-machines/safety-hil/1":
+        raise ValueError(f"unexpected safety-hil schema {_short_repr(doc.get('schema'))}")
+    _require_dwpm_status_boundary(doc, "safety-hil-report.json")
+    if doc.get("hardware_status") != "unmeasured":
+        raise ValueError("safety-hil-report requires hardware_status == 'unmeasured'")
+    hil_meas = doc.get("bench_measurements")
+    if not isinstance(hil_meas, list) or len(hil_meas) != 0:
+        raise ValueError("safety-hil-report requires empty bench_measurements while unmeasured")
+
+    hil_scenarios = _require_nonneg_int(doc.get("scenario_count"), "hil.scenario_count")
+    hil_passed = _require_nonneg_int(doc.get("passed_count"), "hil.passed_count")
+    hil_tick_ms = _require_nonneg_int(doc.get("tick_resolution_ms"), "hil.tick_resolution_ms")
+    if hil_passed > hil_scenarios:
+        raise ValueError("safety-hil-report passed_count cannot exceed scenario_count")
+    if hil_tick_ms <= 0:
+        raise ValueError("safety-hil-report tick_resolution_ms must be > 0")
+
+    anchors: dict[str, Any] = {
+        "dwpm_bench_measurement_count": len(hil_meas),
+        "dwpm_hil_passed_count": hil_passed,
+        "dwpm_hil_scenario_count": hil_scenarios,
+        "dwpm_hil_tick_resolution_ms": hil_tick_ms,
+    }
+    metadata: dict[str, Any] = {
+        "overall_simulation_verdict": _ascii_safe(doc.get("overall_simulation_verdict", ""), 80),
+        "safety_hil_schema": _ascii_safe(doc["schema"]),
+    }
+    return anchors, metadata
+
+
+def parse_dwpm_ctp_rig(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for dog-walk-potty-machines machines/ctp-test-rig-summary.json."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"ctp-test-rig-summary root must be a JSON object, got {type(doc).__name__}")
+    if doc.get("schema") != "dog-walk-potty-machines/ctp-test-rig/1":
+        raise ValueError(f"unexpected ctp-test-rig schema {_short_repr(doc.get('schema'))}")
+    _require_dwpm_status_boundary(doc, "ctp-test-rig-summary.json")
+    if doc.get("hardware_status") != "unmeasured":
+        raise ValueError("ctp-test-rig-summary requires hardware_status == 'unmeasured'")
+    if doc.get("simulation_rehearsal_only") is not True:
+        raise ValueError("ctp-test-rig-summary requires simulation_rehearsal_only == True")
+    if "bench_measurements" in doc:
+        ctp_meas = doc.get("bench_measurements")
+        if not isinstance(ctp_meas, list) or len(ctp_meas) != 0:
+            raise ValueError("ctp-test-rig-summary requires empty bench_measurements while unmeasured")
+    fixtures = doc.get("fixtures")
+    protocols = doc.get("ctp_protocol_matrix")
+    if not isinstance(fixtures, list) or not isinstance(protocols, list):
+        raise ValueError("ctp-test-rig-summary fixtures and ctp_protocol_matrix must be lists")
+
+    anchors: dict[str, Any] = {
+        "dwpm_ctp_fixture_count": len(fixtures),
+        "dwpm_ctp_protocol_count": len(protocols),
+    }
+    metadata: dict[str, Any] = {
+        "ctp_rig_schema": _ascii_safe(doc["schema"]),
+    }
+    return anchors, metadata
+
+
+def parse_dog_walk_potty_machines_docs(
+    home_fit: Any,
+    hil: Any,
+    ctp: Any,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed combined validator for all three dog-walk-potty-machines documents."""
+    hf_anchors, hf_meta = parse_dwpm_home_fit(home_fit)
+    hil_anchors, hil_meta = parse_dwpm_safety_hil(hil)
+    ctp_anchors, ctp_meta = parse_dwpm_ctp_rig(ctp)
+    anchors = {**hf_anchors, **hil_anchors, **ctp_anchors}
+    metadata = {**hf_meta, **hil_meta, **ctp_meta}
+    return anchors, metadata
+
+
+def parse_aerial_workload_audit(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for aerial-workload-study multiday-recovery-and-16orbit-leo-audit.json."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"audit root must be a JSON object, got {type(doc).__name__}")
+    if doc.get("schema") != "aerial-multiday-recovery-and-16orbit-leo-audit/1":
+        raise ValueError(f"unexpected audit schema {_short_repr(doc.get('schema'))}")
+
+    for flag in (
+        "construction_authorized",
+        "controls_flight",
+        "controls_robot",
+        "habitability_assessed",
+        "physical_flight_ready",
+        "physical_operation_authorized",
+    ):
+        if doc.get(flag) is not False:
+            raise ValueError(f"audit requires {flag} == False")
+    if doc.get("human_review_still_required") is not True:
+        raise ValueError("audit requires human_review_still_required == True")
+
+    summary = doc.get("summary")
+    if not isinstance(summary, dict):
+        raise ValueError("audit requires summary object")
+    if summary.get("software_auto_clears_unconfirmed_or_overdue") is not False:
+        raise ValueError("summary requires software_auto_clears_unconfirmed_or_overdue == False")
+
+    leo_collisions = _require_nonneg_int(
+        summary.get("leo_16orbit_eclipse_collisions"), "summary.leo_16orbit_eclipse_collisions"
+    )
+    leo_downlinks = _require_nonneg_int(
+        summary.get("leo_16orbit_s0_downlink_count_per_day"), "summary.leo_16orbit_s0_downlink_count_per_day"
+    )
+    day2_drain_min = _require_nonneg_int(
+        summary.get("day2_full_backlog_drain_minutes"), "summary.day2_full_backlog_drain_minutes"
+    )
+    peak_review_min = _require_nonneg_int(
+        summary.get("peak_crew_review_minutes_per_day"), "summary.peak_crew_review_minutes_per_day"
+    )
+    unmitigated = _require_nonneg_int(
+        summary.get("total_unmitigated_collisions"), "summary.total_unmitigated_collisions"
+    )
+
+    anchors: dict[str, Any] = {
+        "aws_day2_backlog_drain_minutes": day2_drain_min,
+        "aws_leo_16orbit_downlinks_per_day": leo_downlinks,
+        "aws_leo_16orbit_eclipse_collisions": leo_collisions,
+        "aws_peak_crew_review_minutes_per_day": peak_review_min,
+        "aws_total_unmitigated_collisions": unmitigated,
+    }
+    metadata: dict[str, Any] = {
+        "audit_schema": _ascii_safe(doc["schema"]),
+        "peak_crew_review_day": _ascii_safe(summary.get("peak_crew_review_day", ""), 64),
+    }
+    return anchors, metadata
+
+
+def parse_aerial_workload_preflight(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for aerial-workload-study examples/settlement-preflight/settlement-007.json."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"preflight root must be a JSON object, got {type(doc).__name__}")
+    if doc.get("schema") != "synthetic-aerial-settlement-preflight/2":
+        raise ValueError(f"unexpected preflight schema {_short_repr(doc.get('schema'))}")
+
+    for flag in (
+        "construction_authorized",
+        "controls_flight",
+        "controls_robot",
+        "physical_operation_authorized",
+        "resolves_human_gate",
+        "site_approved",
+        "software_auto_clears_unconfirmed_or_overdue",
+        "unsafe_io",
+    ):
+        if doc.get(flag) is not False:
+            raise ValueError(f"preflight requires {flag} == False")
+    for flag in ("valid", "synthetic", "human_review_still_required"):
+        if doc.get(flag) is not True:
+            raise ValueError(f"preflight requires {flag} == True")
+
+    err_count = _require_nonneg_int(doc.get("error_count"), "preflight.error_count")
+    pin_count = _require_nonneg_int(doc.get("pin_count"), "preflight.pin_count")
+    pin_failures = _require_nonneg_int(doc.get("pin_failures"), "preflight.pin_failures")
+    if err_count != 0 or pin_failures != 0:
+        raise ValueError("preflight requires error_count == 0 and pin_failures == 0")
+    checks = doc.get("checks")
+    if not isinstance(checks, dict) or not checks:
+        raise ValueError("preflight requires non-empty checks object")
+    if not all(isinstance(k, str) and v == "pass" for k, v in checks.items()):
+        raise ValueError("preflight requires all checks == 'pass'")
+
+    anchors: dict[str, Any] = {
+        "aws_preflight_check_count": len(checks),
+        "aws_preflight_error_count": err_count,
+        "aws_preflight_pin_count": pin_count,
+    }
+    metadata: dict[str, Any] = {
+        "preflight_schema": ascii_safe(doc["schema"]),
+        "settlement": ascii_safe(doc.get("settlement"), 16) or "007",
+    }
+    return anchors, metadata
+
+
+def parse_aerial_workload_study_docs(
+    audit_doc: Any,
+    preflight_doc: Any,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed combined validator for aerial-workload-study audit + preflight docs."""
+    audit_anchors, audit_meta = parse_aerial_workload_audit(audit_doc)
+    pre_anchors, pre_meta = parse_aerial_workload_preflight(preflight_doc)
+    return {**audit_anchors, **pre_anchors}, {**audit_meta, **pre_meta}

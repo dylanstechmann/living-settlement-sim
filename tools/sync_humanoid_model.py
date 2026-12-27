@@ -18,11 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
-import os
 import re
-import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -37,6 +33,18 @@ from hub.json_guard import loads_bounded  # noqa: E402
 from tools._sync_common import (  # noqa: E402
     _resolve_latest_suite_check_runs as _resolve_latest_suite_check_runs,
     check_github_commit_ci as check_github_commit_ci,
+    commit_exists_in_repo as commit_exists_in_repo,
+    fetch_remote_commit_into_bare as fetch_remote_commit_into_bare,
+    is_git_repo as is_git_repo,
+    is_hex as is_hex,
+    normalize_remote_fetch_ref as normalize_remote_fetch_ref,
+    read_git_blob as read_git_blob,
+    render_json as render_json,
+    resolve_source_commit_sha as resolve_source_commit_sha,
+    sha256_bytes as sha256_bytes,
+    validate_git_ref as validate_git_ref,
+    validate_remote_target,
+    write_bytes_atomic as write_bytes_atomic,
 )
 
 SOURCE_REPO_NAME = "-".join(("humanoid", "robotics"))
@@ -75,29 +83,6 @@ GITHUB_REPO_URL_RE = re.compile(
 CiCheckerFn = Callable[[str, str], tuple[bool, str]]
 
 
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def is_hex(value: Any, length: int) -> bool:
-    return isinstance(value, str) and bool(re.fullmatch(rf"[0-9a-f]{{{length}}}", value))
-
-
-def render_json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
-
-
-def write_bytes_atomic(path: Path, payload: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    try:
-        tmp_path.write_bytes(payload)
-        os.replace(tmp_path, path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
 def validate_payload_hygiene(rel_label: str, raw: bytes) -> None:
     if len(raw) == 0:
         raise ValueError(f"Empty artifact: {rel_label}")
@@ -119,35 +104,8 @@ def validate_payload_hygiene(rel_label: str, raw: bytes) -> None:
             raise ValueError(f"Expected <mujoco> root element in {rel_label}, got <{root.tag}>")
 
 
-def validate_git_ref(ref: str) -> str:
-    cleaned = ref.strip()
-    if not cleaned or cleaned != ref:
-        raise ValueError(f"Invalid git ref: {ref!r}")
-    if cleaned.startswith("-") or "\x00" in cleaned or any(ch.isspace() for ch in cleaned):
-        raise ValueError(f"Invalid git ref: {ref!r}")
-    return cleaned
-
-
-def normalize_remote_fetch_ref(ref: str) -> str:
-    validated = validate_git_ref(ref)
-    if validated.startswith("refs/remotes/origin/"):
-        normalized = validated[len("refs/remotes/origin/") :]
-    elif validated.startswith("origin/"):
-        normalized = validated[len("origin/") :]
-    else:
-        normalized = validated
-    return validate_git_ref(normalized)
-
-
 def validate_remote_url(url: str) -> str:
-    if not isinstance(url, str):
-        raise ValueError("Invalid remote URL")
-    cleaned = url.strip()
-    if not cleaned or cleaned != url:
-        raise ValueError(f"Invalid remote URL: {url!r}")
-    if cleaned.startswith("-") or "\x00" in cleaned or "\r" in cleaned or "\n" in cleaned:
-        raise ValueError(f"Invalid remote URL: {url!r}")
-    return cleaned
+    return validate_remote_target(url, kind="remote URL")
 
 
 def parse_github_owner_repo(remote_url: str) -> tuple[str, str] | None:
@@ -155,130 +113,6 @@ def parse_github_owner_repo(remote_url: str) -> tuple[str, str] | None:
     if m is None:
         return None
     return m.group(1), m.group(2)
-
-
-def fetch_remote_commit_into_bare(bare_dir: Path, remote_url: str, ref: str) -> str:
-    validated_url = validate_remote_url(remote_url)
-    normalized_ref = normalize_remote_fetch_ref(ref)
-    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-
-    init_proc = subprocess.run(
-        ["git", "-C", str(bare_dir), "init", "--bare", "--quiet"],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=git_env,
-    )
-    if init_proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed to initialize temporary bare git cache for {SOURCE_REPO_NAME}: {init_proc.stderr.strip()}"
-        )
-
-    fetch_proc = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(bare_dir),
-            "-c",
-            "protocol.version=2",
-            "fetch",
-            "--depth=1",
-            "--no-tags",
-            validated_url,
-            normalized_ref,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=git_env,
-    )
-    if fetch_proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed to fetch remote ref {normalized_ref!r} for {SOURCE_REPO_NAME}: {fetch_proc.stderr.strip()}"
-        )
-
-    rev_proc = subprocess.run(
-        ["git", "-C", str(bare_dir), "rev-parse", "--verify", "FETCH_HEAD^{commit}"],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=git_env,
-    )
-    if rev_proc.returncode != 0:
-        raise RuntimeError(f"Failed to resolve FETCH_HEAD commit for {SOURCE_REPO_NAME}: {rev_proc.stderr.strip()}")
-    sha = rev_proc.stdout.strip().lower()
-    if not is_hex(sha, 40) or sha == ZERO_GIT_SHA:
-        raise RuntimeError(f"Unexpected fetched commit SHA for {SOURCE_REPO_NAME}: {sha!r}")
-    return sha
-
-
-def is_git_repo(source_dir: Path) -> bool:
-    if not source_dir.is_dir():
-        return False
-    inside = subprocess.run(
-        ["git", "-C", str(source_dir), "rev-parse", "--is-inside-work-tree"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if inside.returncode != 0 or inside.stdout.strip() != "true":
-        return False
-    toplevel = subprocess.run(
-        ["git", "-C", str(source_dir), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if toplevel.returncode != 0:
-        return False
-    try:
-        return Path(toplevel.stdout.strip()).resolve() == source_dir.resolve()
-    except OSError:
-        return False
-
-
-def resolve_source_commit_sha(source_dir: Path, ref: str = "HEAD") -> str:
-    validated_ref = validate_git_ref(ref)
-    if not is_git_repo(source_dir):
-        raise RuntimeError(f"Source path is not a valid git repository root: {source_dir.name}")
-    proc = subprocess.run(
-        ["git", "-C", str(source_dir), "rev-parse", "--verify", f"{validated_ref}^{{commit}}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed to resolve git ref {validated_ref!r} in {source_dir.name}: {proc.stderr.strip()}"
-        )
-    sha = proc.stdout.strip().lower()
-    if not is_hex(sha, 40) or sha == ZERO_GIT_SHA:
-        raise RuntimeError(f"Unexpected git commit SHA from {source_dir.name}: {sha!r}")
-    return sha
-
-
-def commit_exists_in_repo(source_dir: Path, commit_sha: str) -> bool:
-    if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
-        return False
-    proc = subprocess.run(
-        ["git", "-C", str(source_dir), "cat-file", "-e", f"{commit_sha}^{{commit}}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return proc.returncode == 0
-
-
-def read_git_blob(source_dir: Path, commit_sha: str, repo_rel: str) -> bytes:
-    proc = subprocess.run(
-        ["git", "-C", str(source_dir), "show", f"{commit_sha}:{repo_rel}"],
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"Missing git object {commit_sha[:12]}:{repo_rel} in {source_dir.name}: {err}")
-    return proc.stdout
 
 
 def _existing_anthro_pin_valid(dest: Path) -> str | None:
@@ -355,7 +189,7 @@ def run_sync_detailed(
         if remote:
             with tempfile.TemporaryDirectory(prefix="anthro-remote-sync-") as tmp_bare:
                 bare_dir = Path(tmp_bare)
-                commit_sha = fetch_remote_commit_into_bare(bare_dir, remote_url, ref)
+                commit_sha = fetch_remote_commit_into_bare(bare_dir, remote_url, ref, SOURCE_REPO_NAME)
                 if require_green_ci:
                     if ci_checker is not None:
                         ci_ok, ci_detail = ci_checker(SOURCE_REPO_NAME, commit_sha)
@@ -505,7 +339,7 @@ def run_check(
         errors.append(f"{MODEL_MANIFEST_REL}: source_repo={pin.get('source_repo')!r} != {source_repo_label!r}")
     commit_sha = pin.get("source_commit_sha")
     if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
-        errors.append(f"{MODEL_MANIFEST_REL}: invalid 40-hex source_commit_sha={commit_sha!r}")
+        errors.append(f"{MODEL_MANIFEST_REL}: invalid lowercase 40-hex source_commit_sha={commit_sha!r}")
 
     files_map = pin.get("files")
     expected_keys = sorted(dest_rel for dest_rel, _src_rel in SYNC_FILES)

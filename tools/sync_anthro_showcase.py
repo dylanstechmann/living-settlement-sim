@@ -251,7 +251,7 @@ def run_sync_detailed(
         if remote:
             with tempfile.TemporaryDirectory(prefix="anthro-showcase-sync-") as tmp_bare:
                 bare_dir = Path(tmp_bare)
-                commit_sha = shm.fetch_remote_commit_into_bare(bare_dir, remote_url, ref)
+                commit_sha = shm.fetch_remote_commit_into_bare(bare_dir, remote_url, ref, SOURCE_REPO_NAME)
                 if require_green_ci:
                     if ci_checker is not None:
                         ci_ok, ci_detail = ci_checker(SOURCE_REPO_NAME, commit_sha)
@@ -427,7 +427,7 @@ def run_check(
 
     commit_sha = pin.get("source_commit_sha")
     if not shm.is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
-        errors.append(f"{SHOWCASE_PIN_REL}: invalid 40-hex source_commit_sha={commit_sha!r}")
+        errors.append(f"{SHOWCASE_PIN_REL}: invalid lowercase 40-hex source_commit_sha={commit_sha!r}")
 
     if pin_raw != shm.render_json(pin).encode("ascii"):
         errors.append(f"{SHOWCASE_PIN_REL}: non-canonical JSON formatting")

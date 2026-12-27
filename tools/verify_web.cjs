@@ -3373,6 +3373,145 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     await page.evaluate(() => window.__LIVING_SETTLEMENT__.setQuality('medium'));
     await waitFrames(page, 200);
 
+    // 14. Milestone 14-17 Offline Pinned-Lab Evidence Cards & LabWorkbenchPanel Offline Summary
+    const pinnedSnap = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getPinnedEvidenceSummary());
+    assert(
+      pinnedSnap &&
+        pinnedSnap.pinnedLabCount === 12 &&
+        pinnedSnap.cardCount === 5 &&
+        pinnedSnap.allCardsPopulated === true &&
+        pinnedSnap.allCardsPureAscii === true &&
+        pinnedSnap.allCardsResolved === true &&
+        pinnedSnap.workbenchHeaderMatchesPinnedCount === true &&
+        typeof pinnedSnap.workbenchHeader === 'string' &&
+        pinnedSnap.workbenchHeader.includes('12 PINNED LABS') &&
+        pinnedSnap.workbenchSummaryNonEmpty === true &&
+        pinnedSnap.workbenchSummaryPureAscii === true &&
+        pinnedSnap.workbenchSummaryHasUnpinnedFallback === false,
+      `Pass C: getPinnedEvidenceSummary() verification failed: ${JSON.stringify(pinnedSnap)}`
+    );
+    const requiredCardSubstrings = {
+      BioprintPinnedEvidenceLabel: ['bioprinting-workbench'],
+      RegenPinnedEvidenceLabel: ['regen-workbench', 'anagen'],
+      WombPinnedEvidenceLabel: [
+        'artificial-womb-models',
+        'reversible-iris-color-change',
+        'base-editing-hub',
+        'geroscience-compound-atlas',
+        '28 records',
+        'human_admin: false',
+      ],
+      AnimalPenPinnedLabel: ['dog-walk-potty-machines'],
+      SatDeskPinnedLabel: [
+        'uniStemCourseSimulators',
+        '22 degree tracks (4 mission, 18 discipline)',
+        '98 mapped courses',
+        'aerial-workload-study',
+        'follow-me-drone-agent',
+      ],
+    };
+    for (const [cardLbl, needles] of Object.entries(requiredCardSubstrings)) {
+      const cardMeta = pinnedSnap.cards && pinnedSnap.cards[cardLbl];
+      const txt = cardMeta && typeof cardMeta.text === 'string' ? cardMeta.text : '';
+      assert(
+        cardMeta &&
+          cardMeta.nonEmpty === true &&
+          cardMeta.pureAscii === true &&
+          cardMeta.hasUnavailableFallback === false &&
+          Number(cardMeta.charLength) >= 40 &&
+          !txt.toLowerCase().includes('offline pin unavailable'),
+        `Pass C: pinned card ${cardLbl} failed check: ${JSON.stringify(cardMeta)}`
+      );
+      for (const needle of needles) {
+        assert(
+          txt.includes(needle),
+          `Pass C: pinned card ${cardLbl} missing expected anchor ${JSON.stringify(needle)}: ${txt}`
+        );
+      }
+    }
+    const regenCardText = String(pinnedSnap.cards.RegenPinnedEvidenceLabel.text || '');
+    assert(
+      !regenCardText.toLowerCase().includes('geroscience-compound-atlas'),
+      `Pass C: RegenPinnedEvidenceLabel violated anagen cross-atlas isolation: ${regenCardText}`
+    );
+
+    for (const [panelName, tabKey, expectedTab] of [
+      ['bio_labs', 'bioprinting', 0],
+      ['bio_labs', 'regen', 1],
+      ['bio_labs', 'womb', 2],
+    ]) {
+      const openedTab = await page.evaluate(
+        ([p, t]) => window.__LIVING_SETTLEMENT__.openPanel(p, t),
+        [panelName, tabKey]
+      );
+      assert(openedTab === true, `Pass C: openPanel(${panelName}, ${tabKey}) failed`);
+      await waitFrames(page, 180);
+      const stTab = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+      assert(
+        stTab.activePanel === 'bio_labs' && stTab.activePanelTab === expectedTab,
+        `Pass C: expected activePanel bio_labs tab ${expectedTab} for ${tabKey}, got ${stTab.activePanel}/${stTab.activePanelTab}`
+      );
+    }
+    const m17BioWingPinnedShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-22-m17-bio-wing-pinned-cards.png'
+    );
+
+    const openedActPen = await page.evaluate(() => window.__LIVING_SETTLEMENT__.openPanel('activities', 'animals'));
+    assert(openedActPen === true, 'Pass C: openPanel(activities, animals) failed');
+    await waitFrames(page, 180);
+    const stActPen = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      stActPen.activePanel === 'activities' && stActPen.activePanelTab === 0,
+      `Pass C: expected activePanel activities tab 0, got ${stActPen.activePanel}/${stActPen.activePanelTab}`
+    );
+
+    // Exercise panel alias + "pinned" tab (scrolls SatDeskPinnedCard into view) and whitespace tab preservation
+    const openedSatPin = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.openPanel('sat_desk', 'pinned')
+    );
+    assert(openedSatPin === true, 'Pass C: openPanel(sat_desk, pinned) failed');
+    await waitFrames(page, 260);
+    const stSatPin = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      stSatPin.activePanel === 'satellite_desk' && stSatPin.activePanelTab === 2,
+      `Pass C: expected activePanel satellite_desk tab 2 via alias sat_desk/pinned, got ${stSatPin.activePanel}/${stSatPin.activePanelTab}`
+    );
+    const openedSatWs = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.openPanel('satellite_desk', '   ')
+    );
+    assert(openedSatWs === true, 'Pass C: openPanel(satellite_desk, whitespace) failed');
+    const stSatWs = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(
+      stSatWs.activePanel === 'satellite_desk' && stSatWs.activePanelTab === 2,
+      `Pass C: whitespace tab unexpectedly reset satellite_desk tab to ${stSatWs.activePanelTab}`
+    );
+    const m17SatDeskPinnedShot = await captureAndVerify(
+      page,
+      opts.shotsDir,
+      'passC-23-m17-satdesk-pinned-cards.png'
+    );
+
+    const openedLabWb = await page.evaluate(() => window.__LIVING_SETTLEMENT__.openPanel('lab_workbench'));
+    assert(openedLabWb === true, 'Pass C: openPanel(lab_workbench) failed');
+    await waitFrames(page, 180);
+    const stLabWb = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    const labWbPinned = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getPinnedEvidenceSummary());
+    assert(
+      stLabWb.activePanel === 'lab_workbench' &&
+        stLabWb.activePanelTab === -1 &&
+        labWbPinned &&
+        labWbPinned.workbenchHeaderMatchesPinnedCount === true &&
+        labWbPinned.workbenchSummaryNonEmpty === true &&
+        labWbPinned.workbenchSummaryHasUnpinnedFallback === false,
+      `Pass C: lab_workbench offline summary failed: ${JSON.stringify(labWbPinned)}`
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
+    await waitFrames(page, 150);
+    const stAfterM17Close = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getState());
+    assert(stAfterM17Close.activePanel === '', 'Pass C: closePanels failed after M17 pinned cards check');
+
     guards.assertClean('Pass C (Desktop COOP/COEP MT)');
 
     return {
@@ -3574,6 +3713,17 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         offlineExportSimShaPinned: Boolean(offlineExportContribRes.res.sim_sha_pinned),
         downloadFnExposed: offlineExportContribRes.hasDownloadFn,
         offlineExportSafetyFlagsOk: true,
+      },
+      milestone14To17PinnedCards: {
+        pinnedLabCount: pinnedSnap.pinnedLabCount,
+        cardCount: pinnedSnap.cardCount,
+        allCardsPopulated: pinnedSnap.allCardsPopulated,
+        allCardsPureAscii: pinnedSnap.allCardsPureAscii,
+        allCardsResolved: pinnedSnap.allCardsResolved,
+        workbenchHeaderMatchesPinnedCount: pinnedSnap.workbenchHeaderMatchesPinnedCount,
+        workbenchSummaryHasUnpinnedFallback: pinnedSnap.workbenchSummaryHasUnpinnedFallback,
+        bioWingPinnedShotStats: m17BioWingPinnedShot.stats,
+        satDeskPinnedShotStats: m17SatDeskPinnedShot.stats,
       },
       errors: guards.counts(),
     };

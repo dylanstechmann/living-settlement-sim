@@ -1764,3 +1764,334 @@ def test_regen_workbench_live_feed_rejects_corrupt_primary_and_remote_exec(tmp_p
     bad_primary_with_fb = compute_repo_feed(spec, regen_repo)
     assert any(primary_rel in e for e in bad_primary_with_fb["errors"]), bad_primary_with_fb["errors"]
     assert bad_primary_with_fb["verified_anchors"] == {}
+
+
+def test_milestone17_shared_companion_validators_and_unistem_track_groups(tmp_path: Path) -> None:
+    from hub.companion_validators import (
+        parse_aerial_workload_audit,
+        parse_aerial_workload_preflight,
+        parse_dwpm_ctp_rig,
+        parse_dwpm_home_fit,
+        parse_dwpm_safety_hil,
+        parse_follow_me_drone_ops,
+        parse_follow_me_drone_spc,
+        parse_unistem_curriculum_map,
+    )
+    from hub.feeds import compute_repo_feed
+    from tools import sync_companion_labs
+
+    # 1. Wave 17/18 track_group validation & shared ASCII/length/duplicate enforcement across live feed & offline pin
+    valid_unistem: dict[str, Any] = {
+        "schema_version": "1.0",
+        "pathways": [
+            {"id": "pw-01", "course_ids": ["c-01", "c-02"]},
+            {"id": "pw-02", "course_ids": ["c-03"]},
+        ],
+        "alignment_maps": [{"id": "map-01"}],
+        "degree_tracks": [
+            {
+                "id": "track-mission-01",
+                "track_group": "mission",
+                "non_credential_disclaimer": "Self-study planning only; no academic credit.",
+                "foundation_course_ids": ["c-01"],
+                "core_course_ids": ["c-02"],
+                "advanced_or_queued_course_ids": ["c-04"],
+            },
+            {
+                "id": "track-discipline-01",
+                "track_group": "discipline",
+                "non_credential_disclaimer": "Self-study planning only; no academic credit.",
+                "foundation_course_ids": ["c-01"],
+                "core_course_ids": ["c-03"],
+                "advanced_or_queued_course_ids": [],
+            },
+        ],
+    }
+    anchors, meta = parse_unistem_curriculum_map(valid_unistem)
+    assert anchors == {
+        "unistem_alignment_map_count": 1,
+        "unistem_degree_track_count": 2,
+        "unistem_mapped_course_count": 4,
+        "unistem_pathway_count": 2,
+    }
+    assert meta["track_group_counts"] == {"discipline": 1, "mission": 1}
+
+    ext_anchors, ext_ds = sync_companion_labs._extract_unistem({"content/curriculum-map.json": valid_unistem})
+    assert ext_anchors == anchors
+    assert ext_ds["track_group_counts"] == {"discipline": 1, "mission": 1}
+    assert ext_ds["safety_boundaries"] == {
+        "academic_credit_or_equivalency_claimed": False,
+        "non_credential_planning_only": True,
+    }
+
+    # Single-group curriculum maps still emit zero-filled keys for every valid track_group
+    single_group_unistem = {
+        **valid_unistem,
+        "degree_tracks": [
+            {**valid_unistem["degree_tracks"][0], "track_group": "discipline"},
+            {**valid_unistem["degree_tracks"][1], "track_group": "discipline"},
+        ],
+    }
+    _, sg_meta = parse_unistem_curriculum_map(single_group_unistem)
+    assert sg_meta["track_group_counts"] == {"discipline": 2, "mission": 0}
+
+    # Mixed track_group presence reports count and offending track ID
+    mixed_tg_doc = {
+        **valid_unistem,
+        "degree_tracks": [
+            valid_unistem["degree_tracks"][0],
+            {k: v for k, v in valid_unistem["degree_tracks"][1].items() if k != "track_group"},
+        ],
+    }
+    with pytest.raises(ValueError, match=r"missing track_group on 1/2 track\(s\).*track-discipline-01"):
+        parse_unistem_curriculum_map(mixed_tg_doc)
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    uni_repo = init_temp_repo(ws, "uniStemCourseSimulators", {"content/curriculum-map.json": json.dumps(valid_unistem)})
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "uniStemCourseSimulators",
+                    hub_port=8705,
+                    zone_id="satellite_desk",
+                    feed_adapter="unistem_course_simulators",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    spec = reg.by_id["uniStemCourseSimulators"]
+    live_ok = compute_repo_feed(spec, uni_repo)
+    assert live_ok["errors"] == []
+    assert live_ok["verified_anchors"] == anchors
+    assert live_ok["data"]["track_group_counts"] == {"discipline": 1, "mission": 1}
+
+    bad_unistem_cases: list[dict[str, Any]] = [
+        # Invalid track_group value
+        {
+            **valid_unistem,
+            "degree_tracks": [{**valid_unistem["degree_tracks"][0], "track_group": "capstone"}],
+        },
+        # Mixed track_group presence (one track has it, another omits it)
+        mixed_tg_doc,
+        # Untrimmed / non-ASCII / over-length IDs and course IDs
+        {**valid_unistem, "pathways": [{"id": " pw-padded ", "course_ids": ["c-01"]}]},
+        {**valid_unistem, "pathways": [{"id": "pw-\u2014bad", "course_ids": ["c-01"]}]},
+        {**valid_unistem, "pathways": [{"id": "p" * 81, "course_ids": ["c-01"]}]},
+        {**valid_unistem, "pathways": [{"id": "pw-01", "course_ids": ["c-\x07"]}]},
+        {**valid_unistem, "pathways": [{"id": "pw-01", "course_ids": [123]}]},
+        # Duplicate pathway and degree_track IDs
+        {**valid_unistem, "pathways": [valid_unistem["pathways"][0], valid_unistem["pathways"][0]]},
+        {
+            **valid_unistem,
+            "degree_tracks": [valid_unistem["degree_tracks"][0], valid_unistem["degree_tracks"][0]],
+        },
+        # Non-ASCII disclaimer
+        {
+            **valid_unistem,
+            "degree_tracks": [
+                {**valid_unistem["degree_tracks"][0], "non_credential_disclaimer": "Not credit \u2014 bad"}
+            ],
+        },
+    ]
+    for bad_doc in bad_unistem_cases:
+        with pytest.raises(ValueError):
+            parse_unistem_curriculum_map(bad_doc)
+        with pytest.raises(ValueError):
+            sync_companion_labs._extract_unistem({"content/curriculum-map.json": bad_doc})
+        (uni_repo / "content/curriculum-map.json").write_text(json.dumps(bad_doc), encoding="utf-8")
+        bad_feed = compute_repo_feed(spec, uni_repo)
+        assert len(bad_feed["errors"]) >= 1
+        assert bad_feed["verified_anchors"] == {}
+
+    # 2. Every single-document shared parser directly rejects non-object roots
+    for parser_fn in (
+        parse_unistem_curriculum_map,
+        parse_follow_me_drone_spc,
+        parse_follow_me_drone_ops,
+        parse_dwpm_home_fit,
+        parse_dwpm_safety_hil,
+        parse_dwpm_ctp_rig,
+        parse_aerial_workload_audit,
+        parse_aerial_workload_preflight,
+    ):
+        for bad_root in (["not-an-object"], "bad", 42, None):
+            with pytest.raises(ValueError, match=r"root must be a JSON object"):
+                parser_fn(bad_root)
+
+
+def test_milestone17_ascii_safe_and_dwpm_strict_validation(tmp_path: Path) -> None:
+    from hub.companion_validators import (
+        GCA_SAFETY_BOUNDARIES,
+        ascii_safe,
+        parse_aerial_workload_audit,
+        parse_aerial_workload_preflight,
+        parse_dwpm_ctp_rig,
+        parse_dwpm_home_fit,
+        parse_dwpm_safety_hil,
+    )
+    from hub.feeds import compute_repo_feed
+
+    # 0. Exported safety-boundary constants are immutable MappingProxyType views
+    with pytest.raises(TypeError):
+        GCA_SAFETY_BOUNDARIES["simulation_only"] = False  # type: ignore[index]
+
+    # 1. ascii_safe scrubs C0/DEL control bytes and rejects non-str containers
+    assert ascii_safe("\x1b]52;c;abc\x07ok\x00\x7f", 64) == "?]52;c;abc?ok??"
+    assert "\x1b" not in ascii_safe("esc:\x1b[31mred\x1b[0m", 64)
+    assert "\x00" not in ascii_safe("nul:\x00tail", 64)
+    assert ascii_safe({"nested": "container"}, 64) == ""
+    assert ascii_safe(["a", "b"], 64) == ""
+    assert ascii_safe(12345, 64) == ""
+    assert ascii_safe("  hello\r\n\tworld  ", 64) == "hello   world"
+    assert len(ascii_safe("A" * 50000, 16)) == 16
+
+    # 2. peak_crew_review_day rejects non-str containers & scrubs ESC cleanly
+    audit_base = {
+        "schema": "aerial-multiday-recovery-and-16orbit-leo-audit/1",
+        "construction_authorized": False,
+        "controls_flight": False,
+        "controls_robot": False,
+        "habitability_assessed": False,
+        "human_review_still_required": True,
+        "physical_flight_ready": False,
+        "physical_operation_authorized": False,
+        "summary": {
+            "software_auto_clears_unconfirmed_or_overdue": False,
+            "leo_16orbit_eclipse_collisions": 0,
+            "leo_16orbit_s0_downlink_count_per_day": 14,
+            "day2_full_backlog_drain_minutes": 45,
+            "peak_crew_review_minutes_per_day": 30,
+            "total_unmitigated_collisions": 0,
+            "peak_crew_review_day": {"evil": "container"},
+        },
+    }
+    _, audit_meta_obj = parse_aerial_workload_audit(audit_base)
+    assert audit_meta_obj["peak_crew_review_day"] == ""
+    audit_esc = {**audit_base, "summary": {**audit_base["summary"], "peak_crew_review_day": "day-2\x1b[31m"}}
+    _, audit_meta_esc = parse_aerial_workload_audit(audit_esc)
+    assert "\x1b" not in audit_meta_esc["peak_crew_review_day"]
+
+    # 3. DWPM strict live/offline checks: bad schema, empty machines, tick_resolution_ms <= 0
+    sb_ok = {
+        "simulation_only": True,
+        "physical_operation_authorized": False,
+        "manufacturing_release": False,
+        "human_review_required": True,
+        "veterinary_or_animal_tested": False,
+    }
+    hf_bad_schema = {"schema": "wrong/1", "status_boundary": sb_ok, "machines": [{"id": "d01"}], "tier_summary": {}}
+    hf_empty_machines = {
+        "schema": "dog-walk-potty-machines/home-fit/1",
+        "status_boundary": sb_ok,
+        "machines": [],
+        "tier_summary": {},
+    }
+    hil_bad_schema = {
+        "schema": "wrong/1",
+        "status_boundary": sb_ok,
+        "hardware_status": "unmeasured",
+        "bench_measurements": [],
+        "scenario_count": 5,
+        "passed_count": 5,
+        "tick_resolution_ms": 1,
+    }
+    hil_zero_tick = {**hil_bad_schema, "schema": "dog-walk-potty-machines/safety-hil/1", "tick_resolution_ms": 0}
+    ctp_bad_schema = {
+        "schema": "wrong/1",
+        "status_boundary": sb_ok,
+        "hardware_status": "unmeasured",
+        "simulation_rehearsal_only": True,
+        "fixtures": [],
+        "ctp_protocol_matrix": [],
+    }
+    with pytest.raises(ValueError, match="unexpected home-fit schema"):
+        parse_dwpm_home_fit(hf_bad_schema)
+    with pytest.raises(ValueError, match="non-empty machines"):
+        parse_dwpm_home_fit(hf_empty_machines)
+    with pytest.raises(ValueError, match="unexpected safety-hil schema"):
+        parse_dwpm_safety_hil(hil_bad_schema)
+    with pytest.raises(ValueError, match="tick_resolution_ms must be > 0"):
+        parse_dwpm_safety_hil(hil_zero_tick)
+    with pytest.raises(ValueError, match="unexpected ctp-test-rig schema"):
+        parse_dwpm_ctp_rig(ctp_bad_schema)
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    dwpm_repo = init_temp_repo(
+        ws,
+        "dog-walk-potty-machines",
+        {
+            "machines/home-fit-summary.json": json.dumps(hf_empty_machines),
+            "machines/safety-hil-report.json": json.dumps(hil_zero_tick),
+            "machines/ctp-test-rig-summary.json": json.dumps(ctp_bad_schema),
+        },
+    )
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "dog-walk-potty-machines",
+                    hub_port=8716,
+                    zone_id="animal_pen",
+                    feed_adapter="dog_walk_potty_machines",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    feed = compute_repo_feed(reg.by_id["dog-walk-potty-machines"], dwpm_repo)
+    assert len(feed["errors"]) >= 3
+    assert feed["verified_anchors"] == {}
+
+    # 4. parse_dwpm_home_fit filters non-str/blank machine_ids and non-str tier_summary keys/items cleanly
+    hf_mixed = {
+        "schema": "dog-walk-potty-machines/home-fit/1",
+        "status_boundary": sb_ok,
+        "machines": [
+            {"id": "d01\x1b[31m"},
+            {"id": "   "},
+            {"id": {"evil": 1}},
+            {"machine_id": "d02"},
+        ],
+        "tier_summary": {
+            "Tier A": ["d01\x1b[0m", 123, {"bad": True}],
+            "Tier B": ["d02"],
+            "Tier C": [],
+            99: ["ignored-non-str-key"],
+        },
+    }
+    _, hf_mixed_meta = parse_dwpm_home_fit(hf_mixed)
+    assert hf_mixed_meta["machine_ids"] == ["d01?[31m", "d02"]
+    assert all("\x1b" not in m for m in hf_mixed_meta["machine_ids"])
+    assert hf_mixed_meta["tier_summary"]["Tier A"] == ["d01?[0m"]
+    assert 99 not in hf_mixed_meta["tier_summary"]
+
+    # 5. parse_aerial_workload_preflight falls back to "007" for missing/blank/non-str settlement and scrubs ESC
+    pre_base = {
+        "schema": "synthetic-aerial-settlement-preflight/2",
+        "construction_authorized": False,
+        "controls_flight": False,
+        "controls_robot": False,
+        "physical_operation_authorized": False,
+        "resolves_human_gate": False,
+        "site_approved": False,
+        "software_auto_clears_unconfirmed_or_overdue": False,
+        "unsafe_io": False,
+        "valid": True,
+        "synthetic": True,
+        "human_review_still_required": True,
+        "error_count": 0,
+        "pin_count": 11,
+        "pin_failures": 0,
+        "checks": {"c1": "pass"},
+    }
+    for fallback_val in (None, "   ", {"evil": 1}):
+        _, pre_meta = parse_aerial_workload_preflight({**pre_base, "settlement": fallback_val})
+        assert pre_meta["settlement"] == "007"
+    _, pre_esc = parse_aerial_workload_preflight({**pre_base, "settlement": "007\x1b[31m"})
+    assert "\x1b" not in pre_esc["settlement"]

@@ -18,12 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
-import math
-import os
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -34,12 +29,40 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from hub.companion_validators import (  # noqa: E402
+    AWS_SAFETY_BOUNDARIES,
+    DWPM_SAFETY_BOUNDARIES,
+    FMD_SAFETY_BOUNDARIES,
     GCA_REQUIRED_STATUS as GCA_REQUIRED_STATUS,
+    GCA_SAFETY_BOUNDARIES,
+    UNISTEM_SAFETY_BOUNDARIES,
+    ascii_safe as _ascii_safe,
     contains_forbidden_slug,
+    is_printable_ascii as _is_printable_ascii,
+    parse_aerial_workload_study_docs,
+    parse_dog_walk_potty_machines_docs,
+    parse_follow_me_drone_docs,
     parse_geroscience_compound_atlas_catalog,
+    parse_unistem_curriculum_map,
+    require_finite_float as _require_finite_float,
+    require_nonneg_int as _require_nonneg_int,
 )
 from hub.json_guard import loads_bounded  # noqa: E402
-from tools._sync_common import check_github_commit_ci as check_github_commit_ci  # noqa: E402
+from tools._sync_common import (  # noqa: E402
+    check_github_commit_ci as check_github_commit_ci,
+    commit_exists_in_repo as commit_exists_in_repo,
+    fetch_remote_commit_into_bare as fetch_remote_commit_into_bare,
+    git_blob_exists as git_blob_exists,
+    is_git_repo as is_git_repo,
+    is_hex as is_hex,
+    normalize_remote_fetch_ref as normalize_remote_fetch_ref,
+    read_git_blob as read_git_blob,
+    render_json as render_json,
+    resolve_source_commit_sha as resolve_source_commit_sha,
+    sha256_bytes as sha256_bytes,
+    validate_git_ref as validate_git_ref,
+    validate_remote_target as validate_remote_target,
+    write_bytes_atomic as write_bytes_atomic,
+)
 
 DEFAULT_WORKSPACE_DIR = REPO_ROOT.parent
 DEFAULT_REMOTE_BASE = "https://github.com/dylanstechmann"
@@ -63,29 +86,6 @@ GITHUB_OWNER_BASE_RE = re.compile(
 )
 
 CiCheckerFn = Callable[[str, str], tuple[bool, str]]
-
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def is_hex(value: Any, length: int) -> bool:
-    return isinstance(value, str) and bool(re.fullmatch(rf"[0-9a-f]{{{length}}}", value))
-
-
-def render_json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
-
-
-def write_bytes_atomic(path: Path, payload: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
-    try:
-        tmp_path.write_bytes(payload)
-        os.replace(tmp_path, path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
 
 
 def _has_host_path(text: str) -> bool:
@@ -139,37 +139,6 @@ def parse_upstream_json(rel_label: str, raw: bytes) -> dict[str, Any]:
     return parsed
 
 
-def validate_git_ref(ref: str) -> str:
-    cleaned = ref.strip()
-    if not cleaned or cleaned != ref:
-        raise ValueError(f"Invalid git ref: {ref!r}")
-    if cleaned.startswith("-") or "\x00" in cleaned or any(ch.isspace() for ch in cleaned):
-        raise ValueError(f"Invalid git ref: {ref!r}")
-    return cleaned
-
-
-def normalize_remote_fetch_ref(ref: str) -> str:
-    validated = validate_git_ref(ref)
-    if validated.startswith("refs/remotes/origin/"):
-        normalized = validated[len("refs/remotes/origin/") :]
-    elif validated.startswith("origin/"):
-        normalized = validated[len("origin/") :]
-    else:
-        normalized = validated
-    return validate_git_ref(normalized)
-
-
-def validate_remote_target(target: str) -> str:
-    if not isinstance(target, str):
-        raise ValueError("Invalid remote target")
-    cleaned = target.strip()
-    if not cleaned or cleaned != target:
-        raise ValueError(f"Invalid remote target: {target!r}")
-    if cleaned.startswith("-") or "\x00" in cleaned or "\r" in cleaned or "\n" in cleaned:
-        raise ValueError(f"Invalid remote target: {target!r}")
-    return cleaned
-
-
 def resolve_repo_remote_url(remote_base: str, repo_id: str) -> str:
     base = validate_remote_target(remote_base)
     if base.startswith(("https://", "http://", "ssh://", "git://", "git@")):
@@ -200,182 +169,6 @@ def parse_github_owner_from_base(remote_base: str) -> str | None:
     if m is None:
         return None
     return m.group(1)
-
-
-def fetch_remote_commit_into_bare(bare_dir: Path, remote_url: str, ref: str, label: str) -> str:
-    validated_url = validate_remote_target(remote_url)
-    normalized_ref = normalize_remote_fetch_ref(ref)
-    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-
-    init_proc = subprocess.run(
-        ["git", "-C", str(bare_dir), "init", "--bare", "--quiet"],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=git_env,
-    )
-    if init_proc.returncode != 0:
-        raise RuntimeError(f"Failed to initialize temporary bare git cache for {label}: {init_proc.stderr.strip()}")
-
-    fetch_proc = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(bare_dir),
-            "-c",
-            "protocol.version=2",
-            "fetch",
-            "--depth=1",
-            "--no-tags",
-            validated_url,
-            normalized_ref,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=git_env,
-    )
-    if fetch_proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed to fetch remote ref {normalized_ref!r} for {label}: {fetch_proc.stderr.strip()}"
-        )
-
-    rev_proc = subprocess.run(
-        ["git", "-C", str(bare_dir), "rev-parse", "--verify", "FETCH_HEAD^{commit}"],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=git_env,
-    )
-    if rev_proc.returncode != 0:
-        raise RuntimeError(f"Failed to resolve FETCH_HEAD commit for {label}: {rev_proc.stderr.strip()}")
-    sha = rev_proc.stdout.strip().lower()
-    if not is_hex(sha, 40) or sha == ZERO_GIT_SHA:
-        raise RuntimeError(f"Unexpected fetched commit SHA for {label}: {sha!r}")
-    return sha
-
-
-def is_git_repo(source_dir: Path) -> bool:
-    if not source_dir.is_dir():
-        return False
-    inside = subprocess.run(
-        ["git", "-C", str(source_dir), "rev-parse", "--is-inside-work-tree"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if inside.returncode != 0 or inside.stdout.strip() != "true":
-        return False
-    toplevel = subprocess.run(
-        ["git", "-C", str(source_dir), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if toplevel.returncode != 0:
-        return False
-    try:
-        return Path(toplevel.stdout.strip()).resolve() == source_dir.resolve()
-    except OSError:
-        return False
-
-
-def resolve_source_commit_sha(source_dir: Path, ref: str) -> str:
-    validated_ref = validate_git_ref(ref)
-    if not is_git_repo(source_dir):
-        raise RuntimeError(f"Source path is not a valid git repository root: {source_dir.name}")
-    proc = subprocess.run(
-        ["git", "-C", str(source_dir), "rev-parse", "--verify", f"{validated_ref}^{{commit}}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed to resolve git ref {validated_ref!r} in {source_dir.name}: {proc.stderr.strip()}"
-        )
-    sha = proc.stdout.strip().lower()
-    if not is_hex(sha, 40) or sha == ZERO_GIT_SHA:
-        raise RuntimeError(f"Unexpected git commit SHA from {source_dir.name}: {sha!r}")
-    return sha
-
-
-def commit_exists_in_repo(source_dir: Path, commit_sha: str) -> bool:
-    if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
-        return False
-    proc = subprocess.run(
-        ["git", "-C", str(source_dir), "cat-file", "-e", f"{commit_sha}^{{commit}}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return proc.returncode == 0
-
-
-def git_blob_exists(source_dir: Path, commit_sha: str, repo_rel: str) -> bool:
-    proc = subprocess.run(
-        ["git", "-C", str(source_dir), "ls-tree", "--name-only", commit_sha, "--", repo_rel],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed to inspect git tree {commit_sha[:12]}:{repo_rel} in {source_dir.name}: {proc.stderr.strip()}"
-        )
-    return repo_rel in proc.stdout.splitlines()
-
-
-def read_git_blob(source_dir: Path, commit_sha: str, repo_rel: str) -> bytes:
-    proc = subprocess.run(
-        ["git", "-C", str(source_dir), "show", f"{commit_sha}:{repo_rel}"],
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"Missing git object {commit_sha[:12]}:{repo_rel} in {source_dir.name}: {err}")
-    return proc.stdout
-
-
-def _require_nonneg_int(val: Any, label: str) -> int:
-    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
-        raise ValueError(f"{label} must be a non-negative integer, got {val!r}")
-    return val
-
-
-def _require_finite_float(val: Any, label: str) -> float:
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
-        raise ValueError(f"{label} must be a finite number, got {val!r}")
-    fval = float(val)
-    if not math.isfinite(fval):
-        raise ValueError(f"{label} must be finite, got {val!r}")
-    return fval
-
-
-_FINITE_DECIMAL_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", re.ASCII)
-
-
-def _require_finite_decimal_float(val: Any, label: str) -> float:
-    if isinstance(val, str):
-        cleaned = val.strip()
-        if not cleaned or len(cleaned) > 64 or _FINITE_DECIMAL_STR_RE.fullmatch(cleaned) is None:
-            raise ValueError(f"{label} must be a finite number, got {val!r}")
-        fval = float(cleaned)
-        if not math.isfinite(fval):
-            raise ValueError(f"{label} must be finite, got {val!r}")
-        return fval
-    return _require_finite_float(val, label)
-
-
-def _ascii_safe(text: Any, max_len: int = 240) -> str:
-    raw = str(text or "")
-    cleaned = raw.encode("ascii", "replace").decode("ascii").replace("\r", " ").replace("\n", " ").strip()
-    return cleaned[:max_len]
-
-
-def _is_printable_ascii(text: str) -> bool:
-    return all(32 <= ord(ch) <= 126 for ch in text)
 
 
 # ==============================================================================
@@ -764,187 +557,30 @@ def _extract_artificial_womb(docs: dict[str, dict[str, Any]]) -> tuple[dict[str,
     return anchors, domain_summary
 
 
-def _check_dwpm_status_boundary(doc: dict[str, Any], label: str) -> None:
-    sb = doc.get("status_boundary")
-    if not isinstance(sb, dict):
-        raise ValueError(f"dog-walk-potty-machines {label} missing status_boundary")
-    if sb.get("simulation_only") is not True:
-        raise ValueError(f"dog-walk-potty-machines {label} requires simulation_only == True")
-    if sb.get("human_review_required") is not True:
-        raise ValueError(f"dog-walk-potty-machines {label} requires human_review_required == True")
-    for flag in ("physical_operation_authorized", "manufacturing_release", "veterinary_or_animal_tested"):
-        if sb.get(flag) is not False:
-            raise ValueError(f"dog-walk-potty-machines {label} requires {flag} == False")
-
-
 def _extract_dog_walk_potty_machines(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     home_fit = docs["machines/home-fit-summary.json"]
     hil = docs["machines/safety-hil-report.json"]
     ctp = docs["machines/ctp-test-rig-summary.json"]
-
-    if home_fit.get("schema") != "dog-walk-potty-machines/home-fit/1":
-        raise ValueError(f"Unexpected home-fit schema={home_fit.get('schema')!r}")
-    if hil.get("schema") != "dog-walk-potty-machines/safety-hil/1":
-        raise ValueError(f"Unexpected safety-hil schema={hil.get('schema')!r}")
-    if ctp.get("schema") != "dog-walk-potty-machines/ctp-test-rig/1":
-        raise ValueError(f"Unexpected ctp-test-rig schema={ctp.get('schema')!r}")
-
-    _check_dwpm_status_boundary(home_fit, "home-fit-summary.json")
-    _check_dwpm_status_boundary(hil, "safety-hil-report.json")
-    _check_dwpm_status_boundary(ctp, "ctp-test-rig-summary.json")
-
-    if hil.get("hardware_status") != "unmeasured" or ctp.get("hardware_status") != "unmeasured":
-        raise ValueError("dog-walk-potty-machines requires hardware_status == 'unmeasured'")
-    if ctp.get("simulation_rehearsal_only") is not True:
-        raise ValueError("dog-walk-potty-machines ctp-test-rig requires simulation_rehearsal_only == True")
-    hil_meas = hil.get("bench_measurements")
-    if not isinstance(hil_meas, list) or len(hil_meas) != 0:
-        raise ValueError("dog-walk-potty-machines safety-hil requires empty bench_measurements while unmeasured")
-    if "bench_measurements" in ctp:
-        ctp_meas = ctp.get("bench_measurements")
-        if not isinstance(ctp_meas, list) or len(ctp_meas) != 0:
-            raise ValueError("dog-walk-potty-machines ctp-test-rig requires empty bench_measurements while unmeasured")
-
-    machines = home_fit.get("machines")
-    if not isinstance(machines, list) or not machines:
-        raise ValueError("dog-walk-potty-machines home-fit requires non-empty machines list")
-    tier_summary = home_fit.get("tier_summary")
-    if not isinstance(tier_summary, dict):
-        raise ValueError("dog-walk-potty-machines home-fit requires tier_summary dict")
-    tier_a = tier_summary.get("Tier A", [])
-    tier_b = tier_summary.get("Tier B", [])
-    tier_c = tier_summary.get("Tier C", [])
-    if not (isinstance(tier_a, list) and isinstance(tier_b, list) and isinstance(tier_c, list)):
-        raise ValueError("dog-walk-potty-machines home-fit tier_summary entries must be lists")
-    fixtures = ctp.get("fixtures", [])
-    protocols = ctp.get("ctp_protocol_matrix", [])
-    if not isinstance(fixtures, list) or not isinstance(protocols, list):
-        raise ValueError("dog-walk-potty-machines ctp fixtures and ctp_protocol_matrix must be lists")
-
-    hil_scenarios = _require_nonneg_int(hil.get("scenario_count"), "dwpm hil.scenario_count")
-    hil_passed = _require_nonneg_int(hil.get("passed_count"), "dwpm hil.passed_count")
-    hil_tick_ms = _require_nonneg_int(hil.get("tick_resolution_ms"), "dwpm hil.tick_resolution_ms")
-    if hil_passed > hil_scenarios:
-        raise ValueError("dog-walk-potty-machines safety-hil passed_count cannot exceed scenario_count")
-    if hil_tick_ms <= 0:
-        raise ValueError("dog-walk-potty-machines safety-hil tick_resolution_ms must be > 0")
-
-    machine_ids = sorted(
-        _ascii_safe(m.get("id") or m.get("machine_id") or "", 32)
-        for m in machines
-        if isinstance(m, dict) and (m.get("id") or m.get("machine_id"))
-    )
-    anchors: dict[str, Any] = {
-        "dwpm_bench_measurement_count": len(hil_meas),
-        "dwpm_ctp_fixture_count": len(fixtures),
-        "dwpm_ctp_protocol_count": len(protocols),
-        "dwpm_hil_passed_count": hil_passed,
-        "dwpm_hil_scenario_count": hil_scenarios,
-        "dwpm_hil_tick_resolution_ms": hil_tick_ms,
-        "dwpm_machine_count": len(machines),
-        "dwpm_tier_a_count": len(tier_a),
-        "dwpm_tier_b_count": len(tier_b),
-        "dwpm_tier_c_count": len(tier_c),
-    }
+    try:
+        anchors, meta = parse_dog_walk_potty_machines_docs(home_fit, hil, ctp)
+    except ValueError as exc:
+        raise ValueError(f"dog-walk-potty-machines {exc}") from exc
     domain_summary: dict[str, Any] = {
-        "ctp_rig_schema": _ascii_safe(ctp["schema"]),
-        "home_fit_schema": _ascii_safe(home_fit["schema"]),
-        "machine_ids": machine_ids,
-        "overall_simulation_verdict": _ascii_safe(hil.get("overall_simulation_verdict", ""), 80),
-        "safety_boundaries": {
-            "hardware_status": "unmeasured",
-            "human_review_required": True,
-            "manufacturing_release": False,
-            "physical_operation_authorized": False,
-            "simulation_only": True,
-            "simulation_rehearsal_only": True,
-            "veterinary_or_animal_tested": False,
-        },
-        "safety_hil_schema": _ascii_safe(hil["schema"]),
-        "tier_summary": {
-            _ascii_safe(k, 32): [_ascii_safe(item, 32) for item in v if isinstance(item, str)]
-            for k, v in sorted(tier_summary.items())
-            if isinstance(v, list)
-        },
+        **meta,
+        "safety_boundaries": dict(DWPM_SAFETY_BOUNDARIES),
     }
     return anchors, domain_summary
 
 
 def _extract_unistem(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     cmap = docs["content/curriculum-map.json"]
-    if cmap.get("schema_version") != "1.0":
-        raise ValueError(f"Unexpected uniStemCourseSimulators schema_version={cmap.get('schema_version')!r}")
-
-    pathways = cmap.get("pathways")
-    degree_tracks = cmap.get("degree_tracks")
-    alignment_maps = cmap.get("alignment_maps")
-    if not isinstance(pathways, list) or not pathways:
-        raise ValueError("uniStemCourseSimulators curriculum-map requires non-empty pathways list")
-    if not isinstance(degree_tracks, list) or not degree_tracks:
-        raise ValueError("uniStemCourseSimulators curriculum-map requires non-empty degree_tracks list")
-    if not isinstance(alignment_maps, list):
-        raise ValueError("uniStemCourseSimulators curriculum-map requires alignment_maps list")
-
-    pathway_ids: list[str] = []
-    mapped_courses: set[str] = set()
-    for pw in pathways:
-        if not isinstance(pw, dict):
-            raise ValueError("uniStemCourseSimulators pathway entry must be a dict")
-        raw_pid = pw.get("id")
-        if not isinstance(raw_pid, str) or not raw_pid.strip():
-            raise ValueError("uniStemCourseSimulators pathway missing string id")
-        pid = _ascii_safe(raw_pid, 80)
-        if not pid:
-            raise ValueError("uniStemCourseSimulators pathway missing id")
-        pathway_ids.append(pid)
-        cids = pw.get("course_ids", [])
-        if not isinstance(cids, list):
-            raise ValueError(f"uniStemCourseSimulators pathway {pid} course_ids must be a list")
-        for cid in cids:
-            if isinstance(cid, str) and cid.strip():
-                mapped_courses.add(_ascii_safe(cid.strip(), 80))
-
-    degree_track_ids: list[str] = []
-    for dt in degree_tracks:
-        if not isinstance(dt, dict):
-            raise ValueError("uniStemCourseSimulators degree_track entry must be a dict")
-        raw_dtid = dt.get("id")
-        if not isinstance(raw_dtid, str) or not raw_dtid.strip():
-            raise ValueError("uniStemCourseSimulators degree_track missing string id")
-        dtid = _ascii_safe(raw_dtid, 80)
-        if not dtid:
-            raise ValueError("uniStemCourseSimulators degree_track missing id")
-        raw_disc = dt.get("non_credential_disclaimer")
-        if not isinstance(raw_disc, str) or not raw_disc.strip():
-            raise ValueError(
-                f"uniStemCourseSimulators degree_track {dtid} requires non-empty string non_credential_disclaimer"
-            )
-        disclaimer = _ascii_safe(raw_disc, 240)
-        if not disclaimer:
-            raise ValueError(f"uniStemCourseSimulators degree_track {dtid} requires non-empty non_credential_disclaimer")
-        degree_track_ids.append(dtid)
-        for key in ("foundation_course_ids", "core_course_ids", "advanced_or_queued_course_ids"):
-            cids = dt.get(key, [])
-            if not isinstance(cids, list):
-                raise ValueError(f"uniStemCourseSimulators degree_track {dtid} {key} must be a list")
-            for cid in cids:
-                if isinstance(cid, str) and cid.strip():
-                    mapped_courses.add(_ascii_safe(cid.strip(), 80))
-
-    anchors: dict[str, Any] = {
-        "unistem_alignment_map_count": len(alignment_maps),
-        "unistem_degree_track_count": len(degree_tracks),
-        "unistem_mapped_course_count": len(mapped_courses),
-        "unistem_pathway_count": len(pathways),
-    }
+    try:
+        anchors, meta = parse_unistem_curriculum_map(cmap)
+    except ValueError as exc:
+        raise ValueError(f"uniStemCourseSimulators {exc}") from exc
     domain_summary: dict[str, Any] = {
-        "curriculum_schema_version": "1.0",
-        "degree_track_ids": sorted(degree_track_ids),
-        "pathway_ids": sorted(pathway_ids),
-        "safety_boundaries": {
-            "academic_credit_or_equivalency_claimed": False,
-            "non_credential_planning_only": True,
-        },
+        **meta,
+        "safety_boundaries": dict(UNISTEM_SAFETY_BOUNDARIES),
     }
     return anchors, domain_summary
 
@@ -952,99 +588,13 @@ def _extract_unistem(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], d
 def _extract_aerial_workload_study(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     audit = docs["examples/settlement-007/multiday-recovery-and-16orbit-leo-audit.json"]
     preflight = docs["examples/settlement-preflight/settlement-007.json"]
-
-    if audit.get("schema") != "aerial-multiday-recovery-and-16orbit-leo-audit/1":
-        raise ValueError(f"Unexpected aerial-workload-study audit schema={audit.get('schema')!r}")
-    if preflight.get("schema") != "synthetic-aerial-settlement-preflight/2":
-        raise ValueError(f"Unexpected aerial-workload-study preflight schema={preflight.get('schema')!r}")
-
-    for flag in (
-        "construction_authorized",
-        "controls_flight",
-        "controls_robot",
-        "habitability_assessed",
-        "physical_flight_ready",
-        "physical_operation_authorized",
-    ):
-        if audit.get(flag) is not False:
-            raise ValueError(f"aerial-workload-study audit requires {flag} == False")
-    if audit.get("human_review_still_required") is not True:
-        raise ValueError("aerial-workload-study audit requires human_review_still_required == True")
-
-    for flag in (
-        "construction_authorized",
-        "controls_flight",
-        "controls_robot",
-        "physical_operation_authorized",
-        "resolves_human_gate",
-        "site_approved",
-        "software_auto_clears_unconfirmed_or_overdue",
-        "unsafe_io",
-    ):
-        if preflight.get(flag) is not False:
-            raise ValueError(f"aerial-workload-study preflight requires {flag} == False")
-    for flag in ("valid", "synthetic", "human_review_still_required"):
-        if preflight.get(flag) is not True:
-            raise ValueError(f"aerial-workload-study preflight requires {flag} == True")
-
-    err_count = _require_nonneg_int(preflight.get("error_count"), "aws preflight.error_count")
-    pin_count = _require_nonneg_int(preflight.get("pin_count"), "aws preflight.pin_count")
-    pin_failures = _require_nonneg_int(preflight.get("pin_failures"), "aws preflight.pin_failures")
-    if err_count != 0 or pin_failures != 0:
-        raise ValueError("aerial-workload-study preflight requires error_count == 0 and pin_failures == 0")
-    checks = preflight.get("checks")
-    if not isinstance(checks, dict) or not checks:
-        raise ValueError("aerial-workload-study preflight requires non-empty checks dict")
-    if not all(isinstance(k, str) and v == "pass" for k, v in checks.items()):
-        raise ValueError("aerial-workload-study preflight requires all checks == 'pass'")
-
-    summary = audit.get("summary")
-    if not isinstance(summary, dict):
-        raise ValueError("aerial-workload-study audit requires summary dict")
-    if summary.get("software_auto_clears_unconfirmed_or_overdue") is not False:
-        raise ValueError("aerial-workload-study summary requires software_auto_clears_unconfirmed_or_overdue == False")
-
-    leo_collisions = _require_nonneg_int(
-        summary.get("leo_16orbit_eclipse_collisions"), "aws summary.leo_16orbit_eclipse_collisions"
-    )
-    leo_downlinks = _require_nonneg_int(
-        summary.get("leo_16orbit_s0_downlink_count_per_day"), "aws summary.leo_16orbit_s0_downlink_count_per_day"
-    )
-    day2_drain_min = _require_nonneg_int(
-        summary.get("day2_full_backlog_drain_minutes"), "aws summary.day2_full_backlog_drain_minutes"
-    )
-    peak_review_min = _require_nonneg_int(
-        summary.get("peak_crew_review_minutes_per_day"), "aws summary.peak_crew_review_minutes_per_day"
-    )
-    unmitigated = _require_nonneg_int(
-        summary.get("total_unmitigated_collisions"), "aws summary.total_unmitigated_collisions"
-    )
-
-    anchors: dict[str, Any] = {
-        "aws_day2_backlog_drain_minutes": day2_drain_min,
-        "aws_leo_16orbit_downlinks_per_day": leo_downlinks,
-        "aws_leo_16orbit_eclipse_collisions": leo_collisions,
-        "aws_peak_crew_review_minutes_per_day": peak_review_min,
-        "aws_preflight_check_count": len(checks),
-        "aws_preflight_error_count": err_count,
-        "aws_preflight_pin_count": pin_count,
-        "aws_total_unmitigated_collisions": unmitigated,
-    }
+    try:
+        anchors, meta = parse_aerial_workload_study_docs(audit, preflight)
+    except ValueError as exc:
+        raise ValueError(f"aerial-workload-study {exc}") from exc
     domain_summary: dict[str, Any] = {
-        "audit_schema": _ascii_safe(audit["schema"]),
-        "peak_crew_review_day": _ascii_safe(summary.get("peak_crew_review_day", ""), 64),
-        "preflight_schema": _ascii_safe(preflight["schema"]),
-        "safety_boundaries": {
-            "construction_authorized": False,
-            "controls_flight": False,
-            "controls_robot": False,
-            "habitability_assessed": False,
-            "human_review_still_required": True,
-            "physical_flight_ready": False,
-            "physical_operation_authorized": False,
-            "simulation_only": True,
-        },
-        "settlement": _ascii_safe(preflight.get("settlement", "007"), 16),
+        **meta,
+        "safety_boundaries": dict(AWS_SAFETY_BOUNDARIES),
     }
     return anchors, domain_summary
 
@@ -1052,133 +602,17 @@ def _extract_aerial_workload_study(docs: dict[str, dict[str, Any]]) -> tuple[dic
 def _extract_follow_me_drone(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     spc = docs["examples/settlement-007/r3-spc-batch-and-lip-trade.json"]
     ops = docs.get("examples/settlement-007/operations-contribution.json")
-
-    if spc.get("schema") != "follow-me-drone-r3-spc-batch-and-lip-trade/1":
-        raise ValueError(f"Unexpected follow-me-drone-agent spc schema={spc.get('schema')!r}")
-
-    for flag in ("all_cad_parts_unprinted", "nothing_has_flown", "owner_measurement_pending", "synthetic"):
-        if spc.get(flag) is not True:
-            raise ValueError(f"follow-me-drone-agent spc requires {flag} == True")
-    for flag in (
-        "measured_hardware_mass_or_time",
-        "physical_flight_ready",
-        "physical_operation_authorized",
-        "r3_printed",
-        "r4_tested",
-        "r5_released",
-        "resolves_human_gate",
-    ):
-        if spc.get(flag) is not False:
-            raise ValueError(f"follow-me-drone-agent spc requires {flag} == False")
-
-    raw_readiness = spc.get("hardware_readiness")
-    if (
-        not isinstance(raw_readiness, str)
-        or not raw_readiness.strip()
-        or not _is_printable_ascii(raw_readiness.strip())
-    ):
-        raise ValueError("follow-me-drone-agent spc requires non-empty printable ASCII hardware_readiness")
-    hardware_readiness = raw_readiness.strip()[:32]
-
-    harness = spc.get("spc_batch_harness")
-    if not isinstance(harness, dict):
-        raise ValueError("follow-me-drone-agent spc requires spc_batch_harness dict")
-    if harness.get("mutates_repository_state") is not False:
-        raise ValueError("follow-me-drone-agent spc_batch_harness requires mutates_repository_state == False")
-    h_summary = harness.get("summary")
-    if not isinstance(h_summary, dict):
-        raise ValueError("follow-me-drone-agent spc_batch_harness requires summary dict")
-    if h_summary.get("all_samples_preserve_r3_false_r5_false_flight_false") is not True:
-        raise ValueError(
-            "follow-me-drone-agent spc_batch_harness.summary requires all_samples_preserve_r3_false_r5_false_flight_false == True"
-        )
-    adv_accepted = _require_nonneg_int(
-        h_summary.get("adversarial_samples_accepted"), "fmd spc_batch_harness.summary.adversarial_samples_accepted"
-    )
-    if adv_accepted != 0:
-        raise ValueError("follow-me-drone-agent spc_batch_harness requires adversarial_samples_accepted == 0")
-    total_batches = _require_nonneg_int(
-        h_summary.get("total_batches"), "fmd spc_batch_harness.summary.total_batches"
-    )
-    evaluated_parts = harness.get("evaluated_parts")
-    adv_classes = harness.get("adversarial_attack_classes")
-    if not isinstance(evaluated_parts, list) or not evaluated_parts:
-        raise ValueError("follow-me-drone-agent spc_batch_harness requires non-empty evaluated_parts list")
-    if not isinstance(adv_classes, list) or not adv_classes:
-        raise ValueError("follow-me-drone-agent spc_batch_harness requires non-empty adversarial_attack_classes list")
-
-    lip = spc.get("tag_enclosure_lip_trade_table")
-    if not isinstance(lip, dict):
-        raise ValueError("follow-me-drone-agent spc requires tag_enclosure_lip_trade_table dict")
-    if lip.get("auto_applied") is not False or lip.get("cad_file_modified") is not False:
-        raise ValueError("follow-me-drone-agent lip trade table requires auto_applied == False and cad_file_modified == False")
-    lip_rows = _require_nonneg_int(lip.get("row_count"), "fmd lip_trade.row_count")
-    lip_clearing = _require_nonneg_int(lip.get("clearing_row_count"), "fmd lip_trade.clearing_row_count")
-    if lip_clearing > lip_rows:
-        raise ValueError("follow-me-drone-agent lip_trade clearing_row_count cannot exceed row_count")
-
-    pla_grams: float | None = None
-    base_geom = lip.get("baseline_geometry")
-    if base_geom is not None:
-        if not isinstance(base_geom, dict):
-            raise ValueError("follow-me-drone-agent lip_trade.baseline_geometry must be a dict")
-        if "baseline_r2_slicer_pla_grams" in base_geom:
-            pla_grams = _require_finite_decimal_float(
-                base_geom.get("baseline_r2_slicer_pla_grams"),
-                "fmd lip_trade.baseline_geometry.baseline_r2_slicer_pla_grams",
-            )
-            if pla_grams <= 0.0:
-                raise ValueError("follow-me-drone-agent baseline_r2_slicer_pla_grams must be > 0")
-
-    raw_scenario = spc.get("scenario_id")
-    if raw_scenario is not None:
-        if not isinstance(raw_scenario, str) or not raw_scenario.strip() or not _is_printable_ascii(raw_scenario.strip()):
-            raise ValueError("follow-me-drone-agent spc requires non-empty printable ASCII scenario_id")
-
-    anchors: dict[str, Any] = {
-        "fmd_lip_clearing_rows": lip_clearing,
-        "fmd_lip_trade_rows": lip_rows,
-        "fmd_spc_adversarial_accepted": adv_accepted,
-        "fmd_spc_adversarial_classes": len(adv_classes),
-        "fmd_spc_evaluated_parts": len(evaluated_parts),
-        "fmd_spc_total_batches": total_batches,
-    }
-    if pla_grams is not None:
-        anchors["drone_tag_enclosure_pla_g"] = pla_grams
-
+    try:
+        anchors, meta = parse_follow_me_drone_docs(spc, ops)
+    except ValueError as exc:
+        raise ValueError(f"follow-me-drone-agent {exc}") from exc
     domain_summary: dict[str, Any] = {
-        "hardware_readiness": hardware_readiness,
-        "safety_boundaries": {
-            "all_cad_parts_unprinted": True,
-            "measured_hardware_mass_or_time": False,
-            "nothing_has_flown": True,
-            "owner_measurement_pending": True,
-            "physical_flight_ready": False,
-            "physical_operation_authorized": False,
-            "r3_printed": False,
-            "r5_released": False,
-            "simulation_only": True,
-        },
-        "spc_schema": _ascii_safe(spc["schema"]),
+        "hardware_readiness": meta["hardware_readiness"],
+        "safety_boundaries": dict(FMD_SAFETY_BOUNDARIES),
+        "spc_schema": meta["spc_schema"],
     }
-
-    if ops is not None:
-        if ops.get("schema") != "operations-contribution/5":
-            raise ValueError(f"Unexpected follow-me-drone-agent ops schema={ops.get('schema')!r}")
-        gates = ops.get("gates")
-        tasks = ops.get("tasks")
-        capabilities = ops.get("capabilities")
-        if not (isinstance(gates, list) and isinstance(tasks, list) and isinstance(capabilities, list)):
-            raise ValueError("follow-me-drone-agent operations-contribution requires gates, tasks, and capabilities lists")
-        anchors.update(
-            {
-                "fmd_ops_capability_count": len(capabilities),
-                "fmd_ops_gate_count": len(gates),
-                "fmd_ops_task_count": len(tasks),
-            }
-        )
-        domain_summary["ops_schema"] = _ascii_safe(ops["schema"])
-
+    if "ops_schema" in meta:
+        domain_summary["ops_schema"] = meta["ops_schema"]
     return anchors, domain_summary
 
 
@@ -1190,12 +624,7 @@ def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tupl
         raise ValueError(f"geroscience-compound-atlas {exc}") from exc
     domain_summary: dict[str, Any] = {
         **meta,
-        "safety_boundaries": {
-            "clinical_or_therapeutic_authorized": False,
-            "drug_or_evidence_ranking": False,
-            "human_administration_selected": False,
-            "simulation_only": True,
-        },
+        "safety_boundaries": dict(GCA_SAFETY_BOUNDARIES),
     }
     return anchors, domain_summary
 
@@ -1681,7 +1110,7 @@ def run_check(
             errors.append(f"{repo_id}: source_repo={entry.get('source_repo')!r} != {repo_id!r}")
         commit_sha = entry.get("source_commit_sha")
         if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
-            errors.append(f"{repo_id}: invalid 40-hex source_commit_sha={commit_sha!r}")
+            errors.append(f"{repo_id}: invalid lowercase 40-hex source_commit_sha={commit_sha!r}")
         source_ref = entry.get("source_ref")
         if not isinstance(source_ref, str) or not source_ref.strip():
             errors.append(f"{repo_id}: missing source_ref")

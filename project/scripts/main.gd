@@ -48,6 +48,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     workbenchRepoId: "",
     buildModeActive: false,
     activePanel: "",
+    activePanelTab: -1,
     qualityTier: "medium",
     simHours: 0,
     autonomyPct: 0,
@@ -207,6 +208,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         workbenchRepoId: this.workbenchRepoId,
         buildModeActive: this.buildModeActive,
         activePanel: this.activePanel,
+        activePanelTab: this.activePanelTab,
         qualityTier: this.qualityTier,
         simHours: this.simHours,
         autonomyPct: this.autonomyPct,
@@ -230,7 +232,11 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         dialogueProviderState: this.dialogueProviderState
       };
     },
-    openPanel: function(name) { return this._call("openPanel", [name]); },
+    openPanel: function(name, tab) {
+      return arguments.length >= 2
+        ? this._call("openPanel", [name, tab])
+        : this._call("openPanel", [name]);
+    },
     closePanels: function() { return this._call("closePanels", []); },
     sendRobotCommand: function(robotId, text) { return this._call("sendRobotCommand", [robotId, text]); },
     setGrowTemp: function(tempC) { return this._call("setGrowTemp", [tempC]); },
@@ -433,6 +439,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
       return this._call("exportPromotionBundle", args);
     },
     getHubAnthroPolicies: function() { return this._call("getHubAnthroPolicies", []); },
+    getPinnedEvidenceSummary: function() { return this._call("getPinnedEvidenceSummary", []); },
     refreshHubAnthroPolicies: function() { return this._call("refreshHubAnthroPolicies", []); },
     loadHubAnthroPolicy: function(policyId) { return this._call("loadHubAnthroPolicy", [policyId]); },
     saveBrowserSlot: function(slotId) { return this._call("saveBrowserSlot", [slotId]); },
@@ -3167,6 +3174,7 @@ func get_bridge_state() -> Dictionary:
 		"workbenchRepoId": str(hub_snap.get("workbench_repo_id", "")),
 		"buildModeActive": build_mode.active if build_mode != null else false,
 		"activePanel": hud.get_active_panel() if hud != null else "",
+		"activePanelTab": hud.get_active_panel_tab() if hud != null else -1,
 		"qualityTier": quality_manager.current_tier if quality_manager != null else "medium",
 		"simHours": sim.clock.sim_hours if sim != null else 0.0,
 		"autonomyPct": sim.get_closed_loop_autonomy_pct() if sim != null else 0.0,
@@ -3248,9 +3256,20 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 	var result: Variant = null
 
 	match method_name:
+		# Optional 2nd arg `tab` is honored for bio_labs, activities, and satellite_desk:
+		# - PANEL_ALIASES resolve the parent panel only (e.g. "sat_desk" -> "satellite_desk"); supply `tab` to switch tabs.
+		# - Omitted or whitespace-only `tab` preserves the active tab; unrecognized non-empty `tab` resets to tab 0.
+		# - On satellite_desk, `"pinned"` uniquely scrolls/focuses SatDeskPinnedCard; `"research"`/`"closed_loop"` scroll to top.
+		# - getState().activePanelTab reports the 0-based active tab index, or -1 for non-tabbed/closed panels.
 		"openPanel":
 			var pname := _arg_str(args, 0, "")
-			result = hud.open_panel(pname) if hud != null else false
+			var ptab := _arg_str(args, 1, "").strip_edges()
+			result = hud.open_panel(pname, ptab) if hud != null else false
+
+		# On-demand cached snapshot of the 5 offline pinned-lab evidence cards & workbench sync summary
+		# (omitted from 8 Hz getState() pushes to avoid steady-state bridge serialization overhead).
+		"getPinnedEvidenceSummary":
+			result = hud.get_pinned_evidence_summary() if hud != null else {}
 
 		"closePanels":
 			if hud != null:

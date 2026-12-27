@@ -2656,3 +2656,288 @@ def test_sync_tools_share_ci_checker_and_enforce_loads_bounded(
                 {**iris_docs_base, sync_companion_labs.IRIS_STRESS_SUMMARY_REL: bad_stress}
             )
 
+
+def test_sync_tools_share_common_git_file_primitives_and_unistem_wave18_pin(tmp_path: Path) -> None:
+    from tools import _sync_common
+
+    shared_names = (
+        "sha256_bytes",
+        "is_hex",
+        "render_json",
+        "write_bytes_atomic",
+        "validate_git_ref",
+        "normalize_remote_fetch_ref",
+        "fetch_remote_commit_into_bare",
+        "is_git_repo",
+        "resolve_source_commit_sha",
+        "commit_exists_in_repo",
+        "read_git_blob",
+    )
+    for name in shared_names:
+        common_fn = getattr(_sync_common, name)
+        assert getattr(sync_humanoid_model, name) is common_fn, f"sync_humanoid_model.{name} drifted from _sync_common"
+        assert getattr(sync_companion_labs, name) is common_fn, f"sync_companion_labs.{name} drifted from _sync_common"
+    assert sync_companion_labs.git_blob_exists is _sync_common.git_blob_exists
+
+    # Verify fetch_remote_commit_into_bare supports both 3-arg (neutral label) and 4-arg callers
+    src_repo = init_temp_repo(tmp_path, "sample-src", {"hello.txt": "ok\n"}, branch="main")
+    expected_sha = git_run(src_repo, "rev-parse", "HEAD").stdout.strip()
+    bare_3 = tmp_path / "bare-3.git"
+    bare_4 = tmp_path / "bare-4.git"
+    bare_3.mkdir()
+    bare_4.mkdir()
+    assert sync_humanoid_model.fetch_remote_commit_into_bare(bare_3, str(src_repo), "origin/main") == expected_sha
+    assert (
+        sync_companion_labs.fetch_remote_commit_into_bare(bare_4, str(src_repo), "origin/main", "sample-src")
+        == expected_sha
+    )
+    assert _sync_common.read_git_blob(bare_3, expected_sha, "hello.txt") == b"ok\n"
+
+    # Verify checked-in uniStemCourseSimulators Wave 18 summary pin
+    uni_sum_path = _sync_common.REPO_ROOT / "project" / "data" / "companions" / "uniStemCourseSimulators.summary.json"
+    uni_sum = json.loads(uni_sum_path.read_text(encoding="ascii"))
+    va = uni_sum["verified_anchors"]
+    ds = uni_sum["domain_summary"]
+    assert va["unistem_degree_track_count"] == 22
+    assert va["unistem_pathway_count"] == 10
+    assert va["unistem_alignment_map_count"] == 1
+    assert va["unistem_mapped_course_count"] == 98
+    assert ds["track_group_counts"] == {"discipline": 18, "mission": 4}
+    assert "track-semiconductors-photonics-microsystems" in ds["degree_track_ids"]
+    assert "track-water-environmental-regenerative-infrastructure" in ds["degree_track_ids"]
+    assert "track-biomedical-imaging-quantitative-diagnostics" in ds["degree_track_ids"]
+    assert "track-geroscience-epigenetics-longevity-systems" in ds["degree_track_ids"]
+    assert ds["safety_boundaries"] == {
+        "academic_credit_or_equivalency_claimed": False,
+        "non_credential_planning_only": True,
+    }
+
+
+def test_sync_common_security_timeout_redaction_and_unistem_wave18_run_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import shutil
+    import subprocess
+    import traceback
+    from tools import _sync_common
+
+    # 1. Hex validation is strictly lowercase across _sync_common and both sync tools
+    assert _sync_common.is_hex("a" * 40, 40) is True
+    assert _sync_common.is_hex("A" * 40, 40) is False
+    assert sync_humanoid_model.is_hex("A" * 40, 40) is False
+    assert sync_companion_labs.is_hex("A" * 40, 40) is False
+
+    # 2. Git ref & remote target option-injection and control-char rejections + URL credential redaction
+    for bad_ref in ("", "  main", "--upload-pack=evil", "refs/heads/a b", "main\x00x"):
+        with pytest.raises(ValueError):
+            _sync_common.validate_git_ref(bad_ref)
+    for bad_norm in ("origin/", "refs/remotes/origin/", "origin/--upload-pack=evil"):
+        with pytest.raises(ValueError):
+            _sync_common.normalize_remote_fetch_ref(bad_norm)
+    for bad_target in (
+        "",
+        "-oProxyCommand=x",
+        "https://example.com/a\nb",
+        "https://example.com/\x00",
+        "https://user:my secret@github.com/o/r.git",
+    ):
+        with pytest.raises(ValueError):
+            _sync_common.validate_remote_target(bad_target)
+    with pytest.raises(ValueError):
+        _sync_common.validate_remote_target(123)  # type: ignore[arg-type]
+
+    # URL userinfo credentials must be redacted even with trailing CR/LF, internal spaces, or '@' in password/email
+    for secret_tok, bad_url in (
+        ("tok_SUPERSECRET99", "https://x-access-token:tok_SUPERSECRET99@github.com/o/r.git\n"),
+        ("tok_CRSECRET", "https://x-access-token:tok_CRSECRET\r@github.com/o/r.git"),
+        ("tok_SPACESECRET", "https://user:tok_SPACESECRET extra@github.com/o/r.git"),
+        ("ssSECRET3", "https://user:p@ssSECRET3@github.com/o/r.git\n"),
+    ):
+        with pytest.raises(ValueError) as exc_target:
+            _sync_common.validate_remote_target(bad_url)
+        assert secret_tok not in str(exc_target.value)
+        assert "[REDACTED]@" in str(exc_target.value)
+
+    assert "ssSECRET3" not in _sync_common.redact_url_userinfo(
+        "fatal: unable to access 'https://alice@corp.com:p@ssSECRET3@github.com/o/r.git/': 403"
+    )
+
+    # 3. is_git_repo rejects subdirectories inside a git repo; commit_exists_in_repo rejects ZERO/uppercase SHAs
+    repo = init_temp_repo(tmp_path, "sub-check", {"nested/a.txt": "hi\n"}, branch="main")
+    sha = git_run(repo, "rev-parse", "HEAD").stdout.strip()
+    assert _sync_common.is_git_repo(repo) is True
+    assert _sync_common.is_git_repo(repo / "nested") is False
+    assert _sync_common.commit_exists_in_repo(repo, sha) is True
+    assert _sync_common.commit_exists_in_repo(repo, _sync_common.ZERO_GIT_SHA) is False
+    assert _sync_common.commit_exists_in_repo(repo, sha.upper()) is False
+    assert _sync_common.git_blob_exists(repo, sha, "nested/a.txt") is True
+    assert _sync_common.git_blob_exists(repo, sha, "nested/missing.txt") is False
+
+    # 4. write_bytes_atomic cleans up temporary file on failure
+    target_file = tmp_path / "atomic-out.json"
+    real_replace = os.replace
+
+    def fail_replace(src: Any, dst: Any) -> None:
+        raise OSError("simulated replace error")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="simulated replace error"):
+        _sync_common.write_bytes_atomic(target_file, b'{"ok":true}\n')
+    monkeypatch.setattr(os, "replace", real_replace)
+    assert not target_file.exists()
+    assert not list(tmp_path.glob(".*.tmp.*"))
+
+    # 5. fetch_remote_commit_into_bare enforces timeouts + low-speed env, breaks __cause__ chain, and redacts URL credentials
+    bare_dir = tmp_path / "bare-err.git"
+    bare_dir.mkdir()
+    real_run = subprocess.run
+
+    def fake_timeout_run(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        if "init" in cmd:
+            assert kwargs.get("timeout") == _sync_common.LOCAL_GIT_TIMEOUT_SEC
+        if "fetch" in cmd:
+            assert kwargs.get("timeout") == _sync_common.REMOTE_GIT_FETCH_TIMEOUT_SEC
+            env = kwargs.get("env") or {}
+            assert env.get("GIT_TERMINAL_PROMPT") == "0"
+            assert env.get("GIT_HTTP_LOW_SPEED_LIMIT") == "1000"
+            assert env.get("GIT_HTTP_LOW_SPEED_TIME") == "30"
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=60)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_timeout_run)
+    timeout_secret = "tok_" + "SECRET_TIMEOUT"
+    timeout_url = f"https://user:{timeout_secret}@github.com/o/r.git"
+    with pytest.raises(RuntimeError, match="Failed to fetch remote ref") as exc_to:
+        _sync_common.fetch_remote_commit_into_bare(bare_dir, timeout_url, "main", "demo-repo")
+    assert exc_to.value.__cause__ is None
+    formatted_tb = "".join(traceback.format_exception(exc_to.value))
+    assert timeout_secret not in formatted_tb
+    assert "timed out after 60s" in str(exc_to.value)
+
+    def fake_stderr_run(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        if "fetch" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                128,
+                stdout="",
+                stderr="fatal: unable to access 'https://x-access-token:tok_LEAKME42@github.com/o/r.git/': 403",
+            )
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_stderr_run)
+    with pytest.raises(RuntimeError, match="Failed to fetch remote ref") as exc_err:
+        _sync_common.fetch_remote_commit_into_bare(
+            bare_dir, "https://x-access-token:tok_LEAKME42@github.com/o/r.git", "main", "demo-repo"
+        )
+    assert "tok_LEAKME42" not in str(exc_err.value)
+    assert "[REDACTED]@" in str(exc_err.value)
+
+    # Local git helpers enforce LOCAL_GIT_TIMEOUT_SEC and handle TimeoutExpired / OSError safely
+    for exc_factory in (
+        lambda cmd: subprocess.TimeoutExpired(cmd=cmd, timeout=30),
+        lambda cmd: OSError("git unavailable"),
+    ):
+        def fake_local_err(cmd: list[str], *args: Any, _f: Any = exc_factory, **kwargs: Any) -> Any:
+            assert kwargs.get("timeout") == _sync_common.LOCAL_GIT_TIMEOUT_SEC
+            raise _f(cmd)
+
+        monkeypatch.setattr(subprocess, "run", fake_local_err)
+        assert _sync_common.is_git_repo(repo) is False
+        assert _sync_common.commit_exists_in_repo(repo, sha) is False
+        with pytest.raises(RuntimeError):
+            _sync_common.read_git_blob(repo, sha, "nested/a.txt")
+        with pytest.raises(RuntimeError):
+            _sync_common.git_blob_exists(repo, sha, "nested/a.txt")
+
+        # Also test resolve_source_commit_sha when rev-parse itself fails (after is_git_repo succeeds)
+        def fake_rev_parse_err(cmd: list[str], *args: Any, _f: Any = exc_factory, **kwargs: Any) -> Any:
+            if "--verify" in cmd:
+                assert kwargs.get("timeout") == _sync_common.LOCAL_GIT_TIMEOUT_SEC
+                raise _f(cmd)
+            return real_run(cmd, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", fake_rev_parse_err)
+        with pytest.raises(RuntimeError):
+            _sync_common.resolve_source_commit_sha(repo, "HEAD")
+
+    monkeypatch.setattr(subprocess, "run", real_run)
+
+    # 6. sync_companion_labs.run_sync + offline check on Wave 18 uniStemCourseSimulators fixture with track_group
+    ws = tmp_path / "wave18-ws"
+    ws.mkdir()
+    init_temp_repo(
+        ws,
+        "uniStemCourseSimulators",
+        {
+            "content/curriculum-map.json": json.dumps(
+                {
+                    "schema_version": "1.0",
+                    "pathways": [{"id": "pw-01", "course_ids": ["c-01", "c-02"]}],
+                    "alignment_maps": [{"id": "map-01"}],
+                    "degree_tracks": [
+                        {
+                            "id": "track-mission-01",
+                            "track_group": "mission",
+                            "non_credential_disclaimer": "Self-study planning only; no credit.",
+                            "foundation_course_ids": ["c-01"],
+                            "core_course_ids": [],
+                            "advanced_or_queued_course_ids": [],
+                        },
+                        {
+                            "id": "track-disc-01",
+                            "track_group": "discipline",
+                            "non_credential_disclaimer": "Self-study planning only; no credit.",
+                            "foundation_course_ids": ["c-02"],
+                            "core_course_ids": ["c-03"],
+                            "advanced_or_queued_course_ids": [],
+                        },
+                        {
+                            "id": "track-disc-02",
+                            "track_group": "discipline",
+                            "non_credential_disclaimer": "Self-study planning only; no credit.",
+                            "foundation_course_ids": ["c-01"],
+                            "core_course_ids": [],
+                            "advanced_or_queued_course_ids": ["c-04"],
+                        },
+                    ],
+                },
+                indent=2,
+            )
+            + "\n",
+        },
+        branch="main",
+    )
+    dest = tmp_path / "dest-wave18"
+    shutil.copytree(
+        _sync_common.REPO_ROOT / "project" / "data" / "companions",
+        dest / "project" / "data" / "companions",
+    )
+    rc = sync_companion_labs.run_sync(
+        workspace_dir=ws,
+        dest_root=dest,
+        repo_filter=["uniStemCourseSimulators"],
+        ref_overrides={"uniStemCourseSimulators": "HEAD"},
+        remote=False,
+    )
+    assert rc == 0, "wave18 run_sync failed"
+    emitted_path = dest / "project" / "data" / "companions" / "uniStemCourseSimulators.summary.json"
+    emitted = json.loads(emitted_path.read_text(encoding="ascii"))
+    assert emitted["verified_anchors"] == {
+        "unistem_alignment_map_count": 1,
+        "unistem_degree_track_count": 3,
+        "unistem_mapped_course_count": 4,
+        "unistem_pathway_count": 1,
+    }
+    assert emitted["domain_summary"]["track_group_counts"] == {"discipline": 2, "mission": 1}
+    assert (
+        sync_companion_labs.run_check(
+            workspace_dir=ws,
+            explicit_workspace=False,
+            dest_root=dest,
+            offline=True,
+            repo_filter=["uniStemCourseSimulators"],
+        )
+        == 0
+    )
+
