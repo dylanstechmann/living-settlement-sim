@@ -30,17 +30,22 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from hub.companion_validators import (  # noqa: E402
+    AWS_SAFETY_BOUNDARIES,
+    DWPM_SAFETY_BOUNDARIES,
+    FMD_SAFETY_BOUNDARIES,
     GCA_REQUIRED_STATUS as GCA_REQUIRED_STATUS,
-    _ascii_safe,
-    _is_printable_ascii,
-    _require_finite_float,
-    _require_nonneg_int,
+    GCA_SAFETY_BOUNDARIES,
+    UNISTEM_SAFETY_BOUNDARIES,
+    ascii_safe as _ascii_safe,
     contains_forbidden_slug,
+    is_printable_ascii as _is_printable_ascii,
     parse_aerial_workload_study_docs,
     parse_dog_walk_potty_machines_docs,
     parse_follow_me_drone_docs,
     parse_geroscience_compound_atlas_catalog,
     parse_unistem_curriculum_map,
+    require_finite_float as _require_finite_float,
+    require_nonneg_int as _require_nonneg_int,
 )
 from hub.json_guard import loads_bounded  # noqa: E402
 from tools._sync_common import (  # noqa: E402
@@ -48,7 +53,7 @@ from tools._sync_common import (  # noqa: E402
     commit_exists_in_repo as commit_exists_in_repo,
     fetch_remote_commit_into_bare as fetch_remote_commit_into_bare,
     is_git_repo as is_git_repo,
-    is_lower_hex as is_hex,
+    is_hex as is_hex,
     normalize_remote_fetch_ref as normalize_remote_fetch_ref,
     read_git_blob as read_git_blob,
     render_json as render_json,
@@ -576,15 +581,7 @@ def _extract_dog_walk_potty_machines(docs: dict[str, dict[str, Any]]) -> tuple[d
         raise ValueError(f"dog-walk-potty-machines {exc}") from exc
     domain_summary: dict[str, Any] = {
         **meta,
-        "safety_boundaries": {
-            "hardware_status": "unmeasured",
-            "human_review_required": True,
-            "manufacturing_release": False,
-            "physical_operation_authorized": False,
-            "simulation_only": True,
-            "simulation_rehearsal_only": True,
-            "veterinary_or_animal_tested": False,
-        },
+        "safety_boundaries": dict(DWPM_SAFETY_BOUNDARIES),
     }
     return anchors, domain_summary
 
@@ -597,10 +594,7 @@ def _extract_unistem(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], d
         raise ValueError(f"uniStemCourseSimulators {exc}") from exc
     domain_summary: dict[str, Any] = {
         **meta,
-        "safety_boundaries": {
-            "academic_credit_or_equivalency_claimed": False,
-            "non_credential_planning_only": True,
-        },
+        "safety_boundaries": dict(UNISTEM_SAFETY_BOUNDARIES),
     }
     return anchors, domain_summary
 
@@ -614,16 +608,7 @@ def _extract_aerial_workload_study(docs: dict[str, dict[str, Any]]) -> tuple[dic
         raise ValueError(f"aerial-workload-study {exc}") from exc
     domain_summary: dict[str, Any] = {
         **meta,
-        "safety_boundaries": {
-            "construction_authorized": False,
-            "controls_flight": False,
-            "controls_robot": False,
-            "habitability_assessed": False,
-            "human_review_still_required": True,
-            "physical_flight_ready": False,
-            "physical_operation_authorized": False,
-            "simulation_only": True,
-        },
+        "safety_boundaries": dict(AWS_SAFETY_BOUNDARIES),
     }
     return anchors, domain_summary
 
@@ -637,17 +622,7 @@ def _extract_follow_me_drone(docs: dict[str, dict[str, Any]]) -> tuple[dict[str,
         raise ValueError(f"follow-me-drone-agent {exc}") from exc
     domain_summary: dict[str, Any] = {
         "hardware_readiness": meta["hardware_readiness"],
-        "safety_boundaries": {
-            "all_cad_parts_unprinted": True,
-            "measured_hardware_mass_or_time": False,
-            "nothing_has_flown": True,
-            "owner_measurement_pending": True,
-            "physical_flight_ready": False,
-            "physical_operation_authorized": False,
-            "r3_printed": False,
-            "r5_released": False,
-            "simulation_only": True,
-        },
+        "safety_boundaries": dict(FMD_SAFETY_BOUNDARIES),
         "spc_schema": meta["spc_schema"],
     }
     if "ops_schema" in meta:
@@ -663,12 +638,7 @@ def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tupl
         raise ValueError(f"geroscience-compound-atlas {exc}") from exc
     domain_summary: dict[str, Any] = {
         **meta,
-        "safety_boundaries": {
-            "clinical_or_therapeutic_authorized": False,
-            "drug_or_evidence_ranking": False,
-            "human_administration_selected": False,
-            "simulation_only": True,
-        },
+        "safety_boundaries": dict(GCA_SAFETY_BOUNDARIES),
     }
     return anchors, domain_summary
 

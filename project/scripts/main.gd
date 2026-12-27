@@ -48,6 +48,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     workbenchRepoId: "",
     buildModeActive: false,
     activePanel: "",
+    activePanelTab: -1,
     qualityTier: "medium",
     simHours: 0,
     autonomyPct: 0,
@@ -68,7 +69,6 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
     bioLabsSummary: {},
     kitchenSummary: {},
     activitiesSummary: {},
-    pinnedEvidenceSummary: {},
     visualAssetTier: "tier1",
     tier1LoadedCount: 0,
     pbrTextureSetsApplied: 0,
@@ -208,6 +208,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         workbenchRepoId: this.workbenchRepoId,
         buildModeActive: this.buildModeActive,
         activePanel: this.activePanel,
+        activePanelTab: this.activePanelTab,
         qualityTier: this.qualityTier,
         simHours: this.simHours,
         autonomyPct: this.autonomyPct,
@@ -221,7 +222,6 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         bioLabsSummary: this.bioLabsSummary,
         kitchenSummary: this.kitchenSummary,
         activitiesSummary: this.activitiesSummary,
-        pinnedEvidenceSummary: this.pinnedEvidenceSummary,
         visualAssetTier: this.visualAssetTier,
         tier1LoadedCount: this.tier1LoadedCount,
         pbrTextureSetsApplied: this.pbrTextureSetsApplied,
@@ -439,6 +439,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
       return this._call("exportPromotionBundle", args);
     },
     getHubAnthroPolicies: function() { return this._call("getHubAnthroPolicies", []); },
+    getPinnedEvidenceSummary: function() { return this._call("getPinnedEvidenceSummary", []); },
     refreshHubAnthroPolicies: function() { return this._call("refreshHubAnthroPolicies", []); },
     loadHubAnthroPolicy: function(policyId) { return this._call("loadHubAnthroPolicy", [policyId]); },
     saveBrowserSlot: function(slotId) { return this._call("saveBrowserSlot", [slotId]); },
@@ -3173,6 +3174,7 @@ func get_bridge_state() -> Dictionary:
 		"workbenchRepoId": str(hub_snap.get("workbench_repo_id", "")),
 		"buildModeActive": build_mode.active if build_mode != null else false,
 		"activePanel": hud.get_active_panel() if hud != null else "",
+		"activePanelTab": hud.get_active_panel_tab() if hud != null else -1,
 		"qualityTier": quality_manager.current_tier if quality_manager != null else "medium",
 		"simHours": sim.clock.sim_hours if sim != null else 0.0,
 		"autonomyPct": sim.get_closed_loop_autonomy_pct() if sim != null else 0.0,
@@ -3186,7 +3188,6 @@ func get_bridge_state() -> Dictionary:
 		"bioLabsSummary": bio_labs_summary_out,
 		"kitchenSummary": kitchen_summary_out,
 		"activitiesSummary": activities_summary_out,
-		"pinnedEvidenceSummary": hud.get_pinned_evidence_summary() if hud != null else {},
 		"visualAssetTier": sim.visual_asset_tier if sim != null else "tier1",
 		"tier1LoadedCount": get_total_tier1_loaded_count(),
 		"pbrTextureSetsApplied": world_builder.get_pbr_texture_sets_applied() if world_builder != null else 0,
@@ -3255,23 +3256,15 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 	var result: Variant = null
 
 	match method_name:
+		# Optional 2nd arg `tab` is honored for bio_labs, activities, and satellite_desk
+		# (symbolic keys or 0-based tab indices; aliases resolve first; unknown keys default to tab 0).
 		"openPanel":
 			var pname := _arg_str(args, 0, "")
-			var ptab := _arg_str(args, 1, "")
-			if hud == null:
-				result = false
-			elif not ptab.is_empty():
-				var clean_p := pname.strip_edges().to_lower()
-				if clean_p == "bio_labs":
-					result = hud.open_bio_labs_tab(ptab)
-				elif clean_p == "activities":
-					result = hud.open_activities_tab(ptab)
-				elif clean_p == "satellite_desk":
-					result = hud.open_satellite_desk_tab(ptab)
-				else:
-					result = hud.open_panel(pname)
-			else:
-				result = hud.open_panel(pname)
+			var ptab := _arg_str(args, 1, "").strip_edges()
+			result = hud.open_panel(pname, ptab) if hud != null else false
+
+		"getPinnedEvidenceSummary":
+			result = hud.get_pinned_evidence_summary() if hud != null else {}
 
 		"closePanels":
 			if hud != null:

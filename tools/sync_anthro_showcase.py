@@ -251,7 +251,7 @@ def run_sync_detailed(
         if remote:
             with tempfile.TemporaryDirectory(prefix="anthro-showcase-sync-") as tmp_bare:
                 bare_dir = Path(tmp_bare)
-                commit_sha = shm.fetch_remote_commit_into_bare(bare_dir, remote_url, ref)
+                commit_sha = shm.fetch_remote_commit_into_bare(bare_dir, remote_url, ref, SOURCE_REPO_NAME)
                 if require_green_ci:
                     if ci_checker is not None:
                         ci_ok, ci_detail = ci_checker(SOURCE_REPO_NAME, commit_sha)

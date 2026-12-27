@@ -36,7 +36,7 @@ from tools._sync_common import (  # noqa: E402
     commit_exists_in_repo as commit_exists_in_repo,
     fetch_remote_commit_into_bare as fetch_remote_commit_into_bare,
     is_git_repo as is_git_repo,
-    is_lower_hex as is_hex,
+    is_hex as is_hex,
     normalize_remote_fetch_ref as normalize_remote_fetch_ref,
     read_git_blob as read_git_blob,
     render_json as render_json,
@@ -189,7 +189,7 @@ def run_sync_detailed(
         if remote:
             with tempfile.TemporaryDirectory(prefix="anthro-remote-sync-") as tmp_bare:
                 bare_dir = Path(tmp_bare)
-                commit_sha = fetch_remote_commit_into_bare(bare_dir, remote_url, ref)
+                commit_sha = fetch_remote_commit_into_bare(bare_dir, remote_url, ref, SOURCE_REPO_NAME)
                 if require_green_ci:
                     if ci_checker is not None:
                         ci_ok, ci_detail = ci_checker(SOURCE_REPO_NAME, commit_sha)

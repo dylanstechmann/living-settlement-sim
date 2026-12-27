@@ -18,6 +18,17 @@ if str(REPO_ROOT) not in sys.path:
 from hub.json_guard import loads_bounded  # noqa: E402
 
 ZERO_GIT_SHA = "0" * 40
+LOCAL_GIT_TIMEOUT_SEC = 30
+REMOTE_GIT_FETCH_TIMEOUT_SEC = 60
+_URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/@\s]+)@")
+
+
+def redact_url_userinfo(text: str, max_len: int = 500) -> str:
+    """Redact credentials in scheme://user:token@host URLs before logging or raising errors."""
+    redacted = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
+    if len(redacted) > max_len:
+        return redacted[:max_len] + "...(truncated)"
+    return redacted
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -25,10 +36,7 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def is_hex(value: Any, length: int) -> bool:
-    return isinstance(value, str) and len(value) == length and all(c in "0123456789abcdefABCDEF" for c in value)
-
-
-def is_lower_hex(value: Any, length: int) -> bool:
+    """Return True iff value is an exact lowercase hexadecimal string of the requested length."""
     return isinstance(value, str) and bool(re.fullmatch(rf"[0-9a-f]{{{length}}}", value))
 
 
@@ -72,9 +80,9 @@ def validate_remote_target(target: str, *, kind: str = "remote target") -> str:
         raise ValueError(f"Invalid {kind}")
     cleaned = target.strip()
     if not cleaned or cleaned != target:
-        raise ValueError(f"Invalid {kind}: {target!r}")
+        raise ValueError(f"Invalid {kind}: {redact_url_userinfo(target)!r}")
     if cleaned.startswith("-") or "\x00" in cleaned or "\r" in cleaned or "\n" in cleaned:
-        raise ValueError(f"Invalid {kind}: {target!r}")
+        raise ValueError(f"Invalid {kind}: {redact_url_userinfo(target)!r}")
     return cleaned
 
 
@@ -82,56 +90,89 @@ def fetch_remote_commit_into_bare(
     bare_dir: Path,
     remote_url: str,
     ref: str,
-    label: str = "humanoid-robotics",
+    label: str = "remote repository",
 ) -> str:
+    """Fetch a single shallow commit from remote_url/ref into an isolated temporary bare git cache.
+
+    Callers should pass a descriptive ``label`` (typically the repository name) for diagnostics.
+    """
     validated_url = validate_remote_target(remote_url, kind="remote URL")
     normalized_ref = normalize_remote_fetch_ref(ref)
-    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    git_env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_HTTP_LOW_SPEED_LIMIT": "1000",
+        "GIT_HTTP_LOW_SPEED_TIME": "30",
+    }
 
-    init_proc = subprocess.run(
-        ["git", "-C", str(bare_dir), "init", "--bare", "--quiet"],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=git_env,
-    )
-    if init_proc.returncode != 0:
-        raise RuntimeError(f"Failed to initialize temporary bare git cache for {label}: {init_proc.stderr.strip()}")
-
-    fetch_proc = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(bare_dir),
-            "-c",
-            "protocol.version=2",
-            "fetch",
-            "--depth=1",
-            "--no-tags",
-            validated_url,
-            normalized_ref,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=git_env,
-    )
-    if fetch_proc.returncode != 0:
+    try:
+        init_proc = subprocess.run(
+            ["git", "-C", str(bare_dir), "init", "--bare", "--quiet"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=git_env,
+            timeout=LOCAL_GIT_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(
-            f"Failed to fetch remote ref {normalized_ref!r} for {label}: {fetch_proc.stderr.strip()}"
+            f"Failed to initialize temporary bare git cache for {label}: {redact_url_userinfo(str(exc))}"
+        ) from exc
+    if init_proc.returncode != 0:
+        raise RuntimeError(
+            f"Failed to initialize temporary bare git cache for {label}: "
+            f"{redact_url_userinfo(init_proc.stderr.strip())}"
         )
 
-    rev_proc = subprocess.run(
-        ["git", "-C", str(bare_dir), "rev-parse", "--verify", "FETCH_HEAD^{commit}"],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=git_env,
-    )
+    try:
+        fetch_proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(bare_dir),
+                "-c",
+                "protocol.version=2",
+                "fetch",
+                "--depth=1",
+                "--no-tags",
+                validated_url,
+                normalized_ref,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=git_env,
+            timeout=REMOTE_GIT_FETCH_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(
+            f"Failed to fetch remote ref {normalized_ref!r} for {label}: {redact_url_userinfo(str(exc))}"
+        ) from exc
+    if fetch_proc.returncode != 0:
+        raise RuntimeError(
+            f"Failed to fetch remote ref {normalized_ref!r} for {label}: "
+            f"{redact_url_userinfo(fetch_proc.stderr.strip())}"
+        )
+
+    try:
+        rev_proc = subprocess.run(
+            ["git", "-C", str(bare_dir), "rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=git_env,
+            timeout=LOCAL_GIT_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(
+            f"Failed to resolve FETCH_HEAD commit for {label}: {redact_url_userinfo(str(exc))}"
+        ) from exc
     if rev_proc.returncode != 0:
-        raise RuntimeError(f"Failed to resolve FETCH_HEAD commit for {label}: {rev_proc.stderr.strip()}")
+        raise RuntimeError(
+            f"Failed to resolve FETCH_HEAD commit for {label}: {redact_url_userinfo(rev_proc.stderr.strip())}"
+        )
     sha = rev_proc.stdout.strip().lower()
-    if not is_lower_hex(sha, 40) or sha == ZERO_GIT_SHA:
+    if not is_hex(sha, 40) or sha == ZERO_GIT_SHA:
         raise RuntimeError(f"Unexpected fetched commit SHA for {label}: {sha!r}")
     return sha
 
@@ -139,20 +180,25 @@ def fetch_remote_commit_into_bare(
 def is_git_repo(source_dir: Path) -> bool:
     if not source_dir.is_dir():
         return False
-    inside = subprocess.run(
-        ["git", "-C", str(source_dir), "rev-parse", "--is-inside-work-tree"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if inside.returncode != 0 or inside.stdout.strip() != "true":
+    try:
+        inside = subprocess.run(
+            ["git", "-C", str(source_dir), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=LOCAL_GIT_TIMEOUT_SEC,
+        )
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            return False
+        toplevel = subprocess.run(
+            ["git", "-C", str(source_dir), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=LOCAL_GIT_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired):
         return False
-    toplevel = subprocess.run(
-        ["git", "-C", str(source_dir), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
     if toplevel.returncode != 0:
         return False
     try:
@@ -165,40 +211,52 @@ def resolve_source_commit_sha(source_dir: Path, ref: str = "HEAD") -> str:
     validated_ref = validate_git_ref(ref)
     if not is_git_repo(source_dir):
         raise RuntimeError(f"Source path is not a valid git repository root: {source_dir.name}")
-    proc = subprocess.run(
-        ["git", "-C", str(source_dir), "rev-parse", "--verify", f"{validated_ref}^{{commit}}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(source_dir), "rev-parse", "--verify", f"{validated_ref}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=LOCAL_GIT_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Failed to resolve git ref {validated_ref!r} in {source_dir.name}: {exc}") from exc
     if proc.returncode != 0:
         raise RuntimeError(
             f"Failed to resolve git ref {validated_ref!r} in {source_dir.name}: {proc.stderr.strip()}"
         )
     sha = proc.stdout.strip().lower()
-    if not is_lower_hex(sha, 40) or sha == ZERO_GIT_SHA:
+    if not is_hex(sha, 40) or sha == ZERO_GIT_SHA:
         raise RuntimeError(f"Unexpected git commit SHA from {source_dir.name}: {sha!r}")
     return sha
 
 
 def commit_exists_in_repo(source_dir: Path, commit_sha: str) -> bool:
-    if not is_lower_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
+    if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
         return False
-    proc = subprocess.run(
-        ["git", "-C", str(source_dir), "cat-file", "-e", f"{commit_sha}^{{commit}}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(source_dir), "cat-file", "-e", f"{commit_sha}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=LOCAL_GIT_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
     return proc.returncode == 0
 
 
 def read_git_blob(source_dir: Path, commit_sha: str, repo_rel: str) -> bytes:
-    proc = subprocess.run(
-        ["git", "-C", str(source_dir), "show", f"{commit_sha}:{repo_rel}"],
-        capture_output=True,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(source_dir), "show", f"{commit_sha}:{repo_rel}"],
+            capture_output=True,
+            check=False,
+            timeout=LOCAL_GIT_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Failed reading git object {commit_sha[:12]}:{repo_rel} in {source_dir.name}: {exc}") from exc
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"Missing git object {commit_sha[:12]}:{repo_rel} in {source_dir.name}: {err}")

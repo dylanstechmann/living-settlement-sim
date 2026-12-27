@@ -601,8 +601,6 @@ async def test_terminal_ws_drops_deeply_nested_json_without_crashing_pty(
 
 
 def test_load_vendor_xterm_assets_enforces_loads_bounded(tmp_path: Path) -> None:
-    from hub.terminal import VENDOR_MANIFEST_NAME
-
     deep_val = ('{"a":' * (MAX_HUB_JSON_DEPTH + 1)) + "1" + ("}" * (MAX_HUB_JSON_DEPTH + 1))
     bad_manifests = [
         ("depth", f'{{"schema":"living-settlement-hub/vendor-manifest/1","license":"MIT","files":{{}},"_x":{deep_val}}}'),

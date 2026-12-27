@@ -7,9 +7,86 @@ import re
 from datetime import date
 from typing import Any
 
+__all__ = [
+    "AWS_SAFETY_BOUNDARIES",
+    "DWPM_BASE_SAFETY_BOUNDARIES",
+    "DWPM_SAFETY_BOUNDARIES",
+    "FMD_SAFETY_BOUNDARIES",
+    "FORBIDDEN_ANAGEN_ATLAS_SLUG",
+    "GCA_REQUIRED_STATUS",
+    "GCA_SAFETY_BOUNDARIES",
+    "UNISTEM_SAFETY_BOUNDARIES",
+    "UNISTEM_VALID_TRACK_GROUPS",
+    "ascii_safe",
+    "contains_forbidden_slug",
+    "gca_limits_prohibit_human_admin",
+    "gca_valid_rel_path",
+    "is_printable_ascii",
+    "is_strict_int",
+    "parse_aerial_workload_audit",
+    "parse_aerial_workload_preflight",
+    "parse_aerial_workload_study_docs",
+    "parse_dog_walk_potty_machines_docs",
+    "parse_dwpm_ctp_rig",
+    "parse_dwpm_home_fit",
+    "parse_dwpm_safety_hil",
+    "parse_follow_me_drone_docs",
+    "parse_follow_me_drone_ops",
+    "parse_follow_me_drone_spc",
+    "parse_geroscience_compound_atlas_catalog",
+    "parse_unistem_curriculum_map",
+    "require_finite_decimal_float",
+    "require_finite_float",
+    "require_nonneg_int",
+]
+
 FORBIDDEN_ANAGEN_ATLAS_SLUG = "-".join(("geroscience", "compound", "atlas"))
 GCA_REQUIRED_STATUS = "review_navigation_and_decision_branches_not_drug_or_evidence_ranking"
 UNISTEM_VALID_TRACK_GROUPS = frozenset({"mission", "discipline"})
+
+DWPM_BASE_SAFETY_BOUNDARIES: dict[str, Any] = {
+    "hardware_status": "unmeasured",
+    "human_review_required": True,
+    "manufacturing_release": False,
+    "physical_operation_authorized": False,
+    "simulation_only": True,
+    "veterinary_or_animal_tested": False,
+}
+DWPM_SAFETY_BOUNDARIES: dict[str, Any] = {
+    **DWPM_BASE_SAFETY_BOUNDARIES,
+    "simulation_rehearsal_only": True,
+}
+UNISTEM_SAFETY_BOUNDARIES: dict[str, Any] = {
+    "academic_credit_or_equivalency_claimed": False,
+    "non_credential_planning_only": True,
+}
+AWS_SAFETY_BOUNDARIES: dict[str, Any] = {
+    "construction_authorized": False,
+    "controls_flight": False,
+    "controls_robot": False,
+    "habitability_assessed": False,
+    "human_review_still_required": True,
+    "physical_flight_ready": False,
+    "physical_operation_authorized": False,
+    "simulation_only": True,
+}
+FMD_SAFETY_BOUNDARIES: dict[str, Any] = {
+    "all_cad_parts_unprinted": True,
+    "measured_hardware_mass_or_time": False,
+    "nothing_has_flown": True,
+    "owner_measurement_pending": True,
+    "physical_flight_ready": False,
+    "physical_operation_authorized": False,
+    "r3_printed": False,
+    "r5_released": False,
+    "simulation_only": True,
+}
+GCA_SAFETY_BOUNDARIES: dict[str, Any] = {
+    "clinical_or_therapeutic_authorized": False,
+    "drug_or_evidence_ranking": False,
+    "human_administration_selected": False,
+    "simulation_only": True,
+}
 _FINITE_DECIMAL_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", re.ASCII)
 
 _GCA_HOST_PATH_TOKENS: tuple[str, ...] = (
@@ -74,21 +151,21 @@ _GCA_AFFIRMATIVE_ADMIN_RE = re.compile(
 )
 
 
-def _is_printable_ascii(text: str) -> bool:
+def is_printable_ascii(text: str) -> bool:
     return all(0x20 <= ord(ch) <= 0x7E for ch in text)
 
 
-def _is_strict_int(value: Any) -> bool:
+def is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _require_nonneg_int(value: Any, label: str) -> int:
-    if not _is_strict_int(value) or value < 0:
+def require_nonneg_int(value: Any, label: str) -> int:
+    if not is_strict_int(value) or value < 0:
         raise ValueError(f"{label} must be a non-negative integer")
     return value
 
 
-def _require_finite_float(value: Any, label: str) -> float:
+def require_finite_float(value: Any, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{label} must be a finite number")
     fval = float(value)
@@ -97,7 +174,7 @@ def _require_finite_float(value: Any, label: str) -> float:
     return fval
 
 
-def _require_finite_decimal_float(value: Any, label: str) -> float:
+def require_finite_decimal_float(value: Any, label: str) -> float:
     """Parse a finite JSON number or strict ASCII numeric string (rejecting bool/NaN/Inf)."""
     if isinstance(value, str):
         cleaned = value.strip()
@@ -107,13 +184,28 @@ def _require_finite_decimal_float(value: Any, label: str) -> float:
         if not math.isfinite(fval):
             raise ValueError(f"{label} must be finite")
         return fval
-    return _require_finite_float(value, label)
+    return require_finite_float(value, label)
 
 
-def _ascii_safe(text: Any, max_len: int = 240) -> str:
-    raw = str(text or "")
-    cleaned = raw.encode("ascii", "replace").decode("ascii").replace("\r", " ").replace("\n", " ").strip()
+def ascii_safe(text: Any, max_len: int = 240) -> str:
+    """Sanitize a JSON string to bounded printable ASCII (0x20..0x7E), rejecting non-str containers."""
+    if not isinstance(text, str) or max_len <= 0:
+        return ""
+    raw = text.lstrip()[: max_len * 4]
+    cleaned = "".join(
+        " " if ch in ("\r", "\n", "\t") else (ch if 0x20 <= ord(ch) <= 0x7E else "?")
+        for ch in raw
+    ).strip()
     return cleaned[:max_len]
+
+
+# Internal aliases retained for readability inside this module.
+_is_printable_ascii = is_printable_ascii
+_is_strict_int = is_strict_int
+_require_nonneg_int = require_nonneg_int
+_require_finite_float = require_finite_float
+_require_finite_decimal_float = require_finite_decimal_float
+_ascii_safe = ascii_safe
 
 
 def _require_trimmed_ascii(value: Any, label: str, max_len: int = 80) -> str:
@@ -415,6 +507,7 @@ def parse_unistem_curriculum_map(doc: Any) -> tuple[dict[str, Any], dict[str, An
     degree_track_ids: list[str] = []
     seen_tracks: set[str] = set()
     track_group_counts: dict[str, int] = {}
+    missing_track_group_ids: list[str] = []
     for idx, dt in enumerate(degree_tracks):
         if not isinstance(dt, dict):
             raise ValueError(f"degree_tracks[{idx}] must be an object")
@@ -441,6 +534,8 @@ def parse_unistem_curriculum_map(doc: Any) -> tuple[dict[str, Any], dict[str, An
                     f"degree_tracks[{idx}].track_group must be one of {sorted(UNISTEM_VALID_TRACK_GROUPS)}, got {_short_repr(tg)}"
                 )
             track_group_counts[tg] = track_group_counts.get(tg, 0) + 1
+        else:
+            missing_track_group_ids.append(dtid)
 
         degree_track_ids.append(dtid)
         for key in ("foundation_course_ids", "core_course_ids", "advanced_or_queued_course_ids"):
@@ -450,8 +545,11 @@ def parse_unistem_curriculum_map(doc: Any) -> tuple[dict[str, Any], dict[str, An
             for c_idx, cid in enumerate(cids):
                 mapped_courses.add(_require_trimmed_ascii(cid, f"degree_tracks[{idx}].{key}[{c_idx}]", max_len=80))
 
-    if track_group_counts and sum(track_group_counts.values()) != len(degree_tracks):
-        raise ValueError("degree_tracks track_group must be present on all tracks when used")
+    if track_group_counts and missing_track_group_ids:
+        raise ValueError(
+            f"degree_tracks missing track_group on {len(missing_track_group_ids)}/{len(degree_tracks)} "
+            f"track(s): {missing_track_group_ids[:6]}"
+        )
 
     anchors: dict[str, Any] = {
         "unistem_alignment_map_count": len(alignment_maps),
@@ -465,7 +563,9 @@ def parse_unistem_curriculum_map(doc: Any) -> tuple[dict[str, Any], dict[str, An
         "pathway_ids": sorted(pathway_ids),
     }
     if track_group_counts:
-        metadata["track_group_counts"] = {k: track_group_counts[k] for k in sorted(track_group_counts.keys())}
+        metadata["track_group_counts"] = {
+            k: track_group_counts.get(k, 0) for k in sorted(UNISTEM_VALID_TRACK_GROUPS)
+        }
     return anchors, metadata
 
 
@@ -652,9 +752,11 @@ def parse_dwpm_home_fit(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         raise ValueError("home-fit-summary tier_summary entries must be lists")
 
     machine_ids = sorted(
-        _ascii_safe(m.get("id") or m.get("machine_id") or "", 32)
+        mid
         for m in machines
-        if isinstance(m, dict) and (m.get("id") or m.get("machine_id"))
+        if isinstance(m, dict)
+        for mid in (ascii_safe(m.get("id") or m.get("machine_id") or "", 32),)
+        if mid
     )
     anchors: dict[str, Any] = {
         "dwpm_machine_count": len(machines),
@@ -663,12 +765,12 @@ def parse_dwpm_home_fit(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         "dwpm_tier_c_count": len(tier_c),
     }
     metadata: dict[str, Any] = {
-        "home_fit_schema": _ascii_safe(doc["schema"]),
+        "home_fit_schema": ascii_safe(doc["schema"]),
         "machine_ids": machine_ids,
         "tier_summary": {
-            _ascii_safe(k, 32): [_ascii_safe(item, 32) for item in v if isinstance(item, str)]
+            ascii_safe(k, 32): [ascii_safe(item, 32) for item in v if isinstance(item, str)]
             for k, v in sorted(tier_summary.items())
-            if isinstance(v, list)
+            if isinstance(k, str) and isinstance(v, list)
         },
     }
     return anchors, metadata
@@ -848,8 +950,8 @@ def parse_aerial_workload_preflight(doc: Any) -> tuple[dict[str, Any], dict[str,
         "aws_preflight_pin_count": pin_count,
     }
     metadata: dict[str, Any] = {
-        "preflight_schema": _ascii_safe(doc["schema"]),
-        "settlement": _ascii_safe(doc.get("settlement", "007"), 16),
+        "preflight_schema": ascii_safe(doc["schema"]),
+        "settlement": ascii_safe(doc.get("settlement"), 16) or "007",
     }
     return anchors, metadata
 

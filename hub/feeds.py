@@ -14,13 +14,15 @@ from pathlib import Path
 from typing import Any
 
 from hub.companion_validators import (
+    AWS_SAFETY_BOUNDARIES,
+    DWPM_BASE_SAFETY_BOUNDARIES,
+    FMD_SAFETY_BOUNDARIES,
     FORBIDDEN_ANAGEN_ATLAS_SLUG as _FORBIDDEN_ANAGEN_ATLAS_SLUG,
-    _is_printable_ascii,
-    _is_strict_int,
-    _require_finite_decimal_float,
-    _require_finite_float,
-    _require_nonneg_int,
+    GCA_SAFETY_BOUNDARIES,
+    UNISTEM_SAFETY_BOUNDARIES,
     contains_forbidden_slug as _contains_forbidden_slug,
+    is_printable_ascii as _is_printable_ascii,
+    is_strict_int as _is_strict_int,
     parse_aerial_workload_audit,
     parse_aerial_workload_preflight,
     parse_dwpm_ctp_rig,
@@ -30,6 +32,9 @@ from hub.companion_validators import (
     parse_follow_me_drone_spc,
     parse_geroscience_compound_atlas_catalog,
     parse_unistem_curriculum_map,
+    require_finite_decimal_float as _require_finite_decimal_float,
+    require_finite_float as _require_finite_float,
+    require_nonneg_int as _require_nonneg_int,
 )
 from hub.json_guard import JsonDepthError, loads_bounded
 from hub.registry import RepoEntry
@@ -901,17 +906,7 @@ def _adapt_follow_me_drone(worktree: Path) -> tuple[dict[str, Any], dict[str, An
     sources: list[dict[str, str]] = []
     errors: list[str] = []
     anchors: dict[str, Any] = {}
-    extra: dict[str, Any] = {
-        "all_cad_parts_unprinted": True,
-        "measured_hardware_mass_or_time": False,
-        "nothing_has_flown": True,
-        "owner_measurement_pending": True,
-        "physical_flight_ready": False,
-        "physical_operation_authorized": False,
-        "r3_printed": False,
-        "r5_released": False,
-        "simulation_only": True,
-    }
+    extra: dict[str, Any] = dict(FMD_SAFETY_BOUNDARIES)
 
     spc_valid = False
     spc_doc, spc_sha, spc_err = _read_json_file(worktree, spc_rel)
@@ -1790,14 +1785,7 @@ def _adapt_dog_walk_potty_machines(
     sources: list[dict[str, str]] = []
     errors: list[str] = []
     anchors: dict[str, Any] = {}
-    extra: dict[str, Any] = {
-        "simulation_only": True,
-        "physical_operation_authorized": False,
-        "manufacturing_release": False,
-        "human_review_required": True,
-        "veterinary_or_animal_tested": False,
-        "hardware_status": "unmeasured",
-    }
+    extra: dict[str, Any] = dict(DWPM_BASE_SAFETY_BOUNDARIES)
 
     hf_doc, hf_sha, hf_err = _read_json_file(worktree, hf_rel)
     if hf_doc is not None and hf_sha is not None:
@@ -1849,10 +1837,7 @@ def _adapt_unistem_course_simulators(
     sources: list[dict[str, str]] = []
     errors: list[str] = []
     anchors: dict[str, Any] = {}
-    extra: dict[str, Any] = {
-        "non_credential_planning_only": True,
-        "academic_credit_or_equivalency_claimed": False,
-    }
+    extra: dict[str, Any] = dict(UNISTEM_SAFETY_BOUNDARIES)
     if doc is None or sha is None:
         return anchors, extra, sources, [err or f"missing {rel}"]
 
@@ -1875,16 +1860,7 @@ def _adapt_aerial_workload_study(
     sources: list[dict[str, str]] = []
     errors: list[str] = []
     anchors: dict[str, Any] = {}
-    extra: dict[str, Any] = {
-        "construction_authorized": False,
-        "controls_flight": False,
-        "controls_robot": False,
-        "habitability_assessed": False,
-        "human_review_still_required": True,
-        "physical_flight_ready": False,
-        "physical_operation_authorized": False,
-        "simulation_only": True,
-    }
+    extra: dict[str, Any] = dict(AWS_SAFETY_BOUNDARIES)
 
     audit_doc, audit_sha, audit_err = _read_json_file(worktree, audit_rel)
     if audit_doc is not None and audit_sha is not None:
@@ -1922,12 +1898,7 @@ def _adapt_geroscience_compound_atlas(
     sources: list[dict[str, str]] = []
     errors: list[str] = []
     anchors: dict[str, Any] = {}
-    extra: dict[str, Any] = {
-        "clinical_or_therapeutic_authorized": False,
-        "drug_or_evidence_ranking": False,
-        "human_administration_selected": False,
-        "simulation_only": True,
-    }
+    extra: dict[str, Any] = dict(GCA_SAFETY_BOUNDARIES)
 
     doc, sha, err = _read_json_file(worktree, rel)
     if doc is None or sha is None:

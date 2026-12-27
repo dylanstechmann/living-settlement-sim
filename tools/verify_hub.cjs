@@ -897,20 +897,22 @@ async function main() {
         const s = window.__LIVING_SETTLEMENT__;
         const h = window.__LIVING_SETTLEMENT_HUB__;
         if (!s || !s.ready || !h) return null;
-        if (s.hubState !== 'connected' || s.hubRepoCount !== 4) return null;
+        if (s.hubState !== 'connected' || s.hubRepoCount !== 4 || Number(s.hubLiveAnchors) !== 10) return null;
         return {
           crossOriginIsolated: Boolean(window.crossOriginIsolated),
           bootMode: window.__LIVING_SETTLEMENT_BOOT__ ? window.__LIVING_SETTLEMENT_BOOT__.mode : '',
           hubState: s.hubState,
           hubRepoCount: s.hubRepoCount,
+          hubLiveAnchors: Number(s.hubLiveAnchors),
         };
       },
       null,
       scaleTimeout(opts.timeoutMs),
-      'post-reload Godot ready + hubState === connected + hubRepoCount === 4'
+      'post-reload Godot ready + hubState === connected + hubRepoCount === 4 + hubLiveAnchors === 10'
     );
     assert(bootCheck.crossOriginIsolated === true, 'window.crossOriginIsolated must remain true');
     assert(bootCheck.bootMode === 'mt', `expected MT boot under hub COOP/COEP, got ${bootCheck.bootMode}`);
+    assert(bootCheck.hubLiveAnchors === 10, `expected 10 live GCA+uniStem anchors in Godot, got ${bootCheck.hubLiveAnchors}`);
 
     // Open demo-static-lab workbench overlay
     const openRes = await page.evaluate(() =>
@@ -1396,7 +1398,9 @@ async function main() {
           Boolean(p) &&
           window.getComputedStyle(p).display !== 'none' &&
           Boolean(tb) &&
-          tb.querySelectorAll('tr').length >= 2 &&
+          tb.querySelectorAll('tr').length === 4 &&
+          tb.textContent.includes('geroscience-compound-atlas') &&
+          tb.textContent.includes('uniStemCourseSimulators') &&
           Boolean(lb) &&
           lb.textContent.includes('e2e-m10-promo-001')
         );

@@ -519,12 +519,16 @@ var _wb_sync_refresh_btn: Button = null
 var _wb_open_sync_tab_btn: Button = null
 var _wb_last_actions_sig: String = ""
 var _pinned_card_labels: Dictionary = {}
+var _pinned_evidence_cache: Dictionary = {}
+var _pinned_evidence_dirty: bool = true
 
 # Satellite Desk controls
 var _sat_status_badge: Label = null
 var _sat_metrics_label: Label = null
 var _sat_pay_bill_btn: Button = null
 var _sat_tabs: TabContainer = null
+var _sat_ms_scroll: ScrollContainer = null
+var _sat_pinned_card: PanelContainer = null
 var _sat_storm_banner: Label = null
 var _sat_status_label: Label = null
 var _sat_consumable_stock_labels: Dictionary = {}
@@ -1055,7 +1059,7 @@ func select_motor_lab_robot(robot_id: String) -> void:
 	_refresh_motor_lab_panel()
 
 
-func open_panel(panel_name: String) -> bool:
+func open_panel(panel_name: String, tab_key: String = "") -> bool:
 	_ensure_ui_built()
 	var key := panel_name.strip_edges().to_lower()
 	if key == "build" or key == "build_mode" or key == "build_bar":
@@ -1151,19 +1155,56 @@ func open_panel(panel_name: String) -> bool:
 		if _save_json_text != null and _save_json_text.text.strip_edges().is_empty() and sim != null:
 			_save_json_text.text = sim.serialize_save_json()
 
+	var clean_tab := tab_key.strip_edges()
+	if not clean_tab.is_empty():
+		if key == "bio_labs":
+			_select_bio_labs_tab(clean_tab)
+		elif key == "activities":
+			_select_activities_tab(clean_tab)
+		elif key == "satellite_desk":
+			_select_satellite_desk_tab(clean_tab)
+
 	refresh_hud()
 	panel_changed.emit(active_panel)
 	return true
 
 
-func open_satellite_research_tab() -> void:
-	open_satellite_desk_tab("research")
+func get_active_panel_tab() -> int:
+	if active_panel == "bio_labs" and _bio_tabs != null:
+		return _bio_tabs.current_tab
+	if active_panel == "activities" and _act_tabs != null:
+		return _act_tabs.current_tab
+	if active_panel == "satellite_desk" and _sat_tabs != null:
+		return _sat_tabs.current_tab
+	return -1
 
 
-func open_satellite_desk_tab(tab_key: String) -> bool:
-	var ok := open_panel("satellite_desk")
-	if not ok or _sat_tabs == null:
-		return ok
+func _scroll_to_sat_desk_pinned_card(retries_left: int = 2) -> void:
+	if _sat_ms_scroll == null or _sat_pinned_card == null:
+		return
+	if not is_instance_valid(_sat_ms_scroll) or not is_instance_valid(_sat_pinned_card):
+		return
+	if active_panel != "satellite_desk" or _sat_tabs == null or _sat_tabs.current_tab != 2:
+		return
+	var vbar := _sat_ms_scroll.get_v_scroll_bar()
+	var target_y := int(_sat_pinned_card.position.y)
+	if vbar != null and vbar.max_value > 0.0:
+		_sat_ms_scroll.scroll_vertical = maxi(target_y, int(vbar.max_value))
+	elif target_y > 0:
+		_sat_ms_scroll.scroll_vertical = target_y
+	_sat_ms_scroll.ensure_control_visible(_sat_pinned_card)
+	if _sat_pinned_card.is_visible_in_tree():
+		_sat_pinned_card.grab_focus()
+	if retries_left > 0 and is_inside_tree() and get_tree() != null:
+		get_tree().process_frame.connect(
+			func() -> void: _scroll_to_sat_desk_pinned_card(retries_left - 1),
+			CONNECT_ONE_SHOT
+		)
+
+
+func _select_satellite_desk_tab(tab_key: String) -> void:
+	if _sat_tabs == null:
+		return
 	var clean := tab_key.strip_edges().to_lower()
 	var idx := 0
 	match clean:
@@ -1177,13 +1218,13 @@ func open_satellite_desk_tab(tab_key: String) -> bool:
 			idx = 0
 	if idx >= 0 and idx < _sat_tabs.get_tab_count():
 		_sat_tabs.current_tab = idx
-	return true
+	if clean == "pinned":
+		call_deferred("_scroll_to_sat_desk_pinned_card", 2)
 
 
-func open_bio_labs_tab(tab_key: String) -> bool:
-	var ok := open_panel("bio_labs")
-	if not ok or _bio_tabs == null:
-		return ok
+func _select_bio_labs_tab(tab_key: String) -> void:
+	if _bio_tabs == null:
+		return
 	var clean := tab_key.strip_edges().to_lower()
 	var idx := 0
 	match clean:
@@ -1199,13 +1240,11 @@ func open_bio_labs_tab(tab_key: String) -> bool:
 			idx = 0
 	if idx >= 0 and idx < _bio_tabs.get_tab_count():
 		_bio_tabs.current_tab = idx
-	return true
 
 
-func open_activities_tab(tab_key: String) -> bool:
-	var ok := open_panel("activities")
-	if not ok or _act_tabs == null:
-		return ok
+func _select_activities_tab(tab_key: String) -> void:
+	if _act_tabs == null:
+		return
 	var clean := tab_key.strip_edges().to_lower()
 	var idx := 0
 	match clean:
@@ -1219,7 +1258,25 @@ func open_activities_tab(tab_key: String) -> bool:
 			idx = 0
 	if idx >= 0 and idx < _act_tabs.get_tab_count():
 		_act_tabs.current_tab = idx
-	return true
+
+
+func open_satellite_research_tab() -> void:
+	open_satellite_desk_tab("research")
+
+
+func open_satellite_desk_tab(tab_key: String) -> bool:
+	var clean := tab_key.strip_edges()
+	return open_panel("satellite_desk", clean if not clean.is_empty() else "0")
+
+
+func open_bio_labs_tab(tab_key: String) -> bool:
+	var clean := tab_key.strip_edges()
+	return open_panel("bio_labs", clean if not clean.is_empty() else "0")
+
+
+func open_activities_tab(tab_key: String) -> bool:
+	var clean := tab_key.strip_edges()
+	return open_panel("activities", clean if not clean.is_empty() else "0")
 
 
 func open_lab_workbench(repo_id: String = "") -> bool:
@@ -6263,9 +6320,11 @@ func _build_satellite_desk_modal() -> void:
 
 	# Tab 3: Closed-Loop Research Milestones
 	var ms_scroll := ScrollContainer.new()
+	_sat_ms_scroll = ms_scroll
 	ms_scroll.name = "Closed-Loop Research"
 	ms_scroll.follow_focus = true
 	_sat_tabs.add_child(ms_scroll)
+	_sat_tabs.set_tab_title(2, "Closed-Loop & Pins")
 	_sat_tabs.set_tab_tooltip(2, "Closed-Loop Research & Pinned Satellite Desk, Orbital, and Drone Studies")
 	# ClosedLoopTabRoot keeps SatDeskPinnedCard outside MilestoneList so
 	# _populate_satellite_lists() can clear/rebuild MilestoneList without deleting it.
@@ -6279,20 +6338,38 @@ func _build_satellite_desk_modal() -> void:
 	cl_root.add_theme_constant_override("separation", 8)
 	ms_scroll.add_child(cl_root)
 
+	var jump_row := HBoxContainer.new()
+	jump_row.add_theme_constant_override("separation", 8)
+	cl_root.add_child(jump_row)
+
+	var jump_hint := Label.new()
+	jump_hint.text = "Closed-loop milestones (pinned orbital, drone & uniStem studies below):"
+	jump_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	jump_hint.add_theme_font_size_override("font_size", 11)
+	jump_hint.add_theme_color_override("font_color", COL_MUTED)
+	jump_row.add_child(jump_hint)
+
+	var jump_pins_btn := Button.new()
+	jump_pins_btn.name = "SatDeskJumpPinsBtn"
+	jump_pins_btn.text = "Jump to Pinned Studies"
+	_style_chip_button(jump_pins_btn, COL_CYAN, false)
+	jump_pins_btn.pressed.connect(func() -> void: _scroll_to_sat_desk_pinned_card(0))
+	jump_row.add_child(jump_pins_btn)
+
 	var ms_box := VBoxContainer.new()
 	ms_box.name = "MilestoneList"
 	ms_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ms_box.add_theme_constant_override("separation", 6)
 	cl_root.add_child(ms_box)
 
-	cl_root.add_child(
-		_create_pinned_evidence_card(
-			"SatDeskPinnedCard",
-			"SatDeskPinnedLabel",
-			_format_sat_desk_pinned_bbcode(),
-			"Pinned Satellite Desk, Orbital, and Drone Companion Studies"
-		)
+	var sat_pin_card := _create_pinned_evidence_card(
+		"SatDeskPinnedCard",
+		"SatDeskPinnedLabel",
+		_format_sat_desk_pinned_bbcode(),
+		"Pinned Satellite Desk, Orbital, and Drone Companion Studies"
 	)
+	_sat_pinned_card = sat_pin_card
+	cl_root.add_child(sat_pin_card)
 
 	_sat_status_label = Label.new()
 	_sat_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -11402,6 +11479,7 @@ func _refresh_workbench_sync_summary(is_live: bool) -> void:
 	var rendered := "\n".join(lines)
 	if _wb_sync_summary_label.text != rendered:
 		_wb_sync_summary_label.text = rendered
+		_pinned_evidence_dirty = true
 	if _wb_sync_card != null:
 		_wb_sync_card.accessibility_description = _wb_sync_summary_label.get_parsed_text()
 
@@ -11512,89 +11590,75 @@ func _create_pinned_evidence_card(
 	card.accessibility_description = lbl.get_parsed_text()
 	card.add_child(lbl)
 	_pinned_card_labels[label_name] = lbl
+	_pinned_evidence_dirty = true
 	return card
 
 
 func get_pinned_evidence_summary() -> Dictionary:
+	_ensure_ui_built()
+	if not _pinned_evidence_dirty and not _pinned_evidence_cache.is_empty():
+		return _pinned_evidence_cache.duplicate(true)
+
 	var pinned_ids: Array[String] = RobotFleetSim.get_pinned_companion_repo_ids()
-	var expected_labels: Array[String] = [
-		"BioprintPinnedEvidenceLabel",
-		"RegenPinnedEvidenceLabel",
-		"WombPinnedEvidenceLabel",
-		"AnimalPenPinnedLabel",
-		"SatDeskPinnedLabel",
-	]
+	var label_names: Array[String] = []
+	for k in _pinned_card_labels.keys():
+		label_names.append(str(k))
+	label_names.sort()
+
 	var cards: Dictionary = {}
-	var all_cards_populated := true
-	var all_cards_pure_ascii := true
-	for lbl_name in expected_labels:
+	var all_cards_populated := not label_names.is_empty()
+	var all_cards_pure_ascii := not label_names.is_empty()
+	var all_cards_resolved := not label_names.is_empty()
+	for lbl_name in label_names:
 		var lbl_var: Variant = _pinned_card_labels.get(lbl_name, null)
 		var lbl: RichTextLabel = lbl_var as RichTextLabel if lbl_var is RichTextLabel else null
 		var raw_txt := lbl.text if lbl != null else ""
 		var plain_txt := lbl.get_parsed_text() if lbl != null else ""
 		var non_empty := not plain_txt.strip_edges().is_empty()
 		var pure_ascii := non_empty and _is_printable_ascii(raw_txt.replace("\n", " "))
+		var has_unavail := plain_txt.to_lower().contains("offline pin unavailable")
 		if not non_empty:
 			all_cards_populated = false
 		if not pure_ascii:
 			all_cards_pure_ascii = false
+		if not non_empty or has_unavail:
+			all_cards_resolved = false
 		cards[lbl_name] = {
 			"nonEmpty": non_empty,
 			"pureAscii": pure_ascii,
+			"hasUnavailableFallback": has_unavail,
 			"charLength": plain_txt.length(),
+			"text": plain_txt,
 		}
+
 	var wb_title_text := _wb_sync_title_label.text if _wb_sync_title_label != null else ""
 	var wb_raw := _wb_sync_summary_label.text if _wb_sync_summary_label != null else ""
 	var wb_plain := _wb_sync_summary_label.get_parsed_text() if _wb_sync_summary_label != null else ""
 	var wb_non_empty := not wb_plain.strip_edges().is_empty()
 	var wb_pure_ascii := wb_non_empty and _is_printable_ascii(wb_raw.replace("\n", " "))
-	var uni_sum := RobotFleetSim.read_pinned_companion_summary("uniStemCourseSimulators")
-	var uni_va: Dictionary = uni_sum.get("verified_anchors", {}) if uni_sum.get("verified_anchors", null) is Dictionary else {}
-	var uni_ds: Dictionary = uni_sum.get("domain_summary", {}) if uni_sum.get("domain_summary", null) is Dictionary else {}
-	var uni_tgc: Dictionary = uni_ds.get("track_group_counts", {}) if uni_ds.get("track_group_counts", null) is Dictionary else {}
-	var gca_sum := RobotFleetSim.read_pinned_companion_summary("geroscience-compound-atlas")
-	var gca_va: Dictionary = gca_sum.get("verified_anchors", {}) if gca_sum.get("verified_anchors", null) is Dictionary else {}
-	var regen_lbl: RichTextLabel = _pinned_card_labels.get("RegenPinnedEvidenceLabel", null) as RichTextLabel
-	var sat_lbl: RichTextLabel = _pinned_card_labels.get("SatDeskPinnedLabel", null) as RichTextLabel
-	var womb_lbl: RichTextLabel = _pinned_card_labels.get("WombPinnedEvidenceLabel", null) as RichTextLabel
-	var regen_plain := regen_lbl.get_parsed_text() if regen_lbl != null else ""
-	var sat_plain := sat_lbl.get_parsed_text() if sat_lbl != null else ""
-	var womb_plain := womb_lbl.get_parsed_text() if womb_lbl != null else ""
-	var uni_tracks := int(uni_va.get("unistem_degree_track_count", 0))
-	var uni_courses := int(uni_va.get("unistem_mapped_course_count", 0))
-	var gca_records := int(gca_va.get("gca_record_count", 0))
-	return {
+	var wb_lower := wb_plain.to_lower()
+	var wb_has_unpinned := (
+		wb_lower.contains("unpinned")
+		or wb_lower.contains("no offline companion pin manifests available")
+	)
+	_pinned_evidence_cache = {
 		"pinnedLabCount": pinned_ids.size(),
-		"pinnedRepoIds": pinned_ids,
 		"cardCount": cards.size(),
 		"allCardsPopulated": all_cards_populated,
 		"allCardsPureAscii": all_cards_pure_ascii,
+		"allCardsResolved": all_cards_resolved,
 		"cards": cards,
 		"workbenchHeader": wb_title_text,
-		"workbenchHas12PinnedHeader": wb_title_text.contains("%d PINNED LABS" % pinned_ids.size()) and pinned_ids.size() == 12,
+		"workbenchHeaderMatchesPinnedCount": (
+			pinned_ids.size() > 0 and wb_title_text.contains("%d PINNED LABS" % pinned_ids.size())
+		),
 		"workbenchSummaryNonEmpty": wb_non_empty,
 		"workbenchSummaryPureAscii": wb_pure_ascii,
-		"unistemDegreeTracks": uni_tracks,
-		"unistemMappedCourses": uni_courses,
-		"unistemTrackGroups": uni_tgc.duplicate(true),
-		"satDeskMentionsWaveTracks": (
-			uni_tracks > 0
-			and uni_courses > 0
-			and sat_plain.contains("%d degree tracks" % uni_tracks)
-			and sat_plain.contains("%d mapped courses" % uni_courses)
-		),
-		"gcaRecordCount": gca_records,
-		"wombCardMentionsGca": (
-			gca_records > 0
-			and womb_plain.contains("geroscience-compound-atlas")
-			and womb_plain.contains("%d records" % gca_records)
-			and womb_plain.contains("human_admin: false")
-		),
-		"anagenCardIsolated": (
-			not regen_plain.strip_edges().is_empty()
-			and not regen_plain.to_lower().contains("geroscience" + "-compound-atlas")
-		),
+		"workbenchSummaryHasUnpinnedFallback": wb_has_unpinned,
+		"workbenchSummaryText": wb_plain,
 	}
+	_pinned_evidence_dirty = false
+	return _pinned_evidence_cache.duplicate(true)
 
 
 static func _format_bioprint_pinned_bbcode_from(bp: Dictionary) -> String:
