@@ -339,7 +339,7 @@ def run_check(
         errors.append(f"{MODEL_MANIFEST_REL}: source_repo={pin.get('source_repo')!r} != {source_repo_label!r}")
     commit_sha = pin.get("source_commit_sha")
     if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
-        errors.append(f"{MODEL_MANIFEST_REL}: invalid 40-hex source_commit_sha={commit_sha!r}")
+        errors.append(f"{MODEL_MANIFEST_REL}: invalid lowercase 40-hex source_commit_sha={commit_sha!r}")
 
     files_map = pin.get("files")
     expected_keys = sorted(dest_rel for dest_rel, _src_rel in SYNC_FILES)

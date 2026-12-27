@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -52,6 +51,7 @@ from tools._sync_common import (  # noqa: E402
     check_github_commit_ci as check_github_commit_ci,
     commit_exists_in_repo as commit_exists_in_repo,
     fetch_remote_commit_into_bare as fetch_remote_commit_into_bare,
+    git_blob_exists as git_blob_exists,
     is_git_repo as is_git_repo,
     is_hex as is_hex,
     normalize_remote_fetch_ref as normalize_remote_fetch_ref,
@@ -169,20 +169,6 @@ def parse_github_owner_from_base(remote_base: str) -> str | None:
     if m is None:
         return None
     return m.group(1)
-
-
-def git_blob_exists(source_dir: Path, commit_sha: str, repo_rel: str) -> bool:
-    proc = subprocess.run(
-        ["git", "-C", str(source_dir), "ls-tree", "--name-only", commit_sha, "--", repo_rel],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed to inspect git tree {commit_sha[:12]}:{repo_rel} in {source_dir.name}: {proc.stderr.strip()}"
-        )
-    return repo_rel in proc.stdout.splitlines()
 
 
 # ==============================================================================
@@ -1124,7 +1110,7 @@ def run_check(
             errors.append(f"{repo_id}: source_repo={entry.get('source_repo')!r} != {repo_id!r}")
         commit_sha = entry.get("source_commit_sha")
         if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
-            errors.append(f"{repo_id}: invalid 40-hex source_commit_sha={commit_sha!r}")
+            errors.append(f"{repo_id}: invalid lowercase 40-hex source_commit_sha={commit_sha!r}")
         source_ref = entry.get("source_ref")
         if not isinstance(source_ref, str) or not source_ref.strip():
             errors.append(f"{repo_id}: missing source_ref")

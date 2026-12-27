@@ -2677,6 +2677,7 @@ def test_sync_tools_share_common_git_file_primitives_and_unistem_wave18_pin(tmp_
         common_fn = getattr(_sync_common, name)
         assert getattr(sync_humanoid_model, name) is common_fn, f"sync_humanoid_model.{name} drifted from _sync_common"
         assert getattr(sync_companion_labs, name) is common_fn, f"sync_companion_labs.{name} drifted from _sync_common"
+    assert sync_companion_labs.git_blob_exists is _sync_common.git_blob_exists
 
     # Verify fetch_remote_commit_into_bare supports both 3-arg (neutral label) and 4-arg callers
     src_repo = init_temp_repo(tmp_path, "sample-src", {"hello.txt": "ok\n"}, branch="main")
@@ -2718,6 +2719,7 @@ def test_sync_common_security_timeout_redaction_and_unistem_wave18_run_sync(
     import os
     import shutil
     import subprocess
+    import traceback
     from tools import _sync_common
 
     # 1. Hex validation is strictly lowercase across _sync_common and both sync tools
@@ -2733,17 +2735,33 @@ def test_sync_common_security_timeout_redaction_and_unistem_wave18_run_sync(
     for bad_norm in ("origin/", "refs/remotes/origin/", "origin/--upload-pack=evil"):
         with pytest.raises(ValueError):
             _sync_common.normalize_remote_fetch_ref(bad_norm)
-    for bad_target in ("", "-oProxyCommand=x", "https://example.com/a\nb", "https://example.com/\x00"):
+    for bad_target in (
+        "",
+        "-oProxyCommand=x",
+        "https://example.com/a\nb",
+        "https://example.com/\x00",
+        "https://user:my secret@github.com/o/r.git",
+    ):
         with pytest.raises(ValueError):
             _sync_common.validate_remote_target(bad_target)
     with pytest.raises(ValueError):
         _sync_common.validate_remote_target(123)  # type: ignore[arg-type]
 
-    # URL userinfo credentials must be redacted in validate_remote_target errors
-    with pytest.raises(ValueError) as exc_target:
-        _sync_common.validate_remote_target("https://x-access-token:tok_SUPERSECRET99@github.com/o/r.git\n")
-    assert "tok_SUPERSECRET99" not in str(exc_target.value)
-    assert "[REDACTED]@" in str(exc_target.value)
+    # URL userinfo credentials must be redacted even with trailing CR/LF, internal spaces, or '@' in password/email
+    for secret_tok, bad_url in (
+        ("tok_SUPERSECRET99", "https://x-access-token:tok_SUPERSECRET99@github.com/o/r.git\n"),
+        ("tok_CRSECRET", "https://x-access-token:tok_CRSECRET\r@github.com/o/r.git"),
+        ("tok_SPACESECRET", "https://user:tok_SPACESECRET extra@github.com/o/r.git"),
+        ("ssSECRET3", "https://user:p@ssSECRET3@github.com/o/r.git\n"),
+    ):
+        with pytest.raises(ValueError) as exc_target:
+            _sync_common.validate_remote_target(bad_url)
+        assert secret_tok not in str(exc_target.value)
+        assert "[REDACTED]@" in str(exc_target.value)
+
+    assert "ssSECRET3" not in _sync_common.redact_url_userinfo(
+        "fatal: unable to access 'https://alice@corp.com:p@ssSECRET3@github.com/o/r.git/': 403"
+    )
 
     # 3. is_git_repo rejects subdirectories inside a git repo; commit_exists_in_repo rejects ZERO/uppercase SHAs
     repo = init_temp_repo(tmp_path, "sub-check", {"nested/a.txt": "hi\n"}, branch="main")
@@ -2753,6 +2771,8 @@ def test_sync_common_security_timeout_redaction_and_unistem_wave18_run_sync(
     assert _sync_common.commit_exists_in_repo(repo, sha) is True
     assert _sync_common.commit_exists_in_repo(repo, _sync_common.ZERO_GIT_SHA) is False
     assert _sync_common.commit_exists_in_repo(repo, sha.upper()) is False
+    assert _sync_common.git_blob_exists(repo, sha, "nested/a.txt") is True
+    assert _sync_common.git_blob_exists(repo, sha, "nested/missing.txt") is False
 
     # 4. write_bytes_atomic cleans up temporary file on failure
     target_file = tmp_path / "atomic-out.json"
@@ -2768,23 +2788,32 @@ def test_sync_common_security_timeout_redaction_and_unistem_wave18_run_sync(
     assert not target_file.exists()
     assert not list(tmp_path.glob(".*.tmp.*"))
 
-    # 5. fetch_remote_commit_into_bare converts TimeoutExpired to RuntimeError and redacts URL credentials
+    # 5. fetch_remote_commit_into_bare enforces timeouts + low-speed env, breaks __cause__ chain, and redacts URL credentials
     bare_dir = tmp_path / "bare-err.git"
     bare_dir.mkdir()
     real_run = subprocess.run
 
     def fake_timeout_run(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        if "init" in cmd:
+            assert kwargs.get("timeout") == _sync_common.LOCAL_GIT_TIMEOUT_SEC
         if "fetch" in cmd:
+            assert kwargs.get("timeout") == _sync_common.REMOTE_GIT_FETCH_TIMEOUT_SEC
+            env = kwargs.get("env") or {}
+            assert env.get("GIT_TERMINAL_PROMPT") == "0"
+            assert env.get("GIT_HTTP_LOW_SPEED_LIMIT") == "1000"
+            assert env.get("GIT_HTTP_LOW_SPEED_TIME") == "30"
             raise subprocess.TimeoutExpired(cmd=cmd, timeout=60)
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", fake_timeout_run)
+    timeout_secret = "tok_" + "SECRET_TIMEOUT"
+    timeout_url = f"https://user:{timeout_secret}@github.com/o/r.git"
     with pytest.raises(RuntimeError, match="Failed to fetch remote ref") as exc_to:
-        _sync_common.fetch_remote_commit_into_bare(
-            bare_dir, "https://user:tok_SECRET_TIMEOUT@github.com/o/r.git", "main", "demo-repo"
-        )
-    assert "tok_SECRET_TIMEOUT" not in str(exc_to.value)
-    assert "[REDACTED]@" in str(exc_to.value)
+        _sync_common.fetch_remote_commit_into_bare(bare_dir, timeout_url, "main", "demo-repo")
+    assert exc_to.value.__cause__ is None
+    formatted_tb = "".join(traceback.format_exception(exc_to.value))
+    assert timeout_secret not in formatted_tb
+    assert "timed out after 60s" in str(exc_to.value)
 
     def fake_stderr_run(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
         if "fetch" in cmd:
@@ -2803,6 +2832,35 @@ def test_sync_common_security_timeout_redaction_and_unistem_wave18_run_sync(
         )
     assert "tok_LEAKME42" not in str(exc_err.value)
     assert "[REDACTED]@" in str(exc_err.value)
+
+    # Local git helpers enforce LOCAL_GIT_TIMEOUT_SEC and handle TimeoutExpired / OSError safely
+    for exc_factory in (
+        lambda cmd: subprocess.TimeoutExpired(cmd=cmd, timeout=30),
+        lambda cmd: OSError("git unavailable"),
+    ):
+        def fake_local_err(cmd: list[str], *args: Any, _f: Any = exc_factory, **kwargs: Any) -> Any:
+            assert kwargs.get("timeout") == _sync_common.LOCAL_GIT_TIMEOUT_SEC
+            raise _f(cmd)
+
+        monkeypatch.setattr(subprocess, "run", fake_local_err)
+        assert _sync_common.is_git_repo(repo) is False
+        assert _sync_common.commit_exists_in_repo(repo, sha) is False
+        with pytest.raises(RuntimeError):
+            _sync_common.read_git_blob(repo, sha, "nested/a.txt")
+        with pytest.raises(RuntimeError):
+            _sync_common.git_blob_exists(repo, sha, "nested/a.txt")
+
+        # Also test resolve_source_commit_sha when rev-parse itself fails (after is_git_repo succeeds)
+        def fake_rev_parse_err(cmd: list[str], *args: Any, _f: Any = exc_factory, **kwargs: Any) -> Any:
+            if "--verify" in cmd:
+                assert kwargs.get("timeout") == _sync_common.LOCAL_GIT_TIMEOUT_SEC
+                raise _f(cmd)
+            return real_run(cmd, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", fake_rev_parse_err)
+        with pytest.raises(RuntimeError):
+            _sync_common.resolve_source_commit_sha(repo, "HEAD")
+
     monkeypatch.setattr(subprocess, "run", real_run)
 
     # 6. sync_companion_labs.run_sync + offline check on Wave 18 uniStemCourseSimulators fixture with track_group

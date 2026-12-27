@@ -20,12 +20,15 @@ from hub.json_guard import loads_bounded  # noqa: E402
 ZERO_GIT_SHA = "0" * 40
 LOCAL_GIT_TIMEOUT_SEC = 30
 REMOTE_GIT_FETCH_TIMEOUT_SEC = 60
-_URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/@\s]+)@")
+_URL_USERINFO_RE = re.compile(r"((?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,15}://)([^/?#\s'\"<>\\]+)@")
+_SINGLE_TARGET_USERINFO_RE = re.compile(r"((?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,15}://)([^/?#]+)@")
 
 
-def redact_url_userinfo(text: str, max_len: int = 500) -> str:
-    """Redact credentials in scheme://user:token@host URLs before logging or raising errors."""
-    redacted = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
+def redact_url_userinfo(text: str, max_len: int = 500, *, single_target: bool = False) -> str:
+    """Redact credentials in scheme://user:token@host URLs in O(N) time before logging or raising."""
+    bounded = text[:4096]
+    pattern = _SINGLE_TARGET_USERINFO_RE if single_target else _URL_USERINFO_RE
+    redacted = pattern.sub(r"\1[REDACTED]@", bounded)
     if len(redacted) > max_len:
         return redacted[:max_len] + "...(truncated)"
     return redacted
@@ -80,9 +83,11 @@ def validate_remote_target(target: str, *, kind: str = "remote target") -> str:
         raise ValueError(f"Invalid {kind}")
     cleaned = target.strip()
     if not cleaned or cleaned != target:
-        raise ValueError(f"Invalid {kind}: {redact_url_userinfo(target)!r}")
+        raise ValueError(f"Invalid {kind}: {redact_url_userinfo(target, single_target=True)!r}")
     if cleaned.startswith("-") or "\x00" in cleaned or "\r" in cleaned or "\n" in cleaned:
-        raise ValueError(f"Invalid {kind}: {redact_url_userinfo(target)!r}")
+        raise ValueError(f"Invalid {kind}: {redact_url_userinfo(target, single_target=True)!r}")
+    if "://" in cleaned and any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"Invalid {kind}: {redact_url_userinfo(target, single_target=True)!r}")
     return cleaned
 
 
@@ -114,10 +119,14 @@ def fetch_remote_commit_into_bare(
             env=git_env,
             timeout=LOCAL_GIT_TIMEOUT_SEC,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"Failed to initialize temporary bare git cache for {label}: timed out after {LOCAL_GIT_TIMEOUT_SEC}s"
+        ) from None
+    except OSError as exc:
         raise RuntimeError(
             f"Failed to initialize temporary bare git cache for {label}: {redact_url_userinfo(str(exc))}"
-        ) from exc
+        ) from None
     if init_proc.returncode != 0:
         raise RuntimeError(
             f"Failed to initialize temporary bare git cache for {label}: "
@@ -144,10 +153,14 @@ def fetch_remote_commit_into_bare(
             env=git_env,
             timeout=REMOTE_GIT_FETCH_TIMEOUT_SEC,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"Failed to fetch remote ref {normalized_ref!r} for {label}: timed out after {REMOTE_GIT_FETCH_TIMEOUT_SEC}s"
+        ) from None
+    except OSError as exc:
         raise RuntimeError(
             f"Failed to fetch remote ref {normalized_ref!r} for {label}: {redact_url_userinfo(str(exc))}"
-        ) from exc
+        ) from None
     if fetch_proc.returncode != 0:
         raise RuntimeError(
             f"Failed to fetch remote ref {normalized_ref!r} for {label}: "
@@ -163,10 +176,14 @@ def fetch_remote_commit_into_bare(
             env=git_env,
             timeout=LOCAL_GIT_TIMEOUT_SEC,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"Failed to resolve FETCH_HEAD commit for {label}: timed out after {LOCAL_GIT_TIMEOUT_SEC}s"
+        ) from None
+    except OSError as exc:
         raise RuntimeError(
             f"Failed to resolve FETCH_HEAD commit for {label}: {redact_url_userinfo(str(exc))}"
-        ) from exc
+        ) from None
     if rev_proc.returncode != 0:
         raise RuntimeError(
             f"Failed to resolve FETCH_HEAD commit for {label}: {redact_url_userinfo(rev_proc.stderr.strip())}"
@@ -263,6 +280,26 @@ def read_git_blob(source_dir: Path, commit_sha: str, repo_rel: str) -> bytes:
     return proc.stdout
 
 
+def git_blob_exists(source_dir: Path, commit_sha: str, repo_rel: str) -> bool:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(source_dir), "ls-tree", "--name-only", commit_sha, "--", repo_rel],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=LOCAL_GIT_TIMEOUT_SEC,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(
+            f"Failed to inspect git tree {commit_sha[:12]}:{repo_rel} in {source_dir.name}: {exc}"
+        ) from exc
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Failed to inspect git tree {commit_sha[:12]}:{repo_rel} in {source_dir.name}: {proc.stderr.strip()}"
+        )
+    return repo_rel in proc.stdout.splitlines()
+
+
 def _resolve_latest_suite_check_runs(all_runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     by_suite_and_name: dict[tuple[Any, str], dict[str, Any]] = {}
     passthrough: list[dict[str, Any]] = []
@@ -285,7 +322,7 @@ def check_github_commit_ci(owner: str, repo: str, commit_sha: str) -> tuple[bool
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", owner) or not re.fullmatch(r"[A-Za-z0-9_.-]+", repo):
         return False, f"invalid GitHub owner/repo identifier: {owner}/{repo}"
     if not is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
-        return False, f"invalid 40-hex commit SHA for CI check: {commit_sha!r}"
+        return False, f"invalid lowercase 40-hex commit SHA for CI check: {commit_sha!r}"
 
     all_runs: list[dict[str, Any]] = []
     last_total_count: int | None = None

@@ -1925,13 +1925,19 @@ def test_milestone17_shared_companion_validators_and_unistem_track_groups(tmp_pa
 
 def test_milestone17_ascii_safe_and_dwpm_strict_validation(tmp_path: Path) -> None:
     from hub.companion_validators import (
+        GCA_SAFETY_BOUNDARIES,
         ascii_safe,
         parse_aerial_workload_audit,
+        parse_aerial_workload_preflight,
         parse_dwpm_ctp_rig,
         parse_dwpm_home_fit,
         parse_dwpm_safety_hil,
     )
     from hub.feeds import compute_repo_feed
+
+    # 0. Exported safety-boundary constants are immutable MappingProxyType views
+    with pytest.raises(TypeError):
+        GCA_SAFETY_BOUNDARIES["simulation_only"] = False  # type: ignore[index]
 
     # 1. ascii_safe scrubs C0/DEL control bytes and rejects non-str containers
     assert ascii_safe("\x1b]52;c;abc\x07ok\x00\x7f", 64) == "?]52;c;abc?ok??"
@@ -2041,3 +2047,51 @@ def test_milestone17_ascii_safe_and_dwpm_strict_validation(tmp_path: Path) -> No
     feed = compute_repo_feed(reg.by_id["dog-walk-potty-machines"], dwpm_repo)
     assert len(feed["errors"]) >= 3
     assert feed["verified_anchors"] == {}
+
+    # 4. parse_dwpm_home_fit filters non-str/blank machine_ids and non-str tier_summary keys/items cleanly
+    hf_mixed = {
+        "schema": "dog-walk-potty-machines/home-fit/1",
+        "status_boundary": sb_ok,
+        "machines": [
+            {"id": "d01\x1b[31m"},
+            {"id": "   "},
+            {"id": {"evil": 1}},
+            {"machine_id": "d02"},
+        ],
+        "tier_summary": {
+            "Tier A": ["d01\x1b[0m", 123, {"bad": True}],
+            "Tier B": ["d02"],
+            "Tier C": [],
+            99: ["ignored-non-str-key"],
+        },
+    }
+    _, hf_mixed_meta = parse_dwpm_home_fit(hf_mixed)
+    assert hf_mixed_meta["machine_ids"] == ["d01?[31m", "d02"]
+    assert all("\x1b" not in m for m in hf_mixed_meta["machine_ids"])
+    assert hf_mixed_meta["tier_summary"]["Tier A"] == ["d01?[0m"]
+    assert 99 not in hf_mixed_meta["tier_summary"]
+
+    # 5. parse_aerial_workload_preflight falls back to "007" for missing/blank/non-str settlement and scrubs ESC
+    pre_base = {
+        "schema": "synthetic-aerial-settlement-preflight/2",
+        "construction_authorized": False,
+        "controls_flight": False,
+        "controls_robot": False,
+        "physical_operation_authorized": False,
+        "resolves_human_gate": False,
+        "site_approved": False,
+        "software_auto_clears_unconfirmed_or_overdue": False,
+        "unsafe_io": False,
+        "valid": True,
+        "synthetic": True,
+        "human_review_still_required": True,
+        "error_count": 0,
+        "pin_count": 11,
+        "pin_failures": 0,
+        "checks": {"c1": "pass"},
+    }
+    for fallback_val in (None, "   ", {"evil": 1}):
+        _, pre_meta = parse_aerial_workload_preflight({**pre_base, "settlement": fallback_val})
+        assert pre_meta["settlement"] == "007"
+    _, pre_esc = parse_aerial_workload_preflight({**pre_base, "settlement": "007\x1b[31m"})
+    assert "\x1b" not in pre_esc["settlement"]

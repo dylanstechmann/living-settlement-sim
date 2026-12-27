@@ -1220,6 +1220,8 @@ func _select_satellite_desk_tab(tab_key: String) -> void:
 		_sat_tabs.current_tab = idx
 	if clean == "pinned":
 		call_deferred("_scroll_to_sat_desk_pinned_card", 2)
+	elif clean in ["research", "closed_loop"] and _sat_ms_scroll != null:
+		_sat_ms_scroll.scroll_vertical = 0
 
 
 func _select_bio_labs_tab(tab_key: String) -> void:
@@ -6345,6 +6347,7 @@ func _build_satellite_desk_modal() -> void:
 	var jump_hint := Label.new()
 	jump_hint.text = "Closed-loop milestones (pinned orbital, drone & uniStem studies below):"
 	jump_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	jump_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	jump_hint.add_theme_font_size_override("font_size", 11)
 	jump_hint.add_theme_color_override("font_color", COL_MUTED)
 	jump_row.add_child(jump_hint)
@@ -6740,7 +6743,7 @@ func _build_settings_save_modal() -> void:
 
 
 func _build_bio_labs_modal() -> void:
-	var outer := _create_modal_shell("BioLabsPanel", "bio_labs", "BIO & PROTOTYPE LABS CONSOLE (NO SAFETY LOCKOUTS)", COL_CYAN, 820.0, 540.0)
+	var outer := _create_modal_shell("BioLabsPanel", "bio_labs", "BIO & PROTOTYPE LABS CONSOLE (NO SAFETY LOCKOUTS)", COL_CYAN, 820.0, 572.0)
 
 	var wb_bar := HBoxContainer.new()
 	wb_bar.name = "LabsWorkbenchBar"
@@ -7073,6 +7076,7 @@ func _build_bio_labs_modal() -> void:
 	wb_scroll.name = "Artificial Womb"
 	wb_scroll.follow_focus = true
 	_bio_tabs.add_child(wb_scroll)
+	_bio_tabs.set_tab_title(2, "Artificial Womb & Pins")
 	_bio_tabs.set_tab_tooltip(2, "Artificial Womb, Reversible Iris, Base Editing & Geroscience Pinned Evidence")
 	var wb_box := VBoxContainer.new()
 	wb_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL

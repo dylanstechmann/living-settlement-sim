@@ -427,7 +427,7 @@ def run_check(
 
     commit_sha = pin.get("source_commit_sha")
     if not shm.is_hex(commit_sha, 40) or commit_sha == ZERO_GIT_SHA:
-        errors.append(f"{SHOWCASE_PIN_REL}: invalid 40-hex source_commit_sha={commit_sha!r}")
+        errors.append(f"{SHOWCASE_PIN_REL}: invalid lowercase 40-hex source_commit_sha={commit_sha!r}")
 
     if pin_raw != shm.render_json(pin).encode("ascii"):
         errors.append(f"{SHOWCASE_PIN_REL}: non-canonical JSON formatting")

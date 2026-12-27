@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping
 from datetime import date
+from types import MappingProxyType
 from typing import Any
 
 __all__ = [
@@ -44,49 +46,63 @@ FORBIDDEN_ANAGEN_ATLAS_SLUG = "-".join(("geroscience", "compound", "atlas"))
 GCA_REQUIRED_STATUS = "review_navigation_and_decision_branches_not_drug_or_evidence_ranking"
 UNISTEM_VALID_TRACK_GROUPS = frozenset({"mission", "discipline"})
 
-DWPM_BASE_SAFETY_BOUNDARIES: dict[str, Any] = {
-    "hardware_status": "unmeasured",
-    "human_review_required": True,
-    "manufacturing_release": False,
-    "physical_operation_authorized": False,
-    "simulation_only": True,
-    "veterinary_or_animal_tested": False,
-}
-DWPM_SAFETY_BOUNDARIES: dict[str, Any] = {
-    **DWPM_BASE_SAFETY_BOUNDARIES,
-    "simulation_rehearsal_only": True,
-}
-UNISTEM_SAFETY_BOUNDARIES: dict[str, Any] = {
-    "academic_credit_or_equivalency_claimed": False,
-    "non_credential_planning_only": True,
-}
-AWS_SAFETY_BOUNDARIES: dict[str, Any] = {
-    "construction_authorized": False,
-    "controls_flight": False,
-    "controls_robot": False,
-    "habitability_assessed": False,
-    "human_review_still_required": True,
-    "physical_flight_ready": False,
-    "physical_operation_authorized": False,
-    "simulation_only": True,
-}
-FMD_SAFETY_BOUNDARIES: dict[str, Any] = {
-    "all_cad_parts_unprinted": True,
-    "measured_hardware_mass_or_time": False,
-    "nothing_has_flown": True,
-    "owner_measurement_pending": True,
-    "physical_flight_ready": False,
-    "physical_operation_authorized": False,
-    "r3_printed": False,
-    "r5_released": False,
-    "simulation_only": True,
-}
-GCA_SAFETY_BOUNDARIES: dict[str, Any] = {
-    "clinical_or_therapeutic_authorized": False,
-    "drug_or_evidence_ranking": False,
-    "human_administration_selected": False,
-    "simulation_only": True,
-}
+# Live Hub feeds start from DWPM_BASE_SAFETY_BOUNDARIES and add simulation_rehearsal_only
+# only when optional machines/ctp-test-rig-summary.json validates; offline sync requires all 3 docs.
+DWPM_BASE_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "hardware_status": "unmeasured",
+        "human_review_required": True,
+        "manufacturing_release": False,
+        "physical_operation_authorized": False,
+        "simulation_only": True,
+        "veterinary_or_animal_tested": False,
+    }
+)
+DWPM_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        **DWPM_BASE_SAFETY_BOUNDARIES,
+        "simulation_rehearsal_only": True,
+    }
+)
+UNISTEM_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "academic_credit_or_equivalency_claimed": False,
+        "non_credential_planning_only": True,
+    }
+)
+AWS_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "construction_authorized": False,
+        "controls_flight": False,
+        "controls_robot": False,
+        "habitability_assessed": False,
+        "human_review_still_required": True,
+        "physical_flight_ready": False,
+        "physical_operation_authorized": False,
+        "simulation_only": True,
+    }
+)
+FMD_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "all_cad_parts_unprinted": True,
+        "measured_hardware_mass_or_time": False,
+        "nothing_has_flown": True,
+        "owner_measurement_pending": True,
+        "physical_flight_ready": False,
+        "physical_operation_authorized": False,
+        "r3_printed": False,
+        "r5_released": False,
+        "simulation_only": True,
+    }
+)
+GCA_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "clinical_or_therapeutic_authorized": False,
+        "drug_or_evidence_ranking": False,
+        "human_administration_selected": False,
+        "simulation_only": True,
+    }
+)
 _FINITE_DECIMAL_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", re.ASCII)
 
 _GCA_HOST_PATH_TOKENS: tuple[str, ...] = (
@@ -769,8 +785,9 @@ def parse_dwpm_home_fit(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         "machine_ids": machine_ids,
         "tier_summary": {
             ascii_safe(k, 32): [ascii_safe(item, 32) for item in v if isinstance(item, str)]
-            for k, v in sorted(tier_summary.items())
-            if isinstance(k, str) and isinstance(v, list)
+            for k, v in sorted(
+                (item for item in tier_summary.items() if isinstance(item[0], str) and isinstance(item[1], list))
+            )
         },
     }
     return anchors, metadata

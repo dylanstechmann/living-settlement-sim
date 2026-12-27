@@ -600,10 +600,25 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_true(sat_bad_tg.contains("22 degree tracks, 10 pathways, 98 mapped courses"), "malformed track_group_counts omitted cleanly without negative numbers")
 	t.assert_false(sat_bad_tg.contains("-1 mission"), "malformed negative mission track count never rendered")
 
-	# Milestone 17 on-demand pinnedEvidenceSummary snapshot, SatDesk UX cues, and bridge openPanel(name, tab) routing
+	# Milestone 17 on-demand pinnedEvidenceSummary snapshot, SatDesk/BioLabs UX cues, and bridge openPanel(name, tab) routing
 	t.assert_eq(hud._sat_tabs.get_tab_title(2), "Closed-Loop & Pins", "Satellite Desk Tab 3 title gives a non-hover cue for pinned studies")
+	t.assert_eq(hud._bio_tabs.get_tab_title(2), "Artificial Womb & Pins", "Bio-Wing Tab 2 title gives a non-hover cue for pinned studies")
 	var sat_jump_btn := hud.find_child("SatDeskJumpPinsBtn", true, false) as Button
 	t.assert_true(sat_jump_btn != null, "Satellite Desk Tab 3 provides an above-the-fold Jump to Pinned Studies button")
+
+	# Verify SatDeskJumpPinsBtn grabs focus on SatDeskPinnedCard, stale-tab abort guard prevents focus theft, and "research" resets scroll to top
+	hud.open_satellite_desk_tab("research")
+	if sat_pin_card != null and sat_jump_btn != null:
+		sat_pin_card.release_focus()
+		sat_jump_btn.pressed.emit()
+		t.assert_true(sat_pin_card.has_focus(), "SatDeskJumpPinsBtn focuses SatDeskPinnedCard in Tab 3")
+		hud._sat_ms_scroll.scroll_vertical = 120
+		hud.open_satellite_desk_tab("research")
+		t.assert_eq(hud._sat_ms_scroll.scroll_vertical, 0, "open_satellite_desk_tab(research) resets scroll_vertical to top")
+		hud.open_satellite_desk_tab("contracts")
+		sat_pin_card.release_focus()
+		hud._scroll_to_sat_desk_pinned_card(0)
+		t.assert_false(sat_pin_card.has_focus(), "_scroll_to_sat_desk_pinned_card aborts without stealing focus when not on Tab 3")
 
 	var pes := hud.get_pinned_evidence_summary()
 	t.assert_eq(int(pes.get("pinnedLabCount", 0)), 12, "pinnedEvidenceSummary reports 12 pinned labs")
@@ -625,6 +640,52 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_true(regen_card_txt.contains("anagen") and not regen_card_txt.to_lower().contains("geroscience" + "-compound-atlas"), "Regen card text shows anagen and stays isolated")
 	t.assert_true(hud.open_satellite_desk_tab("pinned") and hud._sat_tabs.current_tab == 2, "open_satellite_desk_tab(pinned) selects Tab 3 (index 2)")
 	t.assert_true(hud.open_bio_labs_tab("2") and hud._bio_tabs.current_tab == 2, "open_bio_labs_tab(2) selects Bio-Wing Tab 2")
+
+	# Verify cache deep-copy immutability and cache invalidation on offline -> live Hub sync transition
+	pes["pinnedLabCount"] = -999
+	(pes["cards"] as Dictionary)["SatDeskPinnedLabel"]["text"] = "MUTATED"
+	var pes_cached_again := hud.get_pinned_evidence_summary()
+	t.assert_eq(int(pes_cached_again.get("pinnedLabCount", 0)), 12, "mutating returned summary does not corrupt internal cache")
+	t.assert_true(str((pes_cached_again["cards"]["SatDeskPinnedLabel"] as Dictionary).get("text", "")).contains("22 degree tracks"), "mutating nested card dict does not corrupt internal cache")
+
+	var live_spy := SpyM11Transport.new()
+	hub.set_transport(live_spy)
+	live_spy.set_response("GET", "/api/auth/status", {"ok": true, "status": 200, "data": {"authenticated": true, "role": "owner", "sim_sha": "a".repeat(40)}})
+	live_spy.set_response("GET", "/api/repos", {"ok": true, "status": 200, "data": {"repos": []}})
+	live_spy.set_response("GET", "/api/feeds", {"ok": true, "status": 200, "data": {"repos": {}, "verified_anchors": {}}})
+	live_spy.set_response("GET", "/api/sync-status", {
+		"ok": true,
+		"status": 200,
+		"data": {
+			"ok": true,
+			"summary": {"pinned_repos": 12, "intake_ready": 6, "total_promotions": 3},
+			"repos": [{"repo_id": "uniStemCourseSimulators", "pinned": true, "pinned_sha": "12942c05".rpad(40, "0"), "drift_state": "pinned", "intake_ready": true, "promoted_count": 0, "ledger_promotion_count": 0}],
+		},
+	})
+	hub.detect_and_connect()
+	hub.fetch_sync_status()
+	hud._refresh_workbench_sync_summary(true)
+	var pes_live := hud.get_pinned_evidence_summary()
+	t.assert_true(str(pes_live.get("workbenchSummaryText", "")).contains("Live Hub Sync:"), "cache invalidates when workbench transitions from offline to live Hub sync")
+	hub.logout()
+	hud._refresh_workbench_sync_summary(false)
+
+	# Verify negative fallback detection predicates on a scratch HudController
+	var hud_degraded := HudController.new()
+	hud_degraded.get_pinned_evidence_summary()
+	var deg_card := hud_degraded._create_pinned_evidence_card(
+		"TestDegradedCard",
+		"BioprintPinnedEvidenceLabel",
+		HudController._format_bioprint_pinned_bbcode_from({})
+	)
+	hud_degraded._wb_sync_summary_label.text = "\n".join(HudController._format_offline_wb_sync_lines([] as Array[String]))
+	hud_degraded._pinned_evidence_dirty = true
+	var pes_deg := hud_degraded.get_pinned_evidence_summary()
+	t.assert_false(bool(pes_deg.get("allCardsResolved", true)), "degraded card flips allCardsResolved to false")
+	t.assert_true(bool((pes_deg["cards"]["BioprintPinnedEvidenceLabel"] as Dictionary).get("hasUnavailableFallback", false)), "degraded card sets hasUnavailableFallback to true")
+	t.assert_true(bool(pes_deg.get("workbenchSummaryHasUnpinnedFallback", false)), "empty offline workbench summary sets workbenchSummaryHasUnpinnedFallback to true")
+	_free_node(deg_card)
+	_free_node(hud_degraded)
 
 	# Verify SettlementMain bridge routing: openPanel(name, tab) honors PANEL_ALIASES, trims whitespace, exposes activePanelTab, and getPinnedEvidenceSummary RPC works
 	var bridge_main := Main.new()
