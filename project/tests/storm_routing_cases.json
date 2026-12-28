@@ -1,0 +1,13 @@
+[
+  {"text": "What is the solar storm radiation dose?", "tool": "report_lab_metrics", "lab": "weather"},
+  {"text": "What is the orbital radiation dose?", "tool": "report_lab_metrics", "lab": "weather"},
+  {"text": "What is the orbital solar storm doing?", "tool": "report_lab_metrics", "lab": "weather"},
+  {"text": "How much radiation is the crew getting?", "tool": "report_lab_metrics", "lab": "weather"},
+  {"text": "What is the lunar eclipse doing?", "tool": "report_lab_metrics", "lab": "weather"},
+  {"text": "What is the Mars dust storm doing?", "tool": "report_lab_metrics", "lab": "weather"},
+  {"text": "What is the radiator margin?", "tool": "report_lab_metrics", "lab": "eclss"},
+  {"text": "What is the orbital biome status?", "tool": "report_lab_metrics", "lab": "eclss"},
+  {"text": "How much O2 is left?", "tool": "report_lab_metrics", "lab": "eclss"},
+  {"text": "Clean the kitchen before the eclipse", "tool": "clean_area", "lab": ""},
+  {"text": "Clean the kitchen before the radiation storm", "tool": "clean_area", "lab": ""}
+]

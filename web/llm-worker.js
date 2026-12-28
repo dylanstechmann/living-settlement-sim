@@ -46,6 +46,7 @@ const QUERY_TOKENS = [
   'how is',
   "how's",
   'how many',
+  'how much',
   'what is',
   "what's",
   'status',
@@ -421,19 +422,22 @@ function routeIntentLocally(text, snap, allowedTools) {
       {
         lab: 'weather',
         requireQuery: false,
-        minScore: isQuery ? 3 : 4,
+        // Without a question, only "weather" asks for the report: "clean up before the storm" is a command.
+        minScore: isQuery ? 3 : q.includes('weather') ? 5 : 99,
+        // Event names outrank a bare place name: "orbital solar storm", "lunar eclipse".
         score: scoreWeighted(q, [
           ['weather', 5],
           ['forecast', 5],
           ['dust storm', 4],
+          ['solar storm', 1],
           ['storm', 3],
           ['heatwave', 3],
           ['squall', 3],
           ['rainfall', 3],
           ['raining', 3],
           [' rain', 3],
-          ['eclipse', 3],
-          ['radiation', 3],
+          ['eclipse', 4],
+          ['radiation', 4],
         ]),
       },
       {

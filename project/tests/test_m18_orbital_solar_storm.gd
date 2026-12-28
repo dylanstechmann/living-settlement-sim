@@ -14,7 +14,9 @@ func run(t: TestHarness) -> void:
 	_test_new_storm_restarts_event_dose(t)
 	_test_save_round_trip_and_validation(t)
 	_test_weather_report_mentions_radiation(t)
+	_test_storm_questions_share_routes(t)
 	_test_hud_controls_and_visuals(t)
+	_test_weather_menu_names_and_ends_events(t)
 
 
 func _orbital_sim() -> SettlementSim:
@@ -251,6 +253,19 @@ func _test_weather_report_mentions_radiation(t: TestHarness) -> void:
 	t.assert_contains(residual, "shelter OCCUPIED", "report shows a crew still in the shelter")
 
 
+# tools/test_dialogue_routes.cjs runs the same cases through the browser worker and the Python bridge.
+func _test_storm_questions_share_routes(t: TestHarness) -> void:
+	var cases: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://tests/storm_routing_cases.json"))
+	t.assert_true(cases is Array and not (cases as Array).is_empty(), "storm routing cases load")
+	if not cases is Array:
+		return
+	for entry in cases:
+		var route: Dictionary = DialogueRouter.new().parse_and_route("atlas-01", str(entry["text"]))
+		t.assert_eq(route.get("tool_called"), entry["tool"], "tool for: " + str(entry["text"]))
+		if entry["tool"] == "report_lab_metrics":
+			t.assert_eq((route.get("tool_args", {}) as Dictionary).get("lab"), entry["lab"], "lab for: " + str(entry["text"]))
+
+
 func _test_hud_controls_and_visuals(t: TestHarness) -> void:
 	var packed: PackedScene = load("res://scenes/main.tscn")
 	var main := packed.instantiate()
@@ -279,7 +294,7 @@ func _test_hud_controls_and_visuals(t: TestHarness) -> void:
 	if weather_selector != null:
 		for i in range(HudController.WEATHER_OPTION_ITEMS.size()):
 			var entry := HudController.WEATHER_OPTION_ITEMS[i]
-			t.assert_eq(weather_selector.is_item_disabled(i), entry["kind"] == "sequence", "only Florida sequences are disabled in orbit: " + str(entry["id"]))
+			t.assert_eq(weather_selector.is_item_disabled(i), entry["kind"] == "sequence" and entry["id"] != STORM, "orbit disables every event but its own: " + str(entry["id"]))
 	main.consequence_vfx.update_from_sim(0.05)
 	var sun: DirectionalLight3D = main.get_sun_light()
 	var clear_energy := sun.light_energy
@@ -301,12 +316,39 @@ func _test_hud_controls_and_visuals(t: TestHarness) -> void:
 	hud._refresh_biome_panel()
 	if weather_selector != null:
 		for i in range(HudController.WEATHER_OPTION_ITEMS.size()):
-			t.assert_false(weather_selector.is_item_disabled(i), "Florida weather selector entry is enabled: " + str(i))
+			var entry := HudController.WEATHER_OPTION_ITEMS[i]
+			t.assert_eq(weather_selector.is_item_disabled(i), entry["id"] in ["lunar_eclipse_24h", "mars_dust_72h", STORM], "Florida disables only off-world events: " + str(entry["id"]))
 	t.assert_true(storm_btn.disabled, "storm button is disabled in Florida")
 	t.assert_true(shelter_btn.disabled, "shelter button is disabled in Florida")
 	storm_btn.pressed.emit()
 	t.assert_eq(main.sim.weather.active_sequence_id, "", "storm button does nothing in Florida")
 	shelter_btn.pressed.emit()
 	t.assert_false(main.sim.offworld_eclss.storm_shelter_active, "shelter button does nothing in Florida")
+	t.tree.root.remove_child(main)
+	main.free()
+
+
+func _test_weather_menu_names_and_ends_events(t: TestHarness) -> void:
+	var main: Node = (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	t.tree.root.add_child(main)
+	if not main.is_node_ready():
+		main._ready()
+	var menu := main.hud.find_child("WeatherSelector", true, false) as OptionButton
+	for event in [
+		["lunar_south_pole", "lunar_eclipse_24h", "1d Eclipse"],
+		["martian_lava_tube", "mars_dust_72h", "3d Mars Dust"],
+		[ORBITAL, STORM, "2d Solar Storm"],
+	]:
+		main.set_biome_scenario(event[0])
+		t.assert_true(main.start_weather_sequence(event[1]), "event starts: " + event[1])
+		main.hud.refresh_hud()
+		t.assert_eq(menu.get_item_text(menu.selected), event[2], "top bar names the running event: " + event[1])
+		# A click in the menu emits index_pressed; the button ignores a click on the entry it already shows.
+		menu.get_popup().index_pressed.emit(0)
+		t.assert_eq(main.sim.weather.active_sequence_id, "", "choosing Clear ends the event: " + event[1])
+		t.assert_eq(menu.get_item_text(menu.selected), "Clear", "top bar shows Clear afterwards: " + event[1])
+
+	menu.get_popup().index_pressed.emit(menu.item_count - 1)
+	t.assert_eq(main.sim.weather.active_sequence_id, STORM, "the solar storm also starts from the top bar")
 	t.tree.root.remove_child(main)
 	main.free()

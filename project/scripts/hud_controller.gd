@@ -90,6 +90,9 @@ const WEATHER_OPTION_ITEMS: Array[Dictionary] = [
 	{"kind": "regime", "id": "hurricane_squall", "label": "Squall"},
 	{"kind": "sequence", "id": "storm_3d_fl", "label": "3d FL Storm"},
 	{"kind": "sequence", "id": "heatwave_3d", "label": "3d Heatwave"},
+	{"kind": "sequence", "id": "lunar_eclipse_24h", "label": "1d Eclipse"},
+	{"kind": "sequence", "id": "mars_dust_72h", "label": "3d Mars Dust"},
+	{"kind": "sequence", "id": "orbital_solar_storm_48h", "label": "2d Solar Storm"},
 ]
 
 const TTS_RATE_PRESETS: Array[float] = [0.8, 1.0, 1.25, 1.5]
