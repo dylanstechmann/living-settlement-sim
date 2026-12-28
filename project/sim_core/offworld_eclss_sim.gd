@@ -278,7 +278,7 @@ func set_controls(p: Dictionary) -> Dictionary:
 ## Sets the outside dose rate. A new storm (different start time) restarts the event dose.
 func set_radiation_environment(rate_msv_h: float, event_start_h: float) -> void:
 	radiation_rate_msv_h = maxf(0.0, rate_msv_h) if (is_finite(rate_msv_h) and pressurized_habitat) else 0.0
-	if radiation_rate_msv_h > 0.0 and is_finite(event_start_h) and not is_equal_approx(event_start_h, radiation_event_start_h):
+	if radiation_rate_msv_h > 0.0 and is_finite(event_start_h) and event_start_h != radiation_event_start_h:
 		radiation_event_start_h = event_start_h
 		radiation_event_dose_msv = 0.0
 
@@ -288,7 +288,8 @@ func step_hours(
 	external_heat_kw: float,
 	power_available: bool,
 	hazards: HazardEngine,
-	now_h: float
+	now_h: float,
+	outside_dose_msv: float = -1.0
 ) -> Dictionary:
 	var safe_now_h := 0.0 if (not is_finite(now_h)) else maxf(0.0, now_h)
 	var safe_ext_heat := 0.0 if (not is_finite(external_heat_kw)) else maxf(0.0, external_heat_kw)
@@ -317,9 +318,11 @@ func step_hours(
 
 	var dt_days := dt_h / 24.0
 
-	# Crew dose for the current solar storm
+	# SettlementSim supplies the full interval exposure. Standalone steps can use a constant rate.
+	var exposure := radiation_rate_msv_h * dt_h if outside_dose_msv == -1.0 else outside_dose_msv
 	var dose_factor := SHELTER_DOSE_FACTOR if storm_shelter_active else 1.0
-	radiation_event_dose_msv = minf(MAX_EVENT_DOSE_MSV, radiation_event_dose_msv + radiation_rate_msv_h * dose_factor * dt_h)
+	if is_finite(exposure) and exposure > 0.0:
+		radiation_event_dose_msv = minf(MAX_EVENT_DOSE_MSV, radiation_event_dose_msv + exposure * dose_factor)
 
 	# O2 reserve drawdown and solid-carbon / cartridge accumulation
 	o2_tank_kg = maxf(0.0, o2_tank_kg - o2_net_drawdown_kg_day * dt_days)

@@ -16,7 +16,8 @@ It models a hidden underground Bell Labs-style research settlement connected to 
 - **The orbital ring now has its own event.** `orbital_solar_storm_48h` runs for 48 hours: a peak day, then a weaker second day. It cuts solar output, holds deliveries, brightens the sun, and raises a radiation hazard. It only starts on the orbital ring.
 - **A choice for the player.** Crew left outside the shelter reach the red dose threshold after about 20 hours, which also interrupts fast-forward. The storm shelter cuts the dose by 80%, but draws 2.5 kW and crowds the crew, so CO2 climbs unless scrubber power goes up to about 3.2 kW.
 - **Where to find it.** Use the storm and shelter buttons in the Off-World Biome panel, or `startWeatherSequence('orbital_solar_storm_48h')` and `setEclssControls({ stormShelterActive: true })` from the browser console. Robots answer radiation questions in their weather report.
-- **Saves.** Dose and shelter state are stored in `save/7`; older saves still load with an empty shelter and zero dose.
+- **Weather follows the biome.** Florida storms and heatwaves, lunar eclipses, Martian dust storms, and orbital solar storms can only start in their matching biomes. Reselecting the current biome keeps the running event and shelter state.
+- **Saves.** Dose and shelter state are stored in `save/7`; older saves still load with an empty shelter and zero dose. If an older save started a Florida, lunar, or Martian event outside its biome, that event is cleared without discarding the settlement.
 
 Dose rates, thresholds, and shelter performance are illustrative game values, not a space-weather model or radiation-protection guidance.
 

@@ -9,6 +9,7 @@ func run(t: TestHarness) -> void:
 	_test_storm_phases(t)
 	_test_storm_is_orbital_only(t)
 	_test_unsheltered_dose_interrupts_fast_forward(t)
+	_test_dose_across_phase_boundaries(t)
 	_test_shelter_tradeoff(t)
 	_test_new_storm_restarts_event_dose(t)
 	_test_save_round_trip_and_validation(t)
@@ -51,6 +52,7 @@ func _test_storm_phases(t: TestHarness) -> void:
 	corrupted._sequences[STORM]["days"][0]["radiation_msv_h"] = NAN
 	corrupted.start_sequence(STORM, 0.0)
 	t.assert_near(corrupted.radiation_msv_h(), 0.0, 1e-9, "non-finite radiation reads as zero")
+	t.assert_near(corrupted.radiation_dose_msv(-1.0, 49.0), 48.0, 1e-6, "integrated dose skips the bad phase and clips to storm hours")
 
 
 func _test_storm_is_orbital_only(t: TestHarness) -> void:
@@ -72,6 +74,11 @@ func _test_storm_is_orbital_only(t: TestHarness) -> void:
 	sim.offworld_eclss.set_controls({"storm_shelter_active": true})
 	sim.step_hours(1.0)
 	t.assert_eq(_severity(sim), "amber", "storm raises an amber hazard")
+	t.assert_true(bool(sim.set_biome_scenario(ORBITAL).get("ok", false)), "reselecting the current biome succeeds")
+	t.assert_eq(sim.weather.active_sequence_id, STORM, "reselection leaves the storm running")
+	t.assert_eq(_severity(sim), "amber", "reselection preserves the hazard")
+	t.assert_true(sim.offworld_eclss.storm_shelter_active, "reselection preserves shelter occupancy")
+	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 1.0, 1e-6, "reselection preserves crew dose")
 	sim.set_biome_scenario("lunar_south_pole")
 	t.assert_eq(sim.weather.active_sequence_id, "", "leaving orbit ends the storm")
 	t.assert_false(sim.hazards.has_hazard(HAZARD), "leaving orbit clears the hazard")
@@ -95,8 +102,23 @@ func _test_unsheltered_dose_interrupts_fast_forward(t: TestHarness) -> void:
 	t.assert_near(float(res.get("elapsed_hours", 0.0)), 20.0, 0.5, "100 mSv at 5 mSv/h takes about 20h")
 	t.assert_eq(_severity(sim), "red", "unsheltered crew reaches the red threshold")
 	sim.fast_forward(48.0, false)
-	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 168.0, 6.0, "full unsheltered storm is about 168 mSv")
+	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 168.0, 1e-6, "full unsheltered storm is 168 mSv")
 	t.assert_false(sim.hazards.has_hazard(HAZARD), "hazard clears after the storm")
+
+
+func _test_dose_across_phase_boundaries(t: TestHarness) -> void:
+	var sim := _orbital_sim()
+	sim.start_weather_sequence(STORM)
+	sim.step_hours(23.875)
+	var resumed := SettlementSim.new()
+	t.assert_true(bool(resumed.load_save_json(sim.serialize_save_json()).get("ok", false)), "save immediately before phase change loads")
+	resumed.step_hours(0.25)
+	t.assert_near(resumed.offworld_eclss.radiation_event_dose_msv, 120.25, 1e-6, "a step across hour 24 counts exposure on both sides")
+	t.assert_near(resumed.offworld_eclss.radiation_rate_msv_h, 2.0, 1e-6, "current rate reflects the new phase")
+	resumed.fast_forward(24.0, false)
+	t.assert_near(resumed.offworld_eclss.radiation_event_dose_msv, 168.0, 1e-6, "a step across hour 48 counts only the remaining exposure")
+	t.assert_near(resumed.offworld_eclss.radiation_rate_msv_h, 0.0, 1e-6, "rate clears at storm end")
+	t.assert_false(resumed.hazards.has_hazard(HAZARD), "hazard clears at storm end")
 
 
 func _test_shelter_tradeoff(t: TestHarness) -> void:
@@ -108,7 +130,7 @@ func _test_shelter_tradeoff(t: TestHarness) -> void:
 	sim.start_weather_sequence(STORM)
 	var ff := sim.fast_forward(47.0)
 	t.assert_false(bool(ff.get("interrupted", true)), "sheltered crew rides out the storm")
-	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 33.2, 1.5, "shelter cuts the dose by 80 percent")
+	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 33.2, 1e-6, "shelter cuts the dose by 80 percent")
 	t.assert_eq(_severity(sim), "amber", "sheltered dose never turns red")
 	t.assert_gt(sim.offworld_eclss.cabin_co2_ppm, 1500.0, "crowded shelter raises CO2 at default scrubbing")
 	sim.offworld_eclss.set_controls({"co2_scrubber_power_kw": 0.9})
@@ -136,6 +158,11 @@ func _test_new_storm_restarts_event_dose(t: TestHarness) -> void:
 	sim.start_weather_sequence(STORM)
 	sim.step_hours(1.0)
 	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 5.0, 0.1, "a new storm starts its own dose count")
+	sim.clock.sim_hours = 1_000_000.0
+	sim.start_weather_sequence(STORM)
+	sim.step_hours(1.0)
+	sim.start_weather_sequence(STORM)
+	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 0.0, 1e-6, "a late-game restart does not reuse the previous storm's dose")
 
 
 func _test_save_round_trip_and_validation(t: TestHarness) -> void:
@@ -235,6 +262,9 @@ func _test_hud_controls_and_visuals(t: TestHarness) -> void:
 	var storm_btn := hud.find_child("BiomeWeatherBtn_" + STORM, true, false) as Button
 	var shelter_btn := hud.find_child("EclssShelterButton", true, false) as Button
 	var details := hud.find_child("EclssDetailsLabel", true, false) as Label
+	var weather_selector := hud.find_child("WeatherSelector", true, false) as OptionButton
+	var dust_btn := hud.find_child("BiomeWeatherBtn_mars_dust_72h", true, false) as Button
+	var eclipse_btn := hud.find_child("BiomeWeatherBtn_lunar_eclipse_24h", true, false) as Button
 	t.assert_true(storm_btn != null and shelter_btn != null and details != null, "storm controls exist")
 	if storm_btn == null or shelter_btn == null or details == null:
 		main.free()
@@ -243,6 +273,13 @@ func _test_hud_controls_and_visuals(t: TestHarness) -> void:
 	hud._refresh_biome_panel()
 	t.assert_false(storm_btn.disabled, "storm button is enabled on the orbital ring")
 	t.assert_false(shelter_btn.disabled, "shelter button is enabled on the orbital ring")
+	t.assert_true(dust_btn != null and dust_btn.disabled, "Mars dust button is disabled in orbit")
+	t.assert_true(eclipse_btn != null and eclipse_btn.disabled, "lunar eclipse button is disabled in orbit")
+	t.assert_true(weather_selector != null, "top bar weather selector exists")
+	if weather_selector != null:
+		for i in range(HudController.WEATHER_OPTION_ITEMS.size()):
+			var entry := HudController.WEATHER_OPTION_ITEMS[i]
+			t.assert_eq(weather_selector.is_item_disabled(i), entry["kind"] == "sequence", "only Florida sequences are disabled in orbit: " + str(entry["id"]))
 	main.consequence_vfx.update_from_sim(0.05)
 	var sun: DirectionalLight3D = main.get_sun_light()
 	var clear_energy := sun.light_energy
@@ -262,6 +299,9 @@ func _test_hud_controls_and_visuals(t: TestHarness) -> void:
 
 	main.set_biome_scenario("earth_underground_fl")
 	hud._refresh_biome_panel()
+	if weather_selector != null:
+		for i in range(HudController.WEATHER_OPTION_ITEMS.size()):
+			t.assert_false(weather_selector.is_item_disabled(i), "Florida weather selector entry is enabled: " + str(i))
 	t.assert_true(storm_btn.disabled, "storm button is disabled in Florida")
 	t.assert_true(shelter_btn.disabled, "shelter button is disabled in Florida")
 	storm_btn.pressed.emit()

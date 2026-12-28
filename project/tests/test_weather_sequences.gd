@@ -6,6 +6,8 @@ func run(t: TestHarness) -> void:
 	_test_storm_3d_fl_sequence(t)
 	_test_heatwave_3d_sequence(t)
 	_test_save_load_roundtrip(t)
+	_test_biome_weather_selection(t)
+	_test_legacy_weather_biome_mismatch(t)
 
 
 func _test_initial_and_invalid_sequences(t: TestHarness) -> void:
@@ -133,3 +135,62 @@ func _test_save_load_roundtrip(t: TestHarness) -> void:
 	t.assert_false(w2.from_save_dict({"regime": "clear", "active_sequence_id": "bogus_seq"}), "invalid sequence rejected")
 	t.assert_false(w2.from_save_dict({"regime": "clear", "active_sequence_id": "storm_3d_fl", "sequence_elapsed_h": -5.0}), "negative elapsed rejected")
 	t.assert_eq(w2.active_sequence_id, "storm_3d_fl", "w2 untouched after rejected loads")
+
+
+func _test_biome_weather_selection(t: TestHarness) -> void:
+	var home_biome := {
+		"storm_3d_fl": "earth_underground_fl",
+		"heatwave_3d": "earth_underground_fl",
+		"mars_dust_72h": "martian_lava_tube",
+		"lunar_eclipse_24h": "lunar_south_pole",
+		"orbital_solar_storm_48h": "orbital_spin_ring",
+	}
+	var sim := SettlementSim.new()
+	for biome in BiomeConfig.BIOME_IDS:
+		sim.set_biome_scenario(biome)
+		for seq_id: String in home_biome:
+			var compatible: bool = biome == home_biome[seq_id]
+			var before := sim.weather.to_save_dict()
+			t.assert_eq(sim.start_weather_sequence(seq_id), compatible, "%s start in %s" % [seq_id, biome])
+			if compatible:
+				t.assert_eq(sim.weather.active_sequence_id, seq_id, "compatible sequence runs")
+			else:
+				t.assert_eq(sim.weather.to_save_dict(), before, "rejected sequence leaves existing weather unchanged")
+		t.assert_true(sim.start_weather_sequence("clear"), "all biomes can clear their weather")
+		t.assert_eq(sim.weather.active_sequence_id, "", "clear removes the active sequence")
+
+
+func _test_legacy_weather_biome_mismatch(t: TestHarness) -> void:
+	# Previous versions allowed Mars dust on Earth. Keep those saves playable.
+	var old_sim := SettlementSim.new()
+	old_sim.weather.start_sequence("mars_dust_72h", 0.0)
+	old_sim.power_water.water_makeup_outage = true
+	old_sim.hazards.raise_hazard("mars_dust_storm", "amber", "surface_yard", "Stale dust alert", 0.0)
+	old_sim.hazards.raise_hazard("other_alert", "amber", "utility_core", "Unrelated alert", 0.0)
+	old_sim.economy.cash_usd = 1234.0
+	var raw: Dictionary = JSON.parse_string(old_sim.serialize_save_json())
+	for schema in [SettlementSim.SAVE_SCHEMA, SettlementSim.SAVE_SCHEMA_V3]:
+		var saved := raw.duplicate(true)
+		saved["schema"] = schema
+		if schema == SettlementSim.SAVE_SCHEMA_V3:
+			saved.erase("biome_id")
+			saved.erase("offworld_eclss")
+		var loaded := SettlementSim.new()
+		t.assert_true(bool(loaded.load_save_dict(saved).get("ok", false)), "old cross-biome weather does not invalidate " + schema)
+		t.assert_eq(loaded.weather.active_sequence_id, "", "incompatible weather is cleared on load")
+		t.assert_eq(loaded.weather.regime, "clear", "wrong-biome weather does not leave a cloudy regime")
+		t.assert_false(loaded.power_water.water_makeup_outage, "incompatible sequence's water outage is cleared")
+		t.assert_false(loaded.hazards.has_hazard("mars_dust_storm"), "stale dust hazard is cleared")
+		t.assert_true(loaded.hazards.has_hazard("other_alert"), "unrelated hazard is preserved")
+		t.assert_near(loaded.economy.cash_usd, 1234.0, 1e-6, "unrelated save state is preserved")
+
+	# Save/3 defaults to Earth, so it cannot contain an orbital-only event.
+	old_sim.weather.start_sequence("orbital_solar_storm_48h", 0.0)
+	var orbital_legacy: Dictionary = JSON.parse_string(old_sim.serialize_save_json())
+	orbital_legacy["schema"] = SettlementSim.SAVE_SCHEMA_V3
+	orbital_legacy.erase("biome_id")
+	orbital_legacy.erase("offworld_eclss")
+	var target := SettlementSim.new()
+	var before := target.serialize_save_json()
+	t.assert_false(bool(target.load_save_dict(orbital_legacy).get("ok", true)), "orbital-only event is rejected in a save with no orbital biome")
+	t.assert_true(target.serialize_save_json() == before, "rejected save does not alter current state")

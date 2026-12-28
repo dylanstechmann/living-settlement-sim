@@ -1816,6 +1816,37 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: orbital solar storm or storm shelter invalid: ${JSON.stringify(solarStorm)}`
     );
 
+    // Same-biome selection must preserve the shelter; reloading re-derives a missing hazard.
+    const stormResume = await page.evaluate(() => {
+      const sim = window.__LIVING_SETTLEMENT__;
+      const wrongBiome = sim.startWeatherSequence('mars_dust_72h');
+      const reselect = sim.setBiomeScenario('orbital_spin_ring');
+      const before = sim.getState();
+      const save = JSON.parse(sim.exportSaveJson());
+      delete save.hazards.active_hazards.eclss_radiation_storm;
+      const loaded = sim.loadSaveJson(JSON.stringify(save));
+      const after = sim.getState();
+      return {
+        wrongBiome, reselect, loaded,
+        before: before.eclssState, after: after.eclssState,
+        sequence: after.weatherSequence, hazards: after.activeHazards,
+      };
+    });
+    assert(
+      stormResume.wrongBiome?.ok === false &&
+        stormResume.wrongBiome.active_sequence_id === 'orbital_solar_storm_48h' &&
+        stormResume.reselect?.ok === true &&
+        stormResume.before?.stormShelterActive === true &&
+        Math.abs(stormResume.before.radiationEventDoseMsv - solarStorm.sheltered.radiationEventDoseMsv) < 0.1 &&
+        stormResume.loaded?.ok === true &&
+        stormResume.sequence === 'orbital_solar_storm_48h' &&
+        stormResume.after?.stormShelterActive === true &&
+        stormResume.after.radiationRateMsvH === 5 &&
+        Math.abs(stormResume.after.radiationEventDoseMsv - stormResume.before.radiationEventDoseMsv) < 1e-6 &&
+        (stormResume.hazards || []).some((h) => h.id === 'eclss_radiation_storm'),
+      `Pass C: cross-biome weather or orbital storm save/restore invalid: ${JSON.stringify(stormResume)}`
+    );
+
     // Return cleanly to Earth Underground (FL) & restore underground spawn position
     const earthReturnRes = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.setBiomeScenario('earth_underground_fl')

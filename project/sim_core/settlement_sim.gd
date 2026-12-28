@@ -150,7 +150,7 @@ func get_biome_config() -> Dictionary:
 
 
 func is_weather_sequence_allowed(seq_id: String) -> bool:
-	return str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(seq_id, biome_id)) == biome_id
+	return WeatherEngine.is_sequence_allowed_in_biome(seq_id, biome_id)
 
 
 func _sync_weather_radiation() -> void:
@@ -178,6 +178,9 @@ func set_biome_scenario(next_biome_id: String) -> Dictionary:
 	var clean_id := next_biome_id.strip_edges()
 	if not BiomeConfig.is_valid_biome(clean_id):
 		return {"ok": false, "error": "unknown_biome", "biome_id": biome_id}
+	if clean_id == biome_id:
+		# Reselecting a scenario must not reset its running storm, dose, or ECLSS settings.
+		return {"ok": true, "biome_id": biome_id, "biome": get_biome_config(), "eclss": offworld_eclss.get_state_summary()}
 
 	var prev_biome := BiomeConfig.get_biome(biome_id, _catalog)
 	var prev_pressurized := bool(prev_biome.get("pressurized_habitat", false))
@@ -200,14 +203,8 @@ func set_biome_scenario(next_biome_id: String) -> Dictionary:
 	power_water.battery_floor_kwh = clampf(floor_ratio * power_water.battery_capacity_kwh, 0.0, power_water.battery_capacity_kwh)
 
 	var active_seq := weather.active_sequence_id
-	var earth_only_seq := (active_seq == "storm_3d_fl" or active_seq == "heatwave_3d")
-	var offworld_only_seq := (active_seq == "mars_dust_72h" or active_seq == "lunar_eclipse_24h")
 	var stale_weather := (
-		(next_pressurized and earth_only_seq)
-		or (not next_pressurized and offworld_only_seq)
-		or (active_seq == "mars_dust_72h" and biome_id != "martian_lava_tube")
-		or (active_seq == "lunar_eclipse_24h" and biome_id != "lunar_south_pole")
-		or not is_weather_sequence_allowed(active_seq)
+		not is_weather_sequence_allowed(active_seq)
 		or (prev_pressurized != next_pressurized and weather.regime != "clear")
 	)
 	if stale_weather:
@@ -547,6 +544,8 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 	var had_active_seq := not weather.active_sequence_id.is_empty()
 	if not is_weather_sequence_allowed(weather.active_sequence_id):
 		weather.clear_sequence()
+	# Integrate the elapsed interval before step_sequence changes phases or clears it.
+	var outside_dose_msv := weather.radiation_dose_msv(now_h - dt_h, now_h)
 	var weather_seq_res := weather.step_sequence(now_h)
 	if bool(weather_seq_res.get("active", false)):
 		power_water.water_makeup_outage = bool(weather_seq_res.get("water_makeup_outage", false))
@@ -620,7 +619,7 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 	if is_offworld:
 		var served_kw_tick := float(pw_res.get("served_kwh", 0.0)) / maxf(1e-6, dt_h)
 		var external_heat_kw := maxf(0.0, served_kw_tick - eclss_kw)
-		eclss_res = offworld_eclss.step_hours(dt_h, external_heat_kw, not power_water.blackout_active, hazards, now_h)
+		eclss_res = offworld_eclss.step_hours(dt_h, external_heat_kw, not power_water.blackout_active, hazards, now_h, outside_dose_msv)
 	else:
 		eclss_res = offworld_eclss.step_hours(dt_h, 0.0, true, hazards, now_h)
 
@@ -1913,14 +1912,20 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 			return {"ok": false, "error": "offworld_eclss section failed OffWorldEclssSim validation"}
 		if staged_eclss.biome_id != staged_biome_id:
 			return {"ok": false, "error": "offworld_eclss.biome_id mismatches top-level biome_id"}
-		var staged_seq_id := str(staged_weather_dict.get("active_sequence_id", ""))
-		if str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(staged_seq_id, staged_biome_id)) != staged_biome_id:
-			return {"ok": false, "error": "weather_sequence.active_sequence_id is incompatible with biome_id"}
 		staged_eclss_dict = staged_eclss.to_save_dict()
 	else:
 		var def_eclss := OffWorldEclssSim.new()
 		def_eclss.configure_for_biome(BiomeConfig.DEFAULT_BIOME_ID, _catalog)
 		staged_eclss_dict = def_eclss.to_save_dict()
+
+	var staged_seq_id := str(staged_weather_dict.get("active_sequence_id", "")).strip_edges()
+	if not WeatherEngine.is_sequence_allowed_in_biome(staged_seq_id, staged_biome_id):
+		if staged_seq_id == WeatherEngine.ORBITAL_SOLAR_STORM:
+			return {"ok": false, "error": "weather_sequence.active_sequence_id is incompatible with biome_id"}
+		# Older saves could start legacy events in the wrong biome. Drop the event, not the save.
+		staged_weather_dict = {"regime": "clear"}
+		pw_bools["water_makeup_outage"] = false
+		staged_hazards.erase("mars_dust_storm")
 
 	# ==========================================================================
 	# ALL SECTIONS VALIDATED — ATOMIC COMMIT BEGINS HERE

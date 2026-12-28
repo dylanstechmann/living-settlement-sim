@@ -3054,19 +3054,21 @@ func _refresh_top_bar() -> void:
 
 	if _weather_option != null:
 		var target_w_idx := -1
+		var regime_w_idx := -1
 		var seq_id := sim.weather.active_sequence_id
-		if not seq_id.is_empty():
-			for wi in range(WEATHER_OPTION_ITEMS.size()):
-				var witem: Dictionary = WEATHER_OPTION_ITEMS[wi]
-				if str(witem["kind"]) == "sequence" and str(witem["id"]) == seq_id:
+		for wi in range(WEATHER_OPTION_ITEMS.size()):
+			var witem := WEATHER_OPTION_ITEMS[wi]
+			var wid := str(witem["id"])
+			if witem["kind"] == "sequence":
+				var disabled := not sim.is_weather_sequence_allowed(wid)
+				if _weather_option.is_item_disabled(wi) != disabled:
+					_weather_option.set_item_disabled(wi, disabled)
+				if not disabled and wid == seq_id:
 					target_w_idx = wi
-					break
+			elif wid == sim.weather.regime:
+				regime_w_idx = wi
 		if target_w_idx < 0:
-			for wi in range(WEATHER_OPTION_ITEMS.size()):
-				var witem: Dictionary = WEATHER_OPTION_ITEMS[wi]
-				if str(witem["kind"]) == "regime" and str(witem["id"]) == sim.weather.regime:
-					target_w_idx = wi
-					break
+			target_w_idx = regime_w_idx
 		if target_w_idx >= 0 and _weather_option.selected != target_w_idx:
 			_weather_option.select(target_w_idx)
 
@@ -11977,4 +11979,3 @@ func _format_sat_desk_pinned_bbcode() -> String:
 		RobotFleetSim.read_pinned_companion_summary("aerial-workload-study"),
 		RobotFleetSim.read_pinned_companion_summary("follow-me-drone-agent")
 	)
-
