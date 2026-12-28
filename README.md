@@ -386,6 +386,24 @@ The checker verifies biome, weather, camera position, and asset counts, then sam
 
 Use `--shots-dir DIR` to redirect the output or `--no-shots` for JSON on stdout only. The report retains partial browser frame timing samples on slow machines; those timings are diagnostic only, not an FPS gate. Run `node --test tools/test_web_visual_sweep.cjs` to check the screenshot and comparison logic without starting Chromium.
 
+### 6. Check Another Model's Changes for Scope Narrowing
+
+`tools/scope_guard.py` compares the working tree against a base commit, tag, or branch and reports signs of scope reduction: deleted files, skipped or reduced tests, removed workflow steps or run blocks, `continue-on-error` additions, eased thresholds and limit constants, swallowed exceptions, removed public definitions, shrunken data or documentation, and added bypass flags or success exits.
+
+When switching models, make sure the state you want to protect is committed (or note its commit hash) and optionally tag it before handing the project over:
+
+```bash
+git tag pre-model-check
+```
+
+After the other model finishes, compare against that baseline:
+
+```bash
+python3 tools/scope_guard.py --base pre-model-check
+```
+
+The command exits non-zero on high-severity findings. Add `--strict` to also fail on medium findings, `--json` for machine-readable output, or `--base HEAD` to inspect only uncommitted changes. Without `--base` it compares against `main`. Findings are heuristic, so review each snippet in context rather than treating it as proof of intent. Run `python3 tools/test_scope_guard.py` to check the detector itself.
+
 ## Open-Source Credits & Acknowledgements
 
 - **Godot Engine 4.7.2** (MIT License) -- 3D engine, GDScript runtime, Vulkan Forward+ desktop backend, and WebGL 2.0 (`gl_compatibility`) web export pipeline.

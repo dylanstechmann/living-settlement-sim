@@ -86,6 +86,9 @@ jobs:
       - name: Test biome visual sweep diagnostics
         run: node --test tools/test_web_visual_sweep.cjs
 
+      - name: Test scope guard heuristics
+        run: python3 tools/test_scope_guard.py
+
       - name: "Run Local Settlement Hub Python test suite (153 tests: aiohttp, worktrees, M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync/ledger, M12 showcase sync, M13/M14 companion expansion, M15 Hub JSON depth hardening & drone pin/feed, M16 Wave 16/GCA/anagen isolation, M17 Wave 18 uniStem, shared companion_validators/_sync_common consolidation & vendor xterm loads_bounded, lab proxy, xterm PTY, Windows launchers)"
         run: uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
