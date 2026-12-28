@@ -149,6 +149,18 @@ func get_biome_config() -> Dictionary:
 	return BiomeConfig.get_biome(biome_id, _catalog)
 
 
+func is_weather_sequence_allowed(seq_id: String) -> bool:
+	return str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(seq_id, biome_id)) == biome_id
+
+
+func start_weather_sequence(seq_id: String) -> bool:
+	if not is_weather_sequence_allowed(seq_id) or not weather.start_sequence(seq_id, clock.sim_hours):
+		return false
+	# Show the new dose rate right away, even while the clock is paused.
+	offworld_eclss.set_radiation_environment(weather.radiation_msv_h(), weather.sequence_start_h)
+	return true
+
+
 func set_biome_scenario(next_biome_id: String) -> Dictionary:
 	var clean_id := next_biome_id.strip_edges()
 	if not BiomeConfig.is_valid_biome(clean_id):
@@ -182,6 +194,7 @@ func set_biome_scenario(next_biome_id: String) -> Dictionary:
 		or (not next_pressurized and offworld_only_seq)
 		or (active_seq == "mars_dust_72h" and biome_id != "martian_lava_tube")
 		or (active_seq == "lunar_eclipse_24h" and biome_id != "lunar_south_pole")
+		or not is_weather_sequence_allowed(active_seq)
 		or (prev_pressurized != next_pressurized and weather.regime != "clear")
 	)
 	if stale_weather:
@@ -519,6 +532,8 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 	# Multi-day weather sequence propagation (Review Focus #5):
 	# Drive power_water.water_makeup_outage ONLY while a sequence is active, preserving manual overrides otherwise.
 	var had_active_seq := not weather.active_sequence_id.is_empty()
+	if not is_weather_sequence_allowed(weather.active_sequence_id):
+		weather.clear_sequence()
 	var weather_seq_res := weather.step_sequence(now_h)
 	if bool(weather_seq_res.get("active", false)):
 		power_water.water_makeup_outage = bool(weather_seq_res.get("water_makeup_outage", false))
@@ -556,6 +571,7 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 	var external_fission_kw := 0.0
 	var biome_solar_mult := 1.0
 	if is_offworld:
+		offworld_eclss.set_radiation_environment(weather.radiation_msv_h(), weather.sequence_start_h)
 		offworld_eclss.step_hours(0.0, 0.0, not power_water.breaker_tripped, null, now_h)
 		external_fission_kw = offworld_eclss.fission_output_kwe
 		eclss_kw = offworld_eclss.eclss_power_kw
@@ -626,7 +642,7 @@ func _advance_subsystems(dt_h: float, now_h: float) -> Dictionary:
 		0.0,
 		1.0
 	)
-	var storm_active := (weather.regime in ["convective_storm", "hurricane_squall", "dust_storm"]) or weather.is_dust_alert()
+	var storm_active := (weather.regime in ["convective_storm", "hurricane_squall", "dust_storm"]) or weather.is_dust_alert() or weather.radiation_msv_h() > 0.0
 	var settlement_needs := {
 		"crop_need": crop_need,
 		"power_water_need": pw_need,

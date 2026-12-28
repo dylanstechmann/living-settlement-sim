@@ -11,6 +11,15 @@ It models a hidden underground Bell Labs-style research settlement connected to 
 > - Engineering anchors are imported read-only from companion personal learning repositories in the `settlement-007` portfolio (`humanoid-robotics`, `rural-florida-agriculture`, `follow-me-drone-agent`, `open-construction-equipment`, `habitat-resource-sandbox`, `regeneration-virtual-cell-lab`, `artificial-womb-sim`, and `diaper-changing-machine`) and tagged explicitly alongside open-reference engineering estimates and illustrative biology models in `project/data/catalog.json`, `project/data/soft-contact-benches.json`, and `project/data/anthro/`.
 > - Automated agent-run simulations, verification harnesses, RL pipeline smoke checks (`smoke_untrained.json`), and synthetic models are distinct from work personally fabricated, measured, trained, or physically reviewed by the repository owner. Nothing in this simulator constitutes real-world clinical, medical, pediatric, electrical, structural, orbital, life-support, or flight certification.
 
+## Milestone 18 Highlights (Orbital Solar Storm & Storm Shelter)
+
+- **The orbital ring now has its own event.** `orbital_solar_storm_48h` runs for 48 hours: a peak day, then a weaker second day. It cuts solar output, holds deliveries, brightens the sun, and raises a radiation hazard. It only starts on the orbital ring.
+- **A choice for the player.** Crew left outside the shelter reach the red dose threshold after about 20 hours, which also interrupts fast-forward. The storm shelter cuts the dose by 80%, but draws 2.5 kW and crowds the crew, so CO2 climbs unless scrubber power goes up to about 3.2 kW.
+- **Where to find it.** Use the storm and shelter buttons in the Off-World Biome panel, or `startWeatherSequence('orbital_solar_storm_48h')` and `setEclssControls({ stormShelterActive: true })` from the browser console. Robots answer radiation questions in their weather report.
+- **Saves.** Dose and shelter state are stored in `save/7`; older saves still load with an empty shelter and zero dose.
+
+Dose rates, thresholds, and shelter performance are illustrative game values, not a space-weather model or radiation-protection guidance.
+
 ## Milestone 17 Highlights (`uniStem` Wave 18, Shared Companion Validators & Sync Plumbing Consolidation, M14-M17 Playwright E2E Coverage & CI Ruff Gate)
 
 - **Zero-Touch `uniStemCourseSimulators@main` Wave 18 Sync (`12942c0516f1`, CI `3/3` green -- Track 17A):**
@@ -184,7 +193,7 @@ It models a hidden underground Bell Labs-style research settlement connected to 
   - *Earth Underground Bell Labs (FL)* (`earth_underground_fl`, `9.81 m/s2` / `1.00g`, `101.3 kPa` open atmosphere) -- default boot scenario.
   - *Lunar South Pole Subsurface Crater* (`lunar_south_pole`, `1.62 m/s2` / `0.17g`, vacuum exterior, `200 K` thermal sink, `263.8 W/m2` passive radiator flux, `43 kWe` fission + `1,422.59 kWh` 24 h transient battery buffer anchored to `habitat-resource-sandbox` / `settlement-007`).
   - *Martian Subsurface Lava Tube* (`martian_lava_tube`, `3.72 m/s2` / `0.38g`, `0.65 kPa` CO2 exterior, `240 K` sink, `181.0 W/m2` radiator flux, `43 kWe` fission + `1,422.33 kWh` buffer, optional 72 h Martian dust storm sequence `mars_dust_72h`).
-  - *Deep-Space Orbital Spin-Ring Habitat* (`orbital_spin_ring`, `6.38 m/s2` / `0.65g`, vacuum exterior, `50 K` deep-space sink, `340.6 W/m2` radiator flux, `43 kWe` fission + `1,422.59 kWh` buffer).
+  - *Deep-Space Orbital Spin-Ring Habitat* (`orbital_spin_ring`, `6.38 m/s2` / `0.65g`, vacuum exterior, `50 K` deep-space sink, `340.6 W/m2` radiator flux, `43 kWe` fission + `1,422.59 kWh` buffer, optional 48 h solar storm sequence `orbital_solar_storm_48h`).
   - Switching biomes live updates `PlayerController` gravity scaling, procedural sky/fog/sunlight/terrain PBR materials, Earth foliage visibility, and reveals the 3D **Pressurized Surface Airlock Collar**, **43 kWe Surface Fission Reactor Pod**, perimeter beacon ring, and dynamically scaled **290 K Passive Radiator Wing Array** on off-world scenarios.
 - **Closed-Loop Deep-Space ECLSS & Surface Fission Physics (`OffWorldEclssSim`):**
   - Models metabolic O2 closure stoichiometry `r_O2 = 1 / (2 - alpha)` up to the `83.1%` stoichiometric CO2 ceiling across four architectures: `OGA + Sabatier Baseline` (`50.0%`), `Sabatier + PPA` (up to `80.0%`), `Sabatier + CH4 Pyrolysis Mode A` (up to `83.1%` with solid carbon & cartridge mass accumulation), and `Standalone Bosch Mode B` (up to `83.1%` with solid carbon output).
@@ -220,7 +229,7 @@ It models a hidden underground Bell Labs-style research settlement connected to 
   - *Artificial Womb Failover & Hysteresis Bench* -- explicitly non-clinical synthetic bus-availability & hysteresis model (no clinical claims).
   - *Diaper-Changing Machine Prototype Bench* -- open-reference `M01_gantry` / `M02_changepod` / `M03_robonanny` / `M09_neopod` concepts, actuator force, dryer temperature, sensor calibration, cartridge stock, and pinch-force / thermal jam faults.
 - **Underground Galley / Kitchen (`KitchenSim`):** Cooks prepared meals from hydroponic harvests and pantry stock, tracks cold-chain refrigeration and warm-fridge spoilage hazards, and feeds crew nutrition, hydration, and stamina.
-- **Multi-Day Florida & Off-World Weather Sequences (`WeatherEngine`):** Supports instant regimes (`Clear`, `Overcast`, `Convective Storm`, `Hurricane Squall`) and scripted sequences (**3d FL Storm** `storm_3d_fl`, **3d Heatwave** `heatwave_3d`, **72h Mars Dust Storm** `mars_dust_72h`, and **24h Lunar Eclipse** `lunar_eclipse_24h`) affecting solar PV output, storm rainwater makeup, animal shelter exposure, and surface VFX.
+- **Multi-Day Florida & Off-World Weather Sequences (`WeatherEngine`):** Supports instant regimes (`Clear`, `Overcast`, `Convective Storm`, `Hurricane Squall`) and scripted sequences (**3d FL Storm** `storm_3d_fl`, **3d Heatwave** `heatwave_3d`, **72h Mars Dust Storm** `mars_dust_72h`, **24h Lunar Eclipse** `lunar_eclipse_24h`, and **48h Orbital Solar Storm** `orbital_solar_storm_48h`) affecting solar PV output, storm rainwater makeup, animal shelter exposure, and surface VFX.
 - **Surface Activities (`RecreationAndAnimalsSim` & `ActivityEntities3D`):**
   - *Animal Pen* -- sculpted 3D companions (`Rover-01` border collie & `Clover-02` dwarf dairy goat) supporting `sit`, `heel`, `fetch`, and `agility` drills, feeding, and severe-weather sheltering.
   - *Sports Court* -- Jolt Physics `RigidBody3D` soccer/tennis ball with court bounds & OOB recovery, player/robot rallies, and goal-mouth scoring.
@@ -376,13 +385,13 @@ Optional query-parameter overrides for local browser inspection: `?mode=st` forc
 
 ### 5. Capture the Biome Visual Sweep
 
-Run the standalone visual smoke check against an existing web export. It uses a fresh offline browser session, pauses the sim, and captures matched Tier-0 blockout and Tier-1 PBR views of Florida, the Moon, Mars, and the orbital habitat, plus Florida squall and Martian dust conditions.
+Run the standalone visual smoke check against an existing web export. It uses a fresh offline browser session, pauses the sim, and captures matched Tier-0 blockout and Tier-1 PBR views of Florida, the Moon, Mars, and the orbital habitat, plus Florida squall, Martian dust, and orbital solar storm conditions.
 
 ```bash
 node tools/verify_web.cjs --visual-sweep --dist dist/web
 ```
 
-The checker verifies biome, weather, camera position, and asset counts, then samples the rendered scene away from the HUD to flag blank or mostly black frames. It also checks that the squall and dust scenes are darker than their corresponding clear views at the same asset tier, using a loose luma threshold rather than a pixel-perfect baseline. The sweep writes 12 PNGs and a `biome-sweep.json` report under `dist/web-verify-screenshots/biome-sweep/` by default; CI includes them in the existing Playwright artifact.
+The checker verifies biome, weather, camera position, and asset counts, then samples the rendered scene away from the HUD to flag blank or mostly black frames. It also checks that the squall and dust scenes are darker than their corresponding clear views at the same asset tier, and that the solar storm scene is brighter, using loose luma thresholds rather than a pixel-perfect baseline. The sweep writes 14 PNGs and a `biome-sweep.json` report under `dist/web-verify-screenshots/biome-sweep/` by default; CI includes them in the existing Playwright artifact.
 
 Use `--shots-dir DIR` to redirect the output or `--no-shots` for JSON on stdout only. The report retains partial browser frame timing samples on slow machines; those timings are diagnostic only, not an FPS gate. Run `node --test tools/test_web_visual_sweep.cjs` to check the screenshot and comparison logic without starting Chromium.
 

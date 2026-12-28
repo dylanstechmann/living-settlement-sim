@@ -433,6 +433,7 @@ function routeIntentLocally(text, snap, allowedTools) {
           ['raining', 3],
           [' rain', 3],
           ['eclipse', 3],
+          ['radiation', 3],
         ]),
       },
       {

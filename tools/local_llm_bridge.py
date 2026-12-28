@@ -280,6 +280,7 @@ def route_user_text_to_intent(user_text: str) -> dict[str, Any]:
                     " rain",
                     "dust storm",
                     "eclipse",
+                    "radiation",
                 )
             )
         )

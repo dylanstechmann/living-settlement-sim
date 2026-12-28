@@ -1782,6 +1782,30 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
+    // Orbital solar storm: dose accumulates, and the storm shelter slows it down
+    const solarStorm = await page.evaluate(() => {
+      const sim = window.__LIVING_SETTLEMENT__;
+      const started = sim.startWeatherSequence('orbital_solar_storm_48h');
+      sim.fastForward(2, false);
+      const exposed = sim.getState().eclssState;
+      const shelter = sim.setEclssControls({ stormShelterActive: true });
+      sim.fastForward(2, false);
+      const state = sim.getState();
+      return { started, exposed, shelter, sheltered: state.eclssState, hazards: state.activeHazards };
+    });
+    const exposedDose = Number(solarStorm.exposed?.radiationEventDoseMsv);
+    const shelteredDose = Number(solarStorm.sheltered?.radiationEventDoseMsv) - exposedDose;
+    assert(
+      solarStorm.started?.ok === true &&
+        solarStorm.shelter?.ok === true &&
+        solarStorm.sheltered.stormShelterActive === true &&
+        exposedDose >= 9.5 &&
+        shelteredDose > 0 &&
+        shelteredDose < exposedDose * 0.35 &&
+        (solarStorm.hazards || []).some((h) => h.id === 'eclss_radiation_storm'),
+      `Pass C: orbital solar storm or storm shelter invalid: ${JSON.stringify(solarStorm)}`
+    );
+
     // Return cleanly to Earth Underground (FL) & restore underground spawn position
     const earthReturnRes = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.setBiomeScenario('earth_underground_fl')
@@ -1806,6 +1830,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         earthReturnRes,
         biomeState: earthReturnState.biomeState,
       })}`
+    );
+    const earthStormRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.startWeatherSequence('orbital_solar_storm_48h')
+    );
+    assert(
+      earthStormRes?.ok === false && earthStormRes.active_sequence_id === '',
+      `Pass C: orbital solar storm must not start in Florida: ${JSON.stringify(earthStormRes)}`
     );
 
     // 11. Backward-Compatible save/1..save/6 -> save/7 Migration + Atomic save/7 Rollback

@@ -1,0 +1,210 @@
+extends RefCounted
+
+const STORM := "orbital_solar_storm_48h"
+const ORBITAL := "orbital_spin_ring"
+const HAZARD := "eclss_radiation_storm"
+
+
+func run(t: TestHarness) -> void:
+	_test_storm_phases(t)
+	_test_storm_is_orbital_only(t)
+	_test_unsheltered_dose_interrupts_fast_forward(t)
+	_test_shelter_tradeoff(t)
+	_test_new_storm_restarts_event_dose(t)
+	_test_save_round_trip_and_validation(t)
+	_test_weather_report_mentions_radiation(t)
+	_test_hud_controls_and_visuals(t)
+
+
+func _orbital_sim() -> SettlementSim:
+	var sim := SettlementSim.new()
+	sim.set_biome_scenario(ORBITAL)
+	sim.clock.sim_hours = 6.0
+	return sim
+
+
+func _severity(sim: SettlementSim) -> String:
+	if not sim.hazards.has_hazard(HAZARD):
+		return ""
+	return str(sim.hazards.active_hazards[HAZARD].get("severity", ""))
+
+
+func _test_storm_phases(t: TestHarness) -> void:
+	var weather := WeatherEngine.new()
+	t.assert_contains(weather.get_available_sequences(), STORM, "solar storm is listed")
+	t.assert_near(weather.radiation_msv_h(), 0.0, 1e-9, "no radiation before the storm")
+	t.assert_true(weather.start_sequence(STORM, 0.0), "solar storm starts")
+	t.assert_near(weather.sequence_duration_h, 48.0, 1e-6, "solar storm lasts 48h")
+	t.assert_near(weather.radiation_msv_h(), 5.0, 1e-6, "peak dose rate on day 1")
+	t.assert_near(weather.solar_multiplier(12.0), 0.35, 1e-4, "arrays are partly safed on day 1")
+	t.assert_near(weather.wind_kph(), 0.0, 1e-6, "no wind in vacuum")
+	t.assert_near(weather.rain_intensity(), 0.0, 1e-6, "no rain in vacuum")
+	t.assert_true(weather.is_delivery_delayed(), "docking is on hold during the storm")
+	weather.step_sequence(24.0)
+	t.assert_near(weather.radiation_msv_h(), 2.0, 1e-6, "dose rate decays on day 2")
+	t.assert_near(weather.solar_multiplier(12.0), 0.65, 1e-4, "arrays recover partly on day 2")
+	weather.step_sequence(48.0)
+	t.assert_eq(weather.active_sequence_id, "", "storm ends at 48h")
+	t.assert_near(weather.radiation_msv_h(), 0.0, 1e-9, "radiation clears with the storm")
+	t.assert_false(weather.is_delivery_delayed(), "docking resumes")
+
+
+func _test_storm_is_orbital_only(t: TestHarness) -> void:
+	var sim := SettlementSim.new()
+	for biome in ["earth_underground_fl", "lunar_south_pole", "martian_lava_tube"]:
+		sim.set_biome_scenario(biome)
+		t.assert_false(sim.start_weather_sequence(STORM), "solar storm rejected in " + biome)
+		t.assert_eq(sim.weather.active_sequence_id, "", "no sequence left running in " + biome)
+	t.assert_true(sim.start_weather_sequence("mars_dust_72h"), "existing sequences still start normally")
+
+	sim.set_biome_scenario(ORBITAL)
+	t.assert_true(sim.start_weather_sequence(STORM), "solar storm starts on the orbital ring")
+	sim.offworld_eclss.set_controls({"storm_shelter_active": true})
+	sim.step_hours(1.0)
+	t.assert_eq(_severity(sim), "amber", "storm raises an amber hazard")
+	sim.set_biome_scenario("lunar_south_pole")
+	t.assert_eq(sim.weather.active_sequence_id, "", "leaving orbit ends the storm")
+	t.assert_false(sim.hazards.has_hazard(HAZARD), "leaving orbit clears the hazard")
+	t.assert_false(sim.offworld_eclss.storm_shelter_active, "leaving orbit empties the shelter")
+	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 0.0, 1e-9, "leaving orbit clears the event dose")
+
+	# A mismatched state (for example an edited save) ends on the next step.
+	sim.weather.start_sequence(STORM, sim.clock.sim_hours)
+	sim.step_hours(0.5)
+	t.assert_eq(sim.weather.active_sequence_id, "", "mismatched storm is cleared on the next step")
+	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 0.0, 1e-9, "mismatched storm gives no dose")
+
+
+func _test_unsheltered_dose_interrupts_fast_forward(t: TestHarness) -> void:
+	var sim := _orbital_sim()
+	t.assert_true(sim.start_weather_sequence(STORM), "storm starts")
+	t.assert_near(sim.offworld_eclss.radiation_rate_msv_h, 5.0, 1e-6, "dose rate is visible before the clock moves")
+	var res := sim.fast_forward(48.0)
+	t.assert_true(bool(res.get("interrupted", false)), "fast-forward stops when the dose turns red")
+	t.assert_eq(str(res.get("interrupt_hazard_id", "")), HAZARD, "radiation is the interrupting hazard")
+	t.assert_near(float(res.get("elapsed_hours", 0.0)), 20.0, 0.5, "100 mSv at 5 mSv/h takes about 20h")
+	t.assert_eq(_severity(sim), "red", "unsheltered crew reaches the red threshold")
+	sim.fast_forward(48.0, false)
+	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 168.0, 6.0, "full unsheltered storm is about 168 mSv")
+	t.assert_false(sim.hazards.has_hazard(HAZARD), "hazard clears after the storm")
+
+
+func _test_shelter_tradeoff(t: TestHarness) -> void:
+	var sim := _orbital_sim()
+	var power_before := sim.offworld_eclss.eclss_power_kw
+	var res := sim.offworld_eclss.set_controls({"storm_shelter_active": true})
+	t.assert_true(bool(res.get("ok", false)), "crew can enter the shelter")
+	t.assert_near(sim.offworld_eclss.eclss_power_kw - power_before, OffWorldEclssSim.SHELTER_POWER_KW, 1e-6, "shelter draws extra power")
+	sim.start_weather_sequence(STORM)
+	var ff := sim.fast_forward(47.0)
+	t.assert_false(bool(ff.get("interrupted", true)), "sheltered crew rides out the storm")
+	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 33.2, 1.5, "shelter cuts the dose by 80 percent")
+	t.assert_eq(_severity(sim), "amber", "sheltered dose never turns red")
+	t.assert_gt(sim.offworld_eclss.cabin_co2_ppm, 1500.0, "crowded shelter raises CO2 at default scrubbing")
+	sim.offworld_eclss.set_controls({"co2_scrubber_power_kw": 0.9})
+	sim.step_hours(8.0)
+	t.assert_true(sim.hazards.has_hazard("eclss_co2_buildup"), "weak scrubbing in the shelter raises a CO2 hazard")
+	sim.offworld_eclss.set_controls({"co2_scrubber_power_kw": 3.4})
+	sim.step_hours(12.0)
+	t.assert_true(sim.offworld_eclss.cabin_co2_ppm < 700.0, "stronger scrubbing fixes shelter CO2")
+
+	t.assert_false(bool(sim.offworld_eclss.set_controls({"storm_shelter_active": 1}).get("ok", true)), "non-bool shelter value rejected")
+	t.assert_true(sim.offworld_eclss.storm_shelter_active, "rejected control leaves the shelter unchanged")
+	var earth := SettlementSim.new()
+	earth.offworld_eclss.set_controls({"storm_shelter_active": true})
+	t.assert_false(earth.offworld_eclss.storm_shelter_active, "Earth has no storm shelter")
+
+
+func _test_new_storm_restarts_event_dose(t: TestHarness) -> void:
+	var sim := _orbital_sim()
+	sim.start_weather_sequence(STORM)
+	sim.step_hours(4.0)
+	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 20.0, 0.1, "first storm dose accumulates")
+	sim.weather.clear_sequence()
+	sim.step_hours(1.0)
+	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 20.0, 0.1, "dose stays readable after the storm")
+	sim.start_weather_sequence(STORM)
+	sim.step_hours(1.0)
+	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 5.0, 0.1, "a new storm starts its own dose count")
+
+
+func _test_save_round_trip_and_validation(t: TestHarness) -> void:
+	var sim := _orbital_sim()
+	sim.start_weather_sequence(STORM)
+	sim.offworld_eclss.set_controls({"storm_shelter_active": true})
+	sim.step_hours(10.0)
+	var raw := sim.serialize_save_json()
+	var loaded := SettlementSim.new()
+	t.assert_true(bool(loaded.load_save_json(raw).get("ok", false)), "mid-storm save loads")
+	t.assert_eq(loaded.weather.active_sequence_id, STORM, "storm survives the save")
+	t.assert_true(loaded.offworld_eclss.storm_shelter_active, "shelter state survives the save")
+	sim.step_hours(2.0)
+	loaded.step_hours(2.0)
+	t.assert_near(loaded.offworld_eclss.radiation_event_dose_msv, 12.0, 0.1, "dose continues instead of restarting")
+	t.assert_near(loaded.offworld_eclss.radiation_event_dose_msv, sim.offworld_eclss.radiation_event_dose_msv, 1e-4, "loaded run matches the original")
+
+	var saved := sim.offworld_eclss.to_save_dict()
+	var old_save := saved.duplicate(true)
+	for key in ["storm_shelter_active", "radiation_event_dose_msv", "radiation_event_start_h"]:
+		old_save.erase(key)
+	var old_eclss := OffWorldEclssSim.new()
+	t.assert_true(old_eclss.from_save_dict(old_save), "saves from before Milestone 18 still load")
+	t.assert_false(old_eclss.storm_shelter_active, "older saves default to an empty shelter")
+	t.assert_near(old_eclss.radiation_event_dose_msv, 0.0, 1e-9, "older saves default to zero dose")
+	for bad in [["storm_shelter_active", "yes"], ["radiation_event_dose_msv", -1.0], ["radiation_event_dose_msv", NAN], ["radiation_event_start_h", "soon"]]:
+		var tampered := saved.duplicate(true)
+		tampered[bad[0]] = bad[1]
+		t.assert_false(OffWorldEclssSim.new().from_save_dict(tampered), "invalid %s rejected" % str(bad[0]))
+
+
+func _test_weather_report_mentions_radiation(t: TestHarness) -> void:
+	var sim := _orbital_sim()
+	var router := DialogueRouter.new()
+	var calm := str(router.handle_message("atlas-01", "What is the radiation level?", {"sim": sim}).get("reply", ""))
+	t.assert_contains(calm, "Weather", "radiation questions reach the weather report")
+	t.assert_false(calm.contains("mSv"), "no dose line without a storm")
+	sim.start_weather_sequence(STORM)
+	sim.step_hours(1.0)
+	var stormy := str(router.handle_message("atlas-01", "What is the radiation level?", {"sim": sim}).get("reply", ""))
+	t.assert_contains(stormy, "5.0 mSv/h", "report gives the dose rate")
+	t.assert_contains(stormy, "shelter EMPTY", "report gives the shelter state")
+
+
+func _test_hud_controls_and_visuals(t: TestHarness) -> void:
+	var packed: PackedScene = load("res://scenes/main.tscn")
+	var main := packed.instantiate()
+	t.tree.root.add_child(main)
+	if not main.is_node_ready():
+		main._ready()
+	main.set_biome_scenario(ORBITAL)
+	var hud: Node = main.hud
+	var storm_btn := hud.find_child("BiomeWeatherBtn_" + STORM, true, false) as Button
+	var shelter_btn := hud.find_child("EclssShelterButton", true, false) as Button
+	var details := hud.find_child("EclssDetailsLabel", true, false) as Label
+	t.assert_true(storm_btn != null and shelter_btn != null and details != null, "storm controls exist")
+	if storm_btn == null or shelter_btn == null or details == null:
+		main.free()
+		return
+
+	main.consequence_vfx.update_from_sim(0.05)
+	var sun: DirectionalLight3D = main.get_sun_light()
+	var clear_energy := sun.light_energy
+	storm_btn.pressed.emit()
+	t.assert_eq(main.sim.weather.active_sequence_id, STORM, "storm button starts the storm")
+	var vfx: Dictionary = main.consequence_vfx.update_from_sim(0.05)
+	t.assert_true(bool(vfx.get("solar_storm_active", false)), "visuals report the storm")
+	t.assert_gt(sun.light_energy, clear_energy * 1.3, "storm brightens the sun")
+	shelter_btn.pressed.emit()
+	t.assert_true(main.sim.offworld_eclss.storm_shelter_active, "shelter button moves the crew in")
+	hud._refresh_biome_panel()
+	t.assert_contains(shelter_btn.text, "CREW INSIDE", "shelter button shows the crew inside")
+	t.assert_contains(details.text, "Crew Storm Dose", "details show the storm dose")
+	var bridge: Variant = main.invoke_bridge_method("setEclssControls", [{"stormShelterActive": false}])
+	t.assert_true(bridge is Dictionary and bool((bridge as Dictionary).get("ok", false)), "web bridge accepts stormShelterActive")
+	t.assert_false(main.sim.offworld_eclss.storm_shelter_active, "web bridge empties the shelter")
+
+	main.set_biome_scenario("earth_underground_fl")
+	storm_btn.pressed.emit()
+	t.assert_eq(main.sim.weather.active_sequence_id, "", "storm button does nothing in Florida")
+	t.tree.root.remove_child(main)
+	main.free()

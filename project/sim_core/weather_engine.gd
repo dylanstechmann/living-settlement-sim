@@ -8,7 +8,12 @@ const AVAILABLE_SEQUENCES: Array[String] = [
 	"heatwave_3d",
 	"mars_dust_72h",
 	"lunar_eclipse_24h",
+	"orbital_solar_storm_48h",
 ]
+## Off-world sequences whose per-day definition overrides solar, wind, and rain.
+const OFFWORLD_SEQUENCES: Array[String] = ["mars_dust_72h", "lunar_eclipse_24h", "orbital_solar_storm_48h"]
+## Sequences that only make sense in one biome. SettlementSim enforces this.
+const SEQUENCE_REQUIRED_BIOME := {"orbital_solar_storm_48h": "orbital_spin_ring"}
 const CATALOG_PATH := "res://data/catalog.json"
 
 var regime: String = "clear"
@@ -149,6 +154,31 @@ func _default_sequences() -> Dictionary:
 				},
 			],
 		},
+		# Illustrative game values, not a space-weather or radiation-protection model.
+		"orbital_solar_storm_48h": {
+			"id": "orbital_solar_storm_48h",
+			"duration_h": 48.0,
+			"days": [
+				{
+					"day_index": 1,
+					"label": "solar-storm-peak",
+					"base_regime": "clear",
+					"solar_factor": 0.35,
+					"wind_kph": 0.0,
+					"grid_solar_outage": true,
+					"radiation_msv_h": 5.0,
+				},
+				{
+					"day_index": 2,
+					"label": "solar-storm-decay",
+					"base_regime": "clear",
+					"solar_factor": 0.65,
+					"wind_kph": 0.0,
+					"grid_solar_outage": true,
+					"radiation_msv_h": 2.0,
+				},
+			],
+		},
 	}
 
 
@@ -201,7 +231,7 @@ func set_regime(r: String) -> void:
 
 
 func regime_solar_factor() -> float:
-	if active_sequence_id == "mars_dust_72h" or active_sequence_id == "lunar_eclipse_24h":
+	if OFFWORLD_SEQUENCES.has(active_sequence_id):
 		var day_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
 		if day_def.has("solar_factor"):
 			return clampf(float(day_def["solar_factor"]), 0.0, 1.0)
@@ -286,7 +316,7 @@ func ambient_temp_c(hour_of_day: float) -> float:
 
 
 func rain_intensity() -> float:
-	if active_sequence_id == "mars_dust_72h" or active_sequence_id == "lunar_eclipse_24h":
+	if OFFWORLD_SEQUENCES.has(active_sequence_id):
 		return 0.0
 	match regime:
 		"convective_storm":
@@ -302,7 +332,7 @@ func rainfall_mm_h() -> float:
 
 
 func wind_kph() -> float:
-	if active_sequence_id == "mars_dust_72h" or active_sequence_id == "lunar_eclipse_24h":
+	if OFFWORLD_SEQUENCES.has(active_sequence_id):
 		var day_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
 		if day_def.has("wind_kph"):
 			return maxf(0.0, float(day_def["wind_kph"]))
@@ -326,8 +356,14 @@ func is_dust_alert() -> bool:
 	return bool(day_def.get("dust_alert", true))
 
 
+## Unshielded dose rate outside the habitat; zero unless a solar storm is active.
+func radiation_msv_h() -> float:
+	var day_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
+	return maxf(0.0, float(day_def.get("radiation_msv_h", 0.0)))
+
+
 func is_delivery_delayed() -> bool:
-	if active_sequence_id == "mars_dust_72h":
+	if active_sequence_id == "mars_dust_72h" or active_sequence_id == "orbital_solar_storm_48h":
 		return true
 	return regime == "convective_storm" or regime == "hurricane_squall"
 
@@ -456,6 +492,7 @@ func get_sequence_status() -> Dictionary:
 		"rainfall_mm_h": rainfall_mm_h(),
 		"dust_alert": is_dust_alert(),
 		"delivery_delayed": is_delivery_delayed(),
+		"radiation_msv_h": radiation_msv_h(),
 	}
 
 

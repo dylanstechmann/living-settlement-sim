@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { crc32, deflateSync } = require('node:zlib');
-const { SCENE_REGION, compareWeatherDimming, waitForRenderFrames } = require('./_web_visual_sweep.cjs');
+const { SCENE_REGION, compareWeatherBrightening, compareWeatherDimming, waitForRenderFrames } = require('./_web_visual_sweep.cjs');
 const { captureAndVerify } = require('./verify_web.cjs');
 
 function pngChunk(type, data) {
@@ -101,4 +101,16 @@ test('render frame wait releases its handle and propagates the Playwright timeou
   await assert.rejects(waitForRenderFrames({
     waitForFunction: async () => { throw new Error('render deadline elapsed'); },
   }, timeoutMs), /render deadline elapsed/);
+});
+
+test('solar storm comparison requires a brighter scene', () => {
+  const clear = { scene: 'orbital-clear', tier: 'tier1', stats: { meanLuma: 60 } };
+  const compare = (meanLuma) => compareWeatherBrightening(
+    [clear], 'orbital-clear', { scene: 'orbital-solar-storm', tier: 'tier1', stats: { meanLuma } },
+  );
+  assert.equal(compare(70).meanLumaRise, 10);
+  assert.equal(compare(70).passed, true);
+  assert.equal(compare(60).passed, false);
+  assert.equal(compare(40).passed, false);
+  assert.throws(() => compare(NaN), /Invalid luma/);
 });

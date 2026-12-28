@@ -597,6 +597,7 @@ var _eclss_scrubber_slider: HSlider = null
 var _eclss_scrubber_spin: SpinBox = null
 var _eclss_scram_btn: Button = null
 var _eclss_vent_btn: Button = null
+var _eclss_shelter_btn: Button = null
 var _eclss_hazard_banner: PanelContainer = null
 var _eclss_hazard_label: Label = null
 var _eclss_o2_rec_label: Label = null
@@ -3956,6 +3957,10 @@ func _refresh_biome_panel() -> void:
 	if _eclss_vent_btn != null:
 		_eclss_vent_btn.text = "Manual Vent Valve: OPEN (Close)" if ec.vent_valve_open else "Toggle Manual Vent Valve"
 		_style_chip_button(_eclss_vent_btn, COL_RED if ec.vent_valve_open else COL_BORDER, ec.vent_valve_open)
+	if _eclss_shelter_btn != null:
+		_eclss_shelter_btn.text = "Storm Shelter: CREW INSIDE (Exit)" if ec.storm_shelter_active else "Move Crew to Storm Shelter"
+		_style_chip_button(_eclss_shelter_btn, COL_AMBER if ec.storm_shelter_active else COL_BORDER, ec.storm_shelter_active)
+		_eclss_shelter_btn.disabled = not is_offworld
 
 	# Progress bars & live readouts
 	var o2_rec_col := COL_EMERALD if ec.effective_o2_recovery_pct >= 75.0 else COL_CYAN
@@ -4018,7 +4023,8 @@ func _refresh_biome_panel() -> void:
 	if _eclss_details_label != null:
 		_eclss_details_label.text = (
 			"Solid Carbon: %.3f kg (%.3f kg/d) | Carbon Cartridge Mass: %.3f kg | O2 Drawdown: %.3f kg/d\n"
-			+ "Thermal Load: %.2f kW | ECLSS Power: %.2f kW | Vent: %s | SCRAM: %s"
+			+ "Thermal Load: %.2f kW | ECLSS Power: %.2f kW | Vent: %s | SCRAM: %s\n"
+			+ "Storm Shelter: %s | Radiation: %.1f mSv/h | Crew Storm Dose: %.1f / %.0f mSv"
 		) % [
 			ec.solid_carbon_kg,
 			ec.solid_carbon_rate_kg_day,
@@ -4028,6 +4034,10 @@ func _refresh_biome_panel() -> void:
 			ec.eclss_power_kw,
 			"OPEN" if ec.vent_valve_open else "CLOSED",
 			"ACTIVE" if ec.scram_test_active else "OFF",
+			"OCCUPIED" if ec.storm_shelter_active else "EMPTY",
+			ec.radiation_rate_msv_h,
+			ec.radiation_event_dose_msv,
+			OffWorldEclssSim.EVENT_DOSE_RED_MSV,
 		]
 
 	# Amber / Red ECLSS Hazard Warning Banner
@@ -8020,6 +8030,7 @@ func _build_offworld_biome_modal() -> void:
 		{"id": "clear", "label": "Clear Sky"},
 		{"id": "mars_dust_72h", "label": "Mars Dust 72h"},
 		{"id": "lunar_eclipse_24h", "label": "Lunar Eclipse 24h"},
+		{"id": "orbital_solar_storm_48h", "label": "Orbital Solar Storm 48h"},
 	]:
 		var wid := str(wspec["id"])
 		var wbtn := Button.new()
@@ -8161,6 +8172,14 @@ func _build_offworld_biome_modal() -> void:
 	_style_chip_button(_eclss_vent_btn, COL_BORDER, false)
 	_eclss_vent_btn.pressed.connect(_on_eclss_vent_pressed)
 	act_row.add_child(_eclss_vent_btn)
+
+	_eclss_shelter_btn = Button.new()
+	_eclss_shelter_btn.name = "EclssShelterButton"
+	_eclss_shelter_btn.text = "Move Crew to Storm Shelter"
+	_eclss_shelter_btn.tooltip_text = "Cuts storm dose by 80 percent. Uses 2.5 kW and needs about 3.2 kW of CO2 scrubbing."
+	_style_chip_button(_eclss_shelter_btn, COL_BORDER, false)
+	_eclss_shelter_btn.pressed.connect(_on_eclss_shelter_pressed)
+	act_row.add_child(_eclss_shelter_btn)
 
 	var step_btn := Button.new()
 	step_btn.name = "EclssStep1hButton"
@@ -8979,7 +8998,7 @@ func _on_weather_selected(index: int) -> void:
 		if main_ref != null and main_ref.has_method("start_weather_sequence"):
 			started = bool(main_ref.call("start_weather_sequence", wid))
 		else:
-			started = sim.weather.start_sequence(wid, sim.clock.sim_hours)
+			started = sim.start_weather_sequence(wid)
 		if started:
 			show_toast("Started 72h weather sequence: %s." % str(witem.get("label", wid)), false)
 	else:
@@ -9482,7 +9501,7 @@ func _on_biome_weather_pressed(weather_id: String) -> void:
 		if main_ref != null and main_ref.has_method("start_weather_sequence"):
 			ok = bool(main_ref.call("start_weather_sequence", weather_id))
 		else:
-			ok = sim.weather.start_sequence(weather_id, sim.clock.sim_hours)
+			ok = sim.start_weather_sequence(weather_id)
 		if ok:
 			show_toast("Started off-world weather sequence: %s." % weather_id, false)
 		else:
@@ -9538,6 +9557,19 @@ func _on_eclss_vent_pressed() -> void:
 	else:
 		sim.offworld_eclss.set_controls({"vent_valve_open": next_vent})
 	show_toast("Manual cabin vent valve %s." % ("OPENED (depressurization risk)" if next_vent else "CLOSED"), next_vent)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func _on_eclss_shelter_pressed() -> void:
+	if sim == null or sim.offworld_eclss == null:
+		return
+	var next_shelter := not sim.offworld_eclss.storm_shelter_active
+	if main_ref != null and main_ref.has_method("set_eclss_controls"):
+		main_ref.call("set_eclss_controls", {"storm_shelter_active": next_shelter})
+	else:
+		sim.offworld_eclss.set_controls({"storm_shelter_active": next_shelter})
+	show_toast("Crew moved to the storm shelter; watch cabin CO2." if next_shelter else "Crew left the storm shelter.", false)
 	state_mutated.emit()
 	refresh_hud()
 

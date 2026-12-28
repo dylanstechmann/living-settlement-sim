@@ -11,15 +11,18 @@ const FLORIDA_POSE = [-17.4, 0.05, -8.5, 38, -8];
 const OFFWORLD_POSE = [-1.5, 0.05, -5.5, 6, -8];
 const EARTH = 'earth_underground_fl';
 const MARS = 'martian_lava_tube';
+const ORBITAL = 'orbital_spin_ring';
 // A loose directional check on the 0–255 luma scale, not a golden image.
 const MIN_WEATHER_LUMA_DROP = 8;
+const MIN_WEATHER_LUMA_RISE = 4;
 const SCENES = [
   { id: 'florida-clear', biome: EARTH, weather: 'clear', pose: FLORIDA_POSE },
   { id: 'florida-squall', biome: EARTH, weather: 'hurricane_squall', pose: FLORIDA_POSE, reference: 'florida-clear' },
   { id: 'lunar-clear', biome: 'lunar_south_pole', weather: 'clear', pose: OFFWORLD_POSE },
   { id: 'mars-clear', biome: MARS, weather: 'clear', pose: OFFWORLD_POSE },
   { id: 'mars-dust', biome: MARS, weather: 'cloudy', sequence: 'mars_dust_72h', pose: OFFWORLD_POSE, reference: 'mars-clear' },
-  { id: 'orbital-clear', biome: 'orbital_spin_ring', weather: 'clear', pose: OFFWORLD_POSE },
+  { id: 'orbital-clear', biome: ORBITAL, weather: 'clear', pose: OFFWORLD_POSE },
+  { id: 'orbital-solar-storm', biome: ORBITAL, weather: 'clear', sequence: 'orbital_solar_storm_48h', pose: OFFWORLD_POSE, reference: 'orbital-clear', expect: 'brighter' },
 ];
 
 function compareWeatherDimming(captures, referenceScene, capture) {
@@ -32,6 +35,16 @@ function compareWeatherDimming(captures, referenceScene, capture) {
     meanLumaDrop,
     minMeanLumaDrop: MIN_WEATHER_LUMA_DROP,
     passed: meanLumaDrop >= MIN_WEATHER_LUMA_DROP,
+  };
+}
+
+function compareWeatherBrightening(captures, referenceScene, capture) {
+  const { meanLumaDrop } = compareWeatherDimming(captures, referenceScene, capture);
+  return {
+    referenceScene,
+    meanLumaRise: -meanLumaDrop,
+    minMeanLumaRise: MIN_WEATHER_LUMA_RISE,
+    passed: -meanLumaDrop >= MIN_WEATHER_LUMA_RISE,
   };
 }
 
@@ -171,7 +184,12 @@ async function runVisualSweep(browser, port, opts, helpers) {
           animationFrameIntervals,
         };
         report.captures.push(capture);
-        if (scene.reference) {
+        if (scene.expect === 'brighter') {
+          const brightening = compareWeatherBrightening(report.captures, scene.reference, capture);
+          capture.weatherBrightening = brightening;
+          assert.ok(brightening.passed,
+            `${step}: scene luma rise ${brightening.meanLumaRise} vs ${scene.reference} is below ${brightening.minMeanLumaRise}`);
+        } else if (scene.reference) {
           const dimming = compareWeatherDimming(report.captures, scene.reference, capture);
           capture.weatherDimming = dimming;
           assert.ok(dimming.passed,
@@ -190,4 +208,4 @@ async function runVisualSweep(browser, port, opts, helpers) {
   return report;
 }
 
-module.exports = { SCENE_REGION, compareWeatherDimming, runVisualSweep, waitForRenderFrames };
+module.exports = { SCENE_REGION, compareWeatherBrightening, compareWeatherDimming, runVisualSweep, waitForRenderFrames };

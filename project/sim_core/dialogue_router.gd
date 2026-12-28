@@ -263,7 +263,7 @@ func parse_and_route(_robot_id: String, text: String, context: Dictionary = {}) 
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "gym"}}
 	if is_query and q.contains("recreation"):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "recreation"}}
-	if q.contains("weather") or q.contains("forecast") or (is_query and (q.contains("storm") or q.contains("heatwave") or q.contains("squall") or q.contains("rainfall") or q.contains("raining") or q.contains(" rain") or q.contains("dust storm") or q.contains("eclipse"))):
+	if q.contains("weather") or q.contains("forecast") or (is_query and (q.contains("radiation") or q.contains("storm") or q.contains("heatwave") or q.contains("squall") or q.contains("rainfall") or q.contains("raining") or q.contains(" rain") or q.contains("dust storm") or q.contains("eclipse"))):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "weather"}}
 
 	# M3 soft-contact bench (bare "bench" after care bench/diaper/womb) & M4 off-world biome / ECLSS queries
@@ -1019,6 +1019,13 @@ func _exec_report_lab_metrics(
 				"YES" if delivery_delayed else "NO",
 				"YES" if makeup_outage else "NO",
 			]
+			var radiation := weather.radiation_msv_h()
+			if radiation > 0.0 and offworld_eclss != null:
+				w_reply += " Radiation: %.1f mSv/h outside, crew storm dose %.1f mSv, shelter %s." % [
+					radiation,
+					offworld_eclss.radiation_event_dose_msv,
+					"OCCUPIED" if offworld_eclss.storm_shelter_active else "EMPTY",
+				]
 			return {
 				"reply": w_reply,
 				"tool_result": {
@@ -1032,6 +1039,7 @@ func _exec_report_lab_metrics(
 					"remaining_h": rem_h,
 					"delivery_delayed": delivery_delayed,
 					"water_makeup_outage": makeup_outage,
+					"radiation_msv_h": radiation,
 				},
 			}
 

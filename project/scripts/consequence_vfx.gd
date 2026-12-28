@@ -219,6 +219,7 @@ func update_from_sim(dt: float = 0.016) -> Dictionary:
 			"radiator_scale_x": 1.0,
 			"dust_storm_active": false,
 			"lunar_eclipse_active": false,
+			"solar_storm_active": false,
 		}
 
 	_ensure_vfx_nodes()
@@ -246,7 +247,8 @@ func update_from_sim(dt: float = 0.016) -> Dictionary:
 	var heatwave_active := (not is_offworld) and ((sim.weather.active_sequence_id == "heatwave_3d") or (ambient_c >= 38.0))
 	var dust_storm_active := is_offworld and (sim.weather.is_dust_alert() or sim.weather.active_sequence_id == "mars_dust_72h")
 	var lunar_eclipse_active := is_offworld and (sim.weather.active_sequence_id == "lunar_eclipse_24h")
-	_update_storm_rain_and_sun(safe_dt, rain_intensity, heatwave_active, biome_cfg, dust_storm_active, lunar_eclipse_active)
+	var solar_storm_active := is_offworld and sim.weather.radiation_msv_h() > 0.0
+	_update_storm_rain_and_sun(safe_dt, rain_intensity, heatwave_active, biome_cfg, dust_storm_active, lunar_eclipse_active, solar_storm_active)
 
 	# 5) Grow-room humidity haze & environment fog density (biome-aware)
 	var humidity_fog_density := _update_humidity_and_fog(rain_intensity, heatwave_active, biome_cfg, dust_storm_active)
@@ -273,6 +275,7 @@ func update_from_sim(dt: float = 0.016) -> Dictionary:
 		"radiator_scale_x": float(offworld_res.get("radiator_scale_x", 1.0)),
 		"dust_storm_active": dust_storm_active,
 		"lunar_eclipse_active": lunar_eclipse_active,
+		"solar_storm_active": solar_storm_active,
 	}
 
 
@@ -411,7 +414,8 @@ func _update_storm_rain_and_sun(
 	heatwave_active: bool = false,
 	biome_cfg: Dictionary = {},
 	dust_storm_active: bool = false,
-	lunar_eclipse_active: bool = false
+	lunar_eclipse_active: bool = false,
+	solar_storm_active: bool = false
 ) -> void:
 	var is_offworld := bool(biome_cfg.get("pressurized_habitat", false))
 
@@ -451,6 +455,9 @@ func _update_storm_rain_and_sun(
 				var dust_fac := clampf(sim.weather.regime_solar_factor(), 0.15, 1.0)
 				sun.light_energy = base_sun_energy * dust_fac
 				sun.light_color = base_sun_col.lerp(Color.html("#d48a5c"), 0.45)
+			elif solar_storm_active:
+				sun.light_energy = base_sun_energy * 1.45
+				sun.light_color = base_sun_col.lerp(Color.html("#ffc9a0"), 0.35)
 			else:
 				sun.light_energy = base_sun_energy
 				sun.light_color = base_sun_col
@@ -465,6 +472,9 @@ func _update_storm_rain_and_sun(
 				if dust_storm_active:
 					psm.sky_top_color = base_top.lerp(Color.html("#5c301c"), 0.45)
 					psm.sky_horizon_color = base_hor.lerp(Color.html("#a6633c"), 0.55)
+				elif solar_storm_active:
+					psm.sky_top_color = base_top
+					psm.sky_horizon_color = base_hor.lerp(Color.html("#7a2f5c"), 0.45)
 				else:
 					psm.sky_top_color = base_top
 					psm.sky_horizon_color = base_hor

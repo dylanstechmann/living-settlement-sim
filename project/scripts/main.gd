@@ -896,7 +896,7 @@ func set_weather_regime(regime: String) -> void:
 func start_weather_sequence(seq_id: String) -> bool:
 	if sim == null:
 		return false
-	var ok := sim.weather.start_sequence(seq_id, sim.clock.sim_hours)
+	var ok := sim.start_weather_sequence(seq_id)
 	if ok:
 		if consequence_vfx != null:
 			consequence_vfx.update_from_sim(0.016)
@@ -2962,6 +2962,9 @@ func _build_bridge_eclss_state() -> Dictionary:
 	out["thermalLoadKw"] = float(raw.get("thermal_load_kw", 0.0))
 	out["radiatorMarginPct"] = float(raw.get("radiator_margin_pct", 100.0))
 	out["eclssPowerKw"] = float(raw.get("eclss_power_kw", 0.0))
+	out["stormShelterActive"] = bool(raw.get("storm_shelter_active", false))
+	out["radiationRateMsvH"] = float(raw.get("radiation_rate_msv_h", 0.0))
+	out["radiationEventDoseMsv"] = float(raw.get("radiation_event_dose_msv", 0.0))
 	return out
 
 
@@ -3019,6 +3022,7 @@ func _normalize_eclss_controls_payload(raw: Variant) -> Dictionary:
 		"co2ScrubberPowerKw": "co2_scrubber_power_kw",
 		"scramTestActive": "scram_test_active",
 		"ventValveOpen": "vent_valve_open",
+		"stormShelterActive": "storm_shelter_active",
 		"crewCount": "crew_count",
 	}
 	var out: Dictionary = {}
