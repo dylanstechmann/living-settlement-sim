@@ -59,6 +59,12 @@ func _test_storm_is_orbital_only(t: TestHarness) -> void:
 
 	sim.set_biome_scenario(ORBITAL)
 	t.assert_true(sim.start_weather_sequence(STORM), "solar storm starts on the orbital ring")
+	t.assert_eq(_severity(sim), "amber", "starting the storm raises the amber hazard immediately")
+	sim.set_weather_regime("clear")
+	t.assert_near(sim.offworld_eclss.radiation_rate_msv_h, 0.0, 1e-9, "clearing weather zeroes radiation rate immediately")
+	t.assert_false(sim.hazards.has_hazard(HAZARD), "clearing weather clears the hazard while paused")
+
+	t.assert_true(sim.start_weather_sequence(STORM), "solar storm restarts cleanly")
 	sim.offworld_eclss.set_controls({"storm_shelter_active": true})
 	sim.step_hours(1.0)
 	t.assert_eq(_severity(sim), "amber", "storm raises an amber hazard")
@@ -68,7 +74,7 @@ func _test_storm_is_orbital_only(t: TestHarness) -> void:
 	t.assert_false(sim.offworld_eclss.storm_shelter_active, "leaving orbit empties the shelter")
 	t.assert_near(sim.offworld_eclss.radiation_event_dose_msv, 0.0, 1e-9, "leaving orbit clears the event dose")
 
-	# A mismatched state (for example an edited save) ends on the next step.
+	# A mismatched state (for example a direct weather mutation) ends on the next step.
 	sim.weather.start_sequence(STORM, sim.clock.sim_hours)
 	sim.step_hours(0.5)
 	t.assert_eq(sim.weather.active_sequence_id, "", "mismatched storm is cleared on the next step")
@@ -138,10 +144,19 @@ func _test_save_round_trip_and_validation(t: TestHarness) -> void:
 	t.assert_true(bool(loaded.load_save_json(raw).get("ok", false)), "mid-storm save loads")
 	t.assert_eq(loaded.weather.active_sequence_id, STORM, "storm survives the save")
 	t.assert_true(loaded.offworld_eclss.storm_shelter_active, "shelter state survives the save")
+	t.assert_near(loaded.offworld_eclss.radiation_rate_msv_h, 5.0, 1e-6, "dose rate is restored immediately after loading")
 	sim.step_hours(2.0)
 	loaded.step_hours(2.0)
 	t.assert_near(loaded.offworld_eclss.radiation_event_dose_msv, 12.0, 0.1, "dose continues instead of restarting")
 	t.assert_near(loaded.offworld_eclss.radiation_event_dose_msv, sim.offworld_eclss.radiation_event_dose_msv, 1e-4, "loaded run matches the original")
+
+	# A tampered save pairing orbital_solar_storm_48h with Earth must be rejected atomically.
+	var bad_root: Dictionary = JSON.parse_string(raw)
+	bad_root["biome_id"] = "earth_underground_fl"
+	(bad_root["offworld_eclss"] as Dictionary)["biome_id"] = "earth_underground_fl"
+	var guard_sim := _orbital_sim()
+	t.assert_false(bool(guard_sim.load_save_dict(bad_root).get("ok", true)), "mismatched biome/storm save is rejected")
+	t.assert_eq(guard_sim.biome_id, ORBITAL, "rejected save leaves existing biome untouched")
 
 	var saved := sim.offworld_eclss.to_save_dict()
 	var old_save := saved.duplicate(true)
@@ -168,6 +183,11 @@ func _test_weather_report_mentions_radiation(t: TestHarness) -> void:
 	var stormy := str(router.handle_message("atlas-01", "What is the radiation level?", {"sim": sim}).get("reply", ""))
 	t.assert_contains(stormy, "5.0 mSv/h", "report gives the dose rate")
 	t.assert_contains(stormy, "shelter EMPTY", "report gives the shelter state")
+	var prompt: Dictionary = DialogueRouter.build_llm_tool_prompt("atlas-01", "What is the radiation level?", {"sim": sim})
+	var snap: Dictionary = prompt.get("telemetry_snapshot", {})
+	t.assert_near(float((snap.get("weather", {}) as Dictionary).get("rad_msv_h", -1.0)), 5.0, 1e-4, "snapshot exposes radiation rate")
+	t.assert_near(float((snap.get("eclss", {}) as Dictionary).get("dose_msv", -1.0)), 5.0, 0.1, "snapshot exposes event dose")
+	t.assert_false(bool((snap.get("eclss", {}) as Dictionary).get("shelter", true)), "snapshot exposes shelter state")
 
 
 func _test_hud_controls_and_visuals(t: TestHarness) -> void:
@@ -186,6 +206,9 @@ func _test_hud_controls_and_visuals(t: TestHarness) -> void:
 		main.free()
 		return
 
+	hud._refresh_biome_panel()
+	t.assert_false(storm_btn.disabled, "storm button is enabled on the orbital ring")
+	t.assert_false(shelter_btn.disabled, "shelter button is enabled on the orbital ring")
 	main.consequence_vfx.update_from_sim(0.05)
 	var sun: DirectionalLight3D = main.get_sun_light()
 	var clear_energy := sun.light_energy
@@ -204,7 +227,12 @@ func _test_hud_controls_and_visuals(t: TestHarness) -> void:
 	t.assert_false(main.sim.offworld_eclss.storm_shelter_active, "web bridge empties the shelter")
 
 	main.set_biome_scenario("earth_underground_fl")
+	hud._refresh_biome_panel()
+	t.assert_true(storm_btn.disabled, "storm button is disabled in Florida")
+	t.assert_true(shelter_btn.disabled, "shelter button is disabled in Florida")
 	storm_btn.pressed.emit()
 	t.assert_eq(main.sim.weather.active_sequence_id, "", "storm button does nothing in Florida")
+	shelter_btn.pressed.emit()
+	t.assert_false(main.sim.offworld_eclss.storm_shelter_active, "shelter button does nothing in Florida")
 	t.tree.root.remove_child(main)
 	main.free()

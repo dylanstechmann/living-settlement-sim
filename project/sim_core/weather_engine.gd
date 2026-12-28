@@ -359,7 +359,8 @@ func is_dust_alert() -> bool:
 ## Unshielded dose rate outside the habitat; zero unless a solar storm is active.
 func radiation_msv_h() -> float:
 	var day_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
-	return maxf(0.0, float(day_def.get("radiation_msv_h", 0.0)))
+	var val := float(day_def.get("radiation_msv_h", 0.0))
+	return maxf(0.0, val) if is_finite(val) else 0.0
 
 
 func is_delivery_delayed() -> bool:

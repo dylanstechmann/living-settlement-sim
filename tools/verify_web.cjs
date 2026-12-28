@@ -286,7 +286,17 @@ function analyzePngBuffer(pngBuf, sampleRegion = [0, 0, 1, 1]) {
   let nonBlackCount = 0;
   let sampleCount = 0;
   let totalLuma = 0;
+  if (
+    !Array.isArray(sampleRegion) ||
+    sampleRegion.length !== 4 ||
+    sampleRegion.some((v) => typeof v !== 'number' || !Number.isFinite(v))
+  ) {
+    throw new Error(`Invalid sampleRegion: ${JSON.stringify(sampleRegion)}`);
+  }
   const [left, top, right, bottom] = sampleRegion;
+  if (left < 0 || top < 0 || right > 1 || bottom > 1 || left >= right || top >= bottom) {
+    throw new Error(`sampleRegion out of bounds: ${JSON.stringify(sampleRegion)}`);
+  }
   const stepX = Math.max(1, Math.floor((right - left) * width / 40));
   const stepY = Math.max(1, Math.floor((bottom - top) * height / 30));
   for (let y = Math.floor(top * height); y < Math.ceil(bottom * height); y += stepY) {

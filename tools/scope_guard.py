@@ -30,6 +30,7 @@ from pathlib import Path, PurePosixPath
 
 SCHEMA = "living-settlement-sim/scope-guard/1"
 SEVERITY_ORDER = {"high": 0, "medium": 1, "info": 2}
+MAX_READ_BYTES = 2 * 1024 * 1024
 
 SOURCE_SUFFIXES = {
     ".py",
@@ -66,19 +67,30 @@ TOLERANCE_RE = re.compile(
     r"^(?P<head>.*\b(?:assert_near|assertAlmostEqual|approx)\s*\(.*,\s*(?:(?:abs|rel|delta)\s*=\s*)?)"
     r"(?P<num>\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?P<tail>\s*(?:,\s*[\"'].*|\).*))$"
 )
+ASSERT_BOUND_RE = re.compile(
+    r"^(?P<head>.*\bassert_(?P<kind>gt|ge|lt|le)\s*\([^,]+,\s*)"
+    r"(?P<num>-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?P<tail>\s*(?:,|\)).*)$"
+)
 CONSTANT_CONDITION_RE = re.compile(
     r"\bif\s*\(?\s*(?:true|True|false|False|1|0)\s*(?:\)|:|\band\b|\bor\b|&&|\|\|)"
-    # The lookbehind skips ordinary comparisons such as `value === false && ...`.
-    r"|(?<![=!] )\b(?:false|False)\s*(?:\band\b|&&)|(?:\band\b|&&)\s*(?:false|False)\b(?!\s*[=!]=)"
-    r"|(?<![=!] )\b(?:true|True)\s*(?:\bor\b|\|\|)|(?:\bor\b|\|\|)\s*(?:true|True)\b(?!\s*[=!]=)"
+    # Lookbehinds skip ordinary comparisons such as `value === false && ...` or `value===false && ...`.
+    r"|(?<![=!])(?<![=!] )\b(?:false|False)\s*(?:\band\b|&&)|(?:\band\b|&&)\s*(?:false|False)\b(?!\s*[=!]=)"
+    r"|(?<![=!])(?<![=!] )\b(?:true|True)\s*(?:\bor\b|\|\|)|(?:\bor\b|\|\|)\s*(?:true|True)\b(?!\s*[=!]=)"
 )
 FAILURE_EXIT_RE = re.compile(
     r"\bquit\(\s*[1-9]\d*\s*\)|\bexit\s*\(\s*[1-9]\d*\s*\)|\bexitCode\s*=\s*[1-9]|\bexit\s+[1-9]\d*\b"
 )
 TEST_CALL_RE = re.compile(r"^\s*(?:await\s+)?(_?test_\w+)\s*\([^)]*\)\s*;?\s*$")
-FUNCTION_LINE_RE = re.compile(r"^\s*(?:static\s+|async\s+)?(?:def|func)\s+\w+\s*\(.*:\s*$")
-BARE_EXIT_RE = re.compile(r"^\s*(?:return\b.*|pass)\s*$")
+FUNCTION_LINE_RE = re.compile(
+    r"^\s*(?:static\s+|async\s+)?(?:def|func)\s+\w+\s*\(.*:\s*$"
+    r"|^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b[^;{]*\{\s*$"
+    r"|=>\s*\{\s*$"
+)
+MULTILINE_DEF_START_RE = re.compile(r"^\s*(?:static\s+|async\s+)?(?:def|func)\s+\w+\s*\(")
+MULTILINE_DEF_END_RE = re.compile(r"\)\s*(?:->\s*[^:]+)?:\s*$")
+BARE_EXIT_RE = re.compile(r"^\s*(?:return(?:\b[^;]*)?;?|pass)\s*(?:(?:#|//).*)?$")
 SCRIPT_TOKEN_RE = re.compile(r"[\w./-]*\w\.(?:py|cjs|mjs|js|sh|gd)\b|\b[\w-]+(?:/[\w-]+)*/tests\b")
+NOOP_CMD_RE = re.compile(r"^(?:-\s*)?(?:run:\s*)?['\"]?(?:echo|printf|true|:)(?:\s|$)")
 TEST_RUNNER_RE = re.compile(r"\bpytest\b|\bnode\b.*--test\b|\bunittest\b|run_tests")
 TEST_FILTER_RE = re.compile(
     r"(?:^|\s)(?:-k|--deselect|--ignore(?:-glob)?|--test-name-pattern|--grep|-m\s+['\"]?not)(?:\s|=)"
@@ -92,10 +104,11 @@ ASSIGN_RE = re.compile(
     r"([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*\w+\s*=|:=|=)\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*;?\s*(?:(?:#|//).*)?$"
 )
 LIMIT_NAME_RE = re.compile(
-    r"(?:MIN|MAX|LIMIT|THRESHOLD|RATIO|FPS|COVERAGE|TOLERANCE|MARGIN|SCORE|PERCENT|COUNT|STEPS?|ASSERT)"
+    r"(?:MIN|MAX|LIMIT|THRESHOLD|RATIO|FPS|COVERAGE|TOLERANCE|EPSILON|EPS|DRIFT|MARGIN|SCORE|PERCENT|COUNT|STEPS?|ASSERT)"
 )
+UPPER_BOUND_NAME_RE = re.compile(r"(?:MAX|TOLERANCE|EPSILON|EPS|DRIFT)")
 LOWER_BOUND_NAME_RE = re.compile(
-    r"(?:MIN|RATIO|FPS|COVERAGE|THRESHOLD|TOLERANCE|MARGIN|SCORE|PERCENT|COUNT|STEPS?)"
+    r"(?:MIN|RATIO|FPS|COVERAGE|THRESHOLD|MARGIN|SCORE|PERCENT|COUNT|STEPS?)"
 )
 STEP_NAME_RE = re.compile(r"^\s*-\s+name:\s*(.+?)\s*$")
 RUN_RE = re.compile(r"^\s*-?\s*run:", re.MULTILINE)
@@ -149,13 +162,13 @@ ADDED_CODE_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
 
 WORKFLOW_ADDED_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
     (
-        re.compile(r"continue-on-error:\s*true"),
+        re.compile(r"continue-on-error:\s*(?:true|\$\{\{\s*true\s*\}\})"),
         "high",
         "ci-continue-on-error",
         "continue-on-error: true added",
     ),
     (
-        re.compile(r"if:\s*(?:false|\$\{\{\s*false\s*\}\})"),
+        re.compile(r"if:\s*(?:['\"]?false['\"]?|\$\{\{\s*false\b)"),
         "high",
         "ci-disabled-step",
         "Disabled step condition added",
@@ -220,7 +233,7 @@ class Report:
 
 def _run_git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
-        ["git", "-C", str(root), *args],
+        ["git", "-c", "core.quotepath=false", "-C", str(root), *args],
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -290,10 +303,10 @@ def parse_diff(diff_text: str) -> dict[str, dict[str, list[tuple[int, str]]]]:
             in_hunk = False
             continue
         if not in_hunk and raw.startswith("--- "):
-            old_header = raw[4:]
+            old_header = raw[4:].rstrip("\t")
             continue
         if not in_hunk and raw.startswith("+++ "):
-            new_header = raw[4:]
+            new_header = raw[4:].rstrip("\t")
             current = old_header if new_header == "/dev/null" else new_header
             if current is not None:
                 bucket(current)
@@ -352,8 +365,8 @@ def protected_code_change(path: str) -> bool:
 
 
 def _relaxed_constant(upper_name: str, old_num: float, new_num: float) -> bool:
-    if "MAX" in upper_name and new_num > old_num:
-        return True
+    if UPPER_BOUND_NAME_RE.search(upper_name):
+        return new_num > old_num
     return bool(LOWER_BOUND_NAME_RE.search(upper_name)) and new_num < old_num
 
 
@@ -481,6 +494,60 @@ def _normalized(text: str) -> str:
     return " ".join(text.split())
 
 
+def _strip_comments_and_strings(text: str) -> str:
+    """Remove string literals and trailing # or // comments for heuristic code checks."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in {"'", '"', "`"}:
+            quote = ch
+            out.append('""')
+            i += 1
+            continue
+        if ch == "#" or (ch == "/" and i + 1 < n and text[i + 1] == "/"):
+            break
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _preceded_by_function_opener(current_lines: list[str], line_no: int) -> bool:
+    """Return True if line_no (1-based) is the first executable statement of a function."""
+    idx = line_no - 2
+    while idx >= 0:
+        stripped = current_lines[idx].strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("//"):
+            idx -= 1
+            continue
+        if (stripped.startswith('"""') and stripped.endswith('"""') and len(stripped) >= 6) or (
+            stripped.startswith("'''") and stripped.endswith("'''") and len(stripped) >= 6
+        ):
+            idx -= 1
+            continue
+        break
+    if idx < 0:
+        return False
+    prev = current_lines[idx]
+    if FUNCTION_LINE_RE.match(prev):
+        return True
+    if MULTILINE_DEF_END_RE.search(prev):
+        for back in range(max(0, idx - 15), idx + 1):
+            if MULTILINE_DEF_START_RE.match(current_lines[back]):
+                return True
+    return False
+
+
 def check_assertions(
     report: Report,
     path: str,
@@ -511,6 +578,31 @@ def check_assertions(
                 )
                 break
 
+    added_bounds = [(match, line_no) for line_no, text in added if (match := ASSERT_BOUND_RE.match(text))]
+    for _, old_text in removed:
+        old = ASSERT_BOUND_RE.match(old_text)
+        if not old:
+            continue
+        kind = old.group("kind")
+        old_num = float(old.group("num"))
+        for new, line_no in added_bounds:
+            if _normalized(new.group("head")) != _normalized(old.group("head")):
+                continue
+            new_num = float(new.group("num"))
+            relaxed = (kind in {"gt", "ge"} and new_num < old_num) or (
+                kind in {"lt", "le"} and new_num > old_num
+            )
+            if relaxed:
+                report.add(
+                    "high",
+                    "threshold-relaxed",
+                    path,
+                    line_no,
+                    f"Assertion bound relaxed (assert_{kind}): {old.group('num')} -> {new.group('num')}",
+                    new.group(0),
+                )
+            break
+
     kept = {_normalized(text) for _, text in added}
     changed = [
         (line_no, text)
@@ -537,15 +629,20 @@ def check_disabled_code(
 ) -> None:
     """Report code that still exists but can no longer run or no longer fails."""
     for line_no, text in added:
-        if CONSTANT_CONDITION_RE.search(text.split("#", 1)[0]):
+        code_only = _strip_comments_and_strings(text)
+        if CONSTANT_CONDITION_RE.search(code_only):
             severity = "high" if is_check_path(path) else "medium"
             report.add(severity, "constant-condition", path, line_no, "Condition can no longer change", text)
         if not BARE_EXIT_RE.match(text) or line_no < 2 or line_no >= len(current_lines):
             continue
         indent = len(text) - len(text.lstrip())
         following = next((line for line in current_lines[line_no:] if line.strip()), "")
-        if FUNCTION_LINE_RE.match(current_lines[line_no - 2]) and (
-            len(following) - len(following.lstrip()) >= indent > 0
+        following_stripped = following.strip()
+        if (
+            following_stripped
+            and following_stripped not in {"}", "};"}
+            and len(following) - len(following.lstrip()) >= indent > 0
+            and _preceded_by_function_opener(current_lines, line_no)
         ):
             report.add(
                 "high",
@@ -573,17 +670,24 @@ def _workflow_commands(text: str) -> list[str]:
     lines = []
     for line in text.splitlines():
         stripped = line.strip()
-        if stripped and not stripped.startswith("#") and not STEP_NAME_RE.match(line):
-            lines.append(stripped)
+        if not stripped or stripped.startswith("#") or STEP_NAME_RE.match(line):
+            continue
+        cleaned = re.sub(r"\s+#.*$", "", stripped).strip()
+        if cleaned:
+            lines.append(cleaned)
     return lines
+
+
+def _executable_workflow_tokens(lines: list[str]) -> set[str]:
+    active = [line for line in lines if not NOOP_CMD_RE.match(line)]
+    return set(SCRIPT_TOKEN_RE.findall("\n".join(active)))
 
 
 def check_workflow_commands(report: Report, path: str, base_text: str, current_text: str) -> None:
     base_lines = _workflow_commands(base_text)
     current_lines = _workflow_commands(current_text)
-    current_joined = "\n".join(current_lines)
-    current_tokens = set(SCRIPT_TOKEN_RE.findall(current_joined))
-    for token in sorted(set(SCRIPT_TOKEN_RE.findall("\n".join(base_lines))) - current_tokens):
+    current_tokens = _executable_workflow_tokens(current_lines)
+    for token in sorted(_executable_workflow_tokens(base_lines) - current_tokens):
         report.add("high", "ci-check-dropped", path, None, f"Workflow no longer references {token}")
     base_set = set(base_lines)
     for line in current_lines:
@@ -603,8 +707,13 @@ def check_workflow_commands(report: Report, path: str, base_text: str, current_t
 
 
 def _read_current(root: Path, path: str) -> str:
+    target = root / path
     try:
-        return (root / path).read_text(encoding="utf-8", errors="replace")
+        if target.is_symlink() or not target.is_file():
+            return ""
+        if target.stat().st_size > MAX_READ_BYTES:
+            return ""
+        return target.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
 
@@ -617,6 +726,8 @@ def _read_base(root: Path, base_commit: str, path: str) -> str | None:
 
 
 def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
+    if not base_ref or base_ref.startswith("-"):
+        raise ScopeGuardError(f"invalid base ref: {base_ref!r}")
     base_commit = _run_git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}").stdout.strip()
     head_commit = _run_git(root, "rev-parse", "--verify", "HEAD").stdout.strip()
     branch = _run_git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
@@ -684,6 +795,8 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                 None,
                 f"File renamed from {old_paths.get(path, '?')}",
             )
+
+    tracked_files = sorted(statuses)
 
     for path in untracked:
         text = _read_current(root, path) if is_source_path(path) or is_workflow_path(path) else ""
@@ -897,7 +1010,7 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
         "head_commit": head_commit,
         "branch": branch,
         "ancestor": ancestor,
-        "changed_files": sorted(statuses),
+        "changed_files": tracked_files,
         "untracked": untracked,
     }
     return report, meta

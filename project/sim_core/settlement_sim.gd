@@ -153,11 +153,24 @@ func is_weather_sequence_allowed(seq_id: String) -> bool:
 	return str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(seq_id, biome_id)) == biome_id
 
 
+func _sync_weather_radiation() -> void:
+	var rate := weather.radiation_msv_h() if is_weather_sequence_allowed(weather.active_sequence_id) else 0.0
+	offworld_eclss.set_radiation_environment(rate, weather.sequence_start_h)
+	offworld_eclss.sync_radiation_hazard(hazards, clock.sim_hours)
+
+
+func set_weather_regime(regime: String) -> void:
+	if WeatherEngine.VALID_REGIMES.has(regime):
+		weather.clear_sequence()
+	weather.set_regime(regime)
+	_sync_weather_radiation()
+
+
 func start_weather_sequence(seq_id: String) -> bool:
 	if not is_weather_sequence_allowed(seq_id) or not weather.start_sequence(seq_id, clock.sim_hours):
 		return false
-	# Show the new dose rate right away, even while the clock is paused.
-	offworld_eclss.set_radiation_environment(weather.radiation_msv_h(), weather.sequence_start_h)
+	# Show the new dose rate and hazard state right away, even while the clock is paused.
+	_sync_weather_radiation()
 	return true
 
 
@@ -1900,6 +1913,9 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 			return {"ok": false, "error": "offworld_eclss section failed OffWorldEclssSim validation"}
 		if staged_eclss.biome_id != staged_biome_id:
 			return {"ok": false, "error": "offworld_eclss.biome_id mismatches top-level biome_id"}
+		var staged_seq_id := str(staged_weather_dict.get("active_sequence_id", ""))
+		if str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(staged_seq_id, staged_biome_id)) != staged_biome_id:
+			return {"ok": false, "error": "weather_sequence.active_sequence_id is incompatible with biome_id"}
 		staged_eclss_dict = staged_eclss.to_save_dict()
 	else:
 		var def_eclss := OffWorldEclssSim.new()
@@ -2006,6 +2022,8 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 	soft_contact.from_save_dict(staged_soft_contact_dict)
 	biome_id = staged_biome_id
 	offworld_eclss.from_save_dict(staged_eclss_dict)
+	if is_weather_sequence_allowed(weather.active_sequence_id):
+		offworld_eclss.set_radiation_environment(weather.radiation_msv_h(), weather.sequence_start_h)
 	power_water.last_fission_kw = offworld_eclss.fission_output_kwe
 	power_water.blackout_active = power_water.breaker_tripped
 	visual_asset_tier = staged_visual_asset_tier

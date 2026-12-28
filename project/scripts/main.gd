@@ -883,9 +883,7 @@ func fast_forward_hours(hours: float, stop_on_event: bool = true) -> Dictionary:
 func set_weather_regime(regime: String) -> void:
 	if sim == null:
 		return
-	if WeatherEngine.VALID_REGIMES.has(regime):
-		sim.weather.clear_sequence()
-	sim.weather.set_regime(regime)
+	sim.set_weather_regime(regime)
 	if consequence_vfx != null:
 		consequence_vfx.update_from_sim(0.016)
 	if hud != null:

@@ -1020,7 +1020,7 @@ func _exec_report_lab_metrics(
 				"YES" if makeup_outage else "NO",
 			]
 			var radiation := weather.radiation_msv_h()
-			if radiation > 0.0 and offworld_eclss != null:
+			if offworld_eclss != null and (radiation > 0.0 or offworld_eclss.storm_shelter_active):
 				w_reply += " Radiation: %.1f mSv/h outside, crew storm dose %.1f mSv, shelter %s." % [
 					radiation,
 					offworld_eclss.radiation_event_dose_msv,
@@ -1040,6 +1040,8 @@ func _exec_report_lab_metrics(
 					"delivery_delayed": delivery_delayed,
 					"water_makeup_outage": makeup_outage,
 					"radiation_msv_h": radiation,
+					"storm_shelter_active": offworld_eclss.storm_shelter_active if offworld_eclss != null else false,
+					"radiation_event_dose_msv": offworld_eclss.radiation_event_dose_msv if offworld_eclss != null else 0.0,
 				},
 			}
 
@@ -1273,6 +1275,8 @@ static func build_llm_tool_prompt(robot_id: String, text: String, context: Dicti
 			"fission_kwe": snappedf(offworld_eclss.fission_output_kwe, 0.1),
 			"scram": offworld_eclss.scram_test_active,
 			"rad_margin_pct": snappedf(offworld_eclss.radiator_margin_pct, 0.1),
+			"shelter": offworld_eclss.storm_shelter_active,
+			"dose_msv": snappedf(offworld_eclss.radiation_event_dose_msv, 0.1),
 		}
 
 	if power_water != null:
@@ -1291,6 +1295,7 @@ static func build_llm_tool_prompt(robot_id: String, text: String, context: Dicti
 			"seq": weather.active_sequence_id,
 			"delay": weather.is_delivery_delayed(),
 			"dust": weather.is_dust_alert(),
+			"rad_msv_h": snappedf(weather.radiation_msv_h(), 0.1),
 		}
 
 	if hydro != null:

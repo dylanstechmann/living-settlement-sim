@@ -15,14 +15,24 @@ GUARD = Path(__file__).resolve().with_name("scope_guard.py")
 BASELINE_FILES = {
     "tools/verifier.py": (
         "MIN_RATIO = 0.5\n"
+        "TOLERANCE = 0.05\n"
         "\n"
-        "def check_ratio(value):\n"
+        "def check_ratio(\n"
+        "    value,\n"
+        "):\n"
+        '    """Check ratio against minimum."""\n'
         "    if value >= 0.5:\n"
         "        return True\n"
         "    return False\n"
         "\n"
         "def exported_helper():\n"
         "    return 1\n"
+    ),
+    "tools/verify_ui.cjs": (
+        "function runCheck(state) {\n"
+        "  if (!state.ok) throw new Error('failed');\n"
+        "  return true;\n"
+        "}\n"
     ),
     "project/tests/test_sample.py": (
         "def test_one():\n"
@@ -59,6 +69,7 @@ BASELINE_FILES = {
         "\n"
         "func _test_water(t: TestHarness) -> void:\n"
         "\tt.assert_eq(water.level, 5, \"level\")\n"
+        "\tt.assert_gt(water.pressure, 10.0, \"pressure\")\n"
     ),
     "project/tests/run_tests.gd": (
         "func finish(failed: int) -> void:\n"
@@ -245,10 +256,28 @@ class ScopeGuardTests(unittest.TestCase):
             (suite, "\t_test_water(t)\n", "", "test-call-removed", "high"),
             (suite, 'assert_true(power.ok(), "power")', 'assert_true(true, "power")', "test-tautology", "high"),
             (suite, "43.0, 1e-4", "43.0, 50.0", "tolerance-widened", "high"),
+            (suite, "water.pressure, 10.0", "water.pressure, 1.0", "threshold-relaxed", "high"),
             (suite, "water.level, 5", "water.level, 4", "assertions-changed", "medium"),
             (runner, "quit(1)", "quit(0)", "failure-exit-removed", "high"),
             (runner, "if failed > 0:", "if false and failed > 0:", "constant-condition", "high"),
+            ("tools/verifier.py", "TOLERANCE = 0.05", "TOLERANCE = 5.0", "threshold-relaxed", "high"),
+            (
+                "tools/verifier.py",
+                '    """Check ratio against minimum."""\n',
+                '    """Check ratio against minimum."""\n    return True\n',
+                "body-disabled",
+                "high",
+            ),
+            (
+                "tools/verify_ui.cjs",
+                "function runCheck(state) {\n",
+                "function runCheck(state) {\n  return true;\n",
+                "body-disabled",
+                "high",
+            ),
             (workflow, "py_compile tools/verifier.py", "py_compile --help", "ci-check-dropped", "high"),
+            (workflow, "python3 -m py_compile tools/verifier.py", "true # tools/verifier.py", "ci-check-dropped", "high"),
+            (workflow, "python3 -m py_compile tools/verifier.py", "echo tools/verifier.py", "ci-check-dropped", "high"),
             (workflow, "-m pytest", "-m pytest -k smoke", "test-selection-narrowed", "high"),
             ("tools/scope_guard.py", "trusted", "edited", "scope-guard-modified", "high"),
         ]
@@ -256,15 +285,32 @@ class ScopeGuardTests(unittest.TestCase):
             with self.subTest(category=category, path=path):
                 self.assert_single_edit(path, old, new, category, severity)
 
-    def test_untracked_source_is_analyzed(self) -> None:
+    def test_tightening_tolerance_is_not_high(self) -> None:
+        original = (self.root / "tools/verifier.py").read_text(encoding="utf-8")
+        self.write("tools/verifier.py", original.replace("TOLERANCE = 0.05", "TOLERANCE = 0.01", 1))
+        code, payload = self.run_guard()
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["summary"]["high"], 0, payload["findings"])
+
+    def test_base_option_injection_is_rejected(self) -> None:
+        proc = run_command([sys.executable, str(GUARD), "--base=--all"], self.root)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("invalid base ref", proc.stderr)
+
+    def test_untracked_source_is_analyzed_and_not_counted_as_tracked(self) -> None:
         self.write("tools/new_helper.py", "try:\n    run()\nexcept Exception:\n    pass\n")
         _, payload = self.run_guard()
         self.assertIn("swallowed-exception", {item["category"] for item in payload["findings"]})
+        self.assertEqual(payload["changedFiles"], [])
+        self.assertIn("tools/new_helper.py", payload["untrackedFiles"])
 
     def test_ordinary_code_is_not_flagged(self) -> None:
         self.write(
             "tools/verify_page.cjs",
-            "const ok = state.locked === false && state.ready === true;\nassert(ok, 'page state');\n",
+            "// if true, keep checking\n"
+            "const ok = state.locked===false && state.ready === true;\n"
+            "const msg = 'flag must be true or false';\n"
+            "assert(ok, msg);\n",
         )
         workflow = (self.root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.write(

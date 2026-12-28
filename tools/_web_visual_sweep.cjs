@@ -40,11 +40,12 @@ function compareWeatherDimming(captures, referenceScene, capture) {
 
 function compareWeatherBrightening(captures, referenceScene, capture) {
   const { meanLumaDrop } = compareWeatherDimming(captures, referenceScene, capture);
+  const meanLumaRise = meanLumaDrop === 0 ? 0 : -meanLumaDrop;
   return {
     referenceScene,
-    meanLumaRise: -meanLumaDrop,
+    meanLumaRise,
     minMeanLumaRise: MIN_WEATHER_LUMA_RISE,
-    passed: -meanLumaDrop >= MIN_WEATHER_LUMA_RISE,
+    passed: meanLumaRise >= MIN_WEATHER_LUMA_RISE,
   };
 }
 

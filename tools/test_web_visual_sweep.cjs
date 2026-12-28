@@ -110,7 +110,15 @@ test('solar storm comparison requires a brighter scene', () => {
   );
   assert.equal(compare(70).meanLumaRise, 10);
   assert.equal(compare(70).passed, true);
+  assert.equal(Object.is(compare(60).meanLumaRise, 0), true);
   assert.equal(compare(60).passed, false);
   assert.equal(compare(40).passed, false);
   assert.throws(() => compare(NaN), /Invalid luma/);
+});
+
+test('captureAndVerify rejects malformed sample regions', async () => {
+  const png = blankScenePng();
+  const page = { screenshot: async () => png };
+  await assert.rejects(captureAndVerify(page, null, 'bad.png', [0.8, 0.2, 0.4, 0.9]), /out of bounds/);
+  await assert.rejects(captureAndVerify(page, null, 'bad.png', [0, 0, NaN, 1]), /Invalid sampleRegion/);
 });

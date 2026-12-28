@@ -3927,8 +3927,10 @@ func _refresh_biome_panel() -> void:
 	for wkey in _biome_weather_buttons.keys():
 		var wbtn := _biome_weather_buttons[wkey] as Button
 		if wbtn != null:
-			var active_w := (str(wkey) == "clear" and cur_seq.is_empty() and sim.weather.regime == "clear") or (str(wkey) == cur_seq)
-			_style_chip_button(wbtn, COL_AMBER if (active_w and str(wkey) != "clear") else (COL_EMERALD if active_w else COL_BORDER), active_w)
+			var wkey_s := str(wkey)
+			var active_w := (wkey_s == "clear" and cur_seq.is_empty() and sim.weather.regime == "clear") or (wkey_s == cur_seq)
+			_style_chip_button(wbtn, COL_AMBER if (active_w and wkey_s != "clear") else (COL_EMERALD if active_w else COL_BORDER), active_w)
+			wbtn.disabled = (wkey_s != "clear") and not sim.is_weather_sequence_allowed(wkey_s)
 	if _biome_weather_status_label != null:
 		var w_label := cur_seq if not cur_seq.is_empty() else sim.weather.regime
 		_biome_weather_status_label.text = "Weather: %s (solar %.0f%%, wind %.0f kph)" % [
@@ -9005,8 +9007,7 @@ func _on_weather_selected(index: int) -> void:
 		if main_ref != null and main_ref.has_method("set_weather_regime"):
 			main_ref.call("set_weather_regime", wid)
 		else:
-			sim.weather.clear_sequence()
-			sim.weather.set_regime(wid)
+			sim.set_weather_regime(wid)
 	state_mutated.emit()
 	refresh_hud()
 
@@ -9493,8 +9494,7 @@ func _on_biome_weather_pressed(weather_id: String) -> void:
 		if main_ref != null and main_ref.has_method("set_weather_regime"):
 			main_ref.call("set_weather_regime", "clear")
 		else:
-			sim.weather.clear_sequence()
-			sim.weather.set_regime("clear")
+			sim.set_weather_regime("clear")
 		show_toast("Weather reset to Clear Sky.", false)
 	else:
 		var ok := false
@@ -9562,14 +9562,15 @@ func _on_eclss_vent_pressed() -> void:
 
 
 func _on_eclss_shelter_pressed() -> void:
-	if sim == null or sim.offworld_eclss == null:
+	if sim == null or sim.offworld_eclss == null or not sim.offworld_eclss.pressurized_habitat:
 		return
 	var next_shelter := not sim.offworld_eclss.storm_shelter_active
 	if main_ref != null and main_ref.has_method("set_eclss_controls"):
 		main_ref.call("set_eclss_controls", {"storm_shelter_active": next_shelter})
 	else:
 		sim.offworld_eclss.set_controls({"storm_shelter_active": next_shelter})
-	show_toast("Crew moved to the storm shelter; watch cabin CO2." if next_shelter else "Crew left the storm shelter.", false)
+	var active := sim.offworld_eclss.storm_shelter_active
+	show_toast("Crew moved to the storm shelter; watch cabin CO2." if active else "Crew left the storm shelter.", false)
 	state_mutated.emit()
 	refresh_hud()
 

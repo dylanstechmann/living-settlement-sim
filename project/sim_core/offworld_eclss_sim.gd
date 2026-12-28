@@ -549,7 +549,13 @@ func _sync_offworld_hazards(hazards: HazardEngine, now_h: float) -> void:
 		hazards.clear_hazard("eclss_fission_scram")
 
 	# 6) Solar storm radiation
-	if radiation_rate_msv_h > 0.0:
+	sync_radiation_hazard(hazards, now_h)
+
+
+func sync_radiation_hazard(hazards: HazardEngine, now_h: float) -> void:
+	if hazards == null:
+		return
+	if pressurized_habitat and radiation_rate_msv_h > 0.0:
 		var over_limit := radiation_event_dose_msv >= EVENT_DOSE_RED_MSV
 		var advice := "crew is in the storm shelter" if storm_shelter_active else "move crew to the storm shelter"
 		hazards.raise_hazard(
