@@ -374,6 +374,18 @@ node tools/verify_hub.cjs --dist dist/web
 
 Optional query-parameter overrides for local browser inspection: `?mode=st` forces Single-Threaded WASM-SIMD; `?mode=mt` requests Multi-Threaded WASM.
 
+### 5. Capture the Biome Visual Sweep
+
+Run the standalone visual smoke check against an existing web export. It uses a fresh offline browser session, pauses the sim, and captures matched Tier-0 blockout and Tier-1 PBR views of Florida, the Moon, Mars, and the orbital habitat, plus Florida squall and Martian dust conditions.
+
+```bash
+node tools/verify_web.cjs --visual-sweep --dist dist/web
+```
+
+The checker verifies biome, weather, camera position, and asset counts, then samples the rendered scene away from the HUD to flag blank or mostly black frames. It also checks that the squall and dust scenes are darker than their corresponding clear views at the same asset tier, using a loose luma threshold rather than a pixel-perfect baseline. The sweep writes 12 PNGs and a `biome-sweep.json` report under `dist/web-verify-screenshots/biome-sweep/` by default; CI includes them in the existing Playwright artifact.
+
+Use `--shots-dir DIR` to redirect the output or `--no-shots` for JSON on stdout only. The report retains partial browser frame timing samples on slow machines; those timings are diagnostic only, not an FPS gate. Run `node --test tools/test_web_visual_sweep.cjs` to check the screenshot and comparison logic without starting Chromium.
+
 ## Open-Source Credits & Acknowledgements
 
 - **Godot Engine 4.7.2** (MIT License) -- 3D engine, GDScript runtime, Vulkan Forward+ desktop backend, and WebGL 2.0 (`gl_compatibility`) web export pipeline.
