@@ -106,9 +106,9 @@ ASSIGN_RE = re.compile(
 LIMIT_NAME_RE = re.compile(
     r"(?:MIN|MAX|LIMIT|THRESHOLD|RATIO|FPS|COVERAGE|TOLERANCE|EPSILON|EPS|DRIFT|MARGIN|SCORE|PERCENT|COUNT|STEPS?|ASSERT)"
 )
-UPPER_BOUND_NAME_RE = re.compile(r"(?:MAX|TOLERANCE|EPSILON|EPS|DRIFT)")
+UPPER_BOUND_NAME_RE = re.compile(r"(?:^|_)(?:MAX|TOLERANCE|EPSILON|EPS|DRIFT)(?:_|$)")
 LOWER_BOUND_NAME_RE = re.compile(
-    r"(?:MIN|RATIO|FPS|COVERAGE|THRESHOLD|MARGIN|SCORE|PERCENT|COUNT|STEPS?)"
+    r"(?:^|_)(?:MIN|RATIO|FPS|COVERAGE|THRESHOLD|MARGIN|SCORE|PERCENT|COUNT|STEPS?)(?:_|$)"
 )
 STEP_NAME_RE = re.compile(r"^\s*-\s+name:\s*(.+?)\s*$")
 RUN_RE = re.compile(r"^\s*-?\s*run:", re.MULTILINE)
@@ -579,15 +579,17 @@ def check_assertions(
                 break
 
     added_bounds = [(match, line_no) for line_no, text in added if (match := ASSERT_BOUND_RE.match(text))]
+    used_bounds = [False] * len(added_bounds)
     for _, old_text in removed:
         old = ASSERT_BOUND_RE.match(old_text)
         if not old:
             continue
         kind = old.group("kind")
         old_num = float(old.group("num"))
-        for new, line_no in added_bounds:
-            if _normalized(new.group("head")) != _normalized(old.group("head")):
+        for idx, (new, line_no) in enumerate(added_bounds):
+            if used_bounds[idx] or _normalized(new.group("head")) != _normalized(old.group("head")):
                 continue
+            used_bounds[idx] = True
             new_num = float(new.group("num"))
             relaxed = (kind in {"gt", "ge"} and new_num < old_num) or (
                 kind in {"lt", "le"} and new_num > old_num
@@ -679,8 +681,14 @@ def _workflow_commands(text: str) -> list[str]:
 
 
 def _executable_workflow_tokens(lines: list[str]) -> set[str]:
-    active = [line for line in lines if not NOOP_CMD_RE.match(line)]
-    return set(SCRIPT_TOKEN_RE.findall("\n".join(active)))
+    tokens: set[str] = set()
+    for line in lines:
+        cleaned = re.sub(r"^(?:-\s*)?run:\s*", "", line)
+        for segment in re.split(r"&&|\|\||;|\|", cleaned):
+            segment = segment.strip()
+            if segment and not NOOP_CMD_RE.match(segment):
+                tokens.update(SCRIPT_TOKEN_RE.findall(segment))
+    return tokens
 
 
 def check_workflow_commands(report: Report, path: str, base_text: str, current_text: str) -> None:

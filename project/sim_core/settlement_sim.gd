@@ -2022,8 +2022,7 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 	soft_contact.from_save_dict(staged_soft_contact_dict)
 	biome_id = staged_biome_id
 	offworld_eclss.from_save_dict(staged_eclss_dict)
-	if is_weather_sequence_allowed(weather.active_sequence_id):
-		offworld_eclss.set_radiation_environment(weather.radiation_msv_h(), weather.sequence_start_h)
+	_sync_weather_radiation()
 	power_water.last_fission_kw = offworld_eclss.fission_output_kwe
 	power_water.blackout_active = power_water.breaker_tripped
 	visual_asset_tier = staged_visual_asset_tier

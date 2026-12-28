@@ -47,6 +47,10 @@ func _test_storm_phases(t: TestHarness) -> void:
 	t.assert_eq(weather.active_sequence_id, "", "storm ends at 48h")
 	t.assert_near(weather.radiation_msv_h(), 0.0, 1e-9, "radiation clears with the storm")
 	t.assert_false(weather.is_delivery_delayed(), "docking resumes")
+	var corrupted := WeatherEngine.new()
+	corrupted._sequences[STORM]["days"][0]["radiation_msv_h"] = NAN
+	corrupted.start_sequence(STORM, 0.0)
+	t.assert_near(corrupted.radiation_msv_h(), 0.0, 1e-9, "non-finite radiation reads as zero")
 
 
 func _test_storm_is_orbital_only(t: TestHarness) -> void:
@@ -157,6 +161,31 @@ func _test_save_round_trip_and_validation(t: TestHarness) -> void:
 	var guard_sim := _orbital_sim()
 	t.assert_false(bool(guard_sim.load_save_dict(bad_root).get("ok", true)), "mismatched biome/storm save is rejected")
 	t.assert_eq(guard_sim.biome_id, ORBITAL, "rejected save leaves existing biome untouched")
+	t.assert_eq(guard_sim.offworld_eclss.biome_id, ORBITAL, "rejected save leaves ECLSS biome untouched")
+	t.assert_eq(guard_sim.weather.active_sequence_id, "", "rejected save leaves weather untouched")
+	t.assert_near(guard_sim.offworld_eclss.radiation_rate_msv_h, 0.0, 1e-9, "rejected save leaves dose rate untouched")
+
+	# Loading a save whose storm was cleared must not keep a stale radiation hazard.
+	var cleared_root: Dictionary = JSON.parse_string(raw)
+	var cleared_seq: Dictionary = cleared_root["weather_sequence"]
+	cleared_seq["active_sequence_id"] = ""
+	cleared_seq["sequence_start_h"] = 0.0
+	cleared_seq["sequence_elapsed_h"] = 0.0
+	cleared_seq["sequence_duration_h"] = 0.0
+	var cleared_load := SettlementSim.new()
+	t.assert_true(bool(cleared_load.load_save_dict(cleared_root).get("ok", false)), "cleared-weather save loads")
+	t.assert_eq(cleared_load.weather.active_sequence_id, "", "cleared-weather save has no active sequence")
+	t.assert_near(cleared_load.offworld_eclss.radiation_rate_msv_h, 0.0, 1e-9, "cleared-weather load zeroes the dose rate")
+	t.assert_false(cleared_load.hazards.has_hazard(HAZARD), "cleared-weather load removes a stale radiation hazard")
+	t.assert_near(cleared_load.offworld_eclss.radiation_event_dose_msv, 10.0, 0.1, "past event dose stays readable")
+
+	# Loading an active storm without its hazard block restores the derived hazard immediately.
+	var no_hazard_root: Dictionary = JSON.parse_string(raw)
+	(no_hazard_root["hazards"]["active_hazards"] as Dictionary).erase(HAZARD)
+	var synced_load := SettlementSim.new()
+	t.assert_true(bool(synced_load.load_save_dict(no_hazard_root).get("ok", false)), "save without hazard block loads")
+	t.assert_true(synced_load.hazards.has_hazard(HAZARD), "active storm load restores its radiation hazard")
+	t.assert_eq(_severity(synced_load), "amber", "restored storm hazard is amber below the red threshold")
 
 	var saved := sim.offworld_eclss.to_save_dict()
 	var old_save := saved.duplicate(true)
@@ -188,6 +217,11 @@ func _test_weather_report_mentions_radiation(t: TestHarness) -> void:
 	t.assert_near(float((snap.get("weather", {}) as Dictionary).get("rad_msv_h", -1.0)), 5.0, 1e-4, "snapshot exposes radiation rate")
 	t.assert_near(float((snap.get("eclss", {}) as Dictionary).get("dose_msv", -1.0)), 5.0, 0.1, "snapshot exposes event dose")
 	t.assert_false(bool((snap.get("eclss", {}) as Dictionary).get("shelter", true)), "snapshot exposes shelter state")
+	sim.set_weather_regime("clear")
+	sim.offworld_eclss.set_controls({"storm_shelter_active": true})
+	var residual := str(router.handle_message("atlas-01", "What is the radiation level?", {"sim": sim}).get("reply", ""))
+	t.assert_contains(residual, "0.0 mSv/h", "report still shows radiation after the storm clears")
+	t.assert_contains(residual, "shelter OCCUPIED", "report shows a crew still in the shelter")
 
 
 func _test_hud_controls_and_visuals(t: TestHarness) -> void:

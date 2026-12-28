@@ -9002,7 +9002,7 @@ func _on_weather_selected(index: int) -> void:
 		else:
 			started = sim.start_weather_sequence(wid)
 		if started:
-			show_toast("Started 72h weather sequence: %s." % str(witem.get("label", wid)), false)
+			show_toast("Started weather sequence: %s." % str(witem.get("label", wid)), false)
 	else:
 		if main_ref != null and main_ref.has_method("set_weather_regime"):
 			main_ref.call("set_weather_regime", wid)

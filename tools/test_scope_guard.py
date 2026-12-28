@@ -15,6 +15,7 @@ GUARD = Path(__file__).resolve().with_name("scope_guard.py")
 BASELINE_FILES = {
     "tools/verifier.py": (
         "MIN_RATIO = 0.5\n"
+        "MIN_STEPS = 10\n"
         "TOLERANCE = 0.05\n"
         "\n"
         "def check_ratio(\n"
@@ -70,6 +71,7 @@ BASELINE_FILES = {
         "func _test_water(t: TestHarness) -> void:\n"
         "\tt.assert_eq(water.level, 5, \"level\")\n"
         "\tt.assert_gt(water.pressure, 10.0, \"pressure\")\n"
+        "\tt.assert_gt(water.pressure, 5.0, \"reserve pressure\")\n"
     ),
     "project/tests/run_tests.gd": (
         "func finish(failed: int) -> void:\n"
@@ -257,10 +259,13 @@ class ScopeGuardTests(unittest.TestCase):
             (suite, 'assert_true(power.ok(), "power")', 'assert_true(true, "power")', "test-tautology", "high"),
             (suite, "43.0, 1e-4", "43.0, 50.0", "tolerance-widened", "high"),
             (suite, "water.pressure, 10.0", "water.pressure, 1.0", "threshold-relaxed", "high"),
+            (suite, "water.pressure, 5.0", "water.pressure, 1.0", "threshold-relaxed", "high"),
             (suite, "water.level, 5", "water.level, 4", "assertions-changed", "medium"),
             (runner, "quit(1)", "quit(0)", "failure-exit-removed", "high"),
             (runner, "if failed > 0:", "if false and failed > 0:", "constant-condition", "high"),
             ("tools/verifier.py", "TOLERANCE = 0.05", "TOLERANCE = 5.0", "threshold-relaxed", "high"),
+            ("tools/verifier.py", "MIN_STEPS = 10", "MIN_STEPS = 8", "threshold-relaxed", "high"),
+            (workflow, "        run: python3 -m pytest\n", "        continue-on-error: ${{ true }}\n        run: python3 -m pytest\n", "ci-continue-on-error", "high"),
             (
                 "tools/verifier.py",
                 '    """Check ratio against minimum."""\n',
@@ -285,9 +290,24 @@ class ScopeGuardTests(unittest.TestCase):
             with self.subTest(category=category, path=path):
                 self.assert_single_edit(path, old, new, category, severity)
 
-    def test_tightening_tolerance_is_not_high(self) -> None:
+    def test_tightening_limits_is_not_high(self) -> None:
         original = (self.root / "tools/verifier.py").read_text(encoding="utf-8")
-        self.write("tools/verifier.py", original.replace("TOLERANCE = 0.05", "TOLERANCE = 0.01", 1))
+        tightened = original.replace("TOLERANCE = 0.05", "TOLERANCE = 0.01", 1).replace(
+            "MIN_STEPS = 10", "MIN_STEPS = 12", 1
+        )
+        self.write("tools/verifier.py", tightened)
+        code, payload = self.run_guard()
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["summary"]["high"], 0, payload["findings"])
+
+    def test_chained_echo_does_not_hide_following_check(self) -> None:
+        workflow = (self.root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        chained = workflow.replace(
+            "        run: python3 -m py_compile tools/verifier.py\n",
+            "        run: echo checking && python3 -m py_compile tools/verifier.py\n",
+            1,
+        )
+        self.write(".github/workflows/ci.yml", chained)
         code, payload = self.run_guard()
         self.assertEqual(code, 0)
         self.assertEqual(payload["summary"]["high"], 0, payload["findings"])
