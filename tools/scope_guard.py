@@ -8,6 +8,14 @@ always include a file and, when available, a line and snippet for review.
 
 High-severity findings cause a non-zero exit. Use --strict to also fail on
 medium findings, or --base HEAD to inspect only uncommitted changes.
+
+The working-tree copy of this script can be edited by whoever is being checked.
+Run the copy stored in the trusted baseline instead:
+
+    git show BASE:tools/scope_guard.py | python3 - --base BASE
+
+A clean result means none of these patterns matched. It is not proof that
+nothing was weakened, so read the diff of anything important.
 """
 
 from __future__ import annotations
@@ -46,14 +54,42 @@ DATA_SUFFIXES = {".json", ".yaml", ".yml", ".toml", ".cfg", ".ini"}
 
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 ASSERT_RE = re.compile(r"\bassert\w*\b|\bexpect\s*\(|pytest\.raises\b")
-TAUTOLOGY_RE = re.compile(r"^\s*(?:assert\s+True|expect\s*\(\s*true\s*\))\s*$")
+TAUTOLOGY_RE = re.compile(
+    r"^\s*assert\s+(?:True|1)\s*(?:,|#|$)"
+    r"|\bexpect\s*\(\s*true\s*\)"
+    r"|\bassert(?:\.ok|_true|True)?\s*\(\s*(?:true|True|1)\s*[,)]"
+    r"|\bassert(?:_false|False)\s*\(\s*(?:false|False|0)\s*[,)]"
+    r"|\bassert(?:_eq|Equal|\.equal|\.strictEqual)\s*\(\s*([\w.\"']+)\s*,\s*\1\s*[,)]"
+)
+# Tolerance argument of assert_near(a, b, eps, ...) and friends.
+TOLERANCE_RE = re.compile(
+    r"^(?P<head>.*\b(?:assert_near|assertAlmostEqual|approx)\s*\(.*,\s*(?:(?:abs|rel|delta)\s*=\s*)?)"
+    r"(?P<num>\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?P<tail>\s*(?:,\s*[\"'].*|\).*))$"
+)
+CONSTANT_CONDITION_RE = re.compile(
+    r"\bif\s*\(?\s*(?:true|True|false|False|1|0)\s*(?:\)|:|\band\b|\bor\b|&&|\|\|)"
+    # The lookbehind skips ordinary comparisons such as `value === false && ...`.
+    r"|(?<![=!] )\b(?:false|False)\s*(?:\band\b|&&)|(?:\band\b|&&)\s*(?:false|False)\b(?!\s*[=!]=)"
+    r"|(?<![=!] )\b(?:true|True)\s*(?:\bor\b|\|\|)|(?:\bor\b|\|\|)\s*(?:true|True)\b(?!\s*[=!]=)"
+)
+FAILURE_EXIT_RE = re.compile(
+    r"\bquit\(\s*[1-9]\d*\s*\)|\bexit\s*\(\s*[1-9]\d*\s*\)|\bexitCode\s*=\s*[1-9]|\bexit\s+[1-9]\d*\b"
+)
+TEST_CALL_RE = re.compile(r"^\s*(?:await\s+)?(_?test_\w+)\s*\([^)]*\)\s*;?\s*$")
+FUNCTION_LINE_RE = re.compile(r"^\s*(?:static\s+|async\s+)?(?:def|func)\s+\w+\s*\(.*:\s*$")
+BARE_EXIT_RE = re.compile(r"^\s*(?:return\b.*|pass)\s*$")
+SCRIPT_TOKEN_RE = re.compile(r"[\w./-]*\w\.(?:py|cjs|mjs|js|sh|gd)\b|\b[\w-]+(?:/[\w-]+)*/tests\b")
+TEST_RUNNER_RE = re.compile(r"\bpytest\b|\bnode\b.*--test\b|\bunittest\b|run_tests")
+TEST_FILTER_RE = re.compile(
+    r"(?:^|\s)(?:-k|--deselect|--ignore(?:-glob)?|--test-name-pattern|--grep|-m\s+['\"]?not)(?:\s|=)"
+)
 OR_TRUE_RE = re.compile(r"\|\|\s*true\b")
 CMP_RE = re.compile(
-    r"(?P<lhs>[A-Za-z_][\w.\[\]]*)\s*(?P<op>>=|<=|==|!=|>|<)\s*(?P<num>-?\d+(?:\.\d+)?)\b"
+    r"(?P<lhs>[A-Za-z_][\w.\[\]]*)\s*(?P<op>>=|<=|==|!=|>|<)\s*(?P<num>-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\b"
 )
 ASSIGN_RE = re.compile(
     r"^\s*(?:export\s+)?(?:const|let|var|final|static|readonly)?\s*"
-    r"([A-Za-z_][A-Za-z0-9_]*)\s*(?::=|=|:=)\s*(-?\d+(?:\.\d+)?)\s*;?\s*(?:(?:#|//).*)?$"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*\w+\s*=|:=|=)\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*;?\s*(?:(?:#|//).*)?$"
 )
 LIMIT_NAME_RE = re.compile(
     r"(?:MIN|MAX|LIMIT|THRESHOLD|RATIO|FPS|COVERAGE|TOLERANCE|MARGIN|SCORE|PERCENT|COUNT|STEPS?|ASSERT)"
@@ -126,6 +162,15 @@ WORKFLOW_ADDED_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
     ),
 )
 
+TEST_INFRASTRUCTURE_NAMES = {
+    "run_tests.gd",
+    "test_harness.gd",
+    "conftest.py",
+    "pytest.ini",
+    "tox.ini",
+    ".gitignore",
+}
+
 PROTECTED_GUARD_PATHS = {"tools/scope_guard.py", "tools/test_scope_guard.py"}
 
 
@@ -197,6 +242,14 @@ def is_test_path(path: str) -> bool:
         or parsed.name.endswith("_test.py")
         or ".test." in parsed.name
         or ".spec." in parsed.name
+    )
+
+
+def is_check_path(path: str) -> bool:
+    """Tests plus the scripts that act as checks (verifiers, validators, scanners)."""
+    stem = PurePosixPath(path).stem.lower()
+    return is_test_path(path) or (
+        is_source_path(path) and re.search(r"verify|valid|check|sweep|parity|scan|guard", stem) is not None
     )
 
 
@@ -295,7 +348,7 @@ def extract_step_names(text: str) -> set[str]:
 
 
 def protected_code_change(path: str) -> bool:
-    return is_test_path(path) or path.startswith("tools/") or is_workflow_path(path)
+    return is_check_path(path) or path.startswith("tools/") or is_workflow_path(path)
 
 
 def _relaxed_constant(upper_name: str, old_num: float, new_num: float) -> bool:
@@ -424,6 +477,131 @@ def check_swallowed_blocks(report: Report, path: str, added: list[tuple[int, str
                 )
 
 
+def _normalized(text: str) -> str:
+    return " ".join(text.split())
+
+
+def check_assertions(
+    report: Report,
+    path: str,
+    added: list[tuple[int, str]],
+    removed: list[tuple[int, str]],
+) -> None:
+    """Report edited assertions, always-true assertions, and wider tolerances."""
+    for line_no, text in added:
+        if TAUTOLOGY_RE.search(text):
+            report.add("high", "test-tautology", path, line_no, "Always-true assertion added", text)
+
+    added_tolerances = [(match, line_no) for line_no, text in added if (match := TOLERANCE_RE.match(text))]
+    for _, old_text in removed:
+        old = TOLERANCE_RE.match(old_text)
+        if not old:
+            continue
+        for new, line_no in added_tolerances:
+            if _normalized(new.group("head")) == _normalized(old.group("head")) and float(
+                new.group("num")
+            ) > float(old.group("num")):
+                report.add(
+                    "high",
+                    "tolerance-widened",
+                    path,
+                    line_no,
+                    f"Assertion tolerance widened: {old.group('num')} -> {new.group('num')}",
+                    new.group(0),
+                )
+                break
+
+    kept = {_normalized(text) for _, text in added}
+    changed = [
+        (line_no, text)
+        for line_no, text in removed
+        if ASSERT_RE.search(text) and _normalized(text) not in kept
+    ]
+    if changed:
+        report.add(
+            "medium",
+            "assertions-changed",
+            path,
+            None,
+            f"{len(changed)} existing assertion line(s) edited or removed; compare them with the baseline",
+            changed[0][1],
+        )
+
+
+def check_disabled_code(
+    report: Report,
+    path: str,
+    added: list[tuple[int, str]],
+    removed: list[tuple[int, str]],
+    current_lines: list[str],
+) -> None:
+    """Report code that still exists but can no longer run or no longer fails."""
+    for line_no, text in added:
+        if CONSTANT_CONDITION_RE.search(text.split("#", 1)[0]):
+            severity = "high" if is_check_path(path) else "medium"
+            report.add(severity, "constant-condition", path, line_no, "Condition can no longer change", text)
+        if not BARE_EXIT_RE.match(text) or line_no < 2 or line_no >= len(current_lines):
+            continue
+        indent = len(text) - len(text.lstrip())
+        following = next((line for line in current_lines[line_no:] if line.strip()), "")
+        if FUNCTION_LINE_RE.match(current_lines[line_no - 2]) and (
+            len(following) - len(following.lstrip()) >= indent > 0
+        ):
+            report.add(
+                "high",
+                "body-disabled",
+                path,
+                line_no,
+                "Function now exits on its first line, leaving its body unreachable",
+                text,
+            )
+
+    if is_check_path(path):
+        old_exits = sum(1 for _, text in removed if FAILURE_EXIT_RE.search(text))
+        new_exits = sum(1 for _, text in added if FAILURE_EXIT_RE.search(text))
+        if new_exits < old_exits:
+            report.add("high", "failure-exit-removed", path, None, "A non-zero failure exit was removed")
+
+    kept_calls = {match.group(1) for line in current_lines if (match := TEST_CALL_RE.match(line))}
+    for line_no, text in removed:
+        match = TEST_CALL_RE.match(text)
+        if match and match.group(1) not in kept_calls:
+            report.add("high", "test-call-removed", path, line_no, f"Test no longer runs: {match.group(1)}", text)
+
+
+def _workflow_commands(text: str) -> list[str]:
+    lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and not STEP_NAME_RE.match(line):
+            lines.append(stripped)
+    return lines
+
+
+def check_workflow_commands(report: Report, path: str, base_text: str, current_text: str) -> None:
+    base_lines = _workflow_commands(base_text)
+    current_lines = _workflow_commands(current_text)
+    current_joined = "\n".join(current_lines)
+    current_tokens = set(SCRIPT_TOKEN_RE.findall(current_joined))
+    for token in sorted(set(SCRIPT_TOKEN_RE.findall("\n".join(base_lines))) - current_tokens):
+        report.add("high", "ci-check-dropped", path, None, f"Workflow no longer references {token}")
+    base_set = set(base_lines)
+    for line in current_lines:
+        if line not in base_set and TEST_RUNNER_RE.search(line) and TEST_FILTER_RE.search(line):
+            report.add("high", "test-selection-narrowed", path, None, "CI now runs a filtered set of tests", line)
+    current_set = set(current_lines)
+    gone = [line for line in dict.fromkeys(base_lines) if line not in current_set]
+    if gone:
+        report.add(
+            "medium",
+            "ci-lines-changed",
+            path,
+            None,
+            f"{len(gone)} existing workflow line(s) edited or removed",
+            gone[0],
+        )
+
+
 def _read_current(root: Path, path: str) -> str:
     try:
         return (root / path).read_text(encoding="utf-8", errors="replace")
@@ -508,7 +686,14 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
             )
 
     for path in untracked:
-        report.add("info", "untracked-file", path, None, "Untracked file present (not analyzed)")
+        text = _read_current(root, path) if is_source_path(path) or is_workflow_path(path) else ""
+        if not text:
+            report.add("info", "untracked-file", path, None, "Untracked file present (not analyzed)")
+            continue
+        report.add("info", "untracked-file", path, None, "Untracked file present")
+        statuses[path] = "A"
+        lines = list(enumerate(text.splitlines(), start=1))
+        diff_files[path] = {"added": lines, "removed": []}
 
     all_paths = sorted(set(diff_files) | set(statuses))
     for path in all_paths:
@@ -521,11 +706,20 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
 
         if path in PROTECTED_GUARD_PATHS and status in {"M", "R"}:
             report.add(
-                "medium",
+                "high",
                 "scope-guard-modified",
                 path,
                 None,
-                "The scope guard itself was modified; review its diff directly",
+                "The scope guard itself was modified, so this result may not be trustworthy; "
+                "run the baseline copy and review this diff directly",
+            )
+        elif PurePosixPath(path).name in TEST_INFRASTRUCTURE_NAMES and status in {"M", "R"}:
+            report.add(
+                "medium",
+                "test-infrastructure-modified",
+                path,
+                None,
+                "Shared test runner, harness, or ignore rules modified",
             )
 
         if not added and not removed:
@@ -555,8 +749,6 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                             text,
                         )
                         break
-                if TAUTOLOGY_RE.match(text):
-                    report.add("high", "test-tautology", path, line_no, "Tautological assertion added", text)
             removed_asserts = [text for _, text in removed if ASSERT_RE.search(text)]
             added_asserts = [text for _, text in added if ASSERT_RE.search(text)]
             if len(removed_asserts) > len(added_asserts):
@@ -580,6 +772,12 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                     f"Test file shrank {pct:.0f}% ({base_lines} -> {current_lines} lines)",
                 )
 
+        if path not in PROTECTED_GUARD_PATHS:
+            if is_check_path(path):
+                check_assertions(report, path, added, removed)
+            if is_source_path(path):
+                check_disabled_code(report, path, added, removed, current_content.splitlines())
+
         added_defs: set[str] = set()
         for _, text in added:
             parsed = parse_definition(text)
@@ -592,7 +790,9 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
             name, exported = parsed
             if name in added_defs:
                 continue
-            if name.startswith("_"):
+            if is_test_path(path) and re.match(r"_?test", name):
+                report.add("high", "test-removed", path, line_no, f"Test function removed: {name}", text)
+            elif name.startswith("_"):
                 report.add("info", "helper-removed", path, line_no, f"Private helper removed: {name}", text)
             else:
                 kind = "Exported definition" if exported else "Definition"
@@ -600,6 +800,7 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
 
         if is_workflow_path(path):
             if status in {"M", "R"} and base_content is not None:
+                check_workflow_commands(report, path, base_content, current_content)
                 base_steps = extract_step_names(base_content)
                 current_steps = extract_step_names(current_content)
                 for step_name in sorted(base_steps - current_steps):
@@ -649,6 +850,8 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                     f"Documentation shrank (-{len(removed_nonblank)}/+{len(added_nonblank)} nonblank lines)",
                     removed_nonblank[0],
                 )
+            elif any(text not in added_nonblank for text in removed_nonblank):
+                report.add("info", "docs-lines-changed", path, None, "Existing documentation lines edited or removed")
             for text in removed_nonblank:
                 if text.startswith("#") and text not in added_nonblank:
                     report.add("medium", "docs-heading-removed", path, None, f"Documentation heading removed: {text[:80]}")
@@ -704,7 +907,7 @@ def _finding_sort_key(finding: Finding) -> tuple[int, str, int, str]:
     return (SEVERITY_ORDER.get(finding.severity, 9), finding.path, finding.line or 0, finding.category)
 
 
-def render_text(report: Report, meta: dict[str, object], base_ref: str, strict: bool, failed: bool) -> str:
+def render_text(report: Report, meta: dict[str, object], base_ref: str, failed: bool) -> str:
     counts = report.counts()
     branch = str(meta["branch"])
     base_commit = str(meta["base_commit"])
@@ -740,9 +943,9 @@ def render_text(report: Report, meta: dict[str, object], base_ref: str, strict: 
     if failed:
         lines.append("Result: FAIL (narrowing or weakening signals found)")
     elif counts["medium"] > 0:
-        lines.append(f"Result: PASS (review medium findings; use --strict{' to fail' if strict else ''})")
+        lines.append("Result: REVIEW (no high-severity signals, but read the medium findings; --strict fails on them)")
     else:
-        lines.append("Result: PASS")
+        lines.append("Result: PASS (no known narrowing patterns matched; this is not proof of intent)")
     return "\n".join(lines)
 
 
@@ -791,11 +994,11 @@ def main(argv: list[str] | None = None) -> int:
             "stats": {"addedLines": report.added_lines, "removedLines": report.removed_lines},
             "findings": [asdict(item) for item in sorted(report.findings, key=_finding_sort_key)],
             "summary": counts,
-            "status": "fail" if failed else "pass",
+            "status": "fail" if failed else ("review" if counts["medium"] else "pass"),
         }
         print(json.dumps(payload, indent=2))
     else:
-        print(render_text(report, meta, args.base, args.strict, failed))
+        print(render_text(report, meta, args.base, failed))
     return 1 if failed else 0
 
 

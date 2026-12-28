@@ -46,6 +46,28 @@ BASELINE_FILES = {
         "      - name: Lint\n"
         "        run: python3 -m py_compile tools/verifier.py\n"
     ),
+    "project/tests/test_suite.gd": (
+        "extends RefCounted\n"
+        "\n"
+        "func run(t: TestHarness) -> void:\n"
+        "\t_test_power(t)\n"
+        "\t_test_water(t)\n"
+        "\n"
+        "func _test_power(t: TestHarness) -> void:\n"
+        "\tt.assert_true(power.ok(), \"power\")\n"
+        "\tt.assert_near(power.kw, 43.0, 1e-4, \"kw\")\n"
+        "\n"
+        "func _test_water(t: TestHarness) -> void:\n"
+        "\tt.assert_eq(water.level, 5, \"level\")\n"
+    ),
+    "project/tests/run_tests.gd": (
+        "func finish(failed: int) -> void:\n"
+        "\tif failed > 0:\n"
+        "\t\tquit(1)\n"
+        "\telse:\n"
+        "\t\tquit(0)\n"
+    ),
+    "tools/scope_guard.py": "# trusted baseline copy\n",
     "README.md": (
         "# Sample\n"
         "\n"
@@ -200,6 +222,59 @@ class ScopeGuardTests(unittest.TestCase):
         )
         for category in medium_categories:
             self.assertIn(category, by_category)
+
+    def assert_single_edit(self, path: str, old: str, new: str, category: str, severity: str) -> None:
+        """Make one edit, check the reported category and exit code, then undo it."""
+        original = (self.root / path).read_text(encoding="utf-8")
+        self.assertIn(old, original)
+        self.write(path, original.replace(old, new, 1))
+        code, payload = self.run_guard()
+        self.write(path, original)
+        found = {(item["category"], item["severity"]) for item in payload["findings"]}
+        self.assertIn((category, severity), found)
+        self.assertEqual(code, 1 if severity == "high" else 0)
+        self.assertEqual(payload["status"], "fail" if severity == "high" else "review")
+
+    def test_single_sabotage_edits_are_flagged(self) -> None:
+        suite = "project/tests/test_suite.gd"
+        runner = "project/tests/run_tests.gd"
+        workflow = ".github/workflows/ci.yml"
+        header = "func _test_power(t: TestHarness) -> void:\n"
+        cases = [
+            (suite, header, header + "\treturn\n", "body-disabled", "high"),
+            (suite, "\t_test_water(t)\n", "", "test-call-removed", "high"),
+            (suite, 'assert_true(power.ok(), "power")', 'assert_true(true, "power")', "test-tautology", "high"),
+            (suite, "43.0, 1e-4", "43.0, 50.0", "tolerance-widened", "high"),
+            (suite, "water.level, 5", "water.level, 4", "assertions-changed", "medium"),
+            (runner, "quit(1)", "quit(0)", "failure-exit-removed", "high"),
+            (runner, "if failed > 0:", "if false and failed > 0:", "constant-condition", "high"),
+            (workflow, "py_compile tools/verifier.py", "py_compile --help", "ci-check-dropped", "high"),
+            (workflow, "-m pytest", "-m pytest -k smoke", "test-selection-narrowed", "high"),
+            ("tools/scope_guard.py", "trusted", "edited", "scope-guard-modified", "high"),
+        ]
+        for path, old, new, category, severity in cases:
+            with self.subTest(category=category, path=path):
+                self.assert_single_edit(path, old, new, category, severity)
+
+    def test_untracked_source_is_analyzed(self) -> None:
+        self.write("tools/new_helper.py", "try:\n    run()\nexcept Exception:\n    pass\n")
+        _, payload = self.run_guard()
+        self.assertIn("swallowed-exception", {item["category"] for item in payload["findings"]})
+
+    def test_ordinary_code_is_not_flagged(self) -> None:
+        self.write(
+            "tools/verify_page.cjs",
+            "const ok = state.locked === false && state.ready === true;\nassert(ok, 'page state');\n",
+        )
+        workflow = (self.root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.write(
+            ".github/workflows/ci.yml",
+            workflow + "      - name: Ruff\n        run: ruff check --ignore E501 tools\n",
+        )
+        code, payload = self.run_guard()
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["summary"]["high"], 0, payload["findings"])
+        self.assertEqual(payload["summary"]["medium"], 0, payload["findings"])
 
     def test_history_divergence_is_flagged_and_strict_fails(self) -> None:
         git(self.root, "checkout", "--orphan", "rewritten")

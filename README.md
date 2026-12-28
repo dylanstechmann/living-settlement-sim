@@ -388,21 +388,25 @@ Use `--shots-dir DIR` to redirect the output or `--no-shots` for JSON on stdout 
 
 ### 6. Check Another Model's Changes for Scope Narrowing
 
-`tools/scope_guard.py` compares the working tree against a base commit, tag, or branch and reports signs of scope reduction: deleted files, skipped or reduced tests, removed workflow steps or run blocks, `continue-on-error` additions, eased thresholds and limit constants, swallowed exceptions, removed public definitions, shrunken data or documentation, and added bypass flags or success exits.
+`tools/scope_guard.py` compares the working tree against a baseline commit, tag, or branch and reports signs that work was removed or checks were weakened. It covers deleted files and tests, tests that no longer run, always-true assertions, wider tolerances, lowered thresholds, disabled function bodies, removed failure exits, dropped or filtered CI commands, swallowed exceptions, removed definitions, and shrunken data or documentation.
 
-When switching models, make sure the state you want to protect is committed (or note its commit hash) and optionally tag it before handing the project over:
+Before handing the project to another model, commit your work, tag it, and write down the hash somewhere outside the repository, since a tag can be moved:
 
 ```bash
 git tag pre-model-check
+git rev-parse pre-model-check
 ```
 
-After the other model finishes, compare against that baseline:
+Afterwards, run the guard **from the baseline** with that hash, so edits to the guard itself cannot hide anything:
 
 ```bash
-python3 tools/scope_guard.py --base pre-model-check
+git show <hash>:tools/scope_guard.py | python3 - --base <hash>
+git diff <hash> --stat
 ```
 
-The command exits non-zero on high-severity findings. Add `--strict` to also fail on medium findings, `--json` for machine-readable output, or `--base HEAD` to inspect only uncommitted changes. Without `--base` it compares against `main`. Findings are heuristic, so review each snippet in context rather than treating it as proof of intent. Run `python3 tools/test_scope_guard.py` to check the detector itself.
+High-severity findings exit non-zero. `Result: REVIEW` means only medium findings; `--strict` fails on those too. `--json` prints a machine-readable report and `--base HEAD` checks only uncommitted changes. Large legitimate milestones also produce medium findings, such as updated assertion counts.
+
+The guard matches known patterns and cannot judge intent. It will miss a subtly wrong formula, or work the model declined or skipped without saying so, so compare what you asked for with the diff and run the full test suites as well. Run `python3 tools/test_scope_guard.py` to check the detector itself.
 
 ## Open-Source Credits & Acknowledgements
 
