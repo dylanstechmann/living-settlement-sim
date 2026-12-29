@@ -2,13 +2,26 @@ class_name WeatherEngine
 extends RefCounted
 
 const VALID_REGIMES := ["clear", "cloudy", "convective_storm", "hurricane_squall"]
+const ORBITAL_SOLAR_STORM := "orbital_solar_storm_48h"
 const AVAILABLE_SEQUENCES: Array[String] = [
 	"clear",
 	"storm_3d_fl",
 	"heatwave_3d",
 	"mars_dust_72h",
 	"lunar_eclipse_24h",
+	ORBITAL_SOLAR_STORM,
 ]
+## Off-world sequences whose per-day definition overrides solar, wind, and rain.
+const OFFWORLD_SEQUENCES: Array[String] = ["mars_dust_72h", "lunar_eclipse_24h", ORBITAL_SOLAR_STORM]
+## Sequences that only make sense in one biome. SettlementSim enforces this.
+const SEQUENCE_REQUIRED_BIOME := {
+	"storm_3d_fl": BiomeConfig.DEFAULT_BIOME_ID,
+	"heatwave_3d": BiomeConfig.DEFAULT_BIOME_ID,
+	"mars_dust_72h": "martian_lava_tube",
+	"lunar_eclipse_24h": "lunar_south_pole",
+	ORBITAL_SOLAR_STORM: "orbital_spin_ring",
+}
+const SEQUENCE_DAY_H := 24.0
 const CATALOG_PATH := "res://data/catalog.json"
 
 var regime: String = "clear"
@@ -149,6 +162,33 @@ func _default_sequences() -> Dictionary:
 				},
 			],
 		},
+		# Illustrative game values, not a space-weather or radiation-protection model.
+		ORBITAL_SOLAR_STORM: {
+			"id": ORBITAL_SOLAR_STORM,
+			"duration_h": 48.0,
+			"days": [
+				{
+					"day_index": 1,
+					"label": "solar-storm-peak",
+					"base_regime": "clear",
+					"solar_factor": 0.35,
+					"wind_kph": 0.0,
+					"ambient_fixed_c": -223.15,
+					"grid_solar_outage": true,
+					"radiation_msv_h": 5.0,
+				},
+				{
+					"day_index": 2,
+					"label": "solar-storm-decay",
+					"base_regime": "clear",
+					"solar_factor": 0.65,
+					"wind_kph": 0.0,
+					"ambient_fixed_c": -223.15,
+					"grid_solar_outage": true,
+					"radiation_msv_h": 2.0,
+				},
+			],
+		},
 	}
 
 
@@ -172,6 +212,10 @@ func _load_anchors() -> void:
 					var sid := str(entry.get("id", ""))
 					if not sid.is_empty() and entry.has("days") and entry["days"] is Array:
 						_sequences[sid] = entry.duplicate(true)
+
+
+static func is_sequence_allowed_in_biome(seq_id: String, biome_id: String) -> bool:
+	return str(SEQUENCE_REQUIRED_BIOME.get(seq_id, biome_id)) == biome_id
 
 
 func get_available_sequences() -> Array[String]:
@@ -201,7 +245,7 @@ func set_regime(r: String) -> void:
 
 
 func regime_solar_factor() -> float:
-	if active_sequence_id == "mars_dust_72h" or active_sequence_id == "lunar_eclipse_24h":
+	if OFFWORLD_SEQUENCES.has(active_sequence_id):
 		var day_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
 		if day_def.has("solar_factor"):
 			return clampf(float(day_def["solar_factor"]), 0.0, 1.0)
@@ -250,7 +294,7 @@ func _current_day_def(seq_id: String, elapsed_h: float) -> Dictionary:
 	if not (days is Array) or (days as Array).is_empty():
 		return {}
 	var day_arr: Array = days
-	var day_idx := clampi(int(floor(maxf(0.0, elapsed_h) / 24.0)), 0, day_arr.size() - 1)
+	var day_idx := clampi(int(floor(maxf(0.0, elapsed_h) / SEQUENCE_DAY_H)), 0, day_arr.size() - 1)
 	if day_arr[day_idx] is Dictionary:
 		return day_arr[day_idx] as Dictionary
 	return {}
@@ -260,6 +304,9 @@ func ambient_temp_c(hour_of_day: float) -> float:
 	var h := 12.0
 	if not is_nan(hour_of_day) and not is_inf(hour_of_day):
 		h = fposmod(hour_of_day, 24.0)
+	if active_sequence_id == ORBITAL_SOLAR_STORM:
+		var orb_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
+		return float(orb_def.get("ambient_fixed_c", -223.15))
 	if active_sequence_id == "lunar_eclipse_24h":
 		var ecl_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
 		return float(ecl_def.get("ambient_fixed_c", -170.0))
@@ -286,7 +333,7 @@ func ambient_temp_c(hour_of_day: float) -> float:
 
 
 func rain_intensity() -> float:
-	if active_sequence_id == "mars_dust_72h" or active_sequence_id == "lunar_eclipse_24h":
+	if OFFWORLD_SEQUENCES.has(active_sequence_id):
 		return 0.0
 	match regime:
 		"convective_storm":
@@ -302,7 +349,7 @@ func rainfall_mm_h() -> float:
 
 
 func wind_kph() -> float:
-	if active_sequence_id == "mars_dust_72h" or active_sequence_id == "lunar_eclipse_24h":
+	if OFFWORLD_SEQUENCES.has(active_sequence_id):
 		var day_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
 		if day_def.has("wind_kph"):
 			return maxf(0.0, float(day_def["wind_kph"]))
@@ -326,8 +373,44 @@ func is_dust_alert() -> bool:
 	return bool(day_def.get("dust_alert", true))
 
 
+## Unshielded dose rate outside the habitat; zero if the active phase has no radiation.
+func radiation_msv_h() -> float:
+	return _day_radiation_rate(_current_day_def(active_sequence_id, sequence_elapsed_h))
+
+
+## Integrate exposure over each phase that overlaps [from_h, to_h], before advancing the weather.
+func radiation_dose_msv(from_h: float, to_h: float) -> float:
+	if active_sequence_id.is_empty() or not is_finite(from_h) or not is_finite(to_h):
+		return 0.0
+	var from_elapsed := maxf(0.0, from_h - sequence_start_h)
+	var to_elapsed := minf(sequence_duration_h, to_h - sequence_start_h)
+	if to_elapsed <= from_elapsed:
+		return 0.0
+	var seq: Dictionary = _sequences.get(active_sequence_id, {})
+	var days: Variant = seq.get("days", [])
+	if not (days is Array):
+		return 0.0
+	var dose := 0.0
+	for i in range(days.size()):
+		var phase_start := maxf(from_elapsed, i * SEQUENCE_DAY_H)
+		# As in _current_day_def, the final phase lasts until the sequence ends.
+		var phase_end := to_elapsed if i == days.size() - 1 else minf(to_elapsed, (i + 1) * SEQUENCE_DAY_H)
+		if phase_end > phase_start:
+			dose += _day_radiation_rate(days[i]) * (phase_end - phase_start)
+	return dose
+
+
+static func _day_radiation_rate(day_def: Variant) -> float:
+	if not (day_def is Dictionary):
+		return 0.0
+	var value: Variant = day_def.get("radiation_msv_h", 0.0)
+	if (value is float or value is int) and is_finite(float(value)):
+		return maxf(0.0, float(value))
+	return 0.0
+
+
 func is_delivery_delayed() -> bool:
-	if active_sequence_id == "mars_dust_72h":
+	if active_sequence_id == "mars_dust_72h" or active_sequence_id == ORBITAL_SOLAR_STORM:
 		return true
 	return regime == "convective_storm" or regime == "hurricane_squall"
 
@@ -456,6 +539,7 @@ func get_sequence_status() -> Dictionary:
 		"rainfall_mm_h": rainfall_mm_h(),
 		"dust_alert": is_dust_alert(),
 		"delivery_delayed": is_delivery_delayed(),
+		"radiation_msv_h": radiation_msv_h(),
 	}
 
 

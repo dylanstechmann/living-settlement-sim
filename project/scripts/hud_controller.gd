@@ -90,6 +90,9 @@ const WEATHER_OPTION_ITEMS: Array[Dictionary] = [
 	{"kind": "regime", "id": "hurricane_squall", "label": "Squall"},
 	{"kind": "sequence", "id": "storm_3d_fl", "label": "3d FL Storm"},
 	{"kind": "sequence", "id": "heatwave_3d", "label": "3d Heatwave"},
+	{"kind": "sequence", "id": "lunar_eclipse_24h", "label": "1d Eclipse"},
+	{"kind": "sequence", "id": "mars_dust_72h", "label": "3d Mars Dust"},
+	{"kind": "sequence", "id": "orbital_solar_storm_48h", "label": "2d Solar Storm"},
 ]
 
 const TTS_RATE_PRESETS: Array[float] = [0.8, 1.0, 1.25, 1.5]
@@ -597,6 +600,7 @@ var _eclss_scrubber_slider: HSlider = null
 var _eclss_scrubber_spin: SpinBox = null
 var _eclss_scram_btn: Button = null
 var _eclss_vent_btn: Button = null
+var _eclss_shelter_btn: Button = null
 var _eclss_hazard_banner: PanelContainer = null
 var _eclss_hazard_label: Label = null
 var _eclss_o2_rec_label: Label = null
@@ -3053,19 +3057,28 @@ func _refresh_top_bar() -> void:
 
 	if _weather_option != null:
 		var target_w_idx := -1
+		var regime_w_idx := -1
 		var seq_id := sim.weather.active_sequence_id
-		if not seq_id.is_empty():
-			for wi in range(WEATHER_OPTION_ITEMS.size()):
-				var witem: Dictionary = WEATHER_OPTION_ITEMS[wi]
-				if str(witem["kind"]) == "sequence" and str(witem["id"]) == seq_id:
+		for wi in range(WEATHER_OPTION_ITEMS.size()):
+			var witem := WEATHER_OPTION_ITEMS[wi]
+			var wid := str(witem["id"])
+			if witem["kind"] == "sequence":
+				var disabled := not sim.is_weather_sequence_allowed(wid)
+				if _weather_option.is_item_disabled(wi) != disabled:
+					_weather_option.set_item_disabled(wi, disabled)
+				var item_tip := ""
+				if disabled:
+					var req_bid := str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(wid, ""))
+					var req_title := str(BiomeConfig.get_biome(req_bid, sim.get_catalog()).get("title", req_bid))
+					item_tip = "Available only in %s." % req_title
+				if _weather_option.get_item_tooltip(wi) != item_tip:
+					_weather_option.set_item_tooltip(wi, item_tip)
+				if not disabled and wid == seq_id:
 					target_w_idx = wi
-					break
+			elif wid == sim.weather.regime:
+				regime_w_idx = wi
 		if target_w_idx < 0:
-			for wi in range(WEATHER_OPTION_ITEMS.size()):
-				var witem: Dictionary = WEATHER_OPTION_ITEMS[wi]
-				if str(witem["kind"]) == "regime" and str(witem["id"]) == sim.weather.regime:
-					target_w_idx = wi
-					break
+			target_w_idx = regime_w_idx
 		if target_w_idx >= 0 and _weather_option.selected != target_w_idx:
 			_weather_option.select(target_w_idx)
 
@@ -3592,7 +3605,12 @@ func _refresh_satellite_panel() -> void:
 		var delayed := sim.weather.is_delivery_delayed()
 		_sat_storm_banner.visible = delayed
 		if delayed:
-			_sat_storm_banner.text = "WEATHER DELAY (%s): Supply shipments delayed 1.5x-1.75x!" % sim.weather.regime.to_upper()
+			var delay_reason := sim.weather.regime.to_upper()
+			if sim.weather.active_sequence_id == WeatherEngine.ORBITAL_SOLAR_STORM:
+				delay_reason = "ORBITAL SOLAR STORM"
+			elif sim.weather.active_sequence_id == "mars_dust_72h":
+				delay_reason = "MARS DUST STORM"
+			_sat_storm_banner.text = "WEATHER DELAY (%s): Supply shipments delayed 1.5x-1.75x!" % delay_reason
 
 	var cons_cat := econ.get_consumable_catalog()
 	var delay_mult := (1.75 if sim.weather.regime == "hurricane_squall" else 1.5) if sim.weather.is_delivery_delayed() else 1.0
@@ -3926,8 +3944,17 @@ func _refresh_biome_panel() -> void:
 	for wkey in _biome_weather_buttons.keys():
 		var wbtn := _biome_weather_buttons[wkey] as Button
 		if wbtn != null:
-			var active_w := (str(wkey) == "clear" and cur_seq.is_empty() and sim.weather.regime == "clear") or (str(wkey) == cur_seq)
-			_style_chip_button(wbtn, COL_AMBER if (active_w and str(wkey) != "clear") else (COL_EMERALD if active_w else COL_BORDER), active_w)
+			var wkey_s := str(wkey)
+			var active_w := (wkey_s == "clear" and cur_seq.is_empty() and sim.weather.regime == "clear") or (wkey_s == cur_seq)
+			_style_chip_button(wbtn, COL_AMBER if (active_w and wkey_s != "clear") else (COL_EMERALD if active_w else COL_BORDER), active_w)
+			var w_disabled := (wkey_s != "clear") and not sim.is_weather_sequence_allowed(wkey_s)
+			wbtn.disabled = w_disabled
+			if w_disabled:
+				var req_bid := str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(wkey_s, ""))
+				var req_title := str(BiomeConfig.get_biome(req_bid, sim.get_catalog()).get("title", req_bid))
+				wbtn.tooltip_text = "Available only in %s." % req_title
+			else:
+				wbtn.tooltip_text = ""
 	if _biome_weather_status_label != null:
 		var w_label := cur_seq if not cur_seq.is_empty() else sim.weather.regime
 		_biome_weather_status_label.text = "Weather: %s (solar %.0f%%, wind %.0f kph)" % [
@@ -3956,6 +3983,11 @@ func _refresh_biome_panel() -> void:
 	if _eclss_vent_btn != null:
 		_eclss_vent_btn.text = "Manual Vent Valve: OPEN (Close)" if ec.vent_valve_open else "Toggle Manual Vent Valve"
 		_style_chip_button(_eclss_vent_btn, COL_RED if ec.vent_valve_open else COL_BORDER, ec.vent_valve_open)
+	if _eclss_shelter_btn != null:
+		_eclss_shelter_btn.text = "Storm Shelter: CREW INSIDE (Exit)" if ec.storm_shelter_active else "Move Crew to Storm Shelter"
+		_style_chip_button(_eclss_shelter_btn, COL_AMBER if ec.storm_shelter_active else COL_BORDER, ec.storm_shelter_active)
+		_eclss_shelter_btn.disabled = not is_offworld
+		_eclss_shelter_btn.tooltip_text = _shelter_tooltip_text(is_offworld)
 
 	# Progress bars & live readouts
 	var o2_rec_col := COL_EMERALD if ec.effective_o2_recovery_pct >= 75.0 else COL_CYAN
@@ -4016,9 +4048,11 @@ func _refresh_biome_panel() -> void:
 		_eclss_radiator_bar.add_theme_stylebox_override("fill", _make_panel_style(rad_col, rad_col, 3, 0))
 
 	if _eclss_details_label != null:
+		var crew_rad_rate := ec.radiation_rate_msv_h * (OffWorldEclssSim.SHELTER_DOSE_FACTOR if ec.storm_shelter_active else 1.0)
 		_eclss_details_label.text = (
 			"Solid Carbon: %.3f kg (%.3f kg/d) | Carbon Cartridge Mass: %.3f kg | O2 Drawdown: %.3f kg/d\n"
-			+ "Thermal Load: %.2f kW | ECLSS Power: %.2f kW | Vent: %s | SCRAM: %s"
+			+ "Thermal Load: %.2f kW | ECLSS Power: %.2f kW | Vent: %s | SCRAM: %s\n"
+			+ "Storm Shelter: %s | Radiation: %.1f mSv/h outside (%.1f mSv/h crew) | Crew Storm Dose: %.1f / %.0f mSv"
 		) % [
 			ec.solid_carbon_kg,
 			ec.solid_carbon_rate_kg_day,
@@ -4028,6 +4062,11 @@ func _refresh_biome_panel() -> void:
 			ec.eclss_power_kw,
 			"OPEN" if ec.vent_valve_open else "CLOSED",
 			"ACTIVE" if ec.scram_test_active else "OFF",
+			"OCCUPIED" if ec.storm_shelter_active else "EMPTY",
+			ec.radiation_rate_msv_h,
+			crew_rad_rate,
+			ec.radiation_event_dose_msv,
+			OffWorldEclssSim.EVENT_DOSE_RED_MSV,
 		]
 
 	# Amber / Red ECLSS Hazard Warning Banner
@@ -6307,6 +6346,7 @@ func _build_satellite_desk_modal() -> void:
 	sup_scroll.add_child(sup_box)
 
 	_sat_storm_banner = Label.new()
+	_sat_storm_banner.name = "SatStormBanner"
 	_sat_storm_banner.visible = false
 	_sat_storm_banner.add_theme_color_override("font_color", COL_AMBER)
 	sup_box.add_child(_sat_storm_banner)
@@ -8020,6 +8060,7 @@ func _build_offworld_biome_modal() -> void:
 		{"id": "clear", "label": "Clear Sky"},
 		{"id": "mars_dust_72h", "label": "Mars Dust 72h"},
 		{"id": "lunar_eclipse_24h", "label": "Lunar Eclipse 24h"},
+		{"id": "orbital_solar_storm_48h", "label": "Orbital Solar Storm 48h"},
 	]:
 		var wid := str(wspec["id"])
 		var wbtn := Button.new()
@@ -8161,6 +8202,14 @@ func _build_offworld_biome_modal() -> void:
 	_style_chip_button(_eclss_vent_btn, COL_BORDER, false)
 	_eclss_vent_btn.pressed.connect(_on_eclss_vent_pressed)
 	act_row.add_child(_eclss_vent_btn)
+
+	_eclss_shelter_btn = Button.new()
+	_eclss_shelter_btn.name = "EclssShelterButton"
+	_eclss_shelter_btn.text = "Move Crew to Storm Shelter"
+	_eclss_shelter_btn.tooltip_text = _shelter_tooltip_text(true)
+	_style_chip_button(_eclss_shelter_btn, COL_BORDER, false)
+	_eclss_shelter_btn.pressed.connect(_on_eclss_shelter_pressed)
+	act_row.add_child(_eclss_shelter_btn)
 
 	var step_btn := Button.new()
 	step_btn.name = "EclssStep1hButton"
@@ -8979,15 +9028,14 @@ func _on_weather_selected(index: int) -> void:
 		if main_ref != null and main_ref.has_method("start_weather_sequence"):
 			started = bool(main_ref.call("start_weather_sequence", wid))
 		else:
-			started = sim.weather.start_sequence(wid, sim.clock.sim_hours)
+			started = sim.start_weather_sequence(wid)
 		if started:
-			show_toast("Started 72h weather sequence: %s." % str(witem.get("label", wid)), false)
+			show_toast("Started weather sequence: %s." % str(witem.get("label", wid)), false)
 	else:
 		if main_ref != null and main_ref.has_method("set_weather_regime"):
 			main_ref.call("set_weather_regime", wid)
 		else:
-			sim.weather.clear_sequence()
-			sim.weather.set_regime(wid)
+			sim.set_weather_regime(wid)
 	state_mutated.emit()
 	refresh_hud()
 
@@ -9474,15 +9522,14 @@ func _on_biome_weather_pressed(weather_id: String) -> void:
 		if main_ref != null and main_ref.has_method("set_weather_regime"):
 			main_ref.call("set_weather_regime", "clear")
 		else:
-			sim.weather.clear_sequence()
-			sim.weather.set_regime("clear")
+			sim.set_weather_regime("clear")
 		show_toast("Weather reset to Clear Sky.", false)
 	else:
 		var ok := false
 		if main_ref != null and main_ref.has_method("start_weather_sequence"):
 			ok = bool(main_ref.call("start_weather_sequence", weather_id))
 		else:
-			ok = sim.weather.start_sequence(weather_id, sim.clock.sim_hours)
+			ok = sim.start_weather_sequence(weather_id)
 		if ok:
 			show_toast("Started off-world weather sequence: %s." % weather_id, false)
 		else:
@@ -9538,6 +9585,35 @@ func _on_eclss_vent_pressed() -> void:
 	else:
 		sim.offworld_eclss.set_controls({"vent_valve_open": next_vent})
 	show_toast("Manual cabin vent valve %s." % ("OPENED (depressurization risk)" if next_vent else "CLOSED"), next_vent)
+	state_mutated.emit()
+	refresh_hud()
+
+
+func _shelter_tooltip_text(is_offworld: bool) -> String:
+	if not is_offworld:
+		return "Available only in pressurized off-world habitats (Moon, Mars, or Orbital Ring)."
+	return "Cuts storm dose by %.0f%%. Draws %.1f kW and needs ~%.1f kW of CO2 scrubbing." % [
+		(1.0 - OffWorldEclssSim.SHELTER_DOSE_FACTOR) * 100.0,
+		OffWorldEclssSim.SHELTER_POWER_KW,
+		OffWorldEclssSim.SHELTER_SCRUBBER_TARGET_KW,
+	]
+
+
+func _on_eclss_shelter_pressed() -> void:
+	if sim == null or sim.offworld_eclss == null or not sim.offworld_eclss.pressurized_habitat:
+		return
+	var next_shelter := not sim.offworld_eclss.storm_shelter_active
+	if main_ref != null and main_ref.has_method("set_eclss_controls"):
+		main_ref.call("set_eclss_controls", {"storm_shelter_active": next_shelter})
+	else:
+		sim.offworld_eclss.set_controls({"storm_shelter_active": next_shelter})
+	var active := sim.offworld_eclss.storm_shelter_active
+	var active_msg := "Crew moved to storm shelter (-%.0f%% dose, +%.1f kW); raise CO2 scrubber near %.1f kW." % [
+		(1.0 - OffWorldEclssSim.SHELTER_DOSE_FACTOR) * 100.0,
+		OffWorldEclssSim.SHELTER_POWER_KW,
+		OffWorldEclssSim.SHELTER_SCRUBBER_TARGET_KW,
+	]
+	show_toast(active_msg if active else "Crew left the storm shelter.", false)
 	state_mutated.emit()
 	refresh_hud()
 
@@ -11944,4 +12020,3 @@ func _format_sat_desk_pinned_bbcode() -> String:
 		RobotFleetSim.read_pinned_companion_summary("aerial-workload-study"),
 		RobotFleetSim.read_pinned_companion_summary("follow-me-drone-agent")
 	)
-

@@ -49,7 +49,16 @@ const ECLSS_HAZARD_IDS: Array[String] = [
 	"eclss_cabin_depressurization",
 	"eclss_o2_depletion",
 	"eclss_fission_scram",
+	"eclss_radiation_storm",
 ]
+
+# Storm shelter tuning. Illustrative game values, not radiation-protection guidance.
+const SHELTER_DOSE_FACTOR := 0.2
+const SHELTER_POWER_KW := 2.5
+const SHELTER_CO2_PENALTY_PPM := 1800.0
+const SHELTER_SCRUBBER_TARGET_KW := 3.2
+const EVENT_DOSE_RED_MSV := 100.0
+const MAX_EVENT_DOSE_MSV := 100000.0
 
 var biome_id: String = BiomeConfig.DEFAULT_BIOME_ID
 var architecture_id: String = "oga_sabatier_baseline"
@@ -83,6 +92,11 @@ var radiator_required_m2: float = 0.0
 var thermal_load_kw: float = 0.0
 var radiator_margin_pct: float = 100.0
 var eclss_power_kw: float = 0.0
+
+var storm_shelter_active: bool = false
+var radiation_rate_msv_h: float = 0.0
+var radiation_event_dose_msv: float = 0.0
+var radiation_event_start_h: float = -1.0
 
 var pressurized_habitat: bool = false
 var exterior_pressure_kpa: float = 101.3
@@ -144,6 +158,10 @@ func configure_for_biome(p_biome_id: String, catalog: Dictionary = {}) -> void:
 	fission_target_kwe = float(biome.get("fission_nominal_kwe", 0.0)) if pressurized_habitat else 0.0
 	scram_test_active = false
 	vent_valve_open = false
+	storm_shelter_active = false
+	radiation_rate_msv_h = 0.0
+	radiation_event_dose_msv = 0.0
+	radiation_event_start_h = -1.0
 	cabin_pressure_kpa = 101.3
 	cabin_o2_pct = 20.9
 	cabin_co2_ppm = 520.0 if pressurized_habitat else 460.0
@@ -176,6 +194,7 @@ func set_controls(p: Dictionary) -> Dictionary:
 	var next_scram := scram_test_active
 	var next_vent := vent_valve_open
 	var next_crew := crew_count
+	var next_shelter := storm_shelter_active
 
 	if p.has("architecture_id"):
 		if typeof(p["architecture_id"]) != TYPE_STRING:
@@ -224,6 +243,11 @@ func set_controls(p: Dictionary) -> Dictionary:
 			return {"ok": false, "error": "vent_valve_open must be a bool"}
 		next_vent = bool(p["vent_valve_open"])
 
+	if p.has("storm_shelter_active"):
+		if typeof(p["storm_shelter_active"]) != TYPE_BOOL:
+			return {"ok": false, "error": "storm_shelter_active must be a bool"}
+		next_shelter = bool(p["storm_shelter_active"])
+
 	if p.has("crew_count"):
 		var vi := _parse_finite_int(p["crew_count"])
 		if not vi["ok"]:
@@ -241,6 +265,7 @@ func set_controls(p: Dictionary) -> Dictionary:
 	scram_test_active = next_scram
 	vent_valve_open = next_vent
 	crew_count = next_crew
+	storm_shelter_active = next_shelter and pressurized_habitat
 
 	if crew_count != prev_crew:
 		var fill_frac := clampf(o2_tank_kg / maxf(1.0, o2_tank_capacity_kg), 0.0, 1.0)
@@ -251,12 +276,21 @@ func set_controls(p: Dictionary) -> Dictionary:
 	return {"ok": true, "state": get_state_summary()}
 
 
+## Sets the outside dose rate. A new storm (different start time) restarts the event dose.
+func set_radiation_environment(rate_msv_h: float, event_start_h: float) -> void:
+	radiation_rate_msv_h = maxf(0.0, rate_msv_h) if (is_finite(rate_msv_h) and pressurized_habitat) else 0.0
+	if radiation_rate_msv_h > 0.0 and is_finite(event_start_h) and event_start_h != radiation_event_start_h:
+		radiation_event_start_h = event_start_h
+		radiation_event_dose_msv = 0.0
+
+
 func step_hours(
 	dt_h: float,
 	external_heat_kw: float,
 	power_available: bool,
 	hazards: HazardEngine,
-	now_h: float
+	now_h: float,
+	outside_dose_msv: float = -1.0
 ) -> Dictionary:
 	var safe_now_h := 0.0 if (not is_finite(now_h)) else maxf(0.0, now_h)
 	var safe_ext_heat := 0.0 if (not is_finite(external_heat_kw)) else maxf(0.0, external_heat_kw)
@@ -285,6 +319,12 @@ func step_hours(
 
 	var dt_days := dt_h / 24.0
 
+	# SettlementSim supplies the full interval exposure. Standalone steps can use a constant rate.
+	var exposure := radiation_rate_msv_h * dt_h if outside_dose_msv == -1.0 else outside_dose_msv
+	var dose_factor := SHELTER_DOSE_FACTOR if storm_shelter_active else 1.0
+	if is_finite(exposure) and exposure > 0.0:
+		radiation_event_dose_msv = minf(MAX_EVENT_DOSE_MSV, radiation_event_dose_msv + exposure * dose_factor)
+
 	# O2 reserve drawdown and solid-carbon / cartridge accumulation
 	o2_tank_kg = maxf(0.0, o2_tank_kg - o2_net_drawdown_kg_day * dt_days)
 	solid_carbon_kg = maxf(0.0, solid_carbon_kg + solid_carbon_rate_kg_day * dt_days)
@@ -300,6 +340,9 @@ func step_hours(
 	# Cabin CO2 dynamics (scrubber >= 0.8 kW & powered scrubs toward ~520 ppm; otherwise builds up)
 	if power_available and co2_scrubber_power_kw >= 0.8:
 		var target_co2 := clampf(520.0 - (co2_scrubber_power_kw - 1.6) * 40.0, 420.0, 750.0)
+		if storm_shelter_active:
+			# The whole crew shares one small volume, so it takes about SHELTER_SCRUBBER_TARGET_KW of scrubbing to keep up.
+			target_co2 += SHELTER_CO2_PENALTY_PPM * clampf((SHELTER_SCRUBBER_TARGET_KW - co2_scrubber_power_kw) / (SHELTER_SCRUBBER_TARGET_KW - 0.8), 0.0, 1.0)
 		cabin_co2_ppm = lerpf(cabin_co2_ppm, target_co2, clampf(dt_h * 0.65, 0.0, 1.0))
 	else:
 		var deficit_frac := 1.0 if (not power_available) else clampf((0.8 - co2_scrubber_power_kw) / 0.8, 0.0, 1.0)
@@ -386,6 +429,8 @@ func _recompute_instantaneous(external_heat_kw: float, power_available: bool) ->
 				) / 24.0
 
 		eclss_power_kw = o2_reactor_power_kw + clampf(co2_scrubber_power_kw, MIN_SCRUBBER_KW, MAX_SCRUBBER_KW)
+		if storm_shelter_active:
+			eclss_power_kw += SHELTER_POWER_KW
 	else:
 		o2_net_drawdown_kg_day = crew_o2_kg_day
 		solid_carbon_rate_kg_day = 0.0
@@ -507,6 +552,31 @@ func _sync_offworld_hazards(hazards: HazardEngine, now_h: float) -> void:
 	else:
 		hazards.clear_hazard("eclss_fission_scram")
 
+	# 6) Solar storm radiation
+	sync_radiation_hazard(hazards, now_h)
+
+
+func sync_radiation_hazard(hazards: HazardEngine, now_h: float) -> void:
+	if hazards == null:
+		return
+	if pressurized_habitat and radiation_rate_msv_h > 0.0:
+		var over_limit := radiation_event_dose_msv >= EVENT_DOSE_RED_MSV
+		var advice := "crew is in the storm shelter" if storm_shelter_active else "move crew to the storm shelter (Biome panel)"
+		hazards.raise_hazard(
+			"eclss_radiation_storm",
+			"red" if over_limit else "amber",
+			"eclss_core",
+			"Solar storm: %.1f mSv/h outside, crew event dose %.1f of %.0f mSv; %s." % [
+				radiation_rate_msv_h,
+				radiation_event_dose_msv,
+				EVENT_DOSE_RED_MSV,
+				advice,
+			],
+			now_h
+		)
+	else:
+		hazards.clear_hazard("eclss_radiation_storm")
+
 
 func _clear_all_eclss_hazards(hazards: HazardEngine) -> void:
 	if hazards == null:
@@ -549,6 +619,9 @@ func get_state_summary() -> Dictionary:
 		"thermal_load_kw": thermal_load_kw,
 		"radiator_margin_pct": radiator_margin_pct,
 		"eclss_power_kw": eclss_power_kw,
+		"storm_shelter_active": storm_shelter_active,
+		"radiation_rate_msv_h": radiation_rate_msv_h,
+		"radiation_event_dose_msv": radiation_event_dose_msv,
 	}
 
 
@@ -571,6 +644,9 @@ func to_save_dict() -> Dictionary:
 		"fission_target_kwe": float(fission_target_kwe),
 		"scram_test_active": scram_test_active,
 		"radiator_area_m2": float(radiator_area_m2),
+		"storm_shelter_active": storm_shelter_active,
+		"radiation_event_dose_msv": float(radiation_event_dose_msv),
+		"radiation_event_start_h": float(radiation_event_start_h),
 	}
 
 
@@ -621,6 +697,21 @@ func from_save_dict(d: Dictionary) -> bool:
 	):
 		return false
 
+	# Added in Milestone 18; saves written before then have no storm fields.
+	if typeof(d.get("storm_shelter_active", false)) != TYPE_BOOL:
+		return false
+	var storm_fields := {
+		"radiation_event_dose_msv": d.get("radiation_event_dose_msv", 0.0),
+		"radiation_event_start_h": d.get("radiation_event_start_h", -1.0),
+	}
+	var v_dose := _parse_bounded_float(storm_fields, "radiation_event_dose_msv", 0.0, MAX_EVENT_DOSE_MSV)
+	var v_storm_start := _parse_bounded_float(storm_fields, "radiation_event_start_h", -1.0, 1e12)
+	if not v_dose["ok"] or not v_storm_start["ok"]:
+		return false
+	var next_storm_start := float(v_storm_start["value"])
+	if next_storm_start < 0.0 and not is_equal_approx(next_storm_start, -1.0):
+		return false
+
 	var next_cap := float(v_cap["value"])
 	var next_tank := float(v_tank["value"])
 	if next_tank > next_cap + 1e-4:
@@ -650,6 +741,10 @@ func from_save_dict(d: Dictionary) -> bool:
 	fission_target_kwe = float(v_fiss["value"])
 	scram_test_active = bool(d["scram_test_active"])
 	radiator_area_m2 = float(v_rad["value"])
+	storm_shelter_active = bool(d.get("storm_shelter_active", false)) and pressurized_habitat
+	radiation_rate_msv_h = 0.0
+	radiation_event_dose_msv = float(v_dose["value"])
+	radiation_event_start_h = -1.0 if next_storm_start < 0.0 else next_storm_start
 
 	_recompute_instantaneous(0.0, true)
 	return true

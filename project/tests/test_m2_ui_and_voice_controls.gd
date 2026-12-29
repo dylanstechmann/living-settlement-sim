@@ -219,7 +219,7 @@ func _test_m2_panels_input_capture_ascii_and_top_bar_fit(t: TestHarness) -> void
 	t.assert_true(w_opt != null, "WeatherSelector exists")
 	if w_opt != null:
 		t.assert_eq(w_opt.focus_mode, Control.FOCUS_NONE, "WeatherSelector has FOCUS_NONE")
-		t.assert_eq(w_opt.item_count, 6, "WeatherSelector includes 4 regimes + 2 multi-day sequences")
+		t.assert_eq(w_opt.item_count, 9, "WeatherSelector includes 4 regimes + 2 Florida sequences + 3 off-world events")
 		var items: Array[String] = []
 		for i in range(w_opt.item_count):
 			items.append(w_opt.get_item_text(i))

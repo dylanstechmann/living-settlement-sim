@@ -144,6 +144,7 @@ function createWorkerHarness(xmlMap) {
     '\n;globalThis.__workerExports = { parseAnthroPolicy, PolicyValidationError };\n';
 
   const messages = [];
+  const pendingReplies = new Map();
   let reqSeq = 1;
   const fakeMujoco = createFakeMujoco();
 
@@ -151,6 +152,7 @@ function createWorkerHarness(xmlMap) {
     location: { href: 'http://127.0.0.1:8700/index.html', origin: 'http://127.0.0.1:8700' },
     postMessage(msg) {
       messages.push(msg);
+      pendingReplies.get(msg.reqId)?.(msg);
     },
     onmessage: null,
   };
@@ -209,18 +211,20 @@ function createWorkerHarness(xmlMap) {
 
   async function send(msg) {
     const reqId = reqSeq++;
-    const beforeLen = messages.length;
-    selfObj.onmessage({ data: { ...msg, reqId } });
-    // Flush microtask queue until worker posts reply for reqId
-    for (let spin = 0; spin < 200; spin += 1) {
-      await new Promise((resolve) => setImmediate(resolve));
-      for (let i = beforeLen; i < messages.length; i += 1) {
-        if (messages[i] && messages[i].reqId === reqId) {
-          return messages[i];
-        }
-      }
+    let timer;
+    try {
+      // The async reply can arrive after an arbitrary number of event-loop turns.
+      return await new Promise((resolve, reject) => {
+        pendingReplies.set(reqId, resolve);
+        timer = setTimeout(() => {
+          reject(new Error(`Timed out waiting for worker response to ${msg.type} (reqId=${reqId})`));
+        }, 10000);
+        Promise.resolve(selfObj.onmessage({ data: { ...msg, reqId } })).catch(reject);
+      });
+    } finally {
+      pendingReplies.delete(reqId);
+      clearTimeout(timer);
     }
-    throw new Error(`Timed out waiting for worker response to ${msg.type} (reqId=${reqId})`);
   }
 
   return {

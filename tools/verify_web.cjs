@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const zlib = require('zlib');
+const { runVisualSweep } = require('./_web_visual_sweep.cjs');
 
 const IOS_SAFARI_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 ' +
@@ -50,8 +51,9 @@ const SCREENSHOT_TIMEOUT_MS = parseScreenshotTimeoutMs(process.env.VERIFY_WEB_SC
 function parseArgs(argv) {
   const opts = {
     distDir: path.resolve(process.cwd(), 'dist/web'),
-    shotsDir: path.resolve(process.cwd(), 'dist/web-verify-screenshots'),
+    shotsDir: undefined,
     timeoutMs: 90000,
+    visualSweep: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -61,16 +63,24 @@ function parseArgs(argv) {
       opts.shotsDir = path.resolve(argv[++i]);
     } else if (arg === '--no-shots') {
       opts.shotsDir = null;
+    } else if (arg === '--visual-sweep') {
+      opts.visualSweep = true;
     } else if (arg === '--timeout-ms' && i + 1 < argv.length) {
       opts.timeoutMs = Number(argv[++i]);
     } else if (arg === '-h' || arg === '--help') {
       console.log(
-        'Usage: node tools/verify_web.cjs [--dist DIR] [--shots-dir DIR | --no-shots] [--timeout-ms MS]'
+        'Usage: node tools/verify_web.cjs [--visual-sweep] [--dist DIR] [--shots-dir DIR | --no-shots] [--timeout-ms MS]'
       );
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
+  }
+  if (!Number.isSafeInteger(opts.timeoutMs) || opts.timeoutMs <= 0) {
+    throw new Error('--timeout-ms must be a positive integer');
+  }
+  if (opts.shotsDir === undefined) {
+    opts.shotsDir = path.resolve('dist/web-verify-screenshots', opts.visualSweep ? 'biome-sweep' : '.');
   }
   return opts;
 }
@@ -218,7 +228,7 @@ function paethPredictor(a, b, c) {
   return c;
 }
 
-function analyzePngBuffer(pngBuf) {
+function analyzePngBuffer(pngBuf, sampleRegion = [0, 0, 1, 1]) {
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   if (pngBuf.length < 32 || !pngBuf.subarray(0, 8).equals(sig)) {
     throw new Error('Buffer is not a valid PNG screenshot');
@@ -275,10 +285,22 @@ function analyzePngBuffer(pngBuf) {
   let maxLuma = 0;
   let nonBlackCount = 0;
   let sampleCount = 0;
-  const stepX = Math.max(1, Math.floor(width / 40));
-  const stepY = Math.max(1, Math.floor(height / 30));
-  for (let y = 0; y < height; y += stepY) {
-    for (let x = 0; x < width; x += stepX) {
+  let totalLuma = 0;
+  if (
+    !Array.isArray(sampleRegion) ||
+    sampleRegion.length !== 4 ||
+    sampleRegion.some((v) => typeof v !== 'number' || !Number.isFinite(v))
+  ) {
+    throw new Error(`Invalid sampleRegion: ${JSON.stringify(sampleRegion)}`);
+  }
+  const [left, top, right, bottom] = sampleRegion;
+  if (left < 0 || top < 0 || right > 1 || bottom > 1 || left >= right || top >= bottom) {
+    throw new Error(`sampleRegion out of bounds: ${JSON.stringify(sampleRegion)}`);
+  }
+  const stepX = Math.max(1, Math.floor((right - left) * width / 40));
+  const stepY = Math.max(1, Math.floor((bottom - top) * height / 30));
+  for (let y = Math.floor(top * height); y < Math.ceil(bottom * height); y += stepY) {
+    for (let x = Math.floor(left * width); x < Math.ceil(right * width); x += stepX) {
       const idx = y * stride + x * bpp;
       const r = decoded[idx];
       const g = decoded[idx + 1];
@@ -287,6 +309,7 @@ function analyzePngBuffer(pngBuf) {
       const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
       if (luma > 8) nonBlackCount += 1;
       sampleCount += 1;
+      totalLuma += luma;
       if (luma < minLuma) minLuma = luma;
       if (luma > maxLuma) maxLuma = luma;
     }
@@ -296,6 +319,7 @@ function analyzePngBuffer(pngBuf) {
     height,
     distinctBuckets: colors.size,
     lumaSpread: Math.round((maxLuma - minLuma) * 100) / 100,
+    meanLuma: Math.round((totalLuma / Math.max(1, sampleCount)) * 100) / 100,
     nonBlackFraction: Math.round((nonBlackCount / Math.max(1, sampleCount)) * 1000) / 1000,
   };
 }
@@ -315,9 +339,14 @@ async function waitFrames(page, ms = 450) {
   }
 }
 
-async function captureAndVerify(page, shotsDir, filename) {
+async function captureAndVerify(page, shotsDir, filename, sampleRegion) {
   const buf = await page.screenshot({ type: 'png', timeout: SCREENSHOT_TIMEOUT_MS });
-  const stats = analyzePngBuffer(buf);
+  // Keep the frame even when its rendering check fails, so CI can show the problem.
+  if (shotsDir) {
+    fs.mkdirSync(shotsDir, { recursive: true });
+    fs.writeFileSync(path.join(shotsDir, filename), buf);
+  }
+  const stats = analyzePngBuffer(buf, sampleRegion);
   assert(
     stats.distinctBuckets >= 12,
     `${filename} looks blank/uniform (${stats.distinctBuckets} distinct color buckets)`
@@ -330,10 +359,6 @@ async function captureAndVerify(page, shotsDir, filename) {
     stats.nonBlackFraction >= 0.25,
     `${filename} appears mostly black (${stats.nonBlackFraction})`
   );
-  if (shotsDir) {
-    fs.mkdirSync(shotsDir, { recursive: true });
-    fs.writeFileSync(path.join(shotsDir, filename), buf);
-  }
   return { buf, stats };
 }
 
@@ -413,6 +438,16 @@ function attachPageGuards(page, originPrefix) {
       requestFailures: requestFailures.length,
       externalRequests: externalRequests.length,
     }),
+    details: (maxPerType = 20) => {
+      const cap = (items) => items.slice(0, maxPerType).map((entry) => String(entry).slice(0, 300));
+      const out = {};
+      if (consoleErrors.length) out.consoleErrors = cap(consoleErrors);
+      if (pageErrors.length) out.pageErrors = cap(pageErrors);
+      if (httpErrors.length) out.httpErrors = cap(httpErrors);
+      if (requestFailures.length) out.requestFailures = cap(requestFailures);
+      if (externalRequests.length) out.externalRequests = cap(externalRequests);
+      return out;
+    },
   };
 }
 
@@ -759,7 +794,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     assert(boot.mode === 'mt', `Pass C: expected boot.mode === "mt", got ${JSON.stringify(boot)}`);
     assert(boot.error === null, `Pass C: unexpected boot.error: ${boot.error}`);
 
-    const canvasBox = await page.locator('#canvas').boundingBox();
+    const canvasBox = await page.locator('#canvas').boundingBox({ timeout: opts.timeoutMs });
     assert(
       canvasBox && canvasBox.width >= 800 && canvasBox.height >= 500,
       `Pass C: unexpected canvas box: ${JSON.stringify(canvasBox)}`
@@ -1767,6 +1802,61 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       })}`
     );
 
+    // Orbital solar storm: dose accumulates, and the storm shelter slows it down
+    const solarStorm = await page.evaluate(() => {
+      const sim = window.__LIVING_SETTLEMENT__;
+      const started = sim.startWeatherSequence('orbital_solar_storm_48h');
+      sim.fastForward(2, false);
+      const exposed = sim.getState().eclssState;
+      const shelter = sim.setEclssControls({ stormShelterActive: true });
+      sim.fastForward(2, false);
+      const state = sim.getState();
+      return { started, exposed, shelter, sheltered: state.eclssState, hazards: state.activeHazards };
+    });
+    const exposedDose = Number(solarStorm.exposed?.radiationEventDoseMsv);
+    const shelteredDose = Number(solarStorm.sheltered?.radiationEventDoseMsv) - exposedDose;
+    assert(
+      solarStorm.started?.ok === true &&
+        solarStorm.shelter?.ok === true &&
+        solarStorm.sheltered.stormShelterActive === true &&
+        exposedDose >= 9.5 &&
+        shelteredDose > 0 &&
+        shelteredDose < exposedDose * 0.35 &&
+        (solarStorm.hazards || []).some((h) => h.id === 'eclss_radiation_storm'),
+      `Pass C: orbital solar storm or storm shelter invalid: ${JSON.stringify(solarStorm)}`
+    );
+
+    // Same-biome selection must preserve the shelter; reloading re-derives a missing hazard.
+    const stormResume = await page.evaluate(() => {
+      const sim = window.__LIVING_SETTLEMENT__;
+      const wrongBiome = sim.startWeatherSequence('mars_dust_72h');
+      const reselect = sim.setBiomeScenario('orbital_spin_ring');
+      const before = sim.getState();
+      const save = JSON.parse(sim.exportSaveJson());
+      delete save.hazards.active_hazards.eclss_radiation_storm;
+      const loaded = sim.loadSaveJson(JSON.stringify(save));
+      const after = sim.getState();
+      return {
+        wrongBiome, reselect, loaded,
+        before: before.eclssState, after: after.eclssState,
+        sequence: after.weatherSequence, hazards: after.activeHazards,
+      };
+    });
+    assert(
+      stormResume.wrongBiome?.ok === false &&
+        stormResume.wrongBiome.active_sequence_id === 'orbital_solar_storm_48h' &&
+        stormResume.reselect?.ok === true &&
+        stormResume.before?.stormShelterActive === true &&
+        Math.abs(stormResume.before.radiationEventDoseMsv - solarStorm.sheltered.radiationEventDoseMsv) < 0.1 &&
+        stormResume.loaded?.ok === true &&
+        stormResume.sequence === 'orbital_solar_storm_48h' &&
+        stormResume.after?.stormShelterActive === true &&
+        stormResume.after.radiationRateMsvH === 5 &&
+        Math.abs(stormResume.after.radiationEventDoseMsv - stormResume.before.radiationEventDoseMsv) < 1e-6 &&
+        (stormResume.hazards || []).some((h) => h.id === 'eclss_radiation_storm'),
+      `Pass C: cross-biome weather or orbital storm save/restore invalid: ${JSON.stringify(stormResume)}`
+    );
+
     // Return cleanly to Earth Underground (FL) & restore underground spawn position
     const earthReturnRes = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.setBiomeScenario('earth_underground_fl')
@@ -1791,6 +1881,13 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         earthReturnRes,
         biomeState: earthReturnState.biomeState,
       })}`
+    );
+    const earthStormRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.startWeatherSequence('orbital_solar_storm_48h')
+    );
+    assert(
+      earthStormRes?.ok === false && earthStormRes.active_sequence_id === '',
+      `Pass C: orbital solar storm must not start in Florida: ${JSON.stringify(earthStormRes)}`
     );
 
     // 11. Backward-Compatible save/1..save/6 -> save/7 Migration + Atomic save/7 Rollback
@@ -3754,11 +3851,14 @@ async function main() {
 
   const pw = resolvePlaywright();
   const executablePath = resolveChromiumExecutable(pw);
-  const plainServer = await startStaticServer(opts.distDir, { coopCoep: false });
-  const isolatedServer = await startStaticServer(opts.distDir, { coopCoep: true });
-
+  let plainServer;
+  let isolatedServer;
   let browser;
   try {
+    if (!opts.visualSweep) {
+      plainServer = await startStaticServer(opts.distDir, { coopCoep: false });
+    }
+    isolatedServer = await startStaticServer(opts.distDir, { coopCoep: true });
     browser = await pw.chromium.launch({
       headless: true,
       executablePath,
@@ -3773,6 +3873,20 @@ async function main() {
         '--ignore-gpu-blocklist',
       ],
     });
+
+    if (opts.visualSweep) {
+      const report = await runVisualSweep(browser, isolatedServer.port, opts, {
+        attachPageGuards, waitForSimulationReady, captureAndVerify,
+      });
+      const json = JSON.stringify(report, null, 2);
+      if (opts.shotsDir) {
+        fs.mkdirSync(opts.shotsDir, { recursive: true });
+        fs.writeFileSync(path.join(opts.shotsDir, 'biome-sweep.json'), `${json}\n`);
+      }
+      console.log(json);
+      if (report.status !== 'ok') process.exitCode = 1;
+      return;
+    }
 
     const passA = await runPassA_iOSSafariST(browser, plainServer.port, opts);
     const passB = await runPassB_PlainHttpDesktopCoiGuard(browser, plainServer.port, opts);
@@ -3794,12 +3908,17 @@ async function main() {
     if (browser) {
       await browser.close();
     }
-    await new Promise((resolve) => plainServer.server.close(resolve));
-    await new Promise((resolve) => isolatedServer.server.close(resolve));
+    for (const handle of [plainServer, isolatedServer]) {
+      if (handle) await new Promise((resolve) => handle.server.close(resolve));
+    }
   }
 }
 
-main().catch((err) => {
-  console.error(`ERROR: ${err.stack || err.message}`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(`ERROR: ${err.stack || err.message}`);
+    process.exit(1);
+  });
+}
+
+module.exports = { attachPageGuards, captureAndVerify };

@@ -220,6 +220,7 @@ func parse_and_route(_robot_id: String, text: String, context: Dictionary = {}) 
 		or q.contains("how is")
 		or q.contains("how's")
 		or q.contains("how many")
+		or q.contains("how much")
 		or q.contains("what is")
 		or q.contains("what's")
 		or q.contains("status")
@@ -263,7 +264,7 @@ func parse_and_route(_robot_id: String, text: String, context: Dictionary = {}) 
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "gym"}}
 	if is_query and q.contains("recreation"):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "recreation"}}
-	if q.contains("weather") or q.contains("forecast") or (is_query and (q.contains("storm") or q.contains("heatwave") or q.contains("squall") or q.contains("rainfall") or q.contains("raining") or q.contains(" rain") or q.contains("dust storm") or q.contains("eclipse"))):
+	if q.contains("weather") or q.contains("forecast") or (is_query and (q.contains("radiation") or q.contains("storm") or q.contains("heatwave") or q.contains("squall") or q.contains("rainfall") or q.contains("raining") or q.contains(" rain") or q.contains("dust storm") or q.contains("eclipse"))):
 		return {"tool_called": "report_lab_metrics", "tool_args": {"lab": "weather"}}
 
 	# M3 soft-contact bench (bare "bench" after care bench/diaper/womb) & M4 off-world biome / ECLSS queries
@@ -281,6 +282,7 @@ func parse_and_route(_robot_id: String, text: String, context: Dictionary = {}) 
 		or q.contains("scram")
 		or q.contains("radiator")
 		or q.contains("airlock")
+		or q.contains("shelter")
 		or q.contains("cabin pressure")
 		or q.contains("habitat pressure")
 		or q.contains("air pressure")
@@ -584,6 +586,12 @@ func _exec_report_lab_metrics(
 				scram_tag,
 				offworld_eclss.radiator_margin_pct,
 			]
+			if offworld_eclss.pressurized_habitat or offworld_eclss.storm_shelter_active or offworld_eclss.radiation_rate_msv_h > 0.0 or offworld_eclss.radiation_event_dose_msv > 0.0:
+				eclss_reply += " Storm shelter %s (crew storm dose %.1f mSv, outside %.1f mSv/h)." % [
+					"OCCUPIED" if offworld_eclss.storm_shelter_active else "EMPTY",
+					offworld_eclss.radiation_event_dose_msv,
+					offworld_eclss.radiation_rate_msv_h,
+				]
 			return {
 				"reply": eclss_reply,
 				"tool_result": {
@@ -605,6 +613,9 @@ func _exec_report_lab_metrics(
 					"radiator_area_m2": offworld_eclss.radiator_area_m2,
 					"radiator_required_m2": offworld_eclss.radiator_required_m2,
 					"radiator_margin_pct": offworld_eclss.radiator_margin_pct,
+					"storm_shelter_active": offworld_eclss.storm_shelter_active,
+					"radiation_rate_msv_h": offworld_eclss.radiation_rate_msv_h,
+					"radiation_event_dose_msv": offworld_eclss.radiation_event_dose_msv,
 				},
 			}
 
@@ -1019,6 +1030,13 @@ func _exec_report_lab_metrics(
 				"YES" if delivery_delayed else "NO",
 				"YES" if makeup_outage else "NO",
 			]
+			var radiation := weather.radiation_msv_h()
+			if offworld_eclss != null and (radiation > 0.0 or offworld_eclss.storm_shelter_active or offworld_eclss.radiation_event_dose_msv > 0.0):
+				w_reply += " Radiation: %.1f mSv/h outside, crew storm dose %.1f mSv, shelter %s." % [
+					radiation,
+					offworld_eclss.radiation_event_dose_msv,
+					"OCCUPIED" if offworld_eclss.storm_shelter_active else "EMPTY",
+				]
 			return {
 				"reply": w_reply,
 				"tool_result": {
@@ -1032,6 +1050,9 @@ func _exec_report_lab_metrics(
 					"remaining_h": rem_h,
 					"delivery_delayed": delivery_delayed,
 					"water_makeup_outage": makeup_outage,
+					"radiation_msv_h": radiation,
+					"storm_shelter_active": offworld_eclss.storm_shelter_active if offworld_eclss != null else false,
+					"radiation_event_dose_msv": offworld_eclss.radiation_event_dose_msv if offworld_eclss != null else 0.0,
 				},
 			}
 
@@ -1265,6 +1286,8 @@ static func build_llm_tool_prompt(robot_id: String, text: String, context: Dicti
 			"fission_kwe": snappedf(offworld_eclss.fission_output_kwe, 0.1),
 			"scram": offworld_eclss.scram_test_active,
 			"rad_margin_pct": snappedf(offworld_eclss.radiator_margin_pct, 0.1),
+			"shelter": offworld_eclss.storm_shelter_active,
+			"dose_msv": snappedf(offworld_eclss.radiation_event_dose_msv, 0.1),
 		}
 
 	if power_water != null:
@@ -1283,6 +1306,7 @@ static func build_llm_tool_prompt(robot_id: String, text: String, context: Dicti
 			"seq": weather.active_sequence_id,
 			"delay": weather.is_delivery_delayed(),
 			"dust": weather.is_dust_alert(),
+			"rad_msv_h": snappedf(weather.radiation_msv_h(), 0.1),
 		}
 
 	if hydro != null:

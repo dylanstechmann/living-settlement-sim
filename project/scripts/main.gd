@@ -883,9 +883,7 @@ func fast_forward_hours(hours: float, stop_on_event: bool = true) -> Dictionary:
 func set_weather_regime(regime: String) -> void:
 	if sim == null:
 		return
-	if WeatherEngine.VALID_REGIMES.has(regime):
-		sim.weather.clear_sequence()
-	sim.weather.set_regime(regime)
+	sim.set_weather_regime(regime)
 	if consequence_vfx != null:
 		consequence_vfx.update_from_sim(0.016)
 	if hud != null:
@@ -896,7 +894,7 @@ func set_weather_regime(regime: String) -> void:
 func start_weather_sequence(seq_id: String) -> bool:
 	if sim == null:
 		return false
-	var ok := sim.weather.start_sequence(seq_id, sim.clock.sim_hours)
+	var ok := sim.start_weather_sequence(seq_id)
 	if ok:
 		if consequence_vfx != null:
 			consequence_vfx.update_from_sim(0.016)
@@ -2962,6 +2960,9 @@ func _build_bridge_eclss_state() -> Dictionary:
 	out["thermalLoadKw"] = float(raw.get("thermal_load_kw", 0.0))
 	out["radiatorMarginPct"] = float(raw.get("radiator_margin_pct", 100.0))
 	out["eclssPowerKw"] = float(raw.get("eclss_power_kw", 0.0))
+	out["stormShelterActive"] = bool(raw.get("storm_shelter_active", false))
+	out["radiationRateMsvH"] = float(raw.get("radiation_rate_msv_h", 0.0))
+	out["radiationEventDoseMsv"] = float(raw.get("radiation_event_dose_msv", 0.0))
 	return out
 
 
@@ -3019,6 +3020,7 @@ func _normalize_eclss_controls_payload(raw: Variant) -> Dictionary:
 		"co2ScrubberPowerKw": "co2_scrubber_power_kw",
 		"scramTestActive": "scram_test_active",
 		"ventValveOpen": "vent_valve_open",
+		"stormShelterActive": "storm_shelter_active",
 		"crewCount": "crew_count",
 	}
 	var out: Dictionary = {}
@@ -3434,13 +3436,23 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				result = {"ok": false, "reason": "voice_bridge_unavailable"}
 
 		"startWeatherSequence":
-			var seq_id := _arg_str(args, 0, "storm_3d_fl")
+			var seq_id := _arg_str(args, 0, "storm_3d_fl").strip_edges()
 			var seq_ok := start_weather_sequence(seq_id)
-			result = {
+			var seq_res: Dictionary = {
 				"ok": seq_ok,
 				"active_sequence_id": sim.weather.active_sequence_id if sim != null else "",
 				"regime": sim.weather.regime if sim != null else "clear",
 			}
+			if not seq_ok and sim != null:
+				if not sim.weather.get_available_sequences().has(seq_id):
+					seq_res["error"] = "unknown_sequence"
+				elif not sim.is_weather_sequence_allowed(seq_id):
+					seq_res["error"] = "incompatible_biome"
+					seq_res["biome_id"] = sim.biome_id
+					seq_res["required_biome"] = str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(seq_id, ""))
+				else:
+					seq_res["error"] = "sequence_start_failed"
+			result = seq_res
 
 		"setBioprintControls":
 			if sim != null:

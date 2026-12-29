@@ -83,6 +83,15 @@ jobs:
       - name: Verify MuJoCo Anthro-01 worker policy parser & upload parity (54 assertions)
         run: node tools/test_policy_worker_parity.cjs
 
+      - name: Test biome visual sweep diagnostics
+        run: node --test tools/test_web_visual_sweep.cjs
+
+      - name: Test scope guard heuristics
+        run: python3 tools/test_scope_guard.py
+
+      - name: Test storm question routing in the browser worker and Python bridge
+        run: node --test tools/test_dialogue_routes.cjs
+
       - name: "Run Local Settlement Hub Python test suite (153 tests: aiohttp, worktrees, M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync/ledger, M12 showcase sync, M13/M14 companion expansion, M15 Hub JSON depth hardening & drone pin/feed, M16 Wave 16/GCA/anagen isolation, M17 Wave 18 uniStem, shared companion_validators/_sync_common consolidation & vendor xterm loads_bounded, lab proxy, xterm PTY, Windows launchers)"
         run: uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
@@ -107,7 +116,7 @@ jobs:
       - name: Install pinned @mujoco/mujoco 4.1.0 WASM runtime & verify SHA-256
         run: bash tools/install_mujoco_wasm.sh
 
-      - name: Import Godot project & run headless test suites (39 suites)
+      - name: Import Godot project & run headless test suites (40 suites)
         run: |
           "${{ steps.godot.outputs.bin }}" --headless --path ./project --import --quit
           "${{ steps.godot.outputs.bin }}" --headless --path ./project --script res://tests/run_tests.gd
@@ -123,7 +132,11 @@ jobs:
           npm install --no-save playwright-core
           npx playwright-core install chromium --with-deps
 
-      - name: "Run Playwright E2E verifier (iOS ST + COI Guard + Desktop MT + 1024px PBR + 26/29 AI-ingested Tier-1 GLBs + MuJoCo 4.1.0 WASM + M9-M17 Autonomy/Slots/save/7/12 Pinned Lab Cards)"
+      - name: Verify the biome and asset-tier visual sweep
+        timeout-minutes: 15
+        run: node tools/verify_web.cjs --visual-sweep --dist dist/web
+
+      - name: "Run Playwright E2E verifier (iOS ST + COI Guard + Desktop MT + 1024px PBR + 26/29 AI-ingested Tier-1 GLBs + MuJoCo 4.1.0 WASM + M9-M18 Autonomy/Slots/save/7/12 Pinned Lab Cards/Orbital Storm)"
         run: node tools/verify_web.cjs --dist dist/web --shots-dir dist/web-verify-screenshots
 
       - name: "Run Playwright Local Settlement Hub E2E verifier (COOP/COEP + cross-port iframe + worktree action + watcher + CLI xterm + M9-M17 Artifacts/Promotion/Sync/GCA & uniStem Feeds/Spectator)"
