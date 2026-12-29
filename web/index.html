@@ -1250,7 +1250,7 @@
           return true;
         },
 
-        loadBench(benchId, xmlText, specJson) {
+        loadBench(benchId, xmlText, specJson, policyJson, controlMode) {
           const cleanId = String(benchId == null ? '' : benchId).trim();
           const cleanXml = String(xmlText == null ? '' : xmlText);
           const queuedCommand = pendingMujocoCommand;
@@ -1267,6 +1267,8 @@
               benchId: cleanId,
               xmlText: cleanXml,
               specJson: specJson == null ? '{}' : String(specJson),
+              policyJson: policyJson == null ? '' : String(policyJson),
+              controlMode: controlMode == null ? 'manual_baseline' : String(controlMode),
             });
             if (queuedCommand && queuedCommand.benchId === cleanId) {
               mujocoWorker.postMessage(queuedCommand);
@@ -1278,7 +1280,7 @@
           }
         },
 
-        setCommand(benchId, targetForceN, positionMm, speed, compliance) {
+        setCommand(benchId, targetForceN, positionMm, speed, compliance, controlMode) {
           if (!this.available || mujocoWorkerFailed) {
             return false;
           }
@@ -1289,6 +1291,7 @@
             positionMm: Number(positionMm),
             speed: Number(speed),
             compliance: Number(compliance),
+            controlMode: controlMode == null ? 'manual_baseline' : String(controlMode),
           };
           if (mujocoWorker) {
             try {
@@ -1304,7 +1307,7 @@
           return true;
         },
 
-        stepBench(benchId, targetForceN, positionMm, speed, compliance, substeps) {
+        stepBench(benchId, targetForceN, positionMm, speed, compliance, substeps, controlMode) {
           if (!this._ensureWorker()) {
             return false;
           }
@@ -1317,6 +1320,7 @@
               speed: Number(speed),
               compliance: Number(compliance),
               substeps: Number(substeps),
+              controlMode: controlMode == null ? 'manual_baseline' : String(controlMode),
             });
             return true;
           } catch (err) {

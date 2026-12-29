@@ -26,6 +26,18 @@ const SMOKE_POLICY_PATH = path.join(
   'policies',
   'smoke_untrained.json'
 );
+const SOFT_CONTACT_BENCHES_PATH = path.join(
+  REPO_ROOT,
+  'project',
+  'data',
+  'soft-contact-benches.json'
+);
+const SOFT_CONTACT_POLICIES_PATH = path.join(
+  REPO_ROOT,
+  'project',
+  'data',
+  'soft-contact-policies.json'
+);
 
 function sha256Hex(text) {
   return crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
@@ -41,19 +53,29 @@ function createFakeMujoco() {
   class FakeMjModel {
     constructor(xmlText) {
       this.xmlText = xmlText;
-      this.nq = NQ;
-      this.nv = NV;
-      this.nu = NU;
-      this.ntendon = NTENDON;
-      this.nbody = NBODY;
+      const isBioprint = xmlText.includes('model="bioprint_gripper_bench"');
+      const isDiaper = xmlText.includes('model="diaper_soft_actuator_bench"');
+      const isDrone = xmlText.includes('model="drone_fixture_assembly_bench"');
+      const isSoftBench = isBioprint || isDiaper || isDrone;
+      this.nq = isDrone ? 4 : isSoftBench ? 3 : NQ;
+      this.nv = isDrone ? 4 : isSoftBench ? 3 : NV;
+      this.nu = isDrone ? 3 : isSoftBench ? 2 : NU;
+      this.ntendon = isSoftBench ? 0 : NTENDON;
+      this.nbody = isSoftBench ? 4 : NBODY;
+      this.ngeom = isSoftBench ? 4 : 0;
       this.opt = { timestep: 0.002 };
-      this.qpos0 = new Float64Array(NQ);
-      this.qpos0[3] = 1.0;
+      this.qpos0 = new Float64Array(this.nq);
+      if (!isSoftBench) this.qpos0[3] = 1.0;
       this.body_mass = new Float64Array([0, 70, 1, 1]);
+      this.geom_solref = new Float64Array(this.ngeom * 2).fill(0.02);
+      this.geom_group = new Int32Array(this.ngeom).fill(3);
+      this.geom_bodyid = new Int32Array(this.ngeom);
+      this.dof_damping = new Float64Array(this.nv).fill(10.0);
+      this.dof_bodyid = new Int32Array(this.nv);
       this.jnt_qposadr = new Int32Array(32);
       this.sensor_adr = new Int32Array(16);
-      this.actuator_forcerange = new Float64Array(NU * 2);
-      for (let i = 0; i < NU; i += 1) {
+      this.actuator_forcerange = new Float64Array(this.nu * 2);
+      for (let i = 0; i < this.nu; i += 1) {
         this.actuator_forcerange[i * 2] = -200;
         this.actuator_forcerange[i * 2 + 1] = 200;
       }
@@ -70,7 +92,7 @@ function createFakeMujoco() {
   class FakeMjData {
     constructor(m) {
       this.qpos = new Float64Array(m.nq);
-      this.qpos[3] = 1.0;
+      if (m.nq >= 129) this.qpos[3] = 1.0;
       this.qvel = new Float64Array(m.nv);
       this.act = new Float64Array(m.nu);
       this.ctrl = new Float64Array(m.nu);
@@ -86,6 +108,7 @@ function createFakeMujoco() {
       this.xipos = new Float64Array(m.nbody * 3);
       this.cvel = new Float64Array(m.nbody * 6);
       this.sensordata = new Float64Array(400);
+      this.ncon = 0;
       this.time = 0.0;
       this.deleted = false;
     }
@@ -141,10 +164,11 @@ function createWorkerHarness(xmlMap) {
     rawSrc
       .replace(importLine, 'const loadMujoco = globalThis.__stubLoadMujoco;')
       .replace(/import\.meta\.url/g, "'http://127.0.0.1:8700/mujoco-worker.js'") +
-    '\n;globalThis.__workerExports = { parseAnthroPolicy, PolicyValidationError };\n';
+    '\n;globalThis.__workerExports = { parseAnthroPolicy, PolicyValidationError, parseSoftContactPolicy, evaluateSoftContactPolicy };\n';
 
   const messages = [];
   const pendingReplies = new Map();
+  let snapshotWaiter = null;
   let reqSeq = 1;
   const fakeMujoco = createFakeMujoco();
 
@@ -152,6 +176,11 @@ function createWorkerHarness(xmlMap) {
     location: { href: 'http://127.0.0.1:8700/index.html', origin: 'http://127.0.0.1:8700' },
     postMessage(msg) {
       messages.push(msg);
+      if (msg && msg.type === 'snapshot' && snapshotWaiter) {
+        const resolveSnap = snapshotWaiter;
+        snapshotWaiter = null;
+        resolveSnap(msg.snapshot);
+      }
       pendingReplies.get(msg.reqId)?.(msg);
     },
     onmessage: null,
@@ -227,8 +256,25 @@ function createWorkerHarness(xmlMap) {
     }
   }
 
+  async function sendSnapshot(msg) {
+    let timer;
+    try {
+      return await new Promise((resolve, reject) => {
+        snapshotWaiter = resolve;
+        timer = setTimeout(() => {
+          snapshotWaiter = null;
+          reject(new Error(`Timed out waiting for snapshot from ${msg.type}`));
+        }, 10000);
+        Promise.resolve(selfObj.onmessage({ data: { ...msg } })).catch(reject);
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   return {
     send,
+    sendSnapshot,
     messages,
     exports: context.__workerExports,
   };
@@ -567,6 +613,208 @@ async function runTests() {
       physUniversal.ok === true &&
       physUniversal.policyId === 'universal_policy_nosha',
     'hash-less uploaded policy remains selectable after XML hot-reload'
+  );
+
+  // 12. Milestone 20 Soft-Contact Neural Policy parity (< 1e-5) & fail-closed checks
+  const { parseSoftContactPolicy, evaluateSoftContactPolicy } = harness.exports;
+  ok(typeof parseSoftContactPolicy === 'function', 'worker exports parseSoftContactPolicy');
+  ok(typeof evaluateSoftContactPolicy === 'function', 'worker exports evaluateSoftContactPolicy');
+
+  const benchesDoc = JSON.parse(fs.readFileSync(SOFT_CONTACT_BENCHES_PATH, 'utf8'));
+  const benchesById = Object.fromEntries(benchesDoc.benches.map((b) => [b.id, b]));
+  const scPoliciesDoc = JSON.parse(fs.readFileSync(SOFT_CONTACT_POLICIES_PATH, 'utf8'));
+  ok(
+    scPoliciesDoc.schema === 'living-settlement-sim/soft-contact-policy/1',
+    'soft-contact-policies.json uses expected schema'
+  );
+
+  for (const [bid, spec] of Object.entries(benchesById)) {
+    const entry = scPoliciesDoc.policies[bid];
+    const singlePayload = {
+      schema: scPoliciesDoc.schema,
+      mujoco_version: scPoliciesDoc.mujoco_version,
+      simulation_only: scPoliciesDoc.simulation_only,
+      physical_operation_authorized: scPoliciesDoc.physical_operation_authorized,
+      clinical_or_pediatric_authorized: scPoliciesDoc.clinical_or_pediatric_authorized,
+      manufacturing_release: scPoliciesDoc.manufacturing_release,
+      ...entry,
+    };
+    const parsed = parseSoftContactPolicy(
+      JSON.stringify(singlePayload),
+      bid,
+      spec.xml_sha256,
+      spec.actuator_names.length
+    );
+    ok(parsed.benchId === bid && parsed.actionDim === spec.actuator_names.length, `${bid}: parsed cleanly`);
+    for (const fx of entry.parity_fixtures) {
+      const got = evaluateSoftContactPolicy(parsed, fx.obs);
+      let maxDiff = 0.0;
+      for (let i = 0; i < fx.expected_action.length; i += 1) {
+        maxDiff = Math.max(maxDiff, Math.abs(got[i] - fx.expected_action[i]));
+      }
+      ok(
+        maxDiff < 1e-5,
+        `${bid}:${fx.label} pure-JS MLP parity max_abs_diff=${maxDiff.toExponential(2)} < 1e-5`
+      );
+    }
+  }
+
+  // Fail-closed soft-contact policy mutations (Review Focus #1)
+  const bioSpec = benchesById.bioprint_gripper_bench;
+  const bioBasePayload = {
+    schema: scPoliciesDoc.schema,
+    mujoco_version: scPoliciesDoc.mujoco_version,
+    simulation_only: true,
+    physical_operation_authorized: false,
+    clinical_or_pediatric_authorized: false,
+    manufacturing_release: false,
+    ...scPoliciesDoc.policies.bioprint_gripper_bench,
+  };
+  const scFailCases = [
+    ['wrong schema', (p) => { p.schema = 'wrong/1'; }],
+    ['wrong xml_sha256', (p) => { p.xml_sha256 = '0'.repeat(64); }],
+    ['wrong bench_id', (p) => { p.bench_id = 'drone_fixture_assembly_bench'; }],
+    ['wrong action_dim', (p) => { p.action_dim = 3; }],
+    ['wrong obs_dim', (p) => { p.obs_dim = 12; }],
+    ['simulation_only=false', (p) => { p.simulation_only = false; }],
+    ['physical_operation_authorized=true', (p) => { p.physical_operation_authorized = true; }],
+    ['clinical_or_pediatric_authorized=true', (p) => { p.clinical_or_pediatric_authorized = true; }],
+    ['manufacturing_release=true', (p) => { p.manufacturing_release = true; }],
+    ['action_low >= action_high', (p) => { p.action_low = [30.0, 0.0]; }],
+    ['non-finite bias', (p) => {
+      const nanBuf = Buffer.alloc(4 * p.layers[0].out_dim);
+      nanBuf.writeFloatLE(NaN, 0);
+      p.layers[0].bias_f32_b64 = nanBuf.toString('base64');
+    }],
+  ];
+  for (const [label, mutate] of scFailCases) {
+    const mutated = clonePolicy(bioBasePayload);
+    mutate(mutated);
+    let threw = false;
+    try {
+      parseSoftContactPolicy(
+        JSON.stringify(mutated),
+        'bioprint_gripper_bench',
+        bioSpec.xml_sha256,
+        bioSpec.actuator_names.length
+      );
+    } catch (err) {
+      threw = err && err.name === 'PolicyValidationError';
+    }
+    ok(threw, `parseSoftContactPolicy fails closed on ${label}`);
+  }
+  const protoJson = JSON.stringify(bioBasePayload).replace('{', '{"__proto__": {"bad": 1}, ');
+  let protoThrew = false;
+  try {
+    parseSoftContactPolicy(protoJson, 'bioprint_gripper_bench', bioSpec.xml_sha256, 2);
+  } catch (err) {
+    protoThrew = err && err.name === 'PolicyValidationError';
+  }
+  ok(protoThrew, 'parseSoftContactPolicy fails closed on forbidden __proto__ key');
+
+  // End-to-end loadBench -> stepBench(neural_policy) -> bench swap (nu=2 -> nu=3) -> tampered fallback
+  const sendBenchAndWaitSnapshot = (msg) => harness.sendSnapshot(msg);
+
+  const snapBioLoad = await sendBenchAndWaitSnapshot({
+    type: 'loadBench',
+    benchId: 'bioprint_gripper_bench',
+    xmlText: bioSpec.mjcf_xml,
+    specJson: JSON.stringify(bioSpec),
+    policyJson: JSON.stringify(bioBasePayload),
+  });
+  ok(
+    snapBioLoad.policy_loaded === true &&
+      snapBioLoad.policy_id === 'bioprint_gripper_bench_mlp_v1' &&
+      snapBioLoad.control_mode === 'manual_baseline',
+    'loadBench validates and loads soft-contact policy defaulting to manual_baseline'
+  );
+
+  const snapBioNeural = await sendBenchAndWaitSnapshot({
+    type: 'stepBench',
+    benchId: 'bioprint_gripper_bench',
+    targetForceN: 4.0,
+    positionMm: 0.0,
+    speed: 0.5,
+    compliance: 1.0,
+    substeps: 10,
+    controlMode: 'neural_policy',
+  });
+  ok(
+    snapBioNeural.control_mode === 'neural_policy' &&
+      snapBioNeural.policy_loaded === true &&
+      snapBioNeural.all_finite === true,
+    'stepBench runs neural_policy cleanly on bioprint_gripper_bench (nu=2)'
+  );
+
+  // Swap to drone_fixture_assembly_bench (nu=3) under neural_policy -> clean rebind
+  const droneSpec = benchesById.drone_fixture_assembly_bench;
+  const dronePayload = {
+    schema: scPoliciesDoc.schema,
+    mujoco_version: scPoliciesDoc.mujoco_version,
+    simulation_only: true,
+    physical_operation_authorized: false,
+    clinical_or_pediatric_authorized: false,
+    manufacturing_release: false,
+    ...scPoliciesDoc.policies.drone_fixture_assembly_bench,
+  };
+  const snapDroneLoad = await sendBenchAndWaitSnapshot({
+    type: 'loadBench',
+    benchId: 'drone_fixture_assembly_bench',
+    xmlText: droneSpec.mjcf_xml,
+    specJson: JSON.stringify(droneSpec),
+    policyJson: JSON.stringify(dronePayload),
+  });
+  ok(
+    snapDroneLoad.policy_loaded === true &&
+      snapDroneLoad.policy_id === 'drone_fixture_assembly_bench_mlp_v1',
+    'bench swap to drone_fixture_assembly_bench (nu=3) rebinds policy cleanly'
+  );
+  const snapDroneNeural = await sendBenchAndWaitSnapshot({
+    type: 'stepBench',
+    benchId: 'drone_fixture_assembly_bench',
+    targetForceN: 10.0,
+    positionMm: 0.0,
+    speed: 0.5,
+    compliance: 1.0,
+    substeps: 10,
+    controlMode: 'neural_policy',
+  });
+  ok(
+    snapDroneNeural.control_mode === 'neural_policy' &&
+      snapDroneNeural.policy_loaded === true &&
+      snapDroneNeural.all_finite === true,
+    'stepBench runs neural_policy cleanly on drone_fixture_assembly_bench (nu=3)'
+  );
+
+  // Tampered policy JSON on loadBench fails closed to manual_baseline without crashing loadBench
+  const tamperedPayload = clonePolicy(bioBasePayload);
+  tamperedPayload.xml_sha256 = 'f'.repeat(64);
+  const snapTamperedLoad = await sendBenchAndWaitSnapshot({
+    type: 'loadBench',
+    benchId: 'bioprint_gripper_bench',
+    xmlText: bioSpec.mjcf_xml,
+    specJson: JSON.stringify(bioSpec),
+    policyJson: JSON.stringify(tamperedPayload),
+  });
+  ok(
+    snapTamperedLoad.policy_loaded === false &&
+      snapTamperedLoad.policy_id === '' &&
+      snapTamperedLoad.control_mode === 'manual_baseline',
+    'tampered policyJson on loadBench fails closed without crashing bench load'
+  );
+  const snapFallbackStep = await sendBenchAndWaitSnapshot({
+    type: 'stepBench',
+    benchId: 'bioprint_gripper_bench',
+    targetForceN: 4.0,
+    positionMm: 0.0,
+    speed: 0.5,
+    compliance: 1.0,
+    substeps: 5,
+    controlMode: 'neural_policy',
+  });
+  ok(
+    snapFallbackStep.control_mode === 'manual_baseline' && snapFallbackStep.policy_loaded === false,
+    'requesting neural_policy without valid loaded policy degrades safely to manual_baseline'
   );
 
   console.log(`PASS tools/test_policy_worker_parity.cjs (${passed} assertions)`);

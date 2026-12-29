@@ -34,7 +34,13 @@ import mujoco
 import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from soft_contact import verify_policies as vp  # noqa: E402
+
 DEFAULT_BENCHES_JSON = REPO_ROOT / "project" / "data" / "soft-contact-benches.json"
+DEFAULT_POLICIES_JSON = REPO_ROOT / "project" / "data" / "soft-contact-policies.json"
+VALID_CONTROL_MODES = frozenset({"manual_baseline", "neural_policy"})
 
 ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_BODY_BYTES = 65536
@@ -92,16 +98,25 @@ def is_loopback_origin(origin: str) -> bool:
 class BenchRuntime:
     """Stateful real MuJoCo 4.1.0 runtime for one soft-contact bench."""
 
-    def __init__(self, spec: dict[str, Any]) -> None:
+    def __init__(self, spec: dict[str, Any], policy: dict[str, Any] | None = None) -> None:
         self.spec = spec
         self.bench_id: str = str(spec["id"])
+        self.policy: dict[str, Any] | None = policy
+        self.control_mode: str = "manual_baseline"
+        self.step_count: int = 0
         self.model = mujoco.MjModel.from_xml_string(str(spec["mjcf_xml"]))
         self.data = mujoco.MjData(self.model)
+        self.base_solref = self.model.geom_solref.copy()
+        self.base_damping = self.model.dof_damping.copy()
         self.workpiece_body_id = int(
             mujoco.mj_name2id(
                 self.model, mujoco.mjtObj.mjOBJ_BODY, str(spec["workpiece_body_name"])
             )
         )
+        self.workpiece_dofs = {
+            d for d in range(int(self.model.nv)) if int(self.model.dof_bodyid[d]) == self.workpiece_body_id
+        }
+        self.timestep_s = float(spec.get("timestep_s", 0.002))
         primary_body = spec.get("primary_contact_body")
         self.primary_contact_body_id = (
             int(mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, str(primary_body)))
@@ -133,11 +148,15 @@ class BenchRuntime:
 
     def reset(self) -> dict[str, Any]:
         mujoco.mj_resetData(self.model, self.data)
+        vp._apply_material_and_damping_tuning(
+            self.model, self.base_solref, self.base_damping, self.workpiece_dofs, self.timestep_s, 1.0, 0.5
+        )
         mujoco.mj_forward(self.model, self.data)
         self.peak_force_n = 0.0
         self.last_contact_force_n = 0.0
         self.last_compression_mm = 0.0
         self.last_active_contacts = 0
+        self.step_count = 0
         self.all_finite = True
         return self.snapshot()
 
@@ -196,10 +215,42 @@ class BenchRuntime:
         command_force_n: float,
         command_position_mm: float = 0.0,
         substeps: int = 25,
+        control_mode: str = "manual_baseline",
+        pad_compliance: float = 1.0,
+        actuator_speed: float = 0.5,
     ) -> dict[str, Any]:
+        if control_mode not in VALID_CONTROL_MODES:
+            raise ValueError(f"Unsupported control_mode: {control_mode!r}")
         steps = max(MIN_SUBSTEPS, min(MAX_SUBSTEPS, int(substeps)))
-        self._apply_controls(command_force_n, command_position_mm)
-        for _ in range(steps):
+        vp._apply_material_and_damping_tuning(
+            self.model,
+            self.base_solref,
+            self.base_damping,
+            self.workpiece_dofs,
+            self.timestep_s,
+            pad_compliance,
+            actuator_speed,
+        )
+        use_neural = control_mode == "neural_policy" and self.policy is not None
+        self.control_mode = "neural_policy" if use_neural else "manual_baseline"
+        if not use_neural:
+            self._apply_controls(command_force_n, command_position_mm)
+        frame_skip = int(self.policy.get("policy_frame_skip", vp.DEFAULT_POLICY_FRAME_SKIP)) if use_neural and self.policy else 1
+        for s in range(steps):
+            if use_neural and self.policy is not None and (self.step_count % frame_skip == 0 or s == 0):
+                obs = vp.build_bench_obs(
+                    self.data.qpos,
+                    self.data.qvel,
+                    self.last_contact_force_n,
+                    self.last_compression_mm,
+                    command_force_n,
+                    command_position_mm,
+                    pad_compliance,
+                    actuator_speed,
+                )
+                act = vp.evaluate_mlp_f32(self.policy, obs)
+                for idx, val in enumerate(act):
+                    self.data.ctrl[idx] = val
             mujoco.mj_step(self.model, self.data)
             if not (
                 np.all(np.isfinite(self.data.qpos))
@@ -214,6 +265,7 @@ class BenchRuntime:
             self.last_active_contacts = cur_ncon
             if cur_f > self.peak_force_n:
                 self.peak_force_n = cur_f
+            self.step_count += 1
         return self.snapshot()
 
     def snapshot(self) -> dict[str, Any]:
@@ -227,6 +279,7 @@ class BenchRuntime:
             "mujoco_version": str(mujoco.__version__),
             "bench_id": self.bench_id,
             "sim_time_s": round(float(self.data.time), 6),
+            "step_count": int(self.step_count),
             "contact_force_n": round(float(self.last_contact_force_n), 4),
             "peak_force_n": round(float(self.peak_force_n), 4),
             "compression_mm": comp_mm,
@@ -242,18 +295,38 @@ class BenchRuntime:
             "qpos": qpos_list,
             "sensor_values": sensor_list,
             "all_finite": bool(self.all_finite),
+            "control_mode": self.control_mode if self.policy is not None else "manual_baseline",
+            "policy_loaded": bool(self.policy is not None),
+            "policy_id": str(self.policy.get("policy_id", "")) if self.policy is not None else "",
         }
 
 
 class SidecarEngine:
     """Thread-safe manager holding MuJoCo 4.1.0 bench runtimes."""
 
-    def __init__(self, benches_json: Path = DEFAULT_BENCHES_JSON) -> None:
+    def __init__(
+        self,
+        benches_json: Path = DEFAULT_BENCHES_JSON,
+        policies_json: Path = DEFAULT_POLICIES_JSON,
+    ) -> None:
         raw = json.loads(benches_json.read_text(encoding="utf-8"))
+        benches_by_id = {str(s["id"]): s for s in raw.get("benches", [])}
+        policies_by_id: dict[str, dict[str, Any]] = {}
+        if policies_json.is_file():
+            try:
+                bundle = vp.validate_policy_bundle_bytes(policies_json.read_bytes(), benches_by_id)
+                policies_by_id = dict(bundle.get("policies", {}))
+            except Exception as exc:
+                print(
+                    f"WARNING: soft-contact policies failed fail-closed validation ({exc}); using manual_baseline only",
+                    file=sys.stderr,
+                )
+                policies_by_id = {}
         self._lock = threading.Lock()
         self._benches: dict[str, BenchRuntime] = {}
         for spec in raw.get("benches", []):
-            runtime = BenchRuntime(spec)
+            bid = str(spec["id"])
+            runtime = BenchRuntime(spec, policy=policies_by_id.get(bid))
             self._benches[runtime.bench_id] = runtime
 
     def bench_ids(self) -> list[str]:
@@ -265,6 +338,7 @@ class SidecarEngine:
             "backend": "mujoco_python_sidecar",
             "mujoco_version": str(mujoco.__version__),
             "benches": self.bench_ids(),
+            "policies_loaded": [bid for bid, rt in self._benches.items() if rt.policy is not None],
         }
 
     def reset(self, bench_id: str) -> dict[str, Any]:
@@ -280,12 +354,22 @@ class SidecarEngine:
         command_force_n: float,
         command_position_mm: float = 0.0,
         substeps: int = 25,
+        control_mode: str = "manual_baseline",
+        pad_compliance: float = 1.0,
+        actuator_speed: float = 0.5,
     ) -> dict[str, Any]:
         with self._lock:
             runtime = self._benches.get(bench_id)
             if runtime is None:
                 raise KeyError(f"Unknown bench_id: {bench_id!r}")
-            return runtime.step(command_force_n, command_position_mm, substeps)
+            return runtime.step(
+                command_force_n,
+                command_position_mm,
+                substeps,
+                control_mode=control_mode,
+                pad_compliance=pad_compliance,
+                actuator_speed=actuator_speed,
+            )
 
 
 class SidecarHTTPServer(ThreadingHTTPServer):
@@ -379,7 +463,20 @@ class SidecarRequestHandler(BaseHTTPRequestHandler):
             cmd_force = _parse_finite_float(payload, "command_force_n", 0.0)
             cmd_pos = _parse_finite_float(payload, "command_position_mm", 0.0)
             substeps = _parse_substeps(payload, "substeps", 25)
-            snap = self.server.engine.step(bench_id, cmd_force, cmd_pos, substeps)
+            raw_mode = payload.get("control_mode", "manual_baseline")
+            if not isinstance(raw_mode, str) or raw_mode.strip() not in VALID_CONTROL_MODES:
+                raise ValueError(f"Invalid control_mode: {raw_mode!r}")
+            pad_comp = _parse_finite_float(payload, "pad_compliance", 1.0)
+            act_spd = _parse_finite_float(payload, "actuator_speed", 0.5)
+            snap = self.server.engine.step(
+                bench_id,
+                cmd_force,
+                cmd_pos,
+                substeps,
+                control_mode=raw_mode.strip(),
+                pad_compliance=pad_comp,
+                actuator_speed=act_spd,
+            )
             self._write_json(200, snap)
             return
         except KeyError as exc:
