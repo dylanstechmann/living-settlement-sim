@@ -7203,11 +7203,13 @@ func _build_bio_labs_modal() -> void:
 		)
 	)
 
-	# --- Tab 3: Diaper Machine (M01-M09 Open-Reference Concept Bench) ---
+	# --- Tab 3: Diaper Machine (M01-M14 Open-Reference Concept Bench & Pinned Study) ---
 	var dp_scroll := ScrollContainer.new()
 	dp_scroll.name = "Diaper Machine"
 	dp_scroll.follow_focus = true
 	_bio_tabs.add_child(dp_scroll)
+	_bio_tabs.set_tab_title(3, "Diaper Machine & Pin")
+	_bio_tabs.set_tab_tooltip(3, "Diaper-Changing Machines Concept Bench & Pinned Study (M01-M14, Unmeasured Simulation Only)")
 	var dp_box := VBoxContainer.new()
 	dp_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	dp_box.add_theme_constant_override("separation", 7)
@@ -7304,6 +7306,15 @@ func _build_bio_labs_modal() -> void:
 	_diaper_warnings_label.fit_content = true
 	_diaper_warnings_label.scroll_active = false
 	dp_wc.add_child(_diaper_warnings_label)
+
+	dp_box.add_child(
+		_create_pinned_evidence_card(
+			"DiaperPinnedEvidenceCard",
+			"DiaperPinnedEvidenceLabel",
+			_format_diaper_pinned_bbcode(),
+			"Pinned Companion Study: Diaper-Changing Machines"
+		)
+	)
 
 
 func _build_kitchen_modal() -> void:
@@ -11774,6 +11785,50 @@ static func _format_bioprint_pinned_bbcode_from(bp: Dictionary) -> String:
 func _format_bioprint_pinned_bbcode() -> String:
 	return _format_bioprint_pinned_bbcode_from(
 		RobotFleetSim.read_pinned_companion_summary("bioprinting-workbench")
+	)
+
+
+static func _format_diaper_pinned_bbcode_from(dcm: Dictionary) -> String:
+	var lines: Array[String] = ["[b]Pinned Companion Study: Diaper-Changing Machines (Read-Only Offline Pin)[/b]"]
+	if not dcm.is_empty():
+		var va: Dictionary = dcm.get("verified_anchors", {}) if dcm.get("verified_anchors", null) is Dictionary else {}
+		var ds: Dictionary = dcm.get("domain_summary", {}) if dcm.get("domain_summary", null) is Dictionary else {}
+		var sb := _safety_boundaries_dict(ds)
+		var sha := _short_pin_sha(dcm)
+		var codes_suffix := ""
+		var codes_raw: Variant = ds.get("machine_codes", [])
+		if codes_raw is Array and (codes_raw as Array).size() >= 2:
+			var first_code := _safe_str({"c": (codes_raw as Array)[0]}, "c", "")
+			var last_code := _safe_str({"c": (codes_raw as Array)[(codes_raw as Array).size() - 1]}, "c", "")
+			if not first_code.is_empty() and not last_code.is_empty():
+				codes_suffix = " (%s-%s)" % [_escape_bbcode(first_code), _escape_bbcode(last_code)]
+		lines.append(
+			"  - [b]diaper-changing-machines[/b] (%s): %s concepts%s | Tier A %s auto / %s zero-elec, B %s, C %s | %s/%s MuJoCo %s BTP rehearsals, %s fault scenarios (%s) | hardware_status: %s, simulation_only: %s, physical_operation_authorized: %s" % [
+				_escape_bbcode(sha),
+				_safe_int_str(va, "dcm_machine_count"),
+				codes_suffix,
+				_safe_int_str(va, "dcm_tier_a_automated_count"),
+				_safe_int_str(va, "dcm_tier_a_zero_elec_count"),
+				_safe_int_str(va, "dcm_tier_b_count"),
+				_safe_int_str(va, "dcm_tier_c_count"),
+				_safe_int_str(va, "dcm_btp_rehearsal_passed"),
+				_safe_int_str(va, "dcm_btp_rehearsal_total"),
+				_escape_bbcode(_safe_str(ds, "mujoco_version", "unknown")),
+				_safe_int_str(va, "dcm_closed_loop_fault_scenario_count"),
+				_escape_bbcode(_safe_str(ds, "overall_closed_loop_status", "unknown")),
+				_escape_bbcode(_safe_str(sb, "hardware_status", "unknown")),
+				_safe_bool_str(sb, "simulation_only"),
+				_safe_bool_str(sb, "physical_operation_authorized"),
+			]
+		)
+	else:
+		lines.append("  - [b]diaper-changing-machines[/b]: (offline pin unavailable)")
+	return "\n".join(lines)
+
+
+func _format_diaper_pinned_bbcode() -> String:
+	return _format_diaper_pinned_bbcode_from(
+		RobotFleetSim.read_pinned_companion_summary("diaper-changing-machines")
 	)
 
 

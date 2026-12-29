@@ -87,9 +87,10 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 		"aerial-workload-study",
 		"follow-me-drone-agent",
 		"geroscience-compound-atlas",
+		"diaper-changing-machines",
 	]
 	var pinned_ids := RobotFleetSim.get_pinned_companion_repo_ids()
-	t.assert_eq(pinned_ids.size(), 12, "get_pinned_companion_repo_ids returns all 12 pinned repos from manifests")
+	t.assert_eq(pinned_ids.size(), 13, "get_pinned_companion_repo_ids returns all 13 pinned repos from manifests")
 	t.assert_eq(pinned_ids[0], "humanoid-robotics", "humanoid-robotics is listed first in pinned companion IDs")
 	for rid in companion_ids:
 		t.assert_true(pinned_ids.has(rid), "get_pinned_companion_repo_ids includes %s" % rid)
@@ -139,6 +140,22 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 	t.assert_eq(int((fmd_sum.get("verified_anchors", {}) as Dictionary).get("fmd_spc_adversarial_accepted", -1)), 0, "FMD summary reports 0 adversarial accepted")
 	t.assert_near(float((fmd_sum.get("verified_anchors", {}) as Dictionary).get("drone_tag_enclosure_pla_g", -1.0)), 13.33, 1e-4, "FMD summary reports 13.33 g baseline tag enclosure PLA")
 	t.assert_eq(str((fmd_sum.get("domain_summary", {}) as Dictionary).get("hardware_readiness", "")), "R0", "FMD summary reports hardware_readiness R0")
+	var dcm_sum := RobotFleetSim.read_pinned_companion_summary("diaper-changing-machines")
+	var dcm_va: Dictionary = dcm_sum.get("verified_anchors", {}) as Dictionary
+	var dcm_ds: Dictionary = dcm_sum.get("domain_summary", {}) as Dictionary
+	var dcm_sb: Dictionary = dcm_ds.get("safety_boundaries", {}) as Dictionary
+	t.assert_eq(int(dcm_va.get("dcm_machine_count", 0)), 14, "DCM summary reports 14 machine concepts")
+	t.assert_eq(int(dcm_va.get("dcm_tier_a_automated_count", 0)), 5, "DCM summary reports 5 Tier A automated concepts")
+	t.assert_eq(int(dcm_va.get("dcm_tier_a_zero_elec_count", 0)), 2, "DCM summary reports 2 Tier A zero-elec concepts")
+	t.assert_eq(int(dcm_va.get("dcm_tier_b_count", 0)), 3, "DCM summary reports 3 Tier B concepts")
+	t.assert_eq(int(dcm_va.get("dcm_tier_c_count", 0)), 4, "DCM summary reports 4 Tier C concepts")
+	t.assert_eq(int(dcm_va.get("dcm_btp_rehearsal_passed", 0)), 30, "DCM summary reports 30 BTP rehearsal passes")
+	t.assert_eq(int(dcm_va.get("dcm_btp_rehearsal_total", 0)), 30, "DCM summary reports 30 BTP rehearsal total")
+	t.assert_eq(int(dcm_va.get("dcm_closed_loop_fault_scenario_count", 0)), 9, "DCM summary reports 9 closed-loop fault scenarios")
+	t.assert_eq(str(dcm_ds.get("mujoco_version", "")), "4.1.0", "DCM summary reports MuJoCo 4.1.0")
+	t.assert_eq(str(dcm_sb.get("hardware_status", "")), "unmeasured", "DCM boundary hardware_status is unmeasured")
+	t.assert_true(bool(dcm_sb.get("simulation_only", false)), "DCM boundary simulation_only is true")
+	t.assert_false(bool(dcm_sb.get("physical_operation_authorized", true)), "DCM boundary physical_operation_authorized is false")
 	for bad_rid in ["", "../catalog", "a/b", "a\\b", "nonexistent-repo"]:
 		t.assert_true(RobotFleetSim.read_pinned_companion_summary(bad_rid).is_empty(), "read_pinned_companion_summary rejects %s" % bad_rid)
 
@@ -166,6 +183,10 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 	var gca_repo := hub.get_repo("geroscience-compound-atlas")
 	t.assert_eq(str(gca_repo.get("feed_adapter", "")), "geroscience_compound_atlas", "HubClient static catalog wires geroscience_compound_atlas adapter")
 	t.assert_true(str(gca_repo.get("description", "")).to_lower().contains("no human administration"), "HubClient static catalog GCA description states no human administration")
+	var dcm_repo := hub.get_repo("diaper-changing-machines")
+	t.assert_eq(str(dcm_repo.get("feed_adapter", "")), "diaper_changing_machines", "HubClient static catalog wires diaper_changing_machines adapter")
+	t.assert_eq(str(dcm_repo.get("zone_id", "")), "bio_wing", "HubClient static catalog places diaper-changing-machines in bio_wing")
+	t.assert_true(str(dcm_repo.get("description", "")).to_lower().contains("unmeasured"), "HubClient static catalog DCM description states unmeasured hardware")
 	_free_node(hub)
 
 
@@ -295,11 +316,11 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_eq(str(rg_art.get("repo_id", "")), "regen-workbench", "regen artifact targets regen-workbench")
 	t.assert_true(str(rg_art.get("filename", "")).ends_with(".json"), "regen artifact filename ends with .json")
 
-	# LabWorkbenchPanel offline sync summary lists all 12 pinned labs
+	# LabWorkbenchPanel offline sync summary lists all 13 pinned labs
 	hud.open_panel("lab_workbench")
 	t.assert_true(hud._wb_sync_summary_label != null, "WorkbenchSyncSummaryLabel exists")
 	var wb_title := hud.find_child("WorkbenchSyncTitle", true, false) as Label
-	t.assert_true(wb_title != null and wb_title.text.contains("(12 PINNED LABS)"), "LabWorkbenchPanel sync header reflects 12 PINNED LABS")
+	t.assert_true(wb_title != null and wb_title.text.contains("(13 PINNED LABS)"), "LabWorkbenchPanel sync header reflects 13 PINNED LABS")
 	var txt := hud._wb_sync_summary_label.text
 	for rid in [
 		"humanoid-robotics",
@@ -308,6 +329,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		"artificial-womb-models",
 		"base-editing-hub",
 		"bioprinting-workbench",
+		"diaper-changing-machines",
 		"dog-walk-potty-machines",
 		"follow-me-drone-agent",
 		"geroscience-compound-atlas",
@@ -322,6 +344,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	var rendered_lines := txt.split("\n")
 	for ro_rid in [
 		"artificial-womb-models",
+		"diaper-changing-machines",
 		"dog-walk-potty-machines",
 		"uniStemCourseSimulators",
 		"aerial-workload-study",
@@ -396,6 +419,21 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_true(wtxt.contains("base-editing-hub") and wtxt.contains("26 loci") and wtxt.contains("Ensembl 116") and wtxt.contains("23 studies") and wtxt.contains("54 observations") and wtxt.contains("guide_design: false"), "WombPinnedEvidenceLabel shows base-editing-hub counts and boundary")
 		t.assert_true(wtxt.contains("geroscience-compound-atlas") and wtxt.contains("10 programs") and wtxt.contains("28 records") and wtxt.contains("3 datasets") and wtxt.contains("4 roles") and wtxt.contains("5 limits") and wtxt.contains("2026-10-09") and wtxt.contains("human_admin: false") and wtxt.contains("not drug ranking"), "WombPinnedEvidenceLabel shows geroscience-compound-atlas counts and boundaries")
 		t.assert_true(wtxt.contains("non-clinical"), "WombPinnedEvidenceLabel states non-clinical boundary")
+
+	# Tab 3: Diaper Machine pinned card (100% BioLabsPanel Tab 0-3 coverage)
+	hud._bio_tabs.current_tab = 3
+	t.assert_eq(hud._bio_tabs.get_tab_title(3), "Diaper Machine & Pin", "Bio-Wing Tab 3 title gives a non-hover cue for pinned study")
+	t.assert_true(hud._bio_tabs.get_tab_tooltip(3).to_lower().contains("diaper-changing machines"), "BioLabsPanel Tab 3 tooltip surfaces diaper-changing-machines pin")
+	var dp_pin_card := hud.find_child("DiaperPinnedEvidenceCard", true, false) as PanelContainer
+	var dp_pin_lbl := hud.find_child("DiaperPinnedEvidenceLabel", true, false) as RichTextLabel
+	t.assert_true(dp_pin_card != null and dp_pin_lbl != null, "BioLabsPanel Tab 3 includes DiaperPinnedEvidenceCard and DiaperPinnedEvidenceLabel")
+	if dp_pin_card != null and dp_pin_lbl != null:
+		_assert_pinned_card_focus_parity(t, dp_pin_card, dp_pin_lbl, "DiaperPinnedEvidenceCard")
+		var dptxt := dp_pin_lbl.text
+		t.assert_true(_is_pure_ascii(dptxt), "DiaperPinnedEvidenceLabel is pure ASCII")
+		t.assert_true(dptxt.contains("diaper-changing-machines") and dptxt.contains("14 concepts (M01-M14)") and dptxt.contains("Tier A 5 auto / 2 zero-elec, B 3, C 4"), "DiaperPinnedEvidenceLabel shows M01-M14 concept and tier counts")
+		t.assert_true(dptxt.contains("30/30 MuJoCo 4.1.0 BTP rehearsals") and dptxt.contains("9 fault scenarios (pass)"), "DiaperPinnedEvidenceLabel shows MuJoCo BTP rehearsal and closed-loop fault counts")
+		t.assert_true(dptxt.contains("hardware_status: unmeasured") and dptxt.contains("simulation_only: true") and dptxt.contains("physical_operation_authorized: false"), "DiaperPinnedEvidenceLabel states unmeasured/simulation-only safety boundaries")
 
 	hud.open_panel("activities")
 	hud._act_tabs.current_tab = 0
@@ -589,6 +627,11 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_true(pen_empty.contains("[b]dog-walk-potty-machines[/b]: (offline pin unavailable)"), "empty AnimalPen card reports DWPM unavailable")
 	var pen_corrupt := HudController._format_animal_pen_pinned_bbcode_from({"verified_anchors": {}, "domain_summary": {}})
 	t.assert_true(pen_corrupt.contains("hardware_status: unknown") and pen_corrupt.contains("veterinary/animal tested: unknown"), "corrupt AnimalPen card degrades missing safety boundaries to unknown")
+	var dp_empty := HudController._format_diaper_pinned_bbcode_from({})
+	t.assert_true(dp_empty.contains("[b]diaper-changing-machines[/b]: (offline pin unavailable)"), "empty Diaper card reports DCM unavailable")
+	var dp_corrupt := HudController._format_diaper_pinned_bbcode_from({"verified_anchors": {"dcm_machine_count": null, "dcm_btp_rehearsal_passed": NAN}, "domain_summary": {"mujoco_version": "bad\nver"}})
+	t.assert_true(dp_corrupt.contains("(unpinned)") and dp_corrupt.contains("n/a concepts") and dp_corrupt.contains("n/a/n/a MuJoCo unknown") and dp_corrupt.contains("hardware_status: unknown") and dp_corrupt.contains("simulation_only: unknown") and dp_corrupt.contains("physical_operation_authorized: unknown"), "corrupt Diaper card degrades missing/corrupt fields to n/a and unknown")
+	t.assert_true(_is_pure_ascii(dp_corrupt), "corrupt Diaper card stays pure ASCII")
 	var sat_empty := HudController._format_sat_desk_pinned_bbcode_from({}, {}, {})
 	t.assert_true(sat_empty.contains("[b]aerial-workload-study[/b]: (offline pin unavailable)"), "empty SatDesk card reports AWS unavailable")
 	t.assert_true(sat_empty.contains("[b]follow-me-drone-agent[/b]: (offline pin unavailable)"), "empty SatDesk card reports FMD unavailable")
@@ -625,13 +668,13 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_false(sat_pin_card.has_focus(), "_scroll_to_sat_desk_pinned_card aborts without stealing focus when not on Tab 3")
 
 	var pes := hud.get_pinned_evidence_summary()
-	t.assert_eq(int(pes.get("pinnedLabCount", 0)), 12, "pinnedEvidenceSummary reports 12 pinned labs")
-	t.assert_eq(int(pes.get("cardCount", 0)), 5, "pinnedEvidenceSummary tracks all 5 pinned evidence cards")
-	t.assert_true(bool(pes.get("allCardsPopulated", false)), "pinnedEvidenceSummary confirms all 5 cards populated")
-	t.assert_true(bool(pes.get("allCardsPureAscii", false)), "pinnedEvidenceSummary confirms all 5 cards pure ASCII")
+	t.assert_eq(int(pes.get("pinnedLabCount", 0)), 13, "pinnedEvidenceSummary reports 13 pinned labs")
+	t.assert_eq(int(pes.get("cardCount", 0)), 6, "pinnedEvidenceSummary tracks all 6 pinned evidence cards")
+	t.assert_true(bool(pes.get("allCardsPopulated", false)), "pinnedEvidenceSummary confirms all 6 cards populated")
+	t.assert_true(bool(pes.get("allCardsPureAscii", false)), "pinnedEvidenceSummary confirms all 6 cards pure ASCII")
 	t.assert_true(bool(pes.get("allCardsResolved", false)), "pinnedEvidenceSummary confirms zero offline-pin-unavailable fallbacks")
 	t.assert_true(bool(pes.get("workbenchHeaderMatchesPinnedCount", false)), "pinnedEvidenceSummary confirms dynamic PINNED LABS workbench header")
-	t.assert_true(str(pes.get("workbenchHeader", "")).contains("12 PINNED LABS"), "pinnedEvidenceSummary workbench header shows 12 PINNED LABS")
+	t.assert_true(str(pes.get("workbenchHeader", "")).contains("13 PINNED LABS"), "pinnedEvidenceSummary workbench header shows 13 PINNED LABS")
 	t.assert_true(bool(pes.get("workbenchSummaryNonEmpty", false)), "pinnedEvidenceSummary confirms workbench offline summary non-empty")
 	t.assert_true(bool(pes.get("workbenchSummaryPureAscii", false)), "pinnedEvidenceSummary confirms workbench offline summary pure ASCII")
 	t.assert_false(bool(pes.get("workbenchSummaryHasUnpinnedFallback", true)), "pinnedEvidenceSummary confirms workbench summary has no unpinned fallback")
@@ -639,17 +682,21 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	var sat_card_txt := str((pes_cards.get("SatDeskPinnedLabel", {}) as Dictionary).get("text", ""))
 	var womb_card_txt := str((pes_cards.get("WombPinnedEvidenceLabel", {}) as Dictionary).get("text", ""))
 	var regen_card_txt := str((pes_cards.get("RegenPinnedEvidenceLabel", {}) as Dictionary).get("text", ""))
+	var dp_card_txt := str((pes_cards.get("DiaperPinnedEvidenceLabel", {}) as Dictionary).get("text", ""))
 	t.assert_true(sat_card_txt.contains("24 degree tracks (4 mission, 20 discipline)") and sat_card_txt.contains("102 mapped courses"), "SatDesk card text shows Wave 19 counts and track groups")
 	t.assert_true(womb_card_txt.contains("geroscience-compound-atlas") and womb_card_txt.contains("28 records") and womb_card_txt.contains("human_admin: false"), "Womb card text shows GCA counts and boundary")
 	t.assert_true(regen_card_txt.contains("anagen") and not regen_card_txt.to_lower().contains("geroscience" + "-compound-atlas"), "Regen card text shows anagen and stays isolated")
+	t.assert_true(dp_card_txt.contains("diaper-changing-machines") and dp_card_txt.contains("14 concepts (M01-M14)") and dp_card_txt.contains("hardware_status: unmeasured"), "Diaper card text shows DCM counts and unmeasured boundary")
 	t.assert_true(hud.open_satellite_desk_tab("pinned") and hud._sat_tabs.current_tab == 2, "open_satellite_desk_tab(pinned) selects Tab 3 (index 2)")
 	t.assert_true(hud.open_bio_labs_tab("2") and hud._bio_tabs.current_tab == 2, "open_bio_labs_tab(2) selects Bio-Wing Tab 2")
+	t.assert_true(hud.open_bio_labs_tab("diaper") and hud._bio_tabs.current_tab == 3, "open_bio_labs_tab(diaper) selects Bio-Wing Tab 3")
+	t.assert_true(hud.open_bio_labs_tab("3") and hud._bio_tabs.current_tab == 3, "open_bio_labs_tab(3) selects Bio-Wing Tab 3")
 
 	# Verify cache deep-copy immutability and cache invalidation on offline -> live Hub sync transition
 	pes["pinnedLabCount"] = -999
 	(pes["cards"] as Dictionary)["SatDeskPinnedLabel"]["text"] = "MUTATED"
 	var pes_cached_again := hud.get_pinned_evidence_summary()
-	t.assert_eq(int(pes_cached_again.get("pinnedLabCount", 0)), 12, "mutating returned summary does not corrupt internal cache")
+	t.assert_eq(int(pes_cached_again.get("pinnedLabCount", 0)), 13, "mutating returned summary does not corrupt internal cache")
 	t.assert_true(str((pes_cached_again["cards"]["SatDeskPinnedLabel"] as Dictionary).get("text", "")).contains("24 degree tracks"), "mutating nested card dict does not corrupt internal cache")
 
 	var live_spy := SpyM11Transport.new()
@@ -700,6 +747,8 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_eq(int(st_bio_regen.get("activePanelTab", -1)), 1, "bridge activePanelTab is 1 for bio_labs/regen")
 	t.assert_true(bool(bridge_main.invoke_bridge_method("openPanel", ["labs", "womb"])), "bridge openPanel alias(labs, womb) resolves PANEL_ALIASES")
 	t.assert_eq(int(bridge_main.get_bridge_state().get("activePanelTab", -1)), 2, "bridge activePanelTab is 2 for alias labs/womb")
+	t.assert_true(bool(bridge_main.invoke_bridge_method("openPanel", ["bio_labs", "diaper"])), "bridge openPanel(bio_labs, diaper) selects Tab 3")
+	t.assert_eq(int(bridge_main.get_bridge_state().get("activePanelTab", -1)), 3, "bridge activePanelTab is 3 for bio_labs/diaper")
 	t.assert_true(bool(bridge_main.invoke_bridge_method("openPanel", ["yard", "gym"])), "bridge openPanel alias(yard, gym) resolves PANEL_ALIASES")
 	t.assert_eq(str(bridge_main.get_bridge_state().get("activePanel", "")), "activities", "bridge activePanel is activities for alias yard")
 	t.assert_eq(int(bridge_main.get_bridge_state().get("activePanelTab", -1)), 2, "bridge activePanelTab is 2 for alias yard/gym")
@@ -712,7 +761,8 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_eq(int(bridge_main.get_bridge_state().get("activePanelTab", -99)), -1, "non-tabbed panel reports activePanelTab == -1")
 	t.assert_false(bridge_main.get_bridge_state().has("pinnedEvidenceSummary"), "8 Hz get_bridge_state() omits static pinnedEvidenceSummary payload")
 	var rpc_pes: Dictionary = bridge_main.invoke_bridge_method("getPinnedEvidenceSummary", [])
-	t.assert_eq(int(rpc_pes.get("pinnedLabCount", 0)), 12, "on-demand getPinnedEvidenceSummary RPC returns 12 pinned labs")
+	t.assert_eq(int(rpc_pes.get("pinnedLabCount", 0)), 13, "on-demand getPinnedEvidenceSummary RPC returns 13 pinned labs")
+	t.assert_eq(int(rpc_pes.get("cardCount", 0)), 6, "on-demand getPinnedEvidenceSummary RPC returns 6 cards")
 	t.assert_true(bool(rpc_pes.get("allCardsResolved", false)), "on-demand getPinnedEvidenceSummary RPC confirms all cards resolved")
 	bridge_main.hud = null
 	_free_node(bridge_main)
@@ -729,11 +779,13 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	var bp_lbl0 := hud_no_sim.find_child("BioprintPinnedEvidenceLabel", true, false) as RichTextLabel
 	var rg_lbl0 := hud_no_sim.find_child("RegenPinnedEvidenceLabel", true, false) as RichTextLabel
 	var wb_lbl0 := hud_no_sim.find_child("WombPinnedEvidenceLabel", true, false) as RichTextLabel
+	var dp_lbl0 := hud_no_sim.find_child("DiaperPinnedEvidenceLabel", true, false) as RichTextLabel
 	var pen_lbl0 := hud_no_sim.find_child("AnimalPenPinnedLabel", true, false) as RichTextLabel
 	var sat_lbl0 := hud_no_sim.find_child("SatDeskPinnedLabel", true, false) as RichTextLabel
 	t.assert_true(bp_lbl0 != null and bp_lbl0.text.contains("2 hypotheses"), "BioprintPinnedEvidenceLabel populated at build time with sim == null")
 	t.assert_true(rg_lbl0 != null and rg_lbl0.text.contains("11 virtual-cell adapters") and rg_lbl0.text.contains("vdphl01"), "RegenPinnedEvidenceLabel populated at build time with sim == null")
 	t.assert_true(wb_lbl0 != null and wb_lbl0.text.contains("54 sources") and wb_lbl0.text.contains("26 loci") and wb_lbl0.text.contains("10 programs"), "WombPinnedEvidenceLabel populated at build time with sim == null")
+	t.assert_true(dp_lbl0 != null and dp_lbl0.text.contains("14 concepts (M01-M14)") and dp_lbl0.text.contains("30/30"), "DiaperPinnedEvidenceLabel populated at build time with sim == null")
 	t.assert_true(pen_lbl0 != null and pen_lbl0.text.contains("D01-D06"), "AnimalPenPinnedLabel populated at build time with sim == null")
 	t.assert_true(sat_lbl0 != null and sat_lbl0.text.contains("24 degree tracks"), "SatDeskPinnedLabel populated at build time with sim == null")
 	_free_node(hud_no_sim)
