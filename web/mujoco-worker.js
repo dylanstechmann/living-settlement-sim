@@ -20,11 +20,19 @@ const SLIP_TANGENTIAL_VEL_M_S = 0.015;
 const SOFT_CONTACT_POLICY_SCHEMA = 'living-settlement-sim/soft-contact-policy/1';
 const SOFT_CONTACT_OBS_DIM = 14;
 const SOFT_CONTACT_DEFAULT_FRAME_SKIP = 5;
+const SOFT_CONTACT_OBS_STD_FLOOR = 1e-6;
 const MAX_SOFT_CONTACT_POLICY_BYTES = 131072;
+const MAX_SOFT_CONTACT_JSON_DEPTH = 64;
 const MAX_SOFT_CONTACT_LAYERS = 16;
 const MAX_SOFT_CONTACT_LAYER_DIM = 256;
 const MAX_SOFT_CONTACT_TREE_NODES = 10000;
 const MAX_SOFT_CONTACT_SCALAR_BOUND = 1e6;
+const MAX_SOFT_CONTACT_OBS_STAT_BOUND = 1e30;
+const SOFT_CONTACT_FALSE_SAFETY_FLAGS = [
+  'physical_operation_authorized',
+  'clinical_or_pediatric_authorized',
+  'manufacturing_release',
+];
 
 let mujoco = null;
 let mujocoInitPromise = null;
@@ -42,9 +50,9 @@ let primaryContactBodyId = -1;
 let complianceQposAdr = -1;
 let workpieceDofSet = new Set();
 let benchPolicy = null;
+let benchPolicyError = '';
 let benchControlMode = 'manual_baseline';
 let neuralCtrlHeld = false;
-let lastControlModeEpoch = -1;
 
 let peakForceN = 0.0;
 let lastContactForceN = 0.0;
@@ -192,9 +200,9 @@ function disposeBench() {
   complianceQposAdr = -1;
   workpieceDofSet = new Set();
   benchPolicy = null;
+  benchPolicyError = '';
   benchControlMode = 'manual_baseline';
   neuralCtrlHeld = false;
-  lastControlModeEpoch = -1;
   lastCommand = {
     targetForceN: 0.0,
     positionMm: 0.0,
@@ -453,8 +461,11 @@ function normalizeSoftContactControlMode(rawMode, policyAvailable) {
 function assertCleanSoftContactTree(node, label, depth, state) {
   const curDepth = typeof depth === 'number' ? depth : 0;
   const st = state || { visited: new Set(), nodes: 0 };
-  if (curDepth > 64) {
-    throw new PolicyValidationError('invalid_policy_depth', `${label} exceeds max JSON depth 64`);
+  if (curDepth > MAX_SOFT_CONTACT_JSON_DEPTH) {
+    throw new PolicyValidationError(
+      'invalid_policy_depth',
+      `${label} exceeds max JSON depth ${MAX_SOFT_CONTACT_JSON_DEPTH}`
+    );
   }
   st.nodes += 1;
   if (st.nodes > MAX_SOFT_CONTACT_TREE_NODES) {
@@ -485,6 +496,25 @@ function assertCleanSoftContactTree(node, label, depth, state) {
   }
   if (typeof node === 'string' && !isPrintableAscii(node)) {
     throw new PolicyValidationError('invalid_policy_ascii', `${label} contains non-ASCII text`);
+  }
+}
+
+function assertSoftContactSafetyFlags(obj, required, labelPrefix) {
+  if (required) {
+    if (!hasOwn(obj, 'simulation_only') || obj.simulation_only !== true) {
+      throw new PolicyValidationError('invalid_safety_boundary', `${labelPrefix}simulation_only must be true`);
+    }
+  } else if (hasOwn(obj, 'simulation_only') && obj.simulation_only !== true) {
+    throw new PolicyValidationError('invalid_safety_boundary', `${labelPrefix}simulation_only must be true`);
+  }
+  for (const flag of SOFT_CONTACT_FALSE_SAFETY_FLAGS) {
+    if (required) {
+      if (!hasOwn(obj, flag) || obj[flag] !== false) {
+        throw new PolicyValidationError('invalid_safety_boundary', `${labelPrefix}${flag} must be false`);
+      }
+    } else if (hasOwn(obj, flag) && obj[flag] !== false) {
+      throw new PolicyValidationError('invalid_safety_boundary', `${labelPrefix}${flag} must be false`);
+    }
   }
 }
 
@@ -541,35 +571,23 @@ function parseSoftContactPolicy(policyInput, expectedBenchId, expectedXmlSha256,
   if (!hasOwn(root, 'mujoco_version') || root.mujoco_version !== '4.1.0') {
     throw new PolicyValidationError('invalid_mujoco_version', `Unsupported mujoco_version: ${String(root.mujoco_version)}`);
   }
-  if (!hasOwn(root, 'simulation_only') || root.simulation_only !== true) {
-    throw new PolicyValidationError('invalid_safety_boundary', 'simulation_only must be true');
-  }
-  for (const flag of ['physical_operation_authorized', 'clinical_or_pediatric_authorized', 'manufacturing_release']) {
-    if (!hasOwn(root, flag) || root[flag] !== false) {
-      throw new PolicyValidationError('invalid_safety_boundary', `${flag} must be false`);
-    }
-  }
+  assertSoftContactSafetyFlags(root, true, '');
 
-  // Accept either canonical multi-bench bundle envelope (`policies[benchId]`) or slim per-bench payload.
-  let obj = root;
-  if (hasOwn(root, 'policies')) {
-    if (!root.policies || typeof root.policies !== 'object' || Array.isArray(root.policies) || !hasOwn(root.policies, cleanBench)) {
-      throw new PolicyValidationError('bench_id_mismatch', `Policy bundle missing entry for ${cleanBench}`);
-    }
-    const entry = root.policies[cleanBench];
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw new PolicyValidationError('invalid_policy_root', `Policy entry for ${cleanBench} must be an object`);
-    }
-    if (hasOwn(entry, 'simulation_only') && entry.simulation_only !== true) {
-      throw new PolicyValidationError('invalid_safety_boundary', 'entry simulation_only must be true');
-    }
-    for (const flag of ['physical_operation_authorized', 'clinical_or_pediatric_authorized', 'manufacturing_release']) {
-      if (hasOwn(entry, flag) && entry[flag] !== false) {
-        throw new PolicyValidationError('invalid_safety_boundary', `entry ${flag} must be false`);
-      }
-    }
-    obj = entry;
+  // Canonical living-settlement-sim/soft-contact-policy/1 envelope (`policies[benchId]`).
+  if (
+    !hasOwn(root, 'policies') ||
+    !root.policies ||
+    typeof root.policies !== 'object' ||
+    Array.isArray(root.policies) ||
+    !hasOwn(root.policies, cleanBench)
+  ) {
+    throw new PolicyValidationError('bench_id_mismatch', `Policy bundle missing entry for ${cleanBench}`);
   }
+  const obj = root.policies[cleanBench];
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new PolicyValidationError('invalid_policy_root', `Policy entry for ${cleanBench} must be an object`);
+  }
+  assertSoftContactSafetyFlags(obj, false, 'entry ');
 
   if (!hasOwn(obj, 'bench_id') || typeof obj.bench_id !== 'string' || obj.bench_id.trim() !== cleanBench) {
     throw new PolicyValidationError('bench_id_mismatch', `bench_id mismatch: ${String(obj.bench_id)} != ${cleanBench}`);
@@ -622,8 +640,14 @@ function parseSoftContactPolicy(policyInput, expectedBenchId, expectedXmlSha256,
   const obsMean = new Float32Array(SOFT_CONTACT_OBS_DIM);
   const obsStd = new Float32Array(SOFT_CONTACT_OBS_DIM);
   for (let i = 0; i < SOFT_CONTACT_OBS_DIM; i += 1) {
+    if (Math.abs(obj.obs_mean[i]) > MAX_SOFT_CONTACT_OBS_STAT_BOUND) {
+      throw new PolicyValidationError('invalid_obs_mean', `obs_mean[${i}] magnitude exceeds 1e30`);
+    }
+    if (obj.obs_std[i] > MAX_SOFT_CONTACT_OBS_STAT_BOUND) {
+      throw new PolicyValidationError('invalid_obs_std', `obs_std[${i}] exceeds 1e30`);
+    }
     obsMean[i] = obj.obs_mean[i];
-    obsStd[i] = Math.max(obj.obs_std[i], ANTHRO_OBS_STD_FLOOR);
+    obsStd[i] = Math.max(obj.obs_std[i], SOFT_CONTACT_OBS_STD_FLOOR);
   }
   const actionLow = new Float32Array(actionDim);
   const actionHigh = new Float32Array(actionDim);
@@ -828,9 +852,9 @@ function buildSnapshot(isReset) {
     sensor_values: sensorArr,
     all_finite: Boolean(allFinite),
     control_mode: benchPolicy ? benchControlMode : 'manual_baseline',
-    ...(lastControlModeEpoch >= 0 ? { control_mode_epoch: lastControlModeEpoch } : {}),
     policy_loaded: Boolean(benchPolicy),
     policy_id: benchPolicy ? benchPolicy.policyId : '',
+    policy_error: benchPolicyError,
   };
 }
 
@@ -875,18 +899,13 @@ async function handleLoadBench(msg) {
   baseGeomSolref = Float64Array.from(model.geom_solref);
   baseDofDamping = Float64Array.from(model.dof_damping);
   benchPolicy = null;
+  benchPolicyError = '';
   benchControlMode = 'manual_baseline';
   neuralCtrlHeld = false;
-  lastControlModeEpoch =
-    typeof msg.controlModeEpoch === 'number' && Number.isFinite(msg.controlModeEpoch)
-      ? Math.floor(msg.controlModeEpoch)
-      : -1;
-  if (
-    typeof msg.policyJson === 'string' &&
-    msg.policyJson.length > 0 &&
-    msg.policyJson.length <= MAX_SOFT_CONTACT_POLICY_BYTES &&
-    msg.policyJson.trim().length > 0
-  ) {
+  if (msg.policyOversized === true || (typeof msg.policyJson === 'string' && msg.policyJson.length > MAX_SOFT_CONTACT_POLICY_BYTES)) {
+    benchPolicyError = 'policy_too_large';
+    console.warn(`[mujoco-worker] soft-contact policy rejected for ${benchId}: policy_too_large`);
+  } else if (typeof msg.policyJson === 'string' && msg.policyJson.trim().length > 0) {
     try {
       const localXmlSha = await computeSha256Hex(new TextEncoder().encode(xmlText));
       benchPolicy = parseSoftContactPolicy(
@@ -895,9 +914,14 @@ async function handleLoadBench(msg) {
         localXmlSha,
         Number(model.nu || 0)
       );
-    } catch (_) {
+    } catch (err) {
       // Fail closed: reject invalid/mismatched policy or missing crypto.subtle without crashing bench load.
       benchPolicy = null;
+      benchPolicyError =
+        err && typeof err.reason === 'string' && err.reason
+          ? err.reason
+          : 'crypto_or_validation_error';
+      console.warn(`[mujoco-worker] soft-contact policy rejected for ${benchId}: ${benchPolicyError}`);
     }
   }
   benchControlMode = normalizeSoftContactControlMode(msg.controlMode, benchPolicy !== null);
@@ -943,13 +967,14 @@ async function handleLoadBench(msg) {
 }
 
 async function handleSetCommand(msg) {
+  const reqBenchId = String(msg.benchId || '').trim();
+  if (activeBenchId && reqBenchId && reqBenchId !== activeBenchId) {
+    return;
+  }
   benchControlMode = normalizeSoftContactControlMode(
     msg.controlMode !== undefined ? msg.controlMode : benchControlMode,
     benchPolicy !== null
   );
-  if (typeof msg.controlModeEpoch === 'number' && Number.isFinite(msg.controlModeEpoch)) {
-    lastControlModeEpoch = Math.floor(msg.controlModeEpoch);
-  }
   lastCommand = {
     targetForceN: Math.max(0.0, finiteOr(msg.targetForceN, lastCommand.targetForceN)),
     positionMm: finiteOr(msg.positionMm, lastCommand.positionMm),
@@ -975,9 +1000,6 @@ async function handleStepBench(msg) {
   const rawMode = msg.controlMode !== undefined ? msg.controlMode : benchControlMode;
   const effectiveMode = normalizeSoftContactControlMode(rawMode, benchPolicy !== null);
   benchControlMode = effectiveMode;
-  if (typeof msg.controlModeEpoch === 'number' && Number.isFinite(msg.controlModeEpoch)) {
-    lastControlModeEpoch = Math.floor(msg.controlModeEpoch);
-  }
   const substeps = clamp(
     Math.round(finiteOr(msg.substeps, activeSpec.substeps_per_tick || 25)),
     MIN_SUBSTEPS,

@@ -23,6 +23,12 @@ const VALID_CONTROL_MODES: Array[String] = [
 	"neural_policy",
 ]
 
+const FALSE_SAFETY_FLAGS: Array[String] = [
+	"physical_operation_authorized",
+	"clinical_or_pediatric_authorized",
+	"manufacturing_release",
+]
+
 const BENCH_ORDER: Array[String] = [
 	"bioprint_gripper_bench",
 	"diaper_soft_actuator_bench",
@@ -71,8 +77,11 @@ var _benches: Dictionary = {}
 var _bench_ids: Array[String] = []
 var _benches_path: String = DEFAULT_BENCHES_PATH
 var _policies: Dictionary = {}
+var _policy_wire_entries: Dictionary = {}
 var _policy_json_by_bench: Dictionary = {}
+var _policy_summary_cache: Dictionary = {}
 var _policies_path: String = DEFAULT_POLICIES_PATH
+var policy_load_error: String = ""
 var _disp_m: float = 0.0
 var _vel_m_s: float = 0.0
 var _neural_ctrl_held: bool = false
@@ -84,7 +93,7 @@ var _gantry_vx_m_s: float = 0.0
 var _remote_policy_known: bool = false
 var _remote_policy_loaded: bool = false
 var _remote_policy_id: String = ""
-var control_mode_epoch: int = 0
+var _remote_policy_error: String = ""
 var _trial_counted_pass: bool = false
 var _trial_counted_fault: bool = false
 
@@ -294,6 +303,8 @@ func clear_remote_policy_status() -> void:
 	_remote_policy_known = false
 	_remote_policy_loaded = false
 	_remote_policy_id = ""
+	_remote_policy_error = ""
+	_policy_summary_cache.clear()
 
 
 static func _is_valid_policy_id(s: String) -> bool:
@@ -341,17 +352,26 @@ static func _is_strict_base64_str(s: String) -> bool:
 
 func _load_policies(path: String) -> void:
 	_policies.clear()
+	_policy_wire_entries.clear()
 	_policy_json_by_bench.clear()
+	_policy_summary_cache.clear()
+	policy_load_error = ""
 	if path.is_empty() or not FileAccess.file_exists(path):
+		policy_load_error = "policy_file_not_found"
+		if not path.is_empty():
+			push_warning("SoftContactSolverAdapter: policy bundle not found (%s); using manual_baseline." % path.get_file())
 		return
 	var raw_text := FileAccess.get_file_as_string(path)
-	load_policy_bundle_from_json(raw_text)
+	if not load_policy_bundle_from_json(raw_text):
+		push_warning(
+			"SoftContactSolverAdapter: policy bundle rejected fail-closed (%s); using manual_baseline." % policy_load_error
+		)
 
 
-static func _is_printable_ascii_str(s: String, allow_newlines: bool = false) -> bool:
+static func _is_printable_ascii_str(s: String, allow_whitespace: bool = false) -> bool:
 	for i in range(s.length()):
 		var c := s.unicode_at(i)
-		if allow_newlines and (c == 10 or c == 13):
+		if allow_whitespace and (c == 9 or c == 10 or c == 13):
 			continue
 		if c < 32 or c > 126:
 			return false
@@ -414,88 +434,81 @@ static func _decode_f32_b64_packed(raw_val: Variant, expected_count: int) -> Pac
 	return out
 
 
+func _reject_policy_load(reason: String) -> bool:
+	policy_load_error = reason
+	return false
+
+
 func load_policy_bundle_from_json(raw_text: String) -> bool:
+	var prev_mode := control_mode
 	_policies.clear()
+	_policy_wire_entries.clear()
 	_policy_json_by_bench.clear()
+	_policy_summary_cache.clear()
 	clear_remote_policy_status()
+	control_mode = "manual_baseline"
+	policy_load_error = ""
+
 	if raw_text.is_empty():
-		control_mode = "manual_baseline"
-		return false
+		return _reject_policy_load("empty_policy_json")
 	var raw_bytes := raw_text.to_utf8_buffer()
 	if raw_bytes.size() <= 0 or raw_bytes.size() > MAX_POLICY_BUNDLE_BYTES:
-		control_mode = "manual_baseline"
-		return false
+		return _reject_policy_load("policy_too_large")
 	if not _is_printable_ascii_str(raw_text, true):
-		control_mode = "manual_baseline"
-		return false
+		return _reject_policy_load("invalid_policy_ascii")
 
 	var parser := JSON.new()
 	if parser.parse(raw_text) != OK or not (parser.data is Dictionary):
-		control_mode = "manual_baseline"
-		return false
+		return _reject_policy_load("invalid_json")
 	var root: Dictionary = parser.data as Dictionary
 	if _has_forbidden_policy_keys(root, 0):
-		control_mode = "manual_baseline"
-		return false
+		return _reject_policy_load("forbidden_or_non_ascii_key")
 
 	if typeof(root.get("schema", null)) != TYPE_STRING or str(root["schema"]) != SOFT_CONTACT_POLICY_SCHEMA:
-		control_mode = "manual_baseline"
-		return false
+		return _reject_policy_load("invalid_schema")
 	if typeof(root.get("mujoco_version", null)) != TYPE_STRING or str(root["mujoco_version"]) != "4.1.0":
-		control_mode = "manual_baseline"
-		return false
+		return _reject_policy_load("invalid_mujoco_version")
 	var root_obs_v := _val_int_key(root, "obs_dim", SOFT_CONTACT_OBS_DIM)
 	if not root_obs_v["ok"] or int(root_obs_v["value"]) != SOFT_CONTACT_OBS_DIM:
-		control_mode = "manual_baseline"
-		return false
+		return _reject_policy_load("invalid_obs_dim")
 	if typeof(root.get("simulation_only", null)) != TYPE_BOOL or not bool(root["simulation_only"]):
-		control_mode = "manual_baseline"
-		return false
-	for fkey in ["physical_operation_authorized", "clinical_or_pediatric_authorized", "manufacturing_release"]:
+		return _reject_policy_load("invalid_safety_boundary")
+	for fkey in FALSE_SAFETY_FLAGS:
 		if typeof(root.get(fkey, null)) != TYPE_BOOL or bool(root[fkey]):
-			control_mode = "manual_baseline"
-			return false
+			return _reject_policy_load("invalid_safety_boundary")
 
 	var raw_policies: Variant = root.get("policies", null)
 	if not (raw_policies is Dictionary):
-		control_mode = "manual_baseline"
-		return false
+		return _reject_policy_load("missing_policies_map")
 	var pmap := raw_policies as Dictionary
 	if pmap.size() != _bench_ids.size():
-		control_mode = "manual_baseline"
-		return false
+		return _reject_policy_load("policy_bench_key_mismatch")
 
 	var next_policies: Dictionary = {}
-	var next_jsons: Dictionary = {}
+	var next_wire: Dictionary = {}
 	for bid in _bench_ids:
 		if not pmap.has(bid) or not (pmap[bid] is Dictionary):
-			control_mode = "manual_baseline"
-			return false
+			return _reject_policy_load("missing_bench_policy")
 		var entry := (pmap[bid] as Dictionary).duplicate(true)
 		var spec: Dictionary = _benches.get(bid, {}) as Dictionary
 		var compiled := _validate_and_compile_policy_entry(bid, entry, spec)
 		if compiled.is_empty():
-			control_mode = "manual_baseline"
+			if policy_load_error.is_empty():
+				policy_load_error = "invalid_bench_policy"
 			return false
 		next_policies[bid] = compiled
-		# Construct worker payload strictly from allowlisted validated fields
-		var worker_layers: Array = []
+		# Keep allowlisted entry data for lazy canonical worker JSON serialization
+		var wire_layers: Array = []
 		for rl_v in (entry["layers"] as Array):
 			var rl := rl_v as Dictionary
-			worker_layers.append({
+			wire_layers.append({
 				"in_dim": int(rl["in_dim"]),
 				"out_dim": int(rl["out_dim"]),
 				"activation": str(rl["activation"]).strip_edges().to_lower(),
 				"weight_f32_b64": str(rl["weight_f32_b64"]).strip_edges(),
 				"bias_f32_b64": str(rl["bias_f32_b64"]).strip_edges(),
 			})
-		var worker_payload := {
-			"schema": SOFT_CONTACT_POLICY_SCHEMA,
-			"mujoco_version": "4.1.0",
-			"simulation_only": true,
-			"physical_operation_authorized": false,
-			"clinical_or_pediatric_authorized": false,
-			"manufacturing_release": false,
+		next_wire[bid] = {
 			"bench_id": bid,
 			"policy_id": str(compiled["policy_id"]),
 			"xml_sha256": str(compiled["xml_sha256"]),
@@ -507,14 +520,14 @@ func load_policy_bundle_from_json(raw_text: String) -> bool:
 			"obs_std": (entry["obs_std"] as Array).duplicate(),
 			"action_low": (entry["action_low"] as Array).duplicate(),
 			"action_high": (entry["action_high"] as Array).duplicate(),
-			"layers": worker_layers,
+			"layers": wire_layers,
 		}
-		next_jsons[bid] = JSON.stringify(worker_payload)
 
 	_policies = next_policies
-	_policy_json_by_bench = next_jsons
-	if control_mode == "neural_policy" and not _policies.has(active_bench_id):
-		control_mode = "manual_baseline"
+	_policy_wire_entries = next_wire
+	policy_load_error = ""
+	if prev_mode == "neural_policy" and _policies.has(active_bench_id):
+		control_mode = prev_mode
 	return true
 
 
@@ -524,57 +537,73 @@ func _validate_and_compile_policy_entry(
 	spec: Dictionary
 ) -> Dictionary:
 	if typeof(entry.get("bench_id", null)) != TYPE_STRING or str(entry["bench_id"]) != bench_id:
+		policy_load_error = "bench_id_mismatch"
 		return {}
 	# Reject any conflicting per-bench safety flags rather than silently overwriting
 	if entry.has("simulation_only") and (typeof(entry["simulation_only"]) != TYPE_BOOL or not bool(entry["simulation_only"])):
+		policy_load_error = "invalid_safety_boundary"
 		return {}
-	for fkey in ["physical_operation_authorized", "clinical_or_pediatric_authorized", "manufacturing_release"]:
+	for fkey in FALSE_SAFETY_FLAGS:
 		if entry.has(fkey) and (typeof(entry[fkey]) != TYPE_BOOL or bool(entry[fkey])):
+			policy_load_error = "invalid_safety_boundary"
 			return {}
 
 	if typeof(entry.get("policy_id", null)) != TYPE_STRING:
+		policy_load_error = "invalid_policy_id"
 		return {}
 	var pid := str(entry["policy_id"]).strip_edges()
 	if not _is_valid_policy_id(pid):
+		policy_load_error = "invalid_policy_id"
 		return {}
 
 	# Cryptographically bind policy to real non-empty mjcf_xml digest (refuse fail-open on fallback specs)
 	if typeof(spec.get("mjcf_xml", null)) != TYPE_STRING:
+		policy_load_error = "missing_bench_mjcf_xml"
 		return {}
 	var mjcf_xml := str(spec["mjcf_xml"])
 	if mjcf_xml.strip_edges().is_empty():
+		policy_load_error = "missing_bench_mjcf_xml"
 		return {}
 	var computed_xml_sha := mjcf_xml.sha256_text().to_lower()
 	if typeof(spec.get("xml_sha256", null)) != TYPE_STRING:
+		policy_load_error = "xml_sha256_mismatch"
 		return {}
 	var exp_sha := str(spec["xml_sha256"]).strip_edges().to_lower()
 	if not _is_lower_sha256(exp_sha) or exp_sha != computed_xml_sha:
+		policy_load_error = "xml_sha256_mismatch"
 		return {}
 
 	if typeof(entry.get("xml_sha256", null)) != TYPE_STRING:
+		policy_load_error = "invalid_xml_sha256"
 		return {}
 	var sha := str(entry["xml_sha256"]).strip_edges().to_lower()
 	if not _is_lower_sha256(sha) or sha != computed_xml_sha:
+		policy_load_error = "xml_sha256_mismatch"
 		return {}
 
 	var obs_v := _val_int_key(entry, "obs_dim", SOFT_CONTACT_OBS_DIM)
 	if not obs_v["ok"] or int(obs_v["value"]) != SOFT_CONTACT_OBS_DIM:
+		policy_load_error = "invalid_obs_dim"
 		return {}
 	var act_v := _val_int_key(entry, "action_dim", 1)
 	if not act_v["ok"] or int(act_v["value"]) > 16:
+		policy_load_error = "invalid_action_dim"
 		return {}
 	var action_dim := int(act_v["value"])
 	var act_names: Variant = spec.get("actuator_names", null)
 	if not (act_names is Array) or (act_names as Array).is_empty() or action_dim != (act_names as Array).size():
+		policy_load_error = "action_dim_mismatch"
 		return {}
 
 	var skip_v := _val_int_key(entry, "policy_frame_skip", 1)
 	if not skip_v["ok"] or int(skip_v["value"]) > 50:
+		policy_load_error = "invalid_frame_skip"
 		return {}
 	var frame_skip := int(skip_v["value"])
 
-	var clip_v := _val_num(entry.get("obs_clip", 10.0), 1e-6, 1e6)
-	if not clip_v["ok"]:
+	var clip_v := _val_num(entry.get("obs_clip", 10.0), 0.0, 1e6)
+	if not clip_v["ok"] or float(clip_v["value"]) <= 0.0:
+		policy_load_error = "invalid_obs_clip"
 		return {}
 	var obs_clip := float(clip_v["value"])
 
@@ -583,12 +612,16 @@ func _validate_and_compile_policy_entry(
 	var raw_low: Variant = entry.get("action_low", null)
 	var raw_high: Variant = entry.get("action_high", null)
 	if not (raw_mean is Array) or (raw_mean as Array).size() != SOFT_CONTACT_OBS_DIM:
+		policy_load_error = "invalid_obs_mean"
 		return {}
 	if not (raw_std is Array) or (raw_std as Array).size() != SOFT_CONTACT_OBS_DIM:
+		policy_load_error = "invalid_obs_std"
 		return {}
 	if not (raw_low is Array) or (raw_low as Array).size() != action_dim:
+		policy_load_error = "invalid_action_bounds"
 		return {}
 	if not (raw_high is Array) or (raw_high as Array).size() != action_dim:
+		policy_load_error = "invalid_action_bounds"
 		return {}
 
 	var obs_mean := PackedFloat32Array()
@@ -597,8 +630,9 @@ func _validate_and_compile_policy_entry(
 	obs_std.resize(SOFT_CONTACT_OBS_DIM)
 	for i in range(SOFT_CONTACT_OBS_DIM):
 		var mv := _val_num((raw_mean as Array)[i], -1e30, 1e30)
-		var sv := _val_num((raw_std as Array)[i], 1e-12, 1e30)
-		if not mv["ok"] or not sv["ok"]:
+		var sv := _val_num((raw_std as Array)[i], 0.0, 1e30)
+		if not mv["ok"] or not sv["ok"] or float(sv["value"]) <= 0.0:
+			policy_load_error = "invalid_obs_stats"
 			return {}
 		obs_mean[i] = float(mv["value"])
 		obs_std[i] = maxf(float(sv["value"]), OBS_STD_FLOOR)
@@ -611,35 +645,43 @@ func _validate_and_compile_policy_entry(
 		var lv := _val_num((raw_low as Array)[i], -1e6, 1e6)
 		var hv := _val_num((raw_high as Array)[i], -1e6, 1e6)
 		if not lv["ok"] or not hv["ok"] or float(lv["value"]) >= float(hv["value"]):
+			policy_load_error = "invalid_action_bounds"
 			return {}
 		action_low[i] = float(lv["value"])
 		action_high[i] = float(hv["value"])
 
 	var raw_layers: Variant = entry.get("layers", null)
 	if not (raw_layers is Array) or (raw_layers as Array).is_empty() or (raw_layers as Array).size() > MAX_POLICY_LAYERS:
+		policy_load_error = "missing_layers"
 		return {}
 	var compiled_layers: Array = []
 	var expected_in := SOFT_CONTACT_OBS_DIM
 	for rl_v in (raw_layers as Array):
 		if not (rl_v is Dictionary):
+			policy_load_error = "invalid_layer"
 			return {}
 		var rl := rl_v as Dictionary
 		var in_v := _val_int_key(rl, "in_dim", 1)
 		var out_v := _val_int_key(rl, "out_dim", 1)
 		if not in_v["ok"] or not out_v["ok"]:
+			policy_load_error = "layer_dim_mismatch"
 			return {}
 		var in_dim := int(in_v["value"])
 		var out_dim := int(out_v["value"])
 		if in_dim != expected_in or in_dim > MAX_POLICY_LAYER_DIM or out_dim > MAX_POLICY_LAYER_DIM:
+			policy_load_error = "layer_dim_mismatch"
 			return {}
 		if typeof(rl.get("activation", null)) != TYPE_STRING:
+			policy_load_error = "unsupported_activation"
 			return {}
 		var act := str(rl["activation"]).strip_edges().to_lower()
 		if act != "tanh" and act != "relu" and act != "linear":
+			policy_load_error = "unsupported_activation"
 			return {}
 		var weights := _decode_f32_b64_packed(rl.get("weight_f32_b64", null), out_dim * in_dim)
 		var biases := _decode_f32_b64_packed(rl.get("bias_f32_b64", null), out_dim)
 		if weights.size() != out_dim * in_dim or biases.size() != out_dim:
+			policy_load_error = "invalid_layer_weights"
 			return {}
 		compiled_layers.append({
 			"in_dim": in_dim,
@@ -650,20 +692,24 @@ func _validate_and_compile_policy_entry(
 		})
 		expected_in = out_dim
 	if expected_in != action_dim:
+		policy_load_error = "layer_dim_mismatch"
 		return {}
 
 	# Strictly validate training_provenance and eval_metrics types & finiteness
 	var raw_prov: Variant = entry.get("training_provenance", null)
 	if not (raw_prov is Dictionary):
+		policy_load_error = "invalid_training_provenance"
 		return {}
 	var prov_d := raw_prov as Dictionary
 	for req_s in ["backend", "algorithm", "trained_at_utc"]:
 		if typeof(prov_d.get(req_s, null)) != TYPE_STRING or str(prov_d[req_s]).strip_edges().is_empty():
+			policy_load_error = "invalid_training_provenance"
 			return {}
 	var v_seed := _val_int_key(prov_d, "seed", 0)
 	var v_iters := _val_int_key(prov_d, "iterations", 1)
 	var v_roll := _val_int_key(prov_d, "rollouts", 1)
 	if not v_seed["ok"] or not v_iters["ok"] or not v_roll["ok"]:
+		policy_load_error = "invalid_training_provenance"
 		return {}
 	var clean_prov := {
 		"backend": str(prov_d["backend"]).strip_edges(),
@@ -676,12 +722,15 @@ func _validate_and_compile_policy_entry(
 
 	var raw_em: Variant = entry.get("eval_metrics", null)
 	if not (raw_em is Dictionary):
+		policy_load_error = "invalid_eval_metrics"
 		return {}
 	var em_d := raw_em as Dictionary
 	if typeof(em_d.get("all_finite", null)) != TYPE_BOOL or not bool(em_d["all_finite"]):
+		policy_load_error = "invalid_eval_metrics"
 		return {}
 	var v_haz := _val_int_key(em_d, "neural_hazards_nominal_suite", 0)
 	if not v_haz["ok"]:
+		policy_load_error = "invalid_eval_metrics"
 		return {}
 	var clean_em := {
 		"all_finite": true,
@@ -699,6 +748,7 @@ func _validate_and_compile_policy_entry(
 	]:
 		var nv := _val_num_key(em_d, num_k, -1e6, 1e6)
 		if not nv["ok"]:
+			policy_load_error = "invalid_eval_metrics"
 			return {}
 		clean_em[num_k] = float(nv["value"])
 
@@ -732,9 +782,36 @@ func is_active_policy_available() -> bool:
 	return true
 
 
+func get_active_policy_error() -> String:
+	if is_active_policy_available():
+		return ""
+	if _remote_policy_known and not _remote_policy_loaded and not _remote_policy_error.is_empty():
+		return _remote_policy_error
+	return policy_load_error
+
+
 func get_bench_policy_json(bench_id: String) -> String:
 	var clean := bench_id.strip_edges()
-	return str(_policy_json_by_bench.get(clean, ""))
+	if not _policy_wire_entries.has(clean):
+		return ""
+	if not _policy_json_by_bench.has(clean):
+		var wire_entry: Dictionary = _policy_wire_entries[clean] as Dictionary
+		# Canonical living-settlement-sim/soft-contact-policy/1 envelope (single wire dialect)
+		var canonical_payload := {
+			"schema": SOFT_CONTACT_POLICY_SCHEMA,
+			"mujoco_version": "4.1.0",
+			"obs_dim": SOFT_CONTACT_OBS_DIM,
+			"policy_frame_skip": int(wire_entry.get("policy_frame_skip", DEFAULT_POLICY_FRAME_SKIP)),
+			"simulation_only": true,
+			"physical_operation_authorized": false,
+			"clinical_or_pediatric_authorized": false,
+			"manufacturing_release": false,
+			"policies": {
+				clean: wire_entry,
+			},
+		}
+		_policy_json_by_bench[clean] = JSON.stringify(canonical_payload)
+	return str(_policy_json_by_bench[clean])
 
 
 func get_active_policy_id() -> String:
@@ -747,40 +824,54 @@ func get_active_policy_id() -> String:
 
 func get_bench_policy_summary(bench_id: String) -> Dictionary:
 	var clean := bench_id.strip_edges()
+	var available := has_bench_policy(clean) and (clean != active_bench_id or not _remote_policy_known or _remote_policy_loaded)
+	var err_code := "" if available else (
+		_remote_policy_error if (clean == active_bench_id and _remote_policy_known and not _remote_policy_loaded and not _remote_policy_error.is_empty()) else policy_load_error
+	)
+	var cache_key := "%s|%s|%s" % [clean, "1" if available else "0", err_code]
+	if _policy_summary_cache.has(cache_key):
+		return (_policy_summary_cache[cache_key] as Dictionary)
+
 	var spec: Dictionary = _benches.get(clean, {}) as Dictionary
 	var bench_title := str(spec.get("title", clean))
-	var available := has_bench_policy(clean) and (clean != active_bench_id or not _remote_policy_known or _remote_policy_loaded)
+	var summary_dict: Dictionary
 	if not available:
-		return {
+		var reason_clause := " (%s)" % err_code if not err_code.is_empty() else ""
+		summary_dict = {
 			"loaded": false,
 			"policy_id": "",
-			"text": "No validated neural policy loaded for %s (Manual Baseline active; simulation only)." % bench_title,
+			"policy_error": err_code,
+			"text": "No validated neural policy loaded for %s%s." % [bench_title, reason_clause],
 		}
-	var pol := _policies[clean] as Dictionary
-	var em: Dictionary = pol.get("eval_metrics", {}) as Dictionary
-	var prov: Dictionary = pol.get("training_provenance", {}) as Dictionary
-	var pid := str(pol.get("policy_id", ""))
-	var nom_f := float(spec.get("nominal_command_n", 4.0))
-	var base_pk := float(em.get("baseline_nominal_peak_n", 0.0))
-	var neur_pk := float(em.get("neural_nominal_peak_n", 0.0))
-	var base_ov := float(em.get("baseline_nominal_overshoot_pct", 0.0))
-	var neur_ov := float(em.get("neural_nominal_overshoot_pct", 0.0))
-	var rollouts := int(prov.get("rollouts", 0))
-	var summary_text := (
-		"%s (Colab MuJoCo 4.1.0, %d rollouts, at %.1f N nominal): "
-		+ "baseline peak %.2f N (+%.1f%% overshoot) -> neural %.2f N (+%.1f%% overshoot). "
-		+ "Simulation-only hobby policy; no clinical, pediatric, or physical hardware authorization."
-	) % [pid, rollouts, nom_f, base_pk, base_ov, neur_pk, neur_ov]
-	return {
-		"loaded": true,
-		"policy_id": pid,
-		"xml_sha256": str(pol.get("xml_sha256", "")),
-		"simulation_only": true,
-		"physical_operation_authorized": false,
-		"training_provenance": prov.duplicate(true),
-		"eval_metrics": em.duplicate(true),
-		"text": summary_text,
-	}
+	else:
+		var pol := _policies[clean] as Dictionary
+		var em: Dictionary = pol.get("eval_metrics", {}) as Dictionary
+		var prov: Dictionary = pol.get("training_provenance", {}) as Dictionary
+		var pid := str(pol.get("policy_id", ""))
+		var nom_f := float(spec.get("nominal_command_n", 4.0))
+		var base_pk := float(em.get("baseline_nominal_peak_n", 0.0))
+		var neur_pk := float(em.get("neural_nominal_peak_n", 0.0))
+		var base_ov := float(em.get("baseline_nominal_overshoot_pct", 0.0))
+		var neur_ov := float(em.get("neural_nominal_overshoot_pct", 0.0))
+		var rollouts := int(prov.get("rollouts", 0))
+		var summary_text := (
+			"%s (Colab MuJoCo 4.1.0, %d rollouts, at %.1f N nominal): "
+			+ "baseline peak %.2f N (+%.1f%% overshoot) -> neural %.2f N (+%.1f%% overshoot). "
+			+ "Simulation-only hobby policy; no clinical, pediatric, or physical hardware authorization."
+		) % [pid, rollouts, nom_f, base_pk, base_ov, neur_pk, neur_ov]
+		summary_dict = {
+			"loaded": true,
+			"policy_id": pid,
+			"policy_error": "",
+			"xml_sha256": str(pol.get("xml_sha256", "")),
+			"simulation_only": true,
+			"physical_operation_authorized": false,
+			"training_provenance": prov.duplicate(true),
+			"eval_metrics": em.duplicate(true),
+			"text": summary_text,
+		}
+	_policy_summary_cache[cache_key] = summary_dict
+	return summary_dict
 
 
 func set_control_mode(p_mode: String) -> Dictionary:
@@ -795,19 +886,19 @@ func set_control_mode(p_mode: String) -> Dictionary:
 		return {
 			"ok": false,
 			"error": "policy_unavailable",
+			"policy_error": get_active_policy_error(),
 			"control_mode": control_mode,
 		}
 	control_mode = clean
-	control_mode_epoch += 1
 	if clean != "neural_policy":
 		_neural_ctrl_held = false
 	return {
 		"ok": true,
 		"error": "",
 		"control_mode": control_mode,
-		"control_mode_epoch": control_mode_epoch,
 		"policy_loaded": is_active_policy_available(),
 		"policy_id": get_active_policy_id(),
+		"policy_error": get_active_policy_error(),
 	}
 
 
@@ -1197,6 +1288,7 @@ func apply_external_snapshot(
 	var next_remote_known := _remote_policy_known
 	var next_remote_loaded := _remote_policy_loaded
 	var next_remote_pid := _remote_policy_id
+	var next_remote_err := _remote_policy_error
 	if snapshot.has("policy_loaded"):
 		if typeof(snapshot["policy_loaded"]) != TYPE_BOOL:
 			return {"ok": false, "error": "invalid_policy_loaded"}
@@ -1204,6 +1296,20 @@ func apply_external_snapshot(
 		next_remote_loaded = bool(snapshot["policy_loaded"])
 		if not next_remote_loaded:
 			next_remote_pid = ""
+		else:
+			next_remote_err = ""
+	elif next_backend == "analytical_soft_contact":
+		next_remote_known = false
+		next_remote_loaded = false
+		next_remote_pid = ""
+		next_remote_err = ""
+	else:
+		# Mixed-version fail-closed: remote backend omitting policy_loaded cannot run neural_policy.
+		next_remote_known = true
+		next_remote_loaded = false
+		next_remote_pid = ""
+		next_remote_err = "remote_policy_status_absent"
+
 	if snapshot.has("policy_id"):
 		if typeof(snapshot["policy_id"]) != TYPE_STRING:
 			return {"ok": false, "error": "invalid_policy_id"}
@@ -1212,28 +1318,24 @@ func apply_external_snapshot(
 			return {"ok": false, "error": "invalid_policy_id"}
 		next_remote_pid = cand_pid if (not next_remote_known or next_remote_loaded) else ""
 
+	if snapshot.has("policy_error"):
+		if typeof(snapshot["policy_error"]) != TYPE_STRING:
+			return {"ok": false, "error": "invalid_policy_error"}
+		var cand_err := str(snapshot["policy_error"]).strip_edges()
+		if _is_printable_ascii_str(cand_err, false) and cand_err.length() <= 160:
+			next_remote_err = cand_err
+
 	var effective_pol_avail := has_bench_policy(active_bench_id) and (not next_remote_known or next_remote_loaded)
 
-	var snap_mode_epoch := -1
-	if snapshot.has("control_mode_epoch"):
-		var ep_v := _val_int_val(snapshot["control_mode_epoch"], 0)
-		if not ep_v["ok"]:
-			return {"ok": false, "error": "invalid_control_mode_epoch"}
-		snap_mode_epoch = int(ep_v["value"])
-
-	var next_control_mode := control_mode
-	if not effective_pol_avail:
-		next_control_mode = "manual_baseline"
-	elif snapshot.has("control_mode"):
+	# Validate snapshot control_mode if supplied, but keep control_mode operator-owned (never let
+	# in-flight telemetry revert a fresh toggle; only demote fail-closed when policy is unavailable).
+	if snapshot.has("control_mode"):
 		if typeof(snapshot["control_mode"]) != TYPE_STRING:
 			return {"ok": false, "error": "invalid_control_mode"}
 		var cand_mode := str(snapshot["control_mode"]).strip_edges()
 		if not VALID_CONTROL_MODES.has(cand_mode):
 			return {"ok": false, "error": "invalid_control_mode"}
-		# Ignore stale in-flight snapshots from an older control_mode_epoch so Play-mode
-		# frames cannot overwrite a fresh operator mode toggle.
-		if snap_mode_epoch < 0 or snap_mode_epoch >= control_mode_epoch:
-			next_control_mode = cand_mode
+	var next_control_mode := control_mode if effective_pol_avail else "manual_baseline"
 
 	var explicit_hazard := false
 	if snapshot.has("hazard_triggered"):
@@ -1272,6 +1374,8 @@ func apply_external_snapshot(
 	_remote_policy_known = next_remote_known
 	_remote_policy_loaded = next_remote_loaded
 	_remote_policy_id = next_remote_pid
+	_remote_policy_error = next_remote_err
+	_policy_summary_cache.clear()
 	control_mode = next_control_mode
 	worker_started = next_worker_started
 	mujoco_version = next_version
@@ -1404,7 +1508,7 @@ func step_analytical(
 	indentation_mm = maxf(0.0, _disp_m * 1000.0)
 	contact_pressure_kpa = (contact_force_n / area_m2) / 1000.0
 
-	var in_contact := (target_force_n > 0.05) and (cmd_force > 0.01) and (contact_force_n > 0.01 or _disp_m > 1e-6)
+	var in_contact := (cmd_force > 0.01) and (contact_force_n > 0.01 or _disp_m > 1e-6)
 	if in_contact:
 		ncon = _reference_contact_count(spec)
 	else:
@@ -1539,6 +1643,7 @@ func get_state_summary() -> Dictionary:
 		"control_mode": eff_mode,
 		"policy_loaded": pol_loaded,
 		"policy_id": get_active_policy_id(),
+		"policy_error": get_active_policy_error(),
 		"policy_provenance": get_bench_policy_summary(active_bench_id),
 		"sidecar_url": sidecar_url,
 		"worker_started": worker_started,

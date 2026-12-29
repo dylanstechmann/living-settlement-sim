@@ -1572,19 +1572,23 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: diaper neural_policy WASM expected safe contact & gantry tracking > 50mm, got ${JSON.stringify(diaperNeurSc)}`
     );
 
-    // resetSoftContactBench under neural_policy clears peak/stepCount while preserving neural_policy
-    await page.evaluate(() => window.__LIVING_SETTLEMENT__.resetSoftContactBench());
+    // resetSoftContactBench under neural_policy clears worker state & stepping 25 substeps proves worker retained neural_policy
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.resetSoftContactBench();
+      window.__LIVING_SETTLEMENT__.stepSoftContact(25);
+    });
     const stateResetNeural = await waitForSoftContactState(
       (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
         st.softContactState.benchId === 'diaper_soft_actuator_bench' &&
         st.softContactState.controlMode === 'neural_policy' &&
-        Number(st.softContactState.stepCount) === 0 &&
-        Number(st.softContactState.peakForceN) < 0.05,
-      'diaper_soft_actuator_bench reset under neural_policy'
+        Number(st.softContactState.stepCount) === 25,
+      'diaper_soft_actuator_bench reset + 25-step worker verification under neural_policy'
     );
     assert(
-      stateResetNeural.softContactState.controlMode === 'neural_policy',
-      'Pass C: resetSoftContactBench must preserve neural_policy mode'
+      stateResetNeural.softContactState.controlMode === 'neural_policy' &&
+        Number(stateResetNeural.softContactState.stepCount) === 25,
+      'Pass C: resetSoftContactBench + stepSoftContact(25) must preserve neural_policy on worker'
     );
 
     // Swap live to drone_fixture_assembly_bench (nu=3) while keeping neural_policy active
@@ -1612,30 +1616,50 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: drone neural_policy WASM peak expected in (3.0, 12.0) N with zero fault, got ${JSON.stringify(droneNeurSc)}`
     );
 
-    // Save/7 round-trip + cold-start stepSoftContact() in neural_policy mode (proves worker_started=false loads policy)
-    const neuralSaveJson = await page.evaluate(() => window.__LIVING_SETTLEMENT__.exportSaveJson());
-    await page.evaluate((payload) => {
+    // Non-vacuous cold-start save/7 check: zero step_count & set backend=analytical before loadSaveJson,
+    // verify workerStarted === false && stepCount === 0 synchronously, then stepSoftContact(25) and wait
+    // for a real worker reply (backend === 'mujoco_wasm_worker' && stepCount === 25 && neural_policy).
+    const rawNeuralSave = await page.evaluate(() => window.__LIVING_SETTLEMENT__.exportSaveJson());
+    const coldSaveObj = JSON.parse(rawNeuralSave);
+    coldSaveObj.soft_contact.backend_mode = 'analytical_soft_contact';
+    coldSaveObj.soft_contact.step_count = 0;
+    coldSaveObj.soft_contact.sim_time_s = 0.0;
+    coldSaveObj.soft_contact.ncon = 0;
+    coldSaveObj.soft_contact.contact_force_n = 0.0;
+    coldSaveObj.soft_contact.peak_force_n = 0.0;
+    const coldPreState = await page.evaluate((payload) => {
       window.__LIVING_SETTLEMENT__.loadSaveJson(payload);
+      return window.__LIVING_SETTLEMENT__.getState().softContactState;
+    }, JSON.stringify(coldSaveObj));
+    assert(
+      coldPreState.workerStarted === false &&
+        Number(coldPreState.stepCount) === 0 &&
+        coldPreState.controlMode === 'neural_policy',
+      `Pass C: cold save/7 load expected workerStarted=false stepCount=0 controlMode=neural_policy, got ${JSON.stringify(coldPreState)}`
+    );
+    await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.setSoftContactCommand(10.0, 0.5, 1.0, 0.0);
       window.__LIVING_SETTLEMENT__.stepSoftContact(25);
-    }, neuralSaveJson);
+    });
     const stateColdNeural = await waitForSoftContactState(
       (st) =>
         st.softContactState.backend === 'mujoco_wasm_worker' &&
+        st.softContactState.workerStarted === true &&
         st.softContactState.benchId === 'drone_fixture_assembly_bench' &&
         st.softContactState.controlMode === 'neural_policy' &&
         st.softContactState.policyLoaded === true &&
         st.softContactState.policyId === 'drone_fixture_assembly_bench_mlp_v1' &&
-        Number(st.softContactState.stepCount) >= 25,
-      'cold-start stepSoftContact after save/7 load in neural_policy'
+        Number(st.softContactState.stepCount) === 25,
+      'cold-start stepSoftContact(25) after save/7 load in neural_policy'
     );
     assert(
       stateColdNeural.softContactState.controlMode === 'neural_policy' &&
-        stateColdNeural.softContactState.policyLoaded === true,
+        stateColdNeural.softContactState.policyLoaded === true &&
+        Number(stateColdNeural.softContactState.stepCount) === 25,
       `Pass C: cold-start stepSoftContact after save/7 load lost neural_policy: ${JSON.stringify(stateColdNeural.softContactState)}`
     );
 
-    // Restore bioprint_gripper_bench + manual_baseline and verify 90 N overload still faults (manual re-engaged)
+    // Restore bioprint_gripper_bench + manual_baseline and verify 90 N overload still faults in WASM
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.setSoftContactControlMode('manual_baseline');
       window.__LIVING_SETTLEMENT__.selectSoftContactBench('bioprint_gripper_bench');
@@ -1645,6 +1669,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     });
     const stateManualReengaged = await waitForSoftContactState(
       (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
         st.softContactState.benchId === 'bioprint_gripper_bench' &&
         st.softContactState.controlMode === 'manual_baseline' &&
         st.softContactState.faultActive === true &&

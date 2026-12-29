@@ -2,12 +2,16 @@
 'use strict';
 
 /**
- * Node parity and fail-closed verification suite for web/mujoco-worker.js.
+ * Node parity and fail-closed verification suite for web/mujoco-worker.js & web/index.html.
  *
  * Loads web/mujoco-worker.js directly in a sandboxed VM context with a minimal
- * MuJoCo WASM stub and real SubtleCrypto SHA-256 so every message handler
- * (loadAnthro, loadPolicy, registerUploadedPolicy, anthroPhysics) is exercised
- * end-to-end against the real bundled smoke_untrained.json fixture.
+ * MuJoCo WASM stub and real SubtleCrypto SHA-256 so both:
+ *   1. Anthro-01 Motor Lab handlers (loadAnthro, loadPolicy, registerUploadedPolicy,
+ *      anthroPhysics, resetAnthro) against project/data/anthro/policies/smoke_untrained.json
+ *   2. Soft-Contact Focus Bench handlers (loadBench, setCommand, stepBench, resetBench,
+ *      parseSoftContactPolicy, buildSoftContactObs, evaluateSoftContactPolicy) against
+ *      project/data/soft-contact-benches.json and project/data/soft-contact-policies.json
+ * are exercised end-to-end with < 1e-5 Float32 parity and fail-closed security checks.
  */
 
 const assert = require('node:assert/strict');
@@ -637,17 +641,23 @@ async function runTests() {
     'soft-contact-policies.json uses expected schema'
   );
 
+  const makeCanonicalBenchBundle = (bid, entryOverride = null) => ({
+    schema: scPoliciesDoc.schema,
+    mujoco_version: scPoliciesDoc.mujoco_version,
+    obs_dim: scPoliciesDoc.obs_dim,
+    policy_frame_skip: scPoliciesDoc.policy_frame_skip,
+    simulation_only: true,
+    physical_operation_authorized: false,
+    clinical_or_pediatric_authorized: false,
+    manufacturing_release: false,
+    policies: {
+      [bid]: clonePolicy(entryOverride || scPoliciesDoc.policies[bid]),
+    },
+  });
+
   for (const [bid, spec] of Object.entries(benchesById)) {
     const entry = scPoliciesDoc.policies[bid];
-    const singlePayload = {
-      schema: scPoliciesDoc.schema,
-      mujoco_version: scPoliciesDoc.mujoco_version,
-      simulation_only: scPoliciesDoc.simulation_only,
-      physical_operation_authorized: scPoliciesDoc.physical_operation_authorized,
-      clinical_or_pediatric_authorized: scPoliciesDoc.clinical_or_pediatric_authorized,
-      manufacturing_release: scPoliciesDoc.manufacturing_release,
-      ...entry,
-    };
+    const singlePayload = makeCanonicalBenchBundle(bid);
     const parsed = parseSoftContactPolicy(
       JSON.stringify(singlePayload),
       bid,
@@ -670,30 +680,23 @@ async function runTests() {
 
   // Fail-closed soft-contact policy mutations (Review Focus #1)
   const bioSpec = benchesById.bioprint_gripper_bench;
-  const bioBasePayload = {
-    schema: scPoliciesDoc.schema,
-    mujoco_version: scPoliciesDoc.mujoco_version,
-    simulation_only: true,
-    physical_operation_authorized: false,
-    clinical_or_pediatric_authorized: false,
-    manufacturing_release: false,
-    ...scPoliciesDoc.policies.bioprint_gripper_bench,
-  };
+  const bioBasePayload = makeCanonicalBenchBundle('bioprint_gripper_bench');
   const scFailCases = [
     ['wrong schema', (p) => { p.schema = 'wrong/1'; }],
-    ['wrong xml_sha256', (p) => { p.xml_sha256 = '0'.repeat(64); }],
-    ['wrong bench_id', (p) => { p.bench_id = 'drone_fixture_assembly_bench'; }],
-    ['wrong action_dim', (p) => { p.action_dim = 3; }],
-    ['wrong obs_dim', (p) => { p.obs_dim = 12; }],
+    ['wrong xml_sha256', (p) => { p.policies.bioprint_gripper_bench.xml_sha256 = '0'.repeat(64); }],
+    ['wrong bench_id', (p) => { p.policies.bioprint_gripper_bench.bench_id = 'drone_fixture_assembly_bench'; }],
+    ['wrong action_dim', (p) => { p.policies.bioprint_gripper_bench.action_dim = 3; }],
+    ['wrong obs_dim', (p) => { p.policies.bioprint_gripper_bench.obs_dim = 12; }],
     ['simulation_only=false', (p) => { p.simulation_only = false; }],
     ['physical_operation_authorized=true', (p) => { p.physical_operation_authorized = true; }],
     ['clinical_or_pediatric_authorized=true', (p) => { p.clinical_or_pediatric_authorized = true; }],
     ['manufacturing_release=true', (p) => { p.manufacturing_release = true; }],
-    ['action_low >= action_high', (p) => { p.action_low = [30.0, 0.0]; }],
+    ['action_low >= action_high', (p) => { p.policies.bioprint_gripper_bench.action_low = [30.0, 0.0]; }],
     ['non-finite bias', (p) => {
-      const nanBuf = Buffer.alloc(4 * p.layers[0].out_dim);
+      const e = p.policies.bioprint_gripper_bench;
+      const nanBuf = Buffer.alloc(4 * e.layers[0].out_dim);
       nanBuf.writeFloatLE(NaN, 0);
-      p.layers[0].bias_f32_b64 = nanBuf.toString('base64');
+      e.layers[0].bias_f32_b64 = nanBuf.toString('base64');
     }],
   ];
   for (const [label, mutate] of scFailCases) {
@@ -757,15 +760,7 @@ async function runTests() {
 
   // Swap to drone_fixture_assembly_bench (nu=3) under neural_policy -> clean rebind
   const droneSpec = benchesById.drone_fixture_assembly_bench;
-  const dronePayload = {
-    schema: scPoliciesDoc.schema,
-    mujoco_version: scPoliciesDoc.mujoco_version,
-    simulation_only: true,
-    physical_operation_authorized: false,
-    clinical_or_pediatric_authorized: false,
-    manufacturing_release: false,
-    ...scPoliciesDoc.policies.drone_fixture_assembly_bench,
-  };
+  const dronePayload = makeCanonicalBenchBundle('drone_fixture_assembly_bench');
   const snapDroneLoad = await sendBenchAndWaitSnapshot({
     type: 'loadBench',
     benchId: 'drone_fixture_assembly_bench',
@@ -795,9 +790,9 @@ async function runTests() {
     'stepBench runs neural_policy cleanly on drone_fixture_assembly_bench (nu=3)'
   );
 
-  // Tampered policy JSON on loadBench fails closed to manual_baseline without crashing loadBench
+  // Tampered policy JSON on loadBench fails closed with explicit policy_error without crashing loadBench
   const tamperedPayload = clonePolicy(bioBasePayload);
-  tamperedPayload.xml_sha256 = 'f'.repeat(64);
+  tamperedPayload.policies.bioprint_gripper_bench.xml_sha256 = 'f'.repeat(64);
   const snapTamperedLoad = await sendBenchAndWaitSnapshot({
     type: 'loadBench',
     benchId: 'bioprint_gripper_bench',
@@ -808,8 +803,22 @@ async function runTests() {
   ok(
     snapTamperedLoad.policy_loaded === false &&
       snapTamperedLoad.policy_id === '' &&
+      snapTamperedLoad.policy_error === 'xml_sha256_mismatch' &&
       snapTamperedLoad.control_mode === 'manual_baseline',
-    'tampered policyJson on loadBench fails closed without crashing bench load'
+    'tampered policyJson on loadBench fails closed with policy_error=xml_sha256_mismatch without crashing'
+  );
+  // Oversized sentinel also records policy_too_large cleanly
+  const snapOversizedLoad = await sendBenchAndWaitSnapshot({
+    type: 'loadBench',
+    benchId: 'bioprint_gripper_bench',
+    xmlText: bioSpec.mjcf_xml,
+    specJson: JSON.stringify(bioSpec),
+    policyJson: '',
+    policyOversized: true,
+  });
+  ok(
+    snapOversizedLoad.policy_loaded === false && snapOversizedLoad.policy_error === 'policy_too_large',
+    'oversized policyJson records policy_error=policy_too_large cleanly'
   );
   const snapFallbackStep = await sendBenchAndWaitSnapshot({
     type: 'stepBench',
@@ -852,14 +861,20 @@ async function runTests() {
   );
 
   // Fail-closed on empty/invalid expectedXmlSha256 or expectedNu <= 0
+  const mutateBioEntry = (fn) => {
+    const p = clonePolicy(bioBasePayload);
+    fn(p.policies.bioprint_gripper_bench, p);
+    return JSON.stringify(p);
+  };
   for (const [label, args] of [
     ['empty expectedXmlSha256', [JSON.stringify(bioBasePayload), 'bioprint_gripper_bench', '', 2]],
     ['zero expectedNu', [JSON.stringify(bioBasePayload), 'bioprint_gripper_bench', bioSpec.xml_sha256, 0]],
     ['oversized JSON (> 128 KiB)', [' '.repeat(131073), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
-    ['non-ASCII disclaimer', [JSON.stringify({ ...clonePolicy(bioBasePayload), extra: 'bad\u2014dash' }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
-    ['obs_std <= 0', [JSON.stringify({ ...clonePolicy(bioBasePayload), obs_std: new Array(14).fill(0) }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
-    ['extreme action_high (1e38)', [JSON.stringify({ ...clonePolicy(bioBasePayload), action_high: [1e38, 1e38] }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
-    ['extreme obs_clip (1e38)', [JSON.stringify({ ...clonePolicy(bioBasePayload), obs_clip: 1e38 }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
+    ['non-ASCII disclaimer', [mutateBioEntry((_e, r) => { r.extra = 'bad\u2014dash'; }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
+    ['obs_std <= 0', [mutateBioEntry((e) => { e.obs_std = new Array(14).fill(0); }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
+    ['extreme obs_mean (1e35)', [mutateBioEntry((e) => { e.obs_mean = new Array(14).fill(1e35); }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
+    ['extreme action_high (1e38)', [mutateBioEntry((e) => { e.action_high = [1e38, 1e38]; }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
+    ['extreme obs_clip (1e38)', [mutateBioEntry((e) => { e.obs_clip = 1e38; }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
   ]) {
     let failed = false;
     try {
@@ -938,11 +953,12 @@ async function runTests() {
   ok(
     snapNoCryptoPolicy.control_mode === 'manual_baseline' &&
       snapNoCryptoPolicy.policy_loaded === false &&
+      snapNoCryptoPolicy.policy_error.length > 0 &&
       !noCryptoHarness.messages.some((m) => m && m.type === 'error'),
-    'loadBench with policyJson and missing crypto.subtle fails closed to manual_baseline without worker error'
+    'loadBench with policyJson and missing crypto.subtle fails closed with policy_error without worker error'
   );
 
-  // Control mode single source of truth + data.ctrl + policyFrameSkip chunk invariance + diaper + resetBench
+  // Control mode single source of truth + non-tautological policyFrameSkip chunk hold + setCommand + diaper + resetBench
   harness.fakeMujoco.stepCtrlLog.length = 0;
   const snapBioNeuralLoad = await sendBenchAndWaitSnapshot({
     type: 'loadBench',
@@ -956,7 +972,9 @@ async function runTests() {
     snapBioNeuralLoad.control_mode === 'neural_policy' && snapBioNeuralLoad.policy_loaded === true,
     'loadBench honors initial controlMode=neural_policy'
   );
-  // Step omitting controlMode -> MUST stay neural_policy (not revert to lastCommand.controlMode)
+  // Step chunk 1 (steps 0,1,2) at 4.0 N, then chunk 2 (steps 3,4,5) at 10.0 N (omitting controlMode):
+  // Non-tautological proof: steps 3 & 4 MUST hold the 4.0 N action across the chunk boundary,
+  // and step 5 (stepCount % 5 === 0) MUST switch to the distinct 10.0 N neural action!
   const snapChunk1 = await sendBenchAndWaitSnapshot({
     type: 'stepBench',
     benchId: 'bioprint_gripper_bench',
@@ -969,7 +987,7 @@ async function runTests() {
   const snapChunk2 = await sendBenchAndWaitSnapshot({
     type: 'stepBench',
     benchId: 'bioprint_gripper_bench',
-    targetForceN: 4.0,
+    targetForceN: 10.0,
     positionMm: 0.0,
     speed: 0.5,
     compliance: 1.0,
@@ -979,15 +997,60 @@ async function runTests() {
     snapChunk1.control_mode === 'neural_policy' && snapChunk2.control_mode === 'neural_policy',
     'stepBench omitting controlMode preserves loadBench neural_policy'
   );
-  const expectedCtrl0 = evaluateSoftContactPolicy(
+  const expectedCtrl4N = evaluateSoftContactPolicy(
     canonicalParsed,
     buildSoftContactObs({ qpos: [0, 0, 0], qvel: [0, 0, 0] }, 0, 0, 4.0, 0.0, 1.0, 0.5)
   );
+  const expectedCtrl10N = evaluateSoftContactPolicy(
+    canonicalParsed,
+    buildSoftContactObs({ qpos: [0, 0, 0], qvel: [0, 0, 0] }, 0, 0, 10.0, 0.0, 1.0, 0.5)
+  );
   ok(
-    harness.fakeMujoco.stepCtrlLog.length === 6 &&
-      Math.abs(harness.fakeMujoco.stepCtrlLog[0][0] - expectedCtrl0[0]) < 1e-5 &&
-      Math.abs(harness.fakeMujoco.stepCtrlLog[3][0] - harness.fakeMujoco.stepCtrlLog[0][0]) < 1e-7,
-    'stepBench writes exact MLP action to data.ctrl and holds action across chunk boundary (step 3 held, not re-evaluated)'
+    Math.abs(expectedCtrl10N[0] - expectedCtrl4N[0]) > 0.1 &&
+      harness.fakeMujoco.stepCtrlLog.length === 6 &&
+      Math.abs(harness.fakeMujoco.stepCtrlLog[0][0] - expectedCtrl4N[0]) < 1e-5 &&
+      Math.abs(harness.fakeMujoco.stepCtrlLog[3][0] - expectedCtrl4N[0]) < 1e-5 &&
+      Math.abs(harness.fakeMujoco.stepCtrlLog[4][0] - expectedCtrl4N[0]) < 1e-5 &&
+      Math.abs(harness.fakeMujoco.stepCtrlLog[5][0] - expectedCtrl10N[0]) < 1e-5,
+    'stepBench holds 4.0 N action across chunk boundary (steps 3-4) and re-evaluates 10.0 N action at step 5'
+  );
+
+  // setCommand ignores mismatched benchId and updates active bench controlMode cleanly
+  await harness.sendRaw({
+    type: 'setCommand',
+    benchId: 'drone_fixture_assembly_bench',
+    targetForceN: 10.0,
+    positionMm: 0.0,
+    speed: 0.5,
+    compliance: 1.0,
+    controlMode: 'manual_baseline',
+  });
+  const snapAfterWrongBenchCmd = await sendBenchAndWaitSnapshot({
+    type: 'stepBench',
+    benchId: 'bioprint_gripper_bench',
+    substeps: 1,
+  });
+  ok(
+    snapAfterWrongBenchCmd.control_mode === 'neural_policy',
+    'setCommand targeting another benchId does not mutate active bench controlMode'
+  );
+  await harness.sendRaw({
+    type: 'setCommand',
+    benchId: 'bioprint_gripper_bench',
+    targetForceN: 4.0,
+    positionMm: 0.0,
+    speed: 0.5,
+    compliance: 1.0,
+    controlMode: 'manual_baseline',
+  });
+  const snapAfterActiveCmd = await sendBenchAndWaitSnapshot({
+    type: 'stepBench',
+    benchId: 'bioprint_gripper_bench',
+    substeps: 1,
+  });
+  ok(
+    snapAfterActiveCmd.control_mode === 'manual_baseline',
+    'setCommand for active bench updates controlMode cleanly'
   );
 
   // Swap to diaper_soft_actuator_bench with manual_baseline -> step omitting controlMode MUST stay manual_baseline
@@ -1037,11 +1100,52 @@ async function runTests() {
     'diaper_soft_actuator_bench neural_policy + resetBench preserves control_mode cleanly'
   );
 
-  // web/index.html bridge contract: setCommand & stepBench do not coerce omitted controlMode to manual_baseline
+  // Behavioral VM check on web/index.html __LIVING_SETTLEMENT_MUJOCO__ bridge methods
   const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'web', 'index.html'), 'utf8');
+  const startTok = 'const mujocoBridge = {';
+  const endTok = 'window.__LIVING_SETTLEMENT_MUJOCO__ = mujocoBridge;';
+  const sIdx = indexHtml.indexOf(startTok);
+  const eIdx = indexHtml.indexOf(endTok, sIdx);
+  ok(sIdx > 0 && eIdx > sIdx, 'located __LIVING_SETTLEMENT_MUJOCO__ bridge block in web/index.html');
+  const postedMsgs = [];
+  const bridgeWarnings = [];
+  const bridgeCtx = vm.createContext({
+    window: {},
+    Worker: function DummyWorker() {},
+    WebAssembly: {},
+    console: { warn: (m) => bridgeWarnings.push(String(m)), error: () => {} },
+    mujocoWorker: { postMessage: (m) => postedMsgs.push(m), terminate: () => {} },
+    mujocoWorkerFailed: false,
+    pendingMujocoCommand: null,
+    ensureSharedMujocoWorker: () => true,
+    anthroBridge: {},
+    safeMujocoCallback: () => {},
+    rejectAllAnthroPending: () => {},
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Error,
+  });
+  const bridgeSnippet = indexHtml.slice(sIdx, eIdx + endTok.length);
+  vm.runInContext(bridgeSnippet, bridgeCtx);
+  const mjBridge = bridgeCtx.window.__LIVING_SETTLEMENT_MUJOCO__;
+  mjBridge.loadBench('bioprint_gripper_bench', '<mujoco/>', '{}', 'x'.repeat(131073), 'neural_policy');
+  mjBridge.setCommand('bioprint_gripper_bench', 4.0, 0.0, 0.5, 1.0);
+  mjBridge.stepBench('bioprint_gripper_bench', 4.0, 0.0, 0.5, 1.0, 25);
   ok(
-    indexHtml.includes('controlMode: controlMode == null ? undefined : String(controlMode)'),
-    'web/index.html preserves omitted controlMode as undefined on setCommand/stepBench'
+    postedMsgs.length === 3 &&
+      postedMsgs[0].type === 'loadBench' &&
+      postedMsgs[0].policyJson === '' &&
+      postedMsgs[0].policyOversized === true &&
+      bridgeWarnings.some((w) => w.includes('exceeds 131072 B budget')) &&
+      postedMsgs[1].type === 'setCommand' &&
+      postedMsgs[1].controlMode === undefined &&
+      postedMsgs[2].type === 'stepBench' &&
+      postedMsgs[2].controlMode === undefined,
+    'web/index.html bridge preserves omitted controlMode as undefined on both setCommand & stepBench and flags oversized policyJson'
   );
 
   console.log(`PASS tools/test_policy_worker_parity.cjs (${passed} assertions)`);

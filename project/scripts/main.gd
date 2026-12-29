@@ -135,6 +135,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
       controlMode: "manual_baseline",
       policyLoaded: false,
       policyId: "",
+      policyError: "",
       policyProvenance: {},
       benchId: "bioprint_gripper_bench",
       activeBenchId: "bioprint_gripper_bench",
@@ -762,7 +763,8 @@ func _process(delta: float) -> void:
 		_soft_contact_play_accum += safe_dt
 		if _soft_contact_play_accum >= SOFT_CONTACT_PLAY_INTERVAL_S:
 			_soft_contact_play_accum = fmod(_soft_contact_play_accum, SOFT_CONTACT_PLAY_INTERVAL_S)
-			step_soft_contact(SOFT_CONTACT_PLAY_SUBSTEPS)
+			if mujoco_bridge == null or not mujoco_bridge.is_web_step_inflight():
+				step_soft_contact(SOFT_CONTACT_PLAY_SUBSTEPS)
 	else:
 		_soft_contact_play_accum = 0.0
 
@@ -2887,7 +2889,9 @@ func _build_bridge_soft_contact_state() -> Dictionary:
 	out["controlMode"] = str(raw.get("control_mode", "manual_baseline"))
 	out["policyLoaded"] = bool(raw.get("policy_loaded", false))
 	out["policyId"] = str(raw.get("policy_id", ""))
+	out["policyError"] = str(raw.get("policy_error", ""))
 	out["policyProvenance"] = raw.get("policy_provenance", {})
+	out.erase("policy_provenance")
 	out["benchId"] = str(raw.get("bench_id", "bioprint_gripper_bench"))
 	out["activeBenchId"] = str(raw.get("active_bench_id", "bioprint_gripper_bench"))
 	out["benchTitle"] = str(raw.get("bench_title", ""))

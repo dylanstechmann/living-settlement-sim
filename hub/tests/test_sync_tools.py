@@ -1995,6 +1995,7 @@ def test_soft_contact_scripts_pin_mujoco_version_matching_tools_lock() -> None:
         "soft_contact/verify_mjcf.py",
         "soft_contact/mujoco_sidecar.py",
         "soft_contact/verify_policies.py",
+        "soft_contact/test_sidecar.py",
         "soft_contact/train_soft_contact_policies.py",
     ):
         header = (repo_root / rel).read_text(encoding="ascii")[:400]

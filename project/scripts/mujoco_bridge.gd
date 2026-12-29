@@ -23,11 +23,21 @@ var _sidecar_http: HTTPRequest = null
 var _sidecar_busy: bool = false
 var _sidecar_epoch: int = 0
 var _inflight_sidecar_epoch: int = 0
+var _web_step_inflight: bool = false
+var _web_step_dispatched_ms: int = 0
 
 
 func _ready() -> void:
-	_ensure_adapter()
 	_refresh_web_capability()
+
+
+func is_web_step_inflight() -> bool:
+	if not _web_step_inflight:
+		return false
+	if Time.get_ticks_msec() - _web_step_dispatched_ms > 3000:
+		_web_step_inflight = false
+		return false
+	return true
 
 
 func _exit_tree() -> void:
@@ -75,6 +85,7 @@ func bind_sim(p_sim: SettlementSim) -> void:
 
 	worker_started = false
 	_web_worker_failed = false
+	_web_step_inflight = false
 	adapter.worker_started = false
 	_last_backend = adapter.backend_mode
 	status_message = DEFAULT_IDLE_STATUS
@@ -86,6 +97,7 @@ func sync_from_sim() -> void:
 	if sim == null:
 		return
 	_bump_sidecar_epoch()
+	_web_step_inflight = false
 	if sim.soft_contact == null:
 		sim.soft_contact = SoftContactSolverAdapter.new()
 	adapter = sim.soft_contact
@@ -104,8 +116,7 @@ func _load_bench_in_web_worker(mj_obj: Variant, target_id: String) -> bool:
 		xml,
 		spec_json,
 		policy_json,
-		adapter.control_mode,
-		adapter.control_mode_epoch
+		adapter.control_mode
 	)
 	return _js_call_succeeded(loaded)
 
@@ -124,6 +135,7 @@ func activate_bench(bench_id: String = "") -> Dictionary:
 			}
 
 	_bump_sidecar_epoch()
+	_web_step_inflight = false
 	var target_id := adapter.active_bench_id
 	if OS.has_feature("web"):
 		if _web_worker_failed:
@@ -166,6 +178,7 @@ func select_bench(bench_id: String) -> Dictionary:
 		}
 
 	_bump_sidecar_epoch()
+	_web_step_inflight = false
 	var target_id := adapter.active_bench_id
 	if OS.has_feature("web"):
 		if worker_started and not _web_worker_failed:
@@ -201,18 +214,20 @@ func set_command(
 func set_control_mode(mode: String) -> Dictionary:
 	_ensure_adapter()
 	var mode_res := adapter.set_control_mode(mode)
-	if bool(mode_res.get("ok", false)) and OS.has_feature("web") and worker_started and not _web_worker_failed:
-		var mj_obj: Variant = _get_web_mujoco_interface()
-		if mj_obj != null:
-			mj_obj.setCommand(
-				adapter.active_bench_id,
-				adapter.target_force_n,
-				adapter.command_position_mm,
-				adapter.actuator_speed,
-				adapter.pad_compliance,
-				adapter.control_mode,
-				adapter.control_mode_epoch
-			)
+	if bool(mode_res.get("ok", false)):
+		if OS.has_feature("web") and worker_started and not _web_worker_failed:
+			var mj_obj: Variant = _get_web_mujoco_interface()
+			if mj_obj != null:
+				mj_obj.setCommand(
+					adapter.active_bench_id,
+					adapter.target_force_n,
+					adapter.command_position_mm,
+					adapter.actuator_speed,
+					adapter.pad_compliance,
+					adapter.control_mode
+				)
+		elif _sidecar_busy:
+			_bump_sidecar_epoch()
 	var state := get_state()
 	state["ok"] = bool(mode_res.get("ok", false))
 	state["error"] = str(mode_res.get("error", ""))
@@ -252,10 +267,11 @@ func step_bench(steps: int = 25) -> Dictionary:
 						adapter.actuator_speed,
 						adapter.pad_compliance,
 						safe_steps,
-						adapter.control_mode,
-						adapter.control_mode_epoch
+						adapter.control_mode
 					)
 					if _js_call_succeeded(stepped):
+						_web_step_inflight = true
+						_web_step_dispatched_ms = Time.get_ticks_msec()
 						var pending_state := get_state()
 						pending_state["ok"] = true
 						pending_state["error"] = ""
@@ -275,7 +291,7 @@ func step_bench(steps: int = 25) -> Dictionary:
 			"pad_compliance": adapter.pad_compliance,
 			"actuator_speed": adapter.actuator_speed,
 		})
-		if posted and adapter.backend_mode == "local_mujoco_sidecar":
+		if posted or (_sidecar_busy and adapter.backend_mode == "local_mujoco_sidecar"):
 			var sidecar_state := get_state()
 			sidecar_state["ok"] = true
 			sidecar_state["error"] = ""
@@ -296,6 +312,7 @@ func step_bench(steps: int = 25) -> Dictionary:
 func reset_bench() -> Dictionary:
 	_ensure_adapter()
 	_bump_sidecar_epoch()
+	_web_step_inflight = false
 	adapter.reset_bench(hazards)
 
 	var target_id := adapter.active_bench_id
@@ -482,7 +499,8 @@ func _wire_web_callbacks() -> void:
 
 
 func _on_js_snapshot(js_args: Array) -> void:
-	if js_args.is_empty():
+	_web_step_inflight = false
+	if not worker_started or js_args.is_empty():
 		return
 	var raw := str(js_args[0]).strip_edges()
 	if raw.is_empty():
@@ -514,6 +532,7 @@ func _on_js_backend_state(js_args: Array) -> void:
 
 
 func _on_js_error(js_args: Array) -> void:
+	_web_step_inflight = false
 	_web_worker_failed = true
 	var err_text := str(js_args[0]).strip_edges() if js_args.size() > 0 else "worker_error"
 	_fallback_to_analytical("WASM fallback (%s)" % err_text)
@@ -530,6 +549,8 @@ func _request_sidecar_post(endpoint: String, body_dict: Dictionary) -> bool:
 		_sidecar_http = HTTPRequest.new()
 		_sidecar_http.name = "SidecarHTTPRequest"
 		_sidecar_http.timeout = 2.0
+		_sidecar_http.max_redirects = 0
+		_sidecar_http.body_size_limit = 65536
 		add_child(_sidecar_http)
 		_sidecar_http.request_completed.connect(_on_sidecar_http_completed)
 

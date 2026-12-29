@@ -18,7 +18,10 @@ Produces pure-ASCII `project/data/soft-contact-policies.json` (`<= 128 KiB`), ve
 against `soft_contact/verify_policies.py` before writing.
 
 Usage:
-  uv run soft_contact/train_soft_contact_policies.py --benches project/data/soft-contact-benches.json --out project/data/soft-contact-policies.json
+  uv run soft_contact/train_soft_contact_policies.py \
+    --benches project/data/soft-contact-benches.json \
+    --out project/data/soft-contact-policies.json \
+    --iterations 35 --pop-size 40
 """
 
 from __future__ import annotations
@@ -28,14 +31,20 @@ import concurrent.futures
 import hashlib
 import json
 import math
+import multiprocessing
 import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import mujoco
-import numpy as np
+# Avoid OpenBLAS/MKL thread oversubscription across spawned ES workers
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
+import mujoco  # noqa: E402
+import numpy as np  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -44,9 +53,11 @@ for p in (str(REPO_ROOT), str(SCRIPT_DIR)):
         sys.path.insert(0, p)
 
 try:
-    from soft_contact import verify_policies as vp
+    from soft_contact import policy_runtime as pr  # noqa: E402
+    from soft_contact import verify_policies as vp  # noqa: E402
 except ImportError:
-    import verify_policies as vp  # type: ignore[no-redef]
+    import policy_runtime as pr  # type: ignore[no-redef]  # noqa: E402
+    import verify_policies as vp  # type: ignore[no-redef]  # noqa: E402
 
 
 HIDDEN_DIMS = (32, 32)
@@ -92,6 +103,16 @@ def _unpack_theta(
     return layers
 
 
+def _unpack_theta_f64_transposed(
+    theta: np.ndarray, layer_specs: list[tuple[int, int, str]]
+) -> list[tuple[np.ndarray, np.ndarray, str]]:
+    """Pre-cast quantized Float32 weights to contiguous Float64 transposed matrices once per candidate."""
+    return [
+        (np.ascontiguousarray(w.astype(np.float64).T), b.astype(np.float64), act)
+        for w, b, act in _unpack_theta(theta, layer_specs)
+    ]
+
+
 def _pack_theta(layers: list[tuple[np.ndarray, np.ndarray, str]]) -> np.ndarray:
     parts: list[np.ndarray] = []
     for w, b, _ in layers:
@@ -104,13 +125,13 @@ def _mlp_forward_np(
     obs: np.ndarray,
     obs_mean: np.ndarray,
     obs_std: np.ndarray,
-    layers: list[tuple[np.ndarray, np.ndarray, str]],
+    layers_f64_t: list[tuple[np.ndarray, np.ndarray, str]],
     action_low: np.ndarray,
     action_high: np.ndarray,
 ) -> np.ndarray:
     x = np.clip((obs - obs_mean) / obs_std, -OBS_CLIP, OBS_CLIP).astype(np.float64)
-    for w, b, act in layers:
-        y = x @ w.astype(np.float64).T + b.astype(np.float64)
+    for w_t, b, act in layers_f64_t:
+        y = x @ w_t + b
         if act == "tanh":
             y = np.tanh(y)
         x = y
@@ -399,7 +420,7 @@ def _eval_theta_score(theta: np.ndarray, steps: int = 450) -> float:
     obs_std = _WORKER_CTX["obs_std"]
     action_low = _WORKER_CTX["action_low"]
     action_high = _WORKER_CTX["action_high"]
-    layers = _unpack_theta(theta, _WORKER_CTX["layer_specs"])
+    layers = _unpack_theta_f64_transposed(theta, _WORKER_CTX["layer_specs"])
     thresh_n = env["threshold_n"]
 
     total_reward = 0.0
@@ -547,11 +568,14 @@ def _train_single_bench(
     v_es = np.zeros_like(theta, dtype=np.float64)
 
     print(
-        f"[{bid}] Stage 2: Antithetic OpenAI-ES ({iterations} iters x {2 * half_pop} candidates, workers={workers})...",
+        f"[{bid}] Stage 2: Antithetic OpenAI-ES ({iterations} iters x {2 * half_pop} candidates, "
+        f"sigma={bench_sigma}, es_lr={bench_es_lr}, workers={workers})...",
         flush=True,
     )
+    mp_ctx = multiprocessing.get_context("spawn")
     with concurrent.futures.ProcessPoolExecutor(
         max_workers=workers,
+        mp_context=mp_ctx,
         initializer=_init_es_worker,
         initargs=(
             bench_spec,
@@ -691,14 +715,52 @@ def _train_single_bench(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Train MuJoCo 4.1.0 soft-contact closed-loop MLP policies.")
-    parser.add_argument("--benches", type=Path, default=vp.DEFAULT_BENCHES_JSON)
-    parser.add_argument("--out", type=Path, default=vp.DEFAULT_POLICIES_JSON)
-    parser.add_argument("--iterations", type=int, default=45)
-    parser.add_argument("--pop-size", type=int, default=48)
-    parser.add_argument("--sigma", type=float, default=0.035)
-    parser.add_argument("--es-lr", type=float, default=0.012)
-    parser.add_argument("--workers", type=int, default=max(1, min(8, os.cpu_count() or 2)))
+    parser = argparse.ArgumentParser(
+        description="Train MuJoCo 4.1.0 soft-contact closed-loop MLP policies.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument(
+        "--benches",
+        type=Path,
+        default=pr.DEFAULT_BENCHES_JSON,
+        help="Path to soft-contact-benches.json definitions.",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=pr.DEFAULT_POLICIES_JSON,
+        help="Destination path for soft-contact-policies.json.",
+    )
+    parser.add_argument(
+        "--iterations",
+        type=int,
+        default=35,
+        help="OpenAI-ES optimization iterations per bench (committed bundle used 35).",
+    )
+    parser.add_argument(
+        "--pop-size",
+        type=int,
+        default=40,
+        help="Antithetic ES population size (rounded down to an even count >= 8; committed bundle used 40).",
+    )
+    parser.add_argument(
+        "--sigma",
+        type=float,
+        default=0.035,
+        help="Initial ES parameter noise std (capped at 0.018 on diaper_soft_actuator_bench).",
+    )
+    parser.add_argument(
+        "--es-lr",
+        type=float,
+        default=0.012,
+        help="Adam ES learning rate (capped at 0.008 on diaper_soft_actuator_bench).",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=max(1, min(8, os.cpu_count() or 2)),
+        help="Parallel spawned worker processes for MuJoCo ES rollouts.",
+    )
     args = parser.parse_args(argv)
 
     benches = vp.load_benches_by_id(args.benches)
