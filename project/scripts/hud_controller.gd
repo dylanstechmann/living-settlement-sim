@@ -3605,12 +3605,7 @@ func _refresh_satellite_panel() -> void:
 		var delayed := sim.weather.is_delivery_delayed()
 		_sat_storm_banner.visible = delayed
 		if delayed:
-			var delay_reason := sim.weather.regime.to_upper()
-			if sim.weather.active_sequence_id == WeatherEngine.ORBITAL_SOLAR_STORM:
-				delay_reason = "ORBITAL SOLAR STORM"
-			elif sim.weather.active_sequence_id == "mars_dust_72h":
-				delay_reason = "MARS DUST STORM"
-			_sat_storm_banner.text = "WEATHER DELAY (%s): Supply shipments delayed 1.5x-1.75x!" % delay_reason
+			_sat_storm_banner.text = "WEATHER DELAY (%s): Supply shipments delayed 1.5x-1.75x!" % sim.weather.get_delivery_delay_label()
 
 	var cons_cat := econ.get_consumable_catalog()
 	var delay_mult := (1.75 if sim.weather.regime == "hurricane_squall" else 1.5) if sim.weather.is_delivery_delayed() else 1.0
