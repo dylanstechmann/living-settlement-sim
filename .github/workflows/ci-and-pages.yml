@@ -34,10 +34,10 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Lint and syntax-check Hub & tool Python modules (ruff 0.17.8 + py_compile)
+      - name: Lint and syntax-check Hub, tool & soft-contact Python modules (ruff 0.17.8 + py_compile)
         run: |
-          uv run --no-project --with ruff==0.17.8 ruff check --no-cache --select E,F,W,B --ignore E501 hub tools
-          python3 -B -m py_compile hub/*.py hub/tests/*.py tools/*.py
+          uv run --no-project --with ruff==0.17.8 ruff check --no-cache --select E,F,W,B --ignore E501 hub tools soft_contact
+          python3 -B -m py_compile hub/*.py hub/tests/*.py tools/*.py soft_contact/*.py
 
   test-and-export:
     name: Headless Tests, Dual WebAssembly & Desktop Exports, Playwright E2E
@@ -77,10 +77,13 @@ jobs:
       - name: Verify MuJoCo 4.1.0 soft-contact MJCF benches
         run: uv run soft_contact/verify_mjcf.py --check
 
+      - name: Verify MuJoCo 4.1.0 soft-contact neural policies (schema + parity + physics)
+        run: uv run soft_contact/verify_policies.py --check
+
       - name: Verify 1024px WebP PBR surface texture sets and manifest
         run: uv run assets_pipeline/build_pbr_textures.py --check
 
-      - name: Verify MuJoCo Anthro-01 worker policy parser & upload parity (54 assertions)
+      - name: Verify MuJoCo Anthro-01 & soft-contact worker policy parser & parity (87 assertions)
         run: node tools/test_policy_worker_parity.cjs
 
       - name: Test biome visual sweep diagnostics
@@ -92,7 +95,7 @@ jobs:
       - name: Test storm question routing in the browser worker and Python bridge
         run: node --test tools/test_dialogue_routes.cjs
 
-      - name: "Run Local Settlement Hub Python test suite (157 tests: aiohttp, worktrees, M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync/ledger, M12 showcase sync, M13/M14 companion expansion, M15 Hub JSON depth hardening & drone pin/feed, M16 Wave 16/GCA/anagen isolation, M17 Wave 18 uniStem & shared companion_validators/_sync_common consolidation, M19 Wave 19 uniStem/Iris W29/bioprint GPU studies/diaper-changing-machines Pin #13 & feed parity, lab proxy, xterm PTY, Windows launchers)"
+      - name: "Run Local Settlement Hub Python test suite (176 tests: aiohttp, worktrees, M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync/ledger, M12 showcase sync, M13/M14 companion expansion, M15 Hub JSON depth hardening & drone pin/feed, M16 Wave 16/GCA/anagen isolation, M17 Wave 18 uniStem & shared companion_validators/_sync_common consolidation, M19 Wave 19 uniStem/Iris W29/bioprint GPU studies/diaper-changing-machines Pin #13 & feed parity, M20 Wave 20 uniStem/M37 17-clip Mars showcase/soft-contact neural policy validation, lab proxy, xterm PTY, Windows launchers)"
         run: uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
       - name: Cache pinned Godot 4.7.2-stable binary and export templates
@@ -136,7 +139,7 @@ jobs:
         timeout-minutes: 15
         run: node tools/verify_web.cjs --visual-sweep --dist dist/web
 
-      - name: "Run Playwright E2E verifier (iOS ST + COI Guard + Desktop MT + 1024px PBR + 26/29 AI-ingested Tier-1 GLBs + MuJoCo 4.1.0 WASM + M9-M19 Autonomy/Slots/save/7/13 Pinned Lab Cards/Orbital Storm)"
+      - name: "Run Playwright E2E verifier (iOS ST + COI Guard + Desktop MT + 1024px PBR + 26/29 AI-ingested Tier-1 GLBs + MuJoCo 4.1.0 WASM + M9-M20 Autonomy/Slots/save/7/13 Pinned Lab Cards/Orbital Storm/Soft-Contact Neural Policies/M37 17-Clip Showcase)"
         run: node tools/verify_web.cjs --dist dist/web --shots-dir dist/web-verify-screenshots
 
       - name: "Run Playwright Local Settlement Hub E2E verifier (COOP/COEP + cross-port iframe + worktree action + watcher + CLI xterm + M9-M19 Artifacts/Promotion/Sync/GCA, uniStem & DCM Feeds/Spectator)"

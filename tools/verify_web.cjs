@@ -1514,6 +1514,75 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         !stateAfterResetSc.activeHazards.some((h) => h && h.id === 'mujoco_bioprint_crush'),
       `Pass C: resetSoftContactBench() did not clear fault/hazard`
     );
+
+    // 8b. Milestone 20: Colab-trained closed-loop neural policy live in @mujoco/mujoco@4.1.0 WASM
+    const neuralModeRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setSoftContactControlMode('neural_policy')
+    );
+    assert(
+      neuralModeRes && neuralModeRes.ok === true && neuralModeRes.control_mode === 'neural_policy',
+      `Pass C: setSoftContactControlMode('neural_policy') failed: ${JSON.stringify(neuralModeRes)}`
+    );
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.setSoftContactCommand(4.0, 0.5, 1.0, 0.0);
+      window.__LIVING_SETTLEMENT__.stepSoftContact(200);
+    });
+    const stateNeuralBio = await waitForSoftContactState(
+      (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
+        st.softContactState.controlMode === 'neural_policy' &&
+        st.softContactState.policyLoaded === true &&
+        st.softContactState.policyId === 'bioprint_gripper_bench_mlp_v1' &&
+        Number(st.softContactState.stepCount) >= 200 &&
+        Number(st.softContactState.ncon) >= 1,
+      'bioprint_gripper_bench neural_policy WASM snapshot'
+    );
+    const bioNeurSc = stateNeuralBio.softContactState;
+    assert(
+      bioNeurSc.faultActive === false &&
+        Number(bioNeurSc.peakForceN) > 1.0 &&
+        Number(bioNeurSc.peakForceN) < 5.0,
+      `Pass C: bioprint neural_policy WASM peak expected in (1.0, 5.0) N with zero fault, got ${JSON.stringify(bioNeurSc)}`
+    );
+
+    // Swap live to drone_fixture_assembly_bench (nu=3) while keeping neural_policy active
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.selectSoftContactBench('drone_fixture_assembly_bench');
+      window.__LIVING_SETTLEMENT__.setSoftContactCommand(10.0, 0.5, 1.0, 0.0);
+      window.__LIVING_SETTLEMENT__.stepSoftContact(200);
+    });
+    const stateNeuralDrone = await waitForSoftContactState(
+      (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
+        st.softContactState.benchId === 'drone_fixture_assembly_bench' &&
+        st.softContactState.controlMode === 'neural_policy' &&
+        st.softContactState.policyLoaded === true &&
+        st.softContactState.policyId === 'drone_fixture_assembly_bench_mlp_v1' &&
+        Number(st.softContactState.stepCount) >= 200 &&
+        Number(st.softContactState.ncon) >= 1,
+      'drone_fixture_assembly_bench neural_policy WASM snapshot'
+    );
+    const droneNeurSc = stateNeuralDrone.softContactState;
+    assert(
+      droneNeurSc.faultActive === false &&
+        Number(droneNeurSc.peakForceN) > 3.0 &&
+        Number(droneNeurSc.peakForceN) < 12.0,
+      `Pass C: drone neural_policy WASM peak expected in (3.0, 12.0) N with zero fault, got ${JSON.stringify(droneNeurSc)}`
+    );
+
+    // Restore default bioprint_gripper_bench + manual_baseline cleanly before downstream save/load tests
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.setSoftContactControlMode('manual_baseline');
+      window.__LIVING_SETTLEMENT__.selectSoftContactBench('bioprint_gripper_bench');
+      window.__LIVING_SETTLEMENT__.resetSoftContactBench();
+    });
+    await waitForSoftContactState(
+      (st) =>
+        st.softContactState.benchId === 'bioprint_gripper_bench' &&
+        st.softContactState.controlMode === 'manual_baseline' &&
+        st.softContactState.faultActive === false,
+      'soft-contact restore bioprint manual_baseline'
+    );
     await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
 
     // 9. Milestone 4 Lazy Browser WebGPU / Tool-Calling LLM Worker Round-Trip (Review Focus #1)
@@ -3715,6 +3784,20 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
           stepCount: ovrSc.stepCount,
         },
         resetClearedFault: stateAfterResetSc.softContactState.faultActive === false,
+        neuralPolicyBio: {
+          controlMode: bioNeurSc.controlMode,
+          policyId: bioNeurSc.policyId,
+          peakForceN: bioNeurSc.peakForceN,
+          contactForceN: bioNeurSc.contactForceN,
+          faultActive: bioNeurSc.faultActive,
+        },
+        neuralPolicyDrone: {
+          controlMode: droneNeurSc.controlMode,
+          policyId: droneNeurSc.policyId,
+          peakForceN: droneNeurSc.peakForceN,
+          contactForceN: droneNeurSc.contactForceN,
+          faultActive: droneNeurSc.faultActive,
+        },
       },
       webgpuLlmWorker: {
         lazyBeforeUse: preLlmWorkerStarted === false && workerStillIdleAfterSelect === false,

@@ -70,3 +70,23 @@ scons platform=linux target=template_release arch=x86_64 \
 ## 4. Client-Side Browser Execution (`@mujoco/mujoco@4.1.0` WASM)
 
 In web builds, `living-settlement-sim` loads the exact same verified `mjcf_xml` and `actuator_control_map` from `project/data/soft-contact-benches.json` inside a lazy-loaded dedicated ES-module Web Worker (`web/mujoco-worker.js`) running self-hosted, SHA-256-pinned Apache-2.0 `@mujoco/mujoco@4.1.0` WASM -- with zero backend compute and automatic fallback to the calibrated analytical Kelvin-Voigt solver in `SoftContactSolverAdapter` when WASM is unavailable.
+
+## 5. Closed-Loop Neural Policies (`soft-contact-policies.json`, Milestone 20)
+
+All three soft-contact focus benches also ship compact, pure-Float32 `14 -> 32 -> 32 -> nu` closed-loop MLP policies in `project/data/soft-contact-policies.json` (`31,809 B <= 128 KiB`, `living-settlement-sim/soft-contact-policy/1`, `policy_frame_skip = 5` / `100 Hz`), trained in real `MuJoCo 4.1.0` via Google Colab (`soft_contact/train_soft_contact_policies.py`) and bound to each bench's exact `xml_sha256`.
+
+| Bench ID | Baseline Nominal Peak (Overshoot) | Neural Policy Peak (Overshoot) | Stiff Compliance (`0.45x`) Peak | Steady / Rest (`0 N`) |
+| --- | --- | --- | --- | --- |
+| `bioprint_gripper_bench` (`4.0 N` nom / `12.0 N` limit) | `6.07 N` (`+51.8%`) | `3.91 N` (`0.0%`) | `7.03 N` -> `3.98 N` | `3.90 N` / `0.000 N` |
+| `diaper_soft_actuator_bench` (`12.0 N` nom / `35.0 N` limit) | `14.63 N` (`+21.9%`) | `12.01 N` (`+0.1%`) | `16.21 N` -> `12.74 N` | `12.00 N` / `0.060 N` |
+| `drone_fixture_assembly_bench` (`10.0 N` nom / `40.0 N` limit) | `14.10 N` (`+41.0%`) | `9.94 N` (`0.0%`) | `17.92 N` -> `9.84 N` | `9.94 N` / `0.123 N` |
+
+Players can toggle **Manual (Baseline)** vs. **Trained Neural Policy** live inside `SoftContactPanel` (or via `window.__LIVING_SETTLEMENT__.setSoftContactControlMode('manual_baseline' | 'neural_policy')` and sidecar `POST /step` `control_mode`), while keeping default `manual_baseline` unclamped (`0..200 N`, zero artificial safety lockouts). Cross-runtime Float32 parity (`< 1e-5` across Python, pure-JS `web/mujoco-worker.js`, and Godot GDScript `SoftContactSolverAdapter`) and real `MuJoCo 4.1.0` rollouts are verified in CI:
+
+```bash
+# Verify schema, xml_sha256 pins, safety flags, parity fixtures, and MuJoCo 4.1.0 rollouts
+uv run soft_contact/verify_policies.py --check
+
+# Verify pure-JS worker parser + < 1e-5 parity across all 9 bench fixtures
+node tools/test_policy_worker_parity.cjs
+```
