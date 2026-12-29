@@ -77,10 +77,6 @@ def _pack_shapes(obs_dim: int, hidden: tuple[int, ...], action_dim: int) -> list
     return specs
 
 
-def _param_count(layer_specs: list[tuple[int, int, str]]) -> int:
-    return sum(out_d * in_d + out_d for in_d, out_d, _ in layer_specs)
-
-
 def _unpack_theta(
     theta: np.ndarray, layer_specs: list[tuple[int, int, str]]
 ) -> list[tuple[np.ndarray, np.ndarray, str]]:
@@ -117,8 +113,6 @@ def _mlp_forward_np(
         y = x @ w.astype(np.float64).T + b.astype(np.float64)
         if act == "tanh":
             y = np.tanh(y)
-        elif act == "relu":
-            y = np.maximum(0.0, y)
         x = y
     center = 0.5 * (action_low + action_high)
     half_span = 0.5 * (action_high - action_low)
@@ -268,7 +262,7 @@ def _collect_teacher_dataset(
         spd = float(rng.uniform(0.25, 2.4))
 
         mujoco.mj_resetData(model, data)
-        vp._apply_material_and_damping_tuning(
+        vp.apply_material_and_damping_tuning(
             model, env["base_solref"], env["base_damping"], env["wp_dofs"], env["timestep_s"], comp, spd
         )
         mujoco.mj_forward(model, data)
@@ -285,7 +279,7 @@ def _collect_teacher_dataset(
                 act_list.append(u)
                 data.ctrl[:] = u
             mujoco.mj_step(model, data)
-            last_f, last_comp_mm, _ = vp._measure_workpiece_contact_py(
+            last_f, last_comp_mm, _ = vp.measure_workpiece_contact(
                 mujoco, model, data, env["wp_id"], env["prim_id"], env["comp_adr"], env["force_mode"], env["c_vec"]
             )
 
@@ -337,17 +331,10 @@ def _train_bc_adam(
 
             # Forward
             hs = [xb]
-            zs = []
             cur = xb
             for li, (_, _, act) in enumerate(layer_specs):
                 z = cur @ weights[li].T + biases[li]
-                zs.append(z)
-                if act == "tanh":
-                    cur = np.tanh(z)
-                elif act == "relu":
-                    cur = np.maximum(0.0, z)
-                else:
-                    cur = z
+                cur = np.tanh(z) if act == "tanh" else z
                 hs.append(cur)
 
             pred = np.tanh(cur)
@@ -360,8 +347,6 @@ def _train_bc_adam(
                 if act == "tanh":
                     t = hs[li + 1]
                     grad = grad * (1.0 - t * t)
-                elif act == "relu":
-                    grad = grad * (zs[li] > 0.0)
                 gw = grad.T @ hs[li] + 1e-4 * weights[li]
                 gb = np.sum(grad, axis=0)
                 grad = grad @ weights[li]
@@ -428,7 +413,7 @@ def _eval_theta_score(theta: np.ndarray, steps: int = 450) -> float:
         total_w += w
 
         mujoco.mj_resetData(model, data)
-        vp._apply_material_and_damping_tuning(
+        vp.apply_material_and_damping_tuning(
             model, env["base_solref"], env["base_damping"], env["wp_dofs"], env["timestep_s"], comp, spd
         )
         mujoco.mj_forward(model, data)
@@ -459,7 +444,7 @@ def _eval_theta_score(theta: np.ndarray, steps: int = 450) -> float:
             if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel))):
                 finite_ok = False
                 break
-            last_f, last_comp_mm, _ = vp._measure_workpiece_contact_py(
+            last_f, last_comp_mm, _ = vp.measure_workpiece_contact(
                 mujoco, model, data, env["wp_id"], env["prim_id"], env["comp_adr"], env["force_mode"], env["c_vec"]
             )
             if last_f > peak_f:

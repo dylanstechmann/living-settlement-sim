@@ -753,3 +753,173 @@ func _test_m20_soft_contact_neural_policies_parity_and_save(t: TestHarness) -> v
 		var bad_res := reloaded_neural.load_save_json(JSON.stringify(bad_save))
 		t.assert_false(bool(bad_res.get("ok", true)), "M20 rejects tampered save/7 control_mode=%s" % str(bad_cm))
 		t.assert_eq(reloaded_neural.serialize_save_json(), pre_snap, "M20 atomic rollback preserves state on bad control_mode")
+
+	# 6. Review-Team Hardening: Analytical stability across 200-step sweeps (default, bioprint 6N, stiff, soft, rest, diaper gantry, chunk invariance)
+	for bid in SoftContactSolverAdapter.BENCH_ORDER:
+		var spec := adapter.get_bench_spec(bid)
+		var nom_f := float(spec.get("nominal_command_n", 6.0))
+		var sweep_cases: Array = [
+			{"label": "default_nom", "force": nom_f, "speed": 0.5, "comp": 1.0, "pos": 0.0},
+			{"label": "stiff_fast", "force": nom_f, "speed": 1.5, "comp": 0.45, "pos": 0.0},
+			{"label": "soft_slow", "force": nom_f, "speed": 0.5, "comp": 1.8, "pos": 0.0},
+		]
+		if bid == "bioprint_gripper_bench":
+			sweep_cases.append({"label": "ui_default_6N", "force": 6.0, "speed": 0.5, "comp": 1.0, "pos": 0.0})
+		for sc in sweep_cases:
+			var a_base := SoftContactSolverAdapter.new()
+			var a_neur := SoftContactSolverAdapter.new()
+			var hz := HazardEngine.new()
+			a_base.select_bench(bid)
+			a_neur.select_bench(bid)
+			a_neur.set_control_mode("neural_policy")
+			a_base.set_command(float(sc["force"]), float(sc["speed"]), float(sc["comp"]), float(sc["pos"]))
+			a_neur.set_command(float(sc["force"]), float(sc["speed"]), float(sc["comp"]), float(sc["pos"]))
+			for _k in range(8):
+				a_base.step_analytical(25, hz, 1.0)
+				a_neur.step_analytical(25, hz, 1.0)
+			t.assert_false(
+				a_neur.fault_active,
+				"M20 hardening %s:%s analytical neural_policy 200-step zero fault (peak=%.2f N)" % [bid, str(sc["label"]), a_neur.peak_force_n]
+			)
+			t.assert_true(
+				a_neur.ncon >= 1 and a_neur.peak_force_n <= a_base.peak_force_n + 0.05,
+				"M20 hardening %s:%s analytical neural peak %.2f N <= baseline %.2f N" % [bid, str(sc["label"]), a_neur.peak_force_n, a_base.peak_force_n]
+			)
+
+		# Rest (0.0 N) MUST stay unloaded with ncon == 0 and passed_trials == 0
+		var a_rest := SoftContactSolverAdapter.new()
+		a_rest.select_bench(bid)
+		a_rest.set_control_mode("neural_policy")
+		a_rest.set_command(0.0, 0.5, 1.0, 0.0)
+		a_rest.step_analytical(50, hazards, 2.0)
+		t.assert_eq(a_rest.ncon, 0, "M20 hardening %s neural_policy rest 0 N has ncon == 0" % bid)
+		t.assert_eq(a_rest.passed_trials, 0, "M20 hardening %s neural_policy rest 0 N does not credit passed_trials" % bid)
+
+	# Diaper gantry_x tracks smoothly under neural_policy & chunk-size invariance holds
+	var a_chunk_big := SoftContactSolverAdapter.new()
+	var a_chunk_sm := SoftContactSolverAdapter.new()
+	a_chunk_big.select_bench("diaper_soft_actuator_bench")
+	a_chunk_sm.select_bench("diaper_soft_actuator_bench")
+	a_chunk_big.set_control_mode("neural_policy")
+	a_chunk_sm.set_control_mode("neural_policy")
+	a_chunk_big.set_command(12.0, 0.5, 1.0, 90.0)
+	a_chunk_sm.set_command(12.0, 0.5, 1.0, 90.0)
+	a_chunk_big.step_analytical(30, hazards, 3.0)
+	for _c in range(10):
+		a_chunk_sm.step_analytical(3, hazards, 3.0)
+	t.assert_near(a_chunk_big.peak_force_n, a_chunk_sm.peak_force_n, 1e-4, "M20 hardening analytical neural_policy chunk-size invariant peak")
+	t.assert_near(a_chunk_big.contact_force_n, a_chunk_sm.contact_force_n, 1e-4, "M20 hardening analytical neural_policy chunk-size invariant force")
+	t.assert_true(a_chunk_big.qpos.size() >= 1 and a_chunk_big.qpos[0] > 0.005, "M20 hardening diaper neural_policy advances qpos[0] toward 90 mm")
+
+	# 7. Review-Team Hardening: Strict fail-closed loader & fallback bench rejection
+	var fb_adapter := SoftContactSolverAdapter.new("res://data/nonexistent_benches_404.json", SoftContactSolverAdapter.DEFAULT_POLICIES_PATH)
+	t.assert_false(fb_adapter.has_bench_policy("bioprint_gripper_bench"), "M20 hardening fallback benches without mjcf_xml refuse policy load")
+
+	var hard_scratch := SoftContactSolverAdapter.new()
+	hard_scratch.set_control_mode("neural_policy")
+	var bad_cases: Array = []
+	var c_clin: Dictionary = pol_doc.duplicate(true)
+	c_clin["clinical_or_pediatric_authorized"] = true
+	bad_cases.append({"name": "clinical_true", "json": JSON.stringify(c_clin)})
+	var c_mfg: Dictionary = pol_doc.duplicate(true)
+	c_mfg["manufacturing_release"] = true
+	bad_cases.append({"name": "mfg_true", "json": JSON.stringify(c_mfg)})
+	var c_pid: Dictionary = pol_doc.duplicate(true)
+	(c_pid["policies"]["bioprint_gripper_bench"] as Dictionary)["policy_id"] = "bad id!"
+	bad_cases.append({"name": "bad_policy_id", "json": JSON.stringify(c_pid)})
+	var c_extra: Dictionary = pol_doc.duplicate(true)
+	(c_extra["policies"] as Dictionary)["rogue_bench"] = (c_extra["policies"]["bioprint_gripper_bench"] as Dictionary).duplicate(true)
+	bad_cases.append({"name": "extra_bench_key", "json": JSON.stringify(c_extra)})
+	var c_non_str: Dictionary = pol_doc.duplicate(true)
+	((c_non_str["policies"]["bioprint_gripper_bench"] as Dictionary)["layers"][0] as Dictionary)["bias_f32_b64"] = 12345678
+	bad_cases.append({"name": "numeric_b64", "json": JSON.stringify(c_non_str)})
+	var c_bad_em: Dictionary = pol_doc.duplicate(true)
+	((c_bad_em["policies"]["bioprint_gripper_bench"] as Dictionary)["eval_metrics"] as Dictionary)["baseline_nominal_peak_n"] = []
+	bad_cases.append({"name": "bad_eval_metrics_type", "json": JSON.stringify(c_bad_em)})
+	var c_entry_flag: Dictionary = pol_doc.duplicate(true)
+	(c_entry_flag["policies"]["bioprint_gripper_bench"] as Dictionary)["physical_operation_authorized"] = true
+	bad_cases.append({"name": "entry_conflicting_safety_flag", "json": JSON.stringify(c_entry_flag)})
+	var nan_raw := PackedByteArray()
+	nan_raw.resize(32 * 4)
+	nan_raw.encode_float(0, NAN)
+	var c_nan_b: Dictionary = pol_doc.duplicate(true)
+	((c_nan_b["policies"]["bioprint_gripper_bench"] as Dictionary)["layers"][0] as Dictionary)["bias_f32_b64"] = Marshalls.raw_to_base64(nan_raw)
+	bad_cases.append({"name": "nan_bias_f32", "json": JSON.stringify(c_nan_b)})
+	bad_cases.append({"name": "proto_key", "json": "{\"__proto__\": {\"x\": 1}, " + raw_pol.substr(1)})
+
+	for bc in bad_cases:
+		var ok_l := hard_scratch.load_policy_bundle_from_json(str(bc["json"]))
+		t.assert_false(ok_l, "M20 hardening GDScript loader rejects %s" % str(bc["name"]))
+		t.assert_eq(hard_scratch.control_mode, "manual_baseline", "M20 hardening demotes control_mode on failed load (%s)" % str(bc["name"]))
+
+	# 8. Review-Team Hardening: External snapshot remote policy_loaded tracking & Play-mode epoch race protection
+	var snap_adapter := SoftContactSolverAdapter.new()
+	snap_adapter.set_control_mode("neural_policy")
+	# Stale in-flight snapshot from older control_mode_epoch MUST NOT revert active neural_policy
+	var stale_res := snap_adapter.apply_external_snapshot({
+		"bench_id": "bioprint_gripper_bench",
+		"backend_mode": "mujoco_wasm_worker",
+		"control_mode": "manual_baseline",
+		"control_mode_epoch": 0,
+		"policy_loaded": true,
+		"policy_id": "bioprint_gripper_bench_mlp_v1",
+		"sim_time_s": 0.05,
+		"step_count": 25,
+		"ncon": 8,
+		"contact_force_n": 3.8,
+		"peak_force_n": 3.9,
+		"indentation_mm": 1.1,
+		"qpos": [0.002, 0.002, 0.0],
+		"all_finite": true,
+	}, hazards, 4.0)
+	t.assert_true(bool(stale_res.get("ok", false)), "M20 hardening accepts valid stale-epoch telemetry")
+	t.assert_eq(snap_adapter.control_mode, "neural_policy", "M20 hardening stale-epoch snapshot preserves fresh neural_policy toggle")
+
+	# Backend reporting policy_loaded=false MUST demote control_mode and propagate to get_state_summary()
+	var fail_closed_res := snap_adapter.apply_external_snapshot({
+		"bench_id": "bioprint_gripper_bench",
+		"backend_mode": "mujoco_wasm_worker",
+		"control_mode": "manual_baseline",
+		"policy_loaded": false,
+		"policy_id": "",
+		"sim_time_s": 0.05,
+		"step_count": 25,
+		"ncon": 0,
+		"contact_force_n": 0.0,
+		"peak_force_n": 0.0,
+		"indentation_mm": 0.0,
+		"qpos": [0.0, 0.0, 0.0],
+		"all_finite": true,
+	}, hazards, 4.1)
+	t.assert_true(bool(fail_closed_res.get("ok", false)), "M20 hardening ingests fail-closed remote snapshot")
+	var st_remote := snap_adapter.get_state_summary()
+	t.assert_false(bool(st_remote.get("policy_loaded", true)), "M20 hardening summary reflects remote policy_loaded=false")
+	t.assert_eq(str(st_remote.get("policy_id", "x")), "", "M20 hardening summary reflects remote policy_id=''")
+	t.assert_eq(snap_adapter.control_mode, "manual_baseline", "M20 hardening remote policy_loaded=false demotes control_mode")
+
+	# Snapshot claiming neural_policy when local adapter has NO policies MUST stay manual_baseline
+	var no_pol_adapter := SoftContactSolverAdapter.new(SoftContactSolverAdapter.DEFAULT_BENCHES_PATH, "res://data/nonexistent_policies_404.json")
+	no_pol_adapter.apply_external_snapshot({
+		"bench_id": "bioprint_gripper_bench",
+		"backend_mode": "mujoco_wasm_worker",
+		"control_mode": "neural_policy",
+		"sim_time_s": 0.05,
+		"step_count": 25,
+		"ncon": 4,
+		"contact_force_n": 3.5,
+		"peak_force_n": 3.5,
+		"indentation_mm": 1.0,
+		"qpos": [0.001, 0.001, 0.0],
+		"all_finite": true,
+	}, hazards, 4.2)
+	t.assert_eq(no_pol_adapter.control_mode, "manual_baseline", "M20 hardening snapshot cannot enable neural_policy when no local policy loaded")
+
+	# from_save_dict downgrades neural_policy -> manual_baseline when policies unavailable
+	var save_dict_neural := sim_m20.soft_contact.to_save_dict()
+	t.assert_true(no_pol_adapter.from_save_dict(save_dict_neural), "M20 hardening policy-absent adapter loads neural save dict")
+	t.assert_eq(no_pol_adapter.control_mode, "manual_baseline", "M20 hardening policy-absent from_save_dict downgrades to manual_baseline")
+
+	# MuJoCoBridge source guard: step_bench uses shared _load_bench_in_web_worker (never legacy 3-arg loadBench)
+	var bridge_src := FileAccess.get_file_as_string("res://scripts/mujoco_bridge.gd")
+	t.assert_true(bridge_src.contains("func _load_bench_in_web_worker("), "M20 hardening MuJoCoBridge defines shared _load_bench_in_web_worker")
+	t.assert_false(bridge_src.contains("mj_obj.loadBench(target_id, xml, spec_json)"), "M20 hardening MuJoCoBridge has zero legacy 3-arg loadBench calls")

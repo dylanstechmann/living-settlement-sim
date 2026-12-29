@@ -95,6 +95,21 @@ func sync_from_sim() -> void:
 	snapshot_updated.emit(get_state())
 
 
+func _load_bench_in_web_worker(mj_obj: Variant, target_id: String) -> bool:
+	var xml := adapter.get_bench_mjcf_xml(target_id)
+	var spec_json := build_bench_worker_spec_json(target_id)
+	var policy_json := adapter.get_bench_policy_json(target_id)
+	var loaded: Variant = mj_obj.loadBench(
+		target_id,
+		xml,
+		spec_json,
+		policy_json,
+		adapter.control_mode,
+		adapter.control_mode_epoch
+	)
+	return _js_call_succeeded(loaded)
+
+
 ## Lazily initializes the browser @mujoco/mujoco 4.1.0 WASM Web Worker (on Web) or optional
 ## loopback sidecar when a bench is explicitly opened/activated.
 func activate_bench(bench_id: String = "") -> Dictionary:
@@ -117,11 +132,7 @@ func activate_bench(bench_id: String = "") -> Dictionary:
 			_refresh_web_capability()
 			var mj_obj: Variant = _get_web_mujoco_interface()
 			if mj_obj != null:
-				var xml := adapter.get_bench_mjcf_xml(target_id)
-				var spec_json := build_bench_worker_spec_json(target_id)
-				var policy_json := adapter.get_bench_policy_json(target_id)
-				var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json, policy_json, adapter.control_mode)
-				if _js_call_succeeded(loaded):
+				if _load_bench_in_web_worker(mj_obj, target_id):
 					worker_started = true
 					adapter.worker_started = true
 					status_message = "MuJoCo %s WASM Worker Starting" % adapter.mujoco_version
@@ -133,7 +144,7 @@ func activate_bench(bench_id: String = "") -> Dictionary:
 				_fallback_to_analytical(FALLBACK_STATUS)
 	else:
 		if _can_use_local_sidecar():
-			if not _request_sidecar_post("/reset", {"bench_id": target_id}):
+			if not _request_sidecar_post("/reset", {"bench_id": target_id, "control_mode": adapter.control_mode}):
 				_set_analytical_ready()
 		else:
 			_set_analytical_ready()
@@ -160,15 +171,11 @@ func select_bench(bench_id: String) -> Dictionary:
 		if worker_started and not _web_worker_failed:
 			var mj_obj: Variant = _get_web_mujoco_interface()
 			if mj_obj != null:
-				var xml := adapter.get_bench_mjcf_xml(target_id)
-				var spec_json := build_bench_worker_spec_json(target_id)
-				var policy_json := adapter.get_bench_policy_json(target_id)
-				var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json, policy_json, adapter.control_mode)
-				if not _js_call_succeeded(loaded):
+				if not _load_bench_in_web_worker(mj_obj, target_id):
 					_web_worker_failed = true
 					_fallback_to_analytical(FALLBACK_STATUS)
 	elif _can_use_local_sidecar():
-		_request_sidecar_post("/reset", {"bench_id": target_id})
+		_request_sidecar_post("/reset", {"bench_id": target_id, "control_mode": adapter.control_mode})
 
 	var state := get_state()
 	state["ok"] = true
@@ -203,7 +210,8 @@ func set_control_mode(mode: String) -> Dictionary:
 				adapter.command_position_mm,
 				adapter.actuator_speed,
 				adapter.pad_compliance,
-				adapter.control_mode
+				adapter.control_mode,
+				adapter.control_mode_epoch
 			)
 	var state := get_state()
 	state["ok"] = bool(mode_res.get("ok", false))
@@ -231,10 +239,7 @@ func step_bench(steps: int = 25) -> Dictionary:
 			if mj_obj != null:
 				var dispatched := true
 				if not worker_started:
-					var xml := adapter.get_bench_mjcf_xml(target_id)
-					var spec_json := build_bench_worker_spec_json(target_id)
-					var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json)
-					if _js_call_succeeded(loaded):
+					if _load_bench_in_web_worker(mj_obj, target_id):
 						worker_started = true
 						adapter.worker_started = true
 					else:
@@ -247,7 +252,8 @@ func step_bench(steps: int = 25) -> Dictionary:
 						adapter.actuator_speed,
 						adapter.pad_compliance,
 						safe_steps,
-						adapter.control_mode
+						adapter.control_mode,
+						adapter.control_mode_epoch
 					)
 					if _js_call_succeeded(stepped):
 						var pending_state := get_state()
@@ -277,6 +283,7 @@ func step_bench(steps: int = 25) -> Dictionary:
 			return sidecar_state
 
 	adapter.backend_mode = "analytical_soft_contact"
+	adapter.clear_remote_policy_status()
 	_emit_backend_if_changed()
 	var res := adapter.step_analytical(safe_steps, hazards, now_h)
 	var state := get_state()
@@ -298,7 +305,7 @@ func reset_bench() -> Dictionary:
 			if mj_obj != null:
 				mj_obj.resetBench(target_id)
 	elif _can_use_local_sidecar():
-		_request_sidecar_post("/reset", {"bench_id": target_id})
+		_request_sidecar_post("/reset", {"bench_id": target_id, "control_mode": adapter.control_mode})
 
 	var state := get_state()
 	state["ok"] = true
@@ -413,6 +420,7 @@ func _fallback_to_analytical(reason_msg: String) -> void:
 	worker_started = false
 	adapter.worker_started = false
 	adapter.backend_mode = "analytical_soft_contact"
+	adapter.clear_remote_policy_status()
 	status_message = reason_msg
 	_emit_backend_if_changed()
 

@@ -117,7 +117,10 @@ function createFakeMujoco() {
     }
   }
 
+  const stepCtrlLog = [];
+
   return {
+    stepCtrlLog,
     MjModel: FakeMjModel,
     MjData: FakeMjData,
     mjtObj: {
@@ -140,6 +143,7 @@ function createFakeMujoco() {
     mj_forward(_m, _d) {},
     mj_fwdPosition(_m, _d) {},
     mj_step(m, d) {
+      stepCtrlLog.push(Array.from(d.ctrl));
       for (let i = 0; i < m.nu; i += 1) {
         d.act[i] = d.ctrl[i];
         d.actuator_force[i] = -10.0 * d.act[i];
@@ -155,7 +159,7 @@ function createFakeMujoco() {
   };
 }
 
-function createWorkerHarness(xmlMap) {
+function createWorkerHarness(xmlMap, opts = {}) {
   const rawSrc = fs.readFileSync(WORKER_PATH, 'utf8');
   const importLine = "import loadMujoco from './vendor/mujoco/mujoco.js';";
   assert.ok(rawSrc.includes(importLine), 'mujoco-worker.js must contain expected loadMujoco import');
@@ -164,7 +168,7 @@ function createWorkerHarness(xmlMap) {
     rawSrc
       .replace(importLine, 'const loadMujoco = globalThis.__stubLoadMujoco;')
       .replace(/import\.meta\.url/g, "'http://127.0.0.1:8700/mujoco-worker.js'") +
-    '\n;globalThis.__workerExports = { parseAnthroPolicy, PolicyValidationError, parseSoftContactPolicy, evaluateSoftContactPolicy };\n';
+    '\n;globalThis.__workerExports = { parseAnthroPolicy, PolicyValidationError, parseSoftContactPolicy, evaluateSoftContactPolicy, buildSoftContactObs };\n';
 
   const messages = [];
   const pendingReplies = new Map();
@@ -195,7 +199,7 @@ function createWorkerHarness(xmlMap) {
     TextDecoder,
     atob,
     btoa,
-    crypto: crypto.webcrypto,
+    crypto: opts.disableSubtleCrypto ? {} : crypto.webcrypto,
     performance,
     console,
     setTimeout,
@@ -275,7 +279,12 @@ function createWorkerHarness(xmlMap) {
   return {
     send,
     sendSnapshot,
+    sendRaw: async (msg) => {
+      await Promise.resolve(selfObj.onmessage({ data: msg }));
+      await new Promise((r) => setTimeout(r, 15));
+    },
     messages,
+    fakeMujoco,
     exports: context.__workerExports,
   };
 }
@@ -815,6 +824,224 @@ async function runTests() {
   ok(
     snapFallbackStep.control_mode === 'manual_baseline' && snapFallbackStep.policy_loaded === false,
     'requesting neural_policy without valid loaded policy degrades safely to manual_baseline'
+  );
+
+  // ============================================================================
+  // Review-Team Hardening Tests (Security, Correctness, API, Architecture)
+  // ============================================================================
+  const { buildSoftContactObs } = harness.exports;
+  ok(typeof buildSoftContactObs === 'function', 'buildSoftContactObs helper exported');
+  const obsBuilt = buildSoftContactObs(
+    { qpos: [0.01, Number.NaN, -0.02], qvel: [0.05, Infinity, 0.0] },
+    4.5,
+    1.2,
+    4.0,
+    30.0,
+    0.8,
+    1.2
+  );
+  ok(
+    obsBuilt.length === 14 &&
+      Math.abs(obsBuilt[0] - 0.01) < 1e-6 &&
+      obsBuilt[1] === 0 &&
+      obsBuilt[3] === 0 &&
+      obsBuilt[5] === 0 &&
+      Math.abs(obsBuilt[8] - 4.5) < 1e-6 &&
+      Math.abs(obsBuilt[13] - 1.2) < 1e-6,
+    'buildSoftContactObs packs 14-dim vector and sanitizes non-finite entries'
+  );
+
+  // Fail-closed on empty/invalid expectedXmlSha256 or expectedNu <= 0
+  for (const [label, args] of [
+    ['empty expectedXmlSha256', [JSON.stringify(bioBasePayload), 'bioprint_gripper_bench', '', 2]],
+    ['zero expectedNu', [JSON.stringify(bioBasePayload), 'bioprint_gripper_bench', bioSpec.xml_sha256, 0]],
+    ['oversized JSON (> 128 KiB)', [' '.repeat(131073), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
+    ['non-ASCII disclaimer', [JSON.stringify({ ...clonePolicy(bioBasePayload), extra: 'bad\u2014dash' }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
+    ['obs_std <= 0', [JSON.stringify({ ...clonePolicy(bioBasePayload), obs_std: new Array(14).fill(0) }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
+    ['extreme action_high (1e38)', [JSON.stringify({ ...clonePolicy(bioBasePayload), action_high: [1e38, 1e38] }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
+    ['extreme obs_clip (1e38)', [JSON.stringify({ ...clonePolicy(bioBasePayload), obs_clip: 1e38 }), 'bioprint_gripper_bench', bioSpec.xml_sha256, 2]],
+  ]) {
+    let failed = false;
+    try {
+      parseSoftContactPolicy(...args);
+    } catch (err) {
+      failed = err && err.name === 'PolicyValidationError';
+    }
+    ok(failed, `parseSoftContactPolicy fails closed on ${label}`);
+  }
+
+  // Inherited prototype safety flags must be rejected via hasOwn()
+  const inheritedProto = {
+    simulation_only: true,
+    physical_operation_authorized: false,
+    clinical_or_pediatric_authorized: false,
+    manufacturing_release: false,
+  };
+  const protoObj = Object.assign(Object.create(inheritedProto), clonePolicy(bioBasePayload));
+  delete protoObj.simulation_only;
+  let inheritedRejected = false;
+  try {
+    parseSoftContactPolicy(protoObj, 'bioprint_gripper_bench', bioSpec.xml_sha256, 2);
+  } catch (err) {
+    inheritedRejected = err && err.name === 'PolicyValidationError';
+  }
+  ok(inheritedRejected, 'parseSoftContactPolicy rejects inherited prototype safety flags');
+
+  // Exponential shared-reference DAG object must fail fast without hanging worker
+  let dagNode = { leaf: 1 };
+  for (let d = 0; d < 40; d += 1) {
+    dagNode = { a: dagNode, b: dagNode };
+  }
+  let dagRejected = false;
+  try {
+    parseSoftContactPolicy(dagNode, 'bioprint_gripper_bench', bioSpec.xml_sha256, 2);
+  } catch (err) {
+    dagRejected = err && err.name === 'PolicyValidationError';
+  }
+  ok(dagRejected, 'parseSoftContactPolicy fails fast on shared-reference DAG object');
+
+  // Canonical full bundle accepted directly by parseSoftContactPolicy
+  const canonicalParsed = parseSoftContactPolicy(
+    JSON.stringify(scPoliciesDoc),
+    'bioprint_gripper_bench',
+    bioSpec.xml_sha256,
+    2
+  );
+  ok(
+    canonicalParsed && canonicalParsed.policyId === 'bioprint_gripper_bench_mlp_v1',
+    'parseSoftContactPolicy accepts canonical soft-contact-policies.json bundle envelope'
+  );
+
+  // Non-secure HTTP context (crypto.subtle absent): manual_baseline loadBench must NOT crash worker
+  const noCryptoHarness = createWorkerHarness({}, { disableSubtleCrypto: true });
+  const snapNoCryptoManual = await noCryptoHarness.sendSnapshot({
+    type: 'loadBench',
+    benchId: 'bioprint_gripper_bench',
+    xmlText: bioSpec.mjcf_xml,
+    specJson: JSON.stringify(bioSpec),
+    policyJson: '',
+  });
+  ok(
+    snapNoCryptoManual.control_mode === 'manual_baseline' &&
+      snapNoCryptoManual.policy_loaded === false &&
+      !noCryptoHarness.messages.some((m) => m && m.type === 'error'),
+    'loadBench without crypto.subtle succeeds cleanly in manual_baseline without worker error'
+  );
+  const snapNoCryptoPolicy = await noCryptoHarness.sendSnapshot({
+    type: 'loadBench',
+    benchId: 'bioprint_gripper_bench',
+    xmlText: bioSpec.mjcf_xml,
+    specJson: JSON.stringify(bioSpec),
+    policyJson: JSON.stringify(bioBasePayload),
+    controlMode: 'neural_policy',
+  });
+  ok(
+    snapNoCryptoPolicy.control_mode === 'manual_baseline' &&
+      snapNoCryptoPolicy.policy_loaded === false &&
+      !noCryptoHarness.messages.some((m) => m && m.type === 'error'),
+    'loadBench with policyJson and missing crypto.subtle fails closed to manual_baseline without worker error'
+  );
+
+  // Control mode single source of truth + data.ctrl + policyFrameSkip chunk invariance + diaper + resetBench
+  harness.fakeMujoco.stepCtrlLog.length = 0;
+  const snapBioNeuralLoad = await sendBenchAndWaitSnapshot({
+    type: 'loadBench',
+    benchId: 'bioprint_gripper_bench',
+    xmlText: bioSpec.mjcf_xml,
+    specJson: JSON.stringify(bioSpec),
+    policyJson: JSON.stringify(bioBasePayload),
+    controlMode: 'neural_policy',
+  });
+  ok(
+    snapBioNeuralLoad.control_mode === 'neural_policy' && snapBioNeuralLoad.policy_loaded === true,
+    'loadBench honors initial controlMode=neural_policy'
+  );
+  // Step omitting controlMode -> MUST stay neural_policy (not revert to lastCommand.controlMode)
+  const snapChunk1 = await sendBenchAndWaitSnapshot({
+    type: 'stepBench',
+    benchId: 'bioprint_gripper_bench',
+    targetForceN: 4.0,
+    positionMm: 0.0,
+    speed: 0.5,
+    compliance: 1.0,
+    substeps: 3,
+  });
+  const snapChunk2 = await sendBenchAndWaitSnapshot({
+    type: 'stepBench',
+    benchId: 'bioprint_gripper_bench',
+    targetForceN: 4.0,
+    positionMm: 0.0,
+    speed: 0.5,
+    compliance: 1.0,
+    substeps: 3,
+  });
+  ok(
+    snapChunk1.control_mode === 'neural_policy' && snapChunk2.control_mode === 'neural_policy',
+    'stepBench omitting controlMode preserves loadBench neural_policy'
+  );
+  const expectedCtrl0 = evaluateSoftContactPolicy(
+    canonicalParsed,
+    buildSoftContactObs({ qpos: [0, 0, 0], qvel: [0, 0, 0] }, 0, 0, 4.0, 0.0, 1.0, 0.5)
+  );
+  ok(
+    harness.fakeMujoco.stepCtrlLog.length === 6 &&
+      Math.abs(harness.fakeMujoco.stepCtrlLog[0][0] - expectedCtrl0[0]) < 1e-5 &&
+      Math.abs(harness.fakeMujoco.stepCtrlLog[3][0] - harness.fakeMujoco.stepCtrlLog[0][0]) < 1e-7,
+    'stepBench writes exact MLP action to data.ctrl and holds action across chunk boundary (step 3 held, not re-evaluated)'
+  );
+
+  // Swap to diaper_soft_actuator_bench with manual_baseline -> step omitting controlMode MUST stay manual_baseline
+  const diaperSpec = benchesById.diaper_soft_actuator_bench;
+  const snapDiaperManual = await sendBenchAndWaitSnapshot({
+    type: 'loadBench',
+    benchId: 'diaper_soft_actuator_bench',
+    xmlText: diaperSpec.mjcf_xml,
+    specJson: JSON.stringify(diaperSpec),
+    policyJson: JSON.stringify(scPoliciesDoc),
+    controlMode: 'manual_baseline',
+  });
+  const snapDiaperStepOmit = await sendBenchAndWaitSnapshot({
+    type: 'stepBench',
+    benchId: 'diaper_soft_actuator_bench',
+    targetForceN: 12.0,
+    positionMm: 90.0,
+    speed: 0.5,
+    compliance: 1.0,
+    substeps: 5,
+  });
+  ok(
+    snapDiaperManual.control_mode === 'manual_baseline' &&
+      snapDiaperStepOmit.control_mode === 'manual_baseline',
+    'bench swap to manual_baseline does not resurrect stale neural_policy when stepBench omits controlMode'
+  );
+
+  // Diaper under neural_policy + resetBench preserves control_mode
+  const snapDiaperNeural = await sendBenchAndWaitSnapshot({
+    type: 'stepBench',
+    benchId: 'diaper_soft_actuator_bench',
+    targetForceN: 12.0,
+    positionMm: 90.0,
+    speed: 0.5,
+    compliance: 1.0,
+    substeps: 5,
+    controlMode: 'neural_policy',
+  });
+  const snapDiaperReset = await sendBenchAndWaitSnapshot({
+    type: 'resetBench',
+    benchId: 'diaper_soft_actuator_bench',
+  });
+  ok(
+    snapDiaperNeural.control_mode === 'neural_policy' &&
+      snapDiaperReset.control_mode === 'neural_policy' &&
+      snapDiaperReset.step_count === 0,
+    'diaper_soft_actuator_bench neural_policy + resetBench preserves control_mode cleanly'
+  );
+
+  // web/index.html bridge contract: setCommand & stepBench do not coerce omitted controlMode to manual_baseline
+  const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'web', 'index.html'), 'utf8');
+  ok(
+    indexHtml.includes('controlMode: controlMode == null ? undefined : String(controlMode)'),
+    'web/index.html preserves omitted controlMode as undefined on setCommand/stepBench'
   );
 
   console.log(`PASS tools/test_policy_worker_parity.cjs (${passed} assertions)`);

@@ -1991,7 +1991,12 @@ def test_soft_contact_scripts_pin_mujoco_version_matching_tools_lock() -> None:
     assert benches["mujoco_version"] == locked_ver
 
     expected_pin = f'"mujoco=={locked_ver}"'
-    for rel in ("soft_contact/verify_mjcf.py", "soft_contact/mujoco_sidecar.py"):
+    for rel in (
+        "soft_contact/verify_mjcf.py",
+        "soft_contact/mujoco_sidecar.py",
+        "soft_contact/verify_policies.py",
+        "soft_contact/train_soft_contact_policies.py",
+    ):
         header = (repo_root / rel).read_text(encoding="ascii")[:400]
         assert expected_pin in header, f"{rel} must pin {expected_pin} in PEP 723 dependencies"
         assert '"mujoco>=' not in header, f"{rel} must not leave mujoco minor version unpinned"

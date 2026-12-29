@@ -239,3 +239,85 @@ def test_checked_in_soft_contact_policies_bundle_and_parity() -> None:
             f"{bid}: expected neural peak {em['neural_nominal_peak_n']} < baseline {em['baseline_nominal_peak_n']}"
         )
         assert len(pol["parity_fixtures"]) >= 3
+
+
+def test_review_hardening_fail_closed_xml_hash_bounds_depth_and_compiled_mlp(tmp_path: Path) -> None:
+    """RED->GREEN hardening tests from /review-team audit (Security, Correctness, API, Architecture)."""
+    benches = _load_benches()
+    bundle = _make_valid_bundle()
+    raw = json.dumps(bundle, sort_keys=True).encode("ascii")
+
+    # 1. Tampered mjcf_xml with stale bench xml_sha256 MUST fail closed
+    tampered_benches = copy.deepcopy(benches)
+    tampered_benches["bioprint_gripper_bench"]["mjcf_xml"] += "\n<!-- tampered -->"
+    with pytest.raises(ValueError, match="mjcf_xml|xml_sha256"):
+        vp.validate_policy_bundle_bytes(raw, tampered_benches)
+
+    # 2. Missing/empty expected xml_sha256 or actuator_names MUST fail closed (never fail open)
+    no_sha_benches = copy.deepcopy(benches)
+    no_sha_benches["bioprint_gripper_bench"]["xml_sha256"] = ""
+    with pytest.raises(ValueError):
+        vp.validate_policy_bundle_bytes(raw, no_sha_benches)
+
+    no_act_benches = copy.deepcopy(benches)
+    no_act_benches["bioprint_gripper_bench"]["actuator_names"] = []
+    with pytest.raises(ValueError):
+        vp.validate_policy_bundle_bytes(raw, no_act_benches)
+
+    # 3. Conflicting safety flag inside per-bench policy entry MUST fail closed
+    bad_entry_flag = copy.deepcopy(bundle)
+    bad_entry_flag["policies"]["bioprint_gripper_bench"]["physical_operation_authorized"] = True
+    with pytest.raises(ValueError):
+        vp.validate_policy_bundle_bytes(json.dumps(bad_entry_flag).encode("ascii"), benches)
+
+    # 4. Extreme action_high or obs_clip (> 1e6) MUST fail closed
+    bad_bounds = copy.deepcopy(bundle)
+    bad_bounds["policies"]["bioprint_gripper_bench"]["action_high"] = [1e38, 1e38]
+    with pytest.raises(ValueError):
+        vp.validate_policy_bundle_bytes(json.dumps(bad_bounds).encode("ascii"), benches)
+
+    bad_clip = copy.deepcopy(bundle)
+    bad_clip["policies"]["bioprint_gripper_bench"]["obs_clip"] = 1e38
+    with pytest.raises(ValueError):
+        vp.validate_policy_bundle_bytes(json.dumps(bad_clip).encode("ascii"), benches)
+
+    # 5. Deeply nested JSON (> 64 levels) raises ValueError cleanly (never RecursionError)
+    deep_raw = (b"[" * 1000) + b"0" + (b"]" * 1000)
+    with pytest.raises(ValueError):
+        vp.validate_policy_bundle_bytes(deep_raw, benches)
+
+    # 6. Float64 overflow literal (1e309 -> inf) in extra field raises ValueError cleanly
+    overflow_raw = raw[:-1] + b', "extra_overflow": 1e309}'
+    with pytest.raises(ValueError):
+        vp.validate_policy_bundle_bytes(overflow_raw, benches)
+
+    # 7. Public compile_policy + evaluate_compiled_mlp_f32 + public tuning/contact helpers
+    assert hasattr(vp, "compile_policy")
+    assert hasattr(vp, "evaluate_compiled_mlp_f32")
+    assert hasattr(vp, "apply_material_and_damping_tuning")
+    assert hasattr(vp, "measure_workpiece_contact")
+    entry = bundle["policies"]["bioprint_gripper_bench"]
+    compiled = vp.compile_policy(entry)
+    obs = entry["parity_fixtures"][1]["obs"]
+    assert vp.evaluate_compiled_mlp_f32(compiled, obs) == vp.evaluate_mlp_f32(entry, obs)
+
+    # 8. Bounded file reader rejects oversized files and symlinks
+    big_file = tmp_path / "big.json"
+    big_file.write_bytes(b" " * (vp.MAX_POLICY_BUNDLE_BYTES + 16))
+    with pytest.raises(ValueError):
+        vp.read_policy_bytes_bounded(big_file)
+
+    real_ok = tmp_path / "ok.json"
+    real_ok.write_bytes(raw)
+    sym = tmp_path / "link.json"
+    sym.symlink_to(real_ok)
+    with pytest.raises(ValueError):
+        vp.read_policy_bytes_bounded(sym)
+
+    # 9. mujoco_sidecar.py CLI exposes --policies-json and uses public verify_policies helpers
+    sidecar_src = (REPO_ROOT / "soft_contact" / "mujoco_sidecar.py").read_text(encoding="ascii")
+    assert "--policies-json" in sidecar_src
+    assert "vp.compile_policy(" in sidecar_src
+    assert "vp.evaluate_compiled_mlp_f32(" in sidecar_src
+    assert "vp._apply_material_and_damping_tuning" not in sidecar_src
+    assert "403" in sidecar_src and "415" in sidecar_src

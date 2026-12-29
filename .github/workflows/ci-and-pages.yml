@@ -77,13 +77,13 @@ jobs:
       - name: Verify MuJoCo 4.1.0 soft-contact MJCF benches
         run: uv run soft_contact/verify_mjcf.py --check
 
-      - name: Verify MuJoCo 4.1.0 soft-contact neural policies (schema + parity + physics)
+      - name: Verify MuJoCo 4.1.0 soft-contact neural policies (schema + parity + physics + sidecar)
         run: uv run soft_contact/verify_policies.py --check
 
       - name: Verify 1024px WebP PBR surface texture sets and manifest
         run: uv run assets_pipeline/build_pbr_textures.py --check
 
-      - name: Verify MuJoCo Anthro-01 & soft-contact worker policy parser & parity (87 assertions)
+      - name: Verify MuJoCo Anthro-01 & soft-contact worker policy parser & parity (107 assertions)
         run: node tools/test_policy_worker_parity.cjs
 
       - name: Test biome visual sweep diagnostics
@@ -95,7 +95,7 @@ jobs:
       - name: Test storm question routing in the browser worker and Python bridge
         run: node --test tools/test_dialogue_routes.cjs
 
-      - name: "Run Local Settlement Hub Python test suite (176 tests: aiohttp, worktrees, M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync/ledger, M12 showcase sync, M13/M14 companion expansion, M15 Hub JSON depth hardening & drone pin/feed, M16 Wave 16/GCA/anagen isolation, M17 Wave 18 uniStem & shared companion_validators/_sync_common consolidation, M19 Wave 19 uniStem/Iris W29/bioprint GPU studies/diaper-changing-machines Pin #13 & feed parity, M20 Wave 20 uniStem/M37 17-clip Mars showcase/soft-contact neural policy validation, lab proxy, xterm PTY, Windows launchers)"
+      - name: "Run Local Settlement Hub Python test suite (177 tests: aiohttp, worktrees, M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync/ledger, M12 showcase sync, M13/M14 companion expansion, M15 Hub JSON depth hardening & drone pin/feed, M16 Wave 16/GCA/anagen isolation, M17 Wave 18 uniStem & shared companion_validators/_sync_common consolidation, M19 Wave 19 uniStem/Iris W29/bioprint GPU studies/diaper-changing-machines Pin #13 & feed parity, M20 Wave 20 uniStem/M37 17-clip Mars showcase/soft-contact neural policy validation, lab proxy, xterm PTY, Windows launchers)"
         run: uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
       - name: Cache pinned Godot 4.7.2-stable binary and export templates

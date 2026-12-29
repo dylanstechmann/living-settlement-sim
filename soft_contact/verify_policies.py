@@ -29,9 +29,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import math
 import re
+import stat
 import struct
 from pathlib import Path
 from typing import Any
@@ -44,15 +46,22 @@ SOFT_CONTACT_POLICY_SCHEMA = "living-settlement-sim/soft-contact-policy/1"
 SOFT_CONTACT_OBS_DIM = 14
 DEFAULT_POLICY_FRAME_SKIP = 5
 MAX_POLICY_BUNDLE_BYTES = 131_072
+MAX_POLICY_JSON_DEPTH = 64
 MAX_LAYERS = 16
 MAX_LAYER_DIM = 256
 PARITY_TOLERANCE = 1e-5
 OBS_STD_FLOOR = 1e-6
+MAX_POLICY_SCALAR_BOUND = 1e6
+MAX_OBS_STAT_BOUND = 1e30
 
 FORBIDDEN_KEYS = frozenset({"__proto__", "constructor", "prototype"})
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 POLICY_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 BASE64_STRICT_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+_JSON_NON_STRUCT_RE = re.compile(
+    r'"[^"\\]*+(?:\\.[^"\\]*+)*+(?:"|\\?$)|[^"\[\]{}]++',
+    re.DOTALL,
+)
 SUPPORTED_ACTIVATIONS = frozenset({"tanh", "relu", "linear"})
 REQUIRED_SAFETY_FLAGS: dict[str, bool] = {
     "simulation_only": True,
@@ -64,6 +73,63 @@ REQUIRED_SAFETY_FLAGS: dict[str, bool] = {
 
 def _reject_non_finite_constant(token: str) -> Any:
     raise ValueError(f"Non-finite JSON constant not permitted: {token!r}")
+
+
+def _parse_finite_json_float(token: str) -> float:
+    val = float(token)
+    if not math.isfinite(val):
+        raise ValueError(f"Non-finite JSON float overflow not permitted: {token[:32]!r}")
+    return val
+
+
+def check_raw_json_nesting_depth(text: str, max_depth: int = MAX_POLICY_JSON_DEPTH) -> None:
+    """Iteratively reject raw JSON text nested deeper than max_depth before json.loads()."""
+    if max_depth < 0:
+        raise ValueError("max_depth must be >= 0")
+    brackets = _JSON_NON_STRUCT_RE.sub("", text)
+    if len(brackets) <= max_depth:
+        return
+    depth = 0
+    for ch in brackets:
+        if ch == "[" or ch == "{":
+            depth += 1
+            if depth > max_depth:
+                raise ValueError(f"JSON nesting depth exceeds maximum ({max_depth})")
+        elif depth > 0:
+            depth -= 1
+
+
+def loads_bounded_json(text: str, *, max_depth: int = MAX_POLICY_JSON_DEPTH) -> Any:
+    """Bounded JSON parser rejecting deep nesting, NaN/Infinity constants, and float64 overflow."""
+    check_raw_json_nesting_depth(text, max_depth=max_depth)
+    return json.loads(
+        text,
+        parse_constant=_reject_non_finite_constant,
+        parse_float=_parse_finite_json_float,
+    )
+
+
+def read_policy_bytes_bounded(path: Path, max_bytes: int = MAX_POLICY_BUNDLE_BYTES) -> bytes:
+    """Safely read a regular non-symlink policy file enforcing max_bytes before loading."""
+    if path.is_symlink():
+        raise ValueError(f"Refusing symlink policy file: {path.name}")
+    try:
+        st = path.lstat()
+    except OSError as exc:
+        raise ValueError(f"Unable to stat policy file {path.name}: {exc}") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"Policy path is not a regular file: {path.name}")
+    if st.st_size > max_bytes:
+        raise ValueError(
+            f"Policy bundle size {st.st_size} bytes exceeds <= {max_bytes} byte budget"
+        )
+    with path.open("rb") as fh:
+        raw = fh.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(
+            f"Policy bundle size > {max_bytes} byte budget"
+        )
+    return raw
 
 
 def _is_printable_ascii(text: str) -> bool:
@@ -180,12 +246,19 @@ def build_bench_obs(
     return out
 
 
-def _compile_policy_layers(policy: dict[str, Any]) -> tuple[list[float], list[float], float, list[float], list[float], list[tuple[int, int, str, list[float], list[float]]]]:
+def compile_policy(policy: dict[str, Any]) -> dict[str, Any]:
+    """Validate and decode a policy entry into pre-compiled Float32 layer arrays."""
     obs_dim = _require_strict_int(policy.get("obs_dim"), "obs_dim", SOFT_CONTACT_OBS_DIM, SOFT_CONTACT_OBS_DIM)
     action_dim = _require_strict_int(policy.get("action_dim"), "action_dim", 1, 16)
+    frame_skip = _require_strict_int(
+        policy.get("policy_frame_skip", DEFAULT_POLICY_FRAME_SKIP),
+        "policy_frame_skip",
+        1,
+        50,
+    )
     obs_clip = _require_finite_f32(policy.get("obs_clip", 10.0), "obs_clip")
-    if obs_clip <= 0.0:
-        raise ValueError(f"obs_clip must be > 0, got {obs_clip}")
+    if obs_clip <= 0.0 or obs_clip > MAX_POLICY_SCALAR_BOUND:
+        raise ValueError(f"obs_clip must be in (0, {MAX_POLICY_SCALAR_BOUND}], got {obs_clip}")
 
     raw_mean = policy.get("obs_mean")
     raw_std = policy.get("obs_std")
@@ -193,12 +266,17 @@ def _compile_policy_layers(policy: dict[str, Any]) -> tuple[list[float], list[fl
         raise ValueError(f"obs_mean must have length {obs_dim}")
     if not isinstance(raw_std, list) or len(raw_std) != obs_dim:
         raise ValueError(f"obs_std must have length {obs_dim}")
-    obs_mean = [_require_finite_f32(v, f"obs_mean[{i}]") for i, v in enumerate(raw_mean)]
+    obs_mean = []
+    for i, v in enumerate(raw_mean):
+        mv = _require_finite_f32(v, f"obs_mean[{i}]")
+        if abs(mv) > MAX_OBS_STAT_BOUND:
+            raise ValueError(f"obs_mean[{i}] magnitude exceeds {MAX_OBS_STAT_BOUND}")
+        obs_mean.append(mv)
     obs_std = []
     for i, v in enumerate(raw_std):
         sv = _require_finite_f32(v, f"obs_std[{i}]")
-        if sv <= 0.0:
-            raise ValueError(f"obs_std[{i}] must be > 0, got {sv}")
+        if sv <= 0.0 or sv > MAX_OBS_STAT_BOUND:
+            raise ValueError(f"obs_std[{i}] must be in (0, {MAX_OBS_STAT_BOUND}], got {sv}")
         obs_std.append(max(sv, OBS_STD_FLOOR))
 
     raw_low = policy.get("action_low")
@@ -210,6 +288,10 @@ def _compile_policy_layers(policy: dict[str, Any]) -> tuple[list[float], list[fl
     action_low = [_require_finite_f32(v, f"action_low[{i}]") for i, v in enumerate(raw_low)]
     action_high = [_require_finite_f32(v, f"action_high[{i}]") for i, v in enumerate(raw_high)]
     for i in range(action_dim):
+        if abs(action_low[i]) > MAX_POLICY_SCALAR_BOUND or abs(action_high[i]) > MAX_POLICY_SCALAR_BOUND:
+            raise ValueError(
+                f"action bounds [{action_low[i]}, {action_high[i]}] exceed +/-{MAX_POLICY_SCALAR_BOUND}"
+            )
         if action_low[i] >= action_high[i]:
             raise ValueError(f"action_low[{i}]={action_low[i]} >= action_high[{i}]={action_high[i]}")
 
@@ -238,12 +320,30 @@ def _compile_policy_layers(policy: dict[str, Any]) -> tuple[list[float], list[fl
     if expected_in != action_dim:
         raise ValueError(f"final layer out_dim={expected_in} != action_dim={action_dim}")
 
-    return obs_mean, obs_std, obs_clip, action_low, action_high, layers
+    return {
+        "bench_id": str(policy.get("bench_id", "")),
+        "policy_id": str(policy.get("policy_id", "")),
+        "obs_dim": obs_dim,
+        "action_dim": action_dim,
+        "policy_frame_skip": frame_skip,
+        "obs_mean": obs_mean,
+        "obs_std": obs_std,
+        "obs_clip": obs_clip,
+        "action_low": action_low,
+        "action_high": action_high,
+        "layers": layers,
+    }
 
 
-def evaluate_mlp_f32(policy: dict[str, Any], obs_in: list[float] | Any) -> list[float]:
-    """Evaluate a validated soft-contact Float32 MLP policy with exact cross-runtime math."""
-    obs_mean, obs_std, obs_clip, action_low, action_high, layers = _compile_policy_layers(policy)
+def evaluate_compiled_mlp_f32(compiled: dict[str, Any], obs_in: list[float] | Any) -> list[float]:
+    """Evaluate a pre-compiled Float32 MLP policy with exact cross-runtime math."""
+    obs_mean: list[float] = compiled["obs_mean"]
+    obs_std: list[float] = compiled["obs_std"]
+    obs_clip: float = compiled["obs_clip"]
+    action_low: list[float] = compiled["action_low"]
+    action_high: list[float] = compiled["action_high"]
+    layers: list[tuple[int, int, str, list[float], list[float]]] = compiled["layers"]
+
     obs_dim = len(obs_mean)
     x = [0.0] * obs_dim
     for i in range(obs_dim):
@@ -289,6 +389,11 @@ def evaluate_mlp_f32(policy: dict[str, Any], obs_in: list[float] | Any) -> list[
     return out
 
 
+def evaluate_mlp_f32(policy: dict[str, Any], obs_in: list[float] | Any) -> list[float]:
+    """Convenience wrapper compiling and evaluating a raw soft-contact Float32 MLP dict."""
+    return evaluate_compiled_mlp_f32(compile_policy(policy), obs_in)
+
+
 def validate_single_policy_entry(
     bench_id: str,
     entry: Any,
@@ -299,26 +404,50 @@ def validate_single_policy_entry(
     if entry.get("bench_id") != bench_id:
         raise ValueError(f"policies[{bench_id!r}].bench_id={entry.get('bench_id')!r} mismatch")
 
+    for flag, expected_val in REQUIRED_SAFETY_FLAGS.items():
+        if flag in entry and entry[flag] is not expected_val:
+            raise ValueError(
+                f"policies[{bench_id!r}].{flag} contradicts safety boundary (expected {expected_val!r})"
+            )
+
     policy_id = entry.get("policy_id")
     if not isinstance(policy_id, str) or not POLICY_ID_RE.match(policy_id):
         raise ValueError(f"policies[{bench_id!r}].policy_id invalid: {policy_id!r}")
 
-    expected_sha = str(bench_spec.get("xml_sha256", "")).strip().lower()
+    raw_xml = bench_spec.get("mjcf_xml")
+    if not isinstance(raw_xml, str) or not raw_xml.strip():
+        raise ValueError(f"bench_spec[{bench_id!r}].mjcf_xml missing or empty; refusing fail-open binding")
+    computed_xml_sha = hashlib.sha256(raw_xml.encode("utf-8")).hexdigest()
+
+    expected_sha_raw = bench_spec.get("xml_sha256")
+    if not isinstance(expected_sha_raw, str):
+        raise ValueError(f"bench_spec[{bench_id!r}].xml_sha256 missing; refusing fail-open binding")
+    expected_sha = expected_sha_raw.strip().lower()
+    if not SHA256_HEX_RE.match(expected_sha):
+        raise ValueError(f"bench_spec[{bench_id!r}].xml_sha256 invalid hex")
+    if expected_sha != computed_xml_sha:
+        raise ValueError(
+            f"bench_spec[{bench_id!r}].xml_sha256 ({expected_sha[:12]}) != computed mjcf_xml sha256 ({computed_xml_sha[:12]})"
+        )
+
     got_sha = entry.get("xml_sha256")
     if not isinstance(got_sha, str) or not SHA256_HEX_RE.match(got_sha.strip().lower()):
         raise ValueError(f"policies[{bench_id!r}].xml_sha256 invalid")
-    if expected_sha and got_sha.strip().lower() != expected_sha:
+    if got_sha.strip().lower() != computed_xml_sha:
         raise ValueError(
-            f"policies[{bench_id!r}].xml_sha256 ({got_sha[:12]}) != bench xml_sha256 ({expected_sha[:12]})"
+            f"policies[{bench_id!r}].xml_sha256 ({got_sha[:12]}) != mjcf_xml sha256 ({computed_xml_sha[:12]})"
         )
 
-    expected_nu = len(bench_spec.get("actuator_names", []))
+    act_names = bench_spec.get("actuator_names")
+    if not isinstance(act_names, list) or len(act_names) == 0:
+        raise ValueError(f"bench_spec[{bench_id!r}].actuator_names missing or empty; refusing fail-open binding")
+    expected_nu = len(act_names)
     action_dim = _require_strict_int(entry.get("action_dim"), f"{bench_id}.action_dim", 1, 16)
-    if expected_nu > 0 and action_dim != expected_nu:
+    if action_dim != expected_nu:
         raise ValueError(f"policies[{bench_id!r}].action_dim={action_dim} != expected nu={expected_nu}")
 
     _require_strict_int(entry.get("policy_frame_skip"), f"{bench_id}.policy_frame_skip", 1, 50)
-    _compile_policy_layers(entry)
+    compiled = compile_policy(entry)
 
     # Validate provenance & eval metrics objects
     prov = entry.get("training_provenance")
@@ -349,7 +478,7 @@ def validate_single_policy_entry(
     ):
         _require_finite_f32(em.get(num_k), f"{bench_id}.eval_metrics.{num_k}")
 
-    # Verify deterministic parity fixtures to < 1e-5
+    # Verify deterministic parity fixtures to < 1e-5 using compiled MLP
     fixtures = entry.get("parity_fixtures")
     if not isinstance(fixtures, list) or len(fixtures) < 3:
         raise ValueError(f"policies[{bench_id!r}].parity_fixtures must contain >= 3 fixtures")
@@ -364,7 +493,7 @@ def validate_single_policy_entry(
             raise ValueError(f"policies[{bench_id!r}].parity_fixtures[{fi}].expected_action length != {action_dim}")
         obs_vals = [_require_finite_f32(v, f"{bench_id}.parity[{fi}].obs[{j}]") for j, v in enumerate(obs)]
         exp_vals = [_require_finite_f32(v, f"{bench_id}.parity[{fi}].exp[{j}]") for j, v in enumerate(exp)]
-        got_vals = evaluate_mlp_f32(entry, obs_vals)
+        got_vals = evaluate_compiled_mlp_f32(compiled, obs_vals)
         max_diff = max(abs(a - b) for a, b in zip(got_vals, exp_vals, strict=True))
         if max_diff > PARITY_TOLERANCE:
             raise ValueError(
@@ -388,7 +517,7 @@ def validate_policy_bundle_bytes(
     except UnicodeDecodeError as exc:
         raise ValueError(f"Policy bundle must be pure ASCII: {exc}") from exc
 
-    doc = json.loads(text, parse_constant=_reject_non_finite_constant)
+    doc = loads_bounded_json(text, max_depth=MAX_POLICY_JSON_DEPTH)
     if not isinstance(doc, dict):
         raise ValueError("Policy bundle root must be a JSON object")
     _check_no_forbidden_keys_recursive(doc)
@@ -424,19 +553,11 @@ def validate_policy_bundle_bytes(
 
 
 def load_benches_by_id(benches_path: Path = DEFAULT_BENCHES_JSON) -> dict[str, dict[str, Any]]:
-    doc = json.loads(benches_path.read_text(encoding="utf-8"), parse_constant=_reject_non_finite_constant)
+    doc = loads_bounded_json(benches_path.read_text(encoding="utf-8"))
     return {str(b["id"]): b for b in doc["benches"]}
 
 
-def load_and_validate_policy_bundle(
-    policies_path: Path = DEFAULT_POLICIES_JSON,
-    benches_path: Path = DEFAULT_BENCHES_JSON,
-) -> dict[str, Any]:
-    benches = load_benches_by_id(benches_path)
-    return validate_policy_bundle_bytes(policies_path.read_bytes(), benches)
-
-
-def _apply_material_and_damping_tuning(
+def apply_material_and_damping_tuning(
     model: Any,
     base_solref: Any,
     base_damping: Any,
@@ -464,7 +585,7 @@ def _apply_material_and_damping_tuning(
             model.dof_damping[d] = float(base_damping[d])
 
 
-def _measure_workpiece_contact_py(
+def measure_workpiece_contact(
     mujoco_mod: Any,
     model: Any,
     data: Any,
@@ -520,6 +641,11 @@ def rollout_bench_mujoco(
     import mujoco
     import numpy as np
 
+    safe_force = max(0.0, float(target_force_n))
+    safe_pos = max(-180.0, min(180.0, float(command_position_mm)))
+    safe_comp = max(0.2, min(2.5, float(pad_compliance)))
+    safe_speed = max(0.1, min(3.0, float(actuator_speed)))
+
     model = mujoco.MjModel.from_xml_string(str(bench_spec["mjcf_xml"]))
     data = mujoco.MjData(model)
     base_solref = model.geom_solref.copy()
@@ -540,11 +666,12 @@ def rollout_bench_mujoco(
     control_map = list(bench_spec.get("actuator_control_map", []))
     threshold_n = float(bench_spec.get("hazard_threshold_n", 12.0))
     timestep_s = float(bench_spec.get("timestep_s", 0.002))
-    frame_skip = int(policy.get("policy_frame_skip", DEFAULT_POLICY_FRAME_SKIP)) if policy else 1
+    compiled = compile_policy(policy) if policy is not None else None
+    frame_skip = int(compiled["policy_frame_skip"]) if compiled is not None else 1
 
     mujoco.mj_resetData(model, data)
-    _apply_material_and_damping_tuning(
-        model, base_solref, base_damping, wp_dofs, timestep_s, pad_compliance, actuator_speed
+    apply_material_and_damping_tuning(
+        model, base_solref, base_damping, wp_dofs, timestep_s, safe_comp, safe_speed
     )
     mujoco.mj_forward(model, data)
 
@@ -556,11 +683,9 @@ def rollout_bench_mujoco(
     all_finite = True
     tail_forces: list[float] = []
 
-    if policy is None:
-        force_val = max(0.0, float(target_force_n))
-        pos_val = float(command_position_mm)
+    if compiled is None:
         for idx, entry in enumerate(control_map):
-            src = force_val if entry["input"] == "command_force_n" else pos_val
+            src = safe_force if entry["input"] == "command_force_n" else safe_pos
             raw = src * float(entry.get("scale", 1.0)) + float(entry.get("offset", 0.0))
             if entry.get("clamp_min") is not None:
                 raw = max(float(entry["clamp_min"]), raw)
@@ -569,18 +694,18 @@ def rollout_bench_mujoco(
             data.ctrl[idx] = raw
 
     for s in range(steps):
-        if policy is not None and (s % frame_skip == 0):
+        if compiled is not None and (s % frame_skip == 0):
             obs = build_bench_obs(
                 data.qpos,
                 data.qvel,
                 last_force_n,
                 last_comp_mm,
-                target_force_n,
-                command_position_mm,
-                pad_compliance,
-                actuator_speed,
+                safe_force,
+                safe_pos,
+                safe_comp,
+                safe_speed,
             )
-            ctrl = evaluate_mlp_f32(policy, obs)
+            ctrl = evaluate_compiled_mlp_f32(compiled, obs)
             for idx, val in enumerate(ctrl):
                 data.ctrl[idx] = val
 
@@ -592,7 +717,7 @@ def rollout_bench_mujoco(
         ):
             all_finite = False
             break
-        last_force_n, last_comp_mm, last_ncon = _measure_workpiece_contact_py(
+        last_force_n, last_comp_mm, last_ncon = measure_workpiece_contact(
             mujoco, model, data, wp_id, prim_id, comp_adr, force_mode, c_vec
         )
         if last_force_n > peak_force_n:
@@ -614,7 +739,7 @@ def rollout_bench_mujoco(
 
 
 def verify_physics_rollouts(bundle: dict[str, Any], benches: dict[str, dict[str, Any]]) -> None:
-    """Verify every bundled policy in real MuJoCo 4.1.0 against baseline and safety thresholds."""
+    """Verify every bundled policy in real MuJoCo 4.1.0 against baseline, corners, and JSON metrics."""
     import mujoco
 
     if str(mujoco.__version__) != "4.1.0":
@@ -623,11 +748,13 @@ def verify_physics_rollouts(bundle: dict[str, Any], benches: dict[str, dict[str,
     for bid in sorted(benches.keys()):
         spec = benches[bid]
         pol = bundle["policies"][bid]
+        em = pol["eval_metrics"]
         nom_f = float(spec["nominal_command_n"])
         thresh_n = float(spec["hazard_threshold_n"])
 
         base_nom = rollout_bench_mujoco(spec, None, target_force_n=nom_f, pad_compliance=1.0, actuator_speed=0.5)
         neur_nom = rollout_bench_mujoco(spec, pol, target_force_n=nom_f, pad_compliance=1.0, actuator_speed=0.5)
+        base_stiff = rollout_bench_mujoco(spec, None, target_force_n=nom_f, pad_compliance=0.45, actuator_speed=1.5)
         neur_stiff = rollout_bench_mujoco(spec, pol, target_force_n=nom_f, pad_compliance=0.45, actuator_speed=1.5)
         neur_soft = rollout_bench_mujoco(spec, pol, target_force_n=nom_f, pad_compliance=1.8, actuator_speed=0.5)
         neur_rest = rollout_bench_mujoco(spec, pol, target_force_n=0.0, pad_compliance=1.0, actuator_speed=0.5)
@@ -661,8 +788,188 @@ def verify_physics_rollouts(bundle: dict[str, Any], benches: dict[str, dict[str,
             raise ValueError(
                 f"{bid}: neural nominal peak {neur_nom['peak_force_n']} N did not beat baseline {base_nom['peak_force_n']} N"
             )
+        if neur_stiff["peak_force_n"] >= base_stiff["peak_force_n"]:
+            raise ValueError(
+                f"{bid}: neural stiff peak {neur_stiff['peak_force_n']} N did not beat baseline {base_stiff['peak_force_n']} N"
+            )
         if neur_rest["steady_force_n"] > 0.5:
             raise ValueError(f"{bid}: neural rest force {neur_rest['steady_force_n']} N > 0.5 N")
+
+        # Cross-check committed eval_metrics against live MuJoCo 4.1.0 physics
+        metric_checks = (
+            ("baseline_nominal_peak_n", base_nom["peak_force_n"]),
+            ("neural_nominal_peak_n", neur_nom["peak_force_n"]),
+            ("baseline_stiff_peak_n", base_stiff["peak_force_n"]),
+            ("neural_stiff_peak_n", neur_stiff["peak_force_n"]),
+            ("neural_steady_force_n", neur_nom["steady_force_n"]),
+            ("neural_rest_force_n", neur_rest["steady_force_n"]),
+        )
+        for mkey, live_val in metric_checks:
+            if abs(float(em[mkey]) - float(live_val)) > 0.05:
+                raise ValueError(
+                    f"{bid}: committed eval_metrics.{mkey}={em[mkey]} != live MuJoCo 4.1.0 {live_val}"
+                )
+
+        # Extreme operator corner sweeps stay finite (zero artificial lockouts, zero NaN blowups)
+        for c_force, c_pos, c_comp, c_spd in (
+            (200.0, 180.0, 0.2, 3.0),
+            (200.0, -180.0, 2.5, 0.1),
+        ):
+            ext = rollout_bench_mujoco(
+                spec,
+                pol,
+                target_force_n=c_force,
+                command_position_mm=c_pos,
+                pad_compliance=c_comp,
+                actuator_speed=c_spd,
+                steps=100,
+            )
+            if not ext["all_finite"]:
+                raise ValueError(
+                    f"{bid}: extreme corner ({c_force}N, {c_pos}mm, comp={c_comp}, spd={c_spd}) non-finite"
+                )
+
+
+def verify_sidecar_runtime_and_http(benches_path: Path, policies_path: Path) -> None:
+    """Verify live SidecarEngine + SidecarHTTPServer under real MuJoCo 4.1.0."""
+    import sys as _sys
+    import threading
+    import urllib.error
+    import urllib.request
+
+    if str(REPO_ROOT) not in _sys.path:
+        _sys.path.insert(0, str(REPO_ROOT))
+    from soft_contact import mujoco_sidecar as sidecar
+
+    # Verify --policies-json CLI option
+    parsed_args = sidecar.parse_args(
+        ["--benches-json", str(benches_path), "--policies-json", str(policies_path)]
+    )
+    if parsed_args.policies_json != policies_path:
+        raise ValueError("mujoco_sidecar.parse_args failed to parse --policies-json")
+
+    engine = sidecar.SidecarEngine(benches_path, policies_path)
+    # Chunk-size invariance on diaper_soft_actuator_bench (500x1 vs 3-step chunks)
+    engine.reset("diaper_soft_actuator_bench", control_mode="neural_policy")
+    snap_one = engine.step(
+        "diaper_soft_actuator_bench",
+        12.0,
+        command_position_mm=90.0,
+        substeps=500,
+        control_mode="neural_policy",
+        pad_compliance=1.0,
+        actuator_speed=0.8,
+    )
+    engine.reset("diaper_soft_actuator_bench", control_mode="neural_policy")
+    rem = 500
+    snap_chunked: dict[str, Any] = {}
+    while rem > 0:
+        chunk = min(3, rem)
+        snap_chunked = engine.step(
+            "diaper_soft_actuator_bench",
+            12.0,
+            command_position_mm=90.0,
+            substeps=chunk,
+            control_mode="neural_policy",
+            pad_compliance=1.0,
+            actuator_speed=0.8,
+        )
+        rem -= chunk
+    if abs(float(snap_one["peak_force_n"]) - float(snap_chunked["peak_force_n"])) > 1e-4:
+        raise ValueError(
+            f"sidecar chunk invariance broken: 500-step={snap_one['peak_force_n']} vs 3-step={snap_chunked['peak_force_n']}"
+        )
+
+    # Start ephemeral loopback HTTP server to exercise endpoints & security guards
+    server = sidecar.SidecarHTTPServer("127.0.0.1", 0, engine)
+    port = int(server.server_address[1])
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        with urllib.request.urlopen(f"{base}/health", timeout=5) as resp:
+            health = json.loads(resp.read().decode("utf-8"))
+        if len(health.get("policies_loaded", [])) != 3:
+            raise ValueError(f"sidecar /health expected 3 policies_loaded, got {health}")
+
+        def _post(
+            endpoint: str,
+            raw_body: bytes,
+            *,
+            content_type: str = "application/json",
+            origin: str | None = None,
+        ) -> tuple[int, dict[str, Any]]:
+            headers = {"Content-Type": content_type}
+            if origin is not None:
+                headers["Origin"] = origin
+            req = urllib.request.Request(f"{base}{endpoint}", data=raw_body, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status, json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        # /reset accepts optional control_mode and preserves when omitted
+        st, r1 = _post("/reset", json.dumps({"bench_id": "bioprint_gripper_bench", "control_mode": "neural_policy"}).encode())
+        if st != 200 or r1.get("control_mode") != "neural_policy":
+            raise ValueError(f"sidecar /reset control_mode failed: {st} {r1}")
+        st, r2 = _post("/reset", json.dumps({"bench_id": "bioprint_gripper_bench"}).encode())
+        if st != 200 or r2.get("control_mode") != "neural_policy":
+            raise ValueError(f"sidecar /reset failed to preserve control_mode when omitted: {st} {r2}")
+
+        # /step neural_policy matches MuJoCo 4.1.0 low-overshoot performance
+        st, s_neur = _post(
+            "/step",
+            json.dumps({
+                "bench_id": "bioprint_gripper_bench",
+                "command_force_n": 4.0,
+                "command_position_mm": 0.0,
+                "substeps": 500,
+                "control_mode": "neural_policy",
+                "pad_compliance": 1.0,
+                "actuator_speed": 0.5,
+            }).encode(),
+        )
+        if st != 200 or s_neur.get("control_mode") != "neural_policy" or float(s_neur["peak_force_n"]) >= 5.0:
+            raise ValueError(f"sidecar /step neural_policy failed: {st} {s_neur}")
+
+        # Security: non-loopback Origin rejected (403) & text/plain rejected (415)
+        st_ori, _ = _post(
+            "/reset",
+            json.dumps({"bench_id": "bioprint_gripper_bench"}).encode(),
+            origin="https://evil.example",
+        )
+        if st_ori != 403:
+            raise ValueError(f"sidecar expected 403 on non-loopback Origin, got {st_ori}")
+        st_ct, _ = _post(
+            "/reset",
+            json.dumps({"bench_id": "bioprint_gripper_bench"}).encode(),
+            content_type="text/plain",
+        )
+        if st_ct != 415:
+            raise ValueError(f"sidecar expected 415 on text/plain Content-Type, got {st_ct}")
+
+        # Security: deep JSON nesting returns HTTP 400 cleanly (never crashes thread)
+        deep_body = (b"{" + b'"a":[' * 1000 + b"0" + b"]" * 1000 + b"}")
+        st_deep, _ = _post("/reset", deep_body)
+        if st_deep != 400:
+            raise ValueError(f"sidecar expected 400 on deep JSON nesting, got {st_deep}")
+
+        # Security: extreme finite force 1e308 bounded & does not poison subsequent /step
+        st_ext, s_ext = _post(
+            "/step",
+            json.dumps({
+                "bench_id": "bioprint_gripper_bench",
+                "command_force_n": 1e308,
+                "substeps": 5,
+                "control_mode": "manual_baseline",
+            }).encode(),
+        )
+        if st_ext != 200 or not s_ext.get("all_finite"):
+            raise ValueError(f"sidecar extreme force should clamp safely without poisoning: {st_ext} {s_ext}")
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def verify_policies_main(argv: list[str] | None = None) -> int:
@@ -674,12 +981,13 @@ def verify_policies_main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     benches = load_benches_by_id(args.benches)
-    raw = args.policies.read_bytes()
+    raw = read_policy_bytes_bounded(args.policies)
     bundle = validate_policy_bundle_bytes(raw, benches)
     if not args.no_physics:
         verify_physics_rollouts(bundle, benches)
+        verify_sidecar_runtime_and_http(args.benches, args.policies)
 
-    mode = "schema+parity" if args.no_physics else "schema+parity+mujoco-4.1.0"
+    mode = "schema+parity" if args.no_physics else "schema+parity+mujoco-4.1.0+sidecar"
     print(
         f"OK ({mode}): verified {len(bundle['policies'])} soft-contact policies "
         f"({len(raw)} bytes <= {MAX_POLICY_BUNDLE_BYTES} B) in {args.policies.name}"

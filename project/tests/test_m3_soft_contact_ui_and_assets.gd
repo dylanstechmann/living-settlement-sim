@@ -708,5 +708,45 @@ func _test_m20_soft_contact_control_mode_ui_and_bridge(t: TestHarness) -> void:
 	t.assert_eq(str(st_drone.get("policyId", "")), "drone_fixture_assembly_bench_mlp_v1", "M20 bench switch updates bridge policyId")
 	t.assert_eq(str(st_drone.get("controlMode", "")), "neural_policy", "M20 bench switch preserves neural_policy")
 
+	# Review-Team UX, A11y & Bridge Bootstrap Hardening Checks
+	t.assert_true(
+		SettlementMain.WEB_BRIDGE_BOOTSTRAP_JS.contains("setSoftContactControlMode")
+		and SettlementMain.WEB_BRIDGE_BOOTSTRAP_JS.contains("controlMode:")
+		and SettlementMain.WEB_BRIDGE_BOOTSTRAP_JS.contains("policyLoaded:")
+		and SettlementMain.WEB_BRIDGE_BOOTSTRAP_JS.contains("policyId:")
+		and SettlementMain.WEB_BRIDGE_BOOTSTRAP_JS.contains("policyProvenance:"),
+		"M20 hardening WEB_BRIDGE_BOOTSTRAP_JS exposes all softContactState policy keys and setSoftContactControlMode"
+	)
+	if btn_manual != null and btn_neural != null:
+		t.assert_true(btn_manual.toggle_mode and btn_neural.toggle_mode, "M20 hardening mode buttons set toggle_mode=true")
+		t.assert_true(btn_neural.button_pressed and not btn_manual.button_pressed, "M20 hardening button_pressed tracks active neural_policy")
+		t.assert_true(not btn_manual.accessibility_name.is_empty() and not btn_neural.accessibility_name.is_empty(), "M20 hardening mode buttons have accessibility_name")
+		t.assert_true(not btn_manual.tooltip_text.is_empty() and not btn_neural.tooltip_text.is_empty(), "M20 hardening mode buttons have informative tooltip_text")
+	if prov_lbl != null:
+		t.assert_true(prov_lbl.text.contains("Active: Trained Neural Policy"), "M20 hardening provenance prefixes active neural mode")
+		t.assert_true(prov_lbl.text.contains("drone_fixture_assembly_bench_mlp_v1"), "M20 hardening provenance updates on bench switch")
+		t.assert_true(prov_lbl.text.contains("overshoot") and not prov_lbl.text.contains(" ov)"), "M20 hardening provenance spells out overshoot")
+		t.assert_true(prov_lbl.text.contains("Analytical"), "M20 hardening provenance notes Analytical fallback when MuJoCo worker inactive")
+	var telem_lbl := hud.find_child("SoftContactTelemetryLabel", true, false) as Label
+	if telem_lbl != null:
+		t.assert_true(telem_lbl.text.contains("Mode: Neural"), "M20 hardening telemetry label surfaces active control mode")
+
+	# Click Manual button -> button_pressed flips cleanly and provenance updates
+	if btn_manual != null:
+		btn_manual.pressed.emit()
+	var st_man: Dictionary = sm.get_bridge_state().get("softContactState", {}) as Dictionary
+	t.assert_eq(str(st_man.get("controlMode", "")), "manual_baseline", "M20 hardening clicking Manual button switches to manual_baseline")
+	if prov_lbl != null:
+		t.assert_true(prov_lbl.text.contains("Active: Manual (Baseline)"), "M20 hardening provenance prefixes active manual mode")
+	if btn_manual != null and btn_neural != null:
+		t.assert_true(btn_manual.button_pressed and not btn_neural.button_pressed, "M20 hardening button_pressed tracks manual_baseline")
+
+	# Unloaded policies disable neural button with explanatory tooltip
+	sm.sim.soft_contact.load_policy_bundle_from_json("{}")
+	hud.refresh_hud()
+	if btn_neural != null:
+		t.assert_true(btn_neural.disabled, "M20 hardening neural button disabled when no valid policy loaded")
+		t.assert_true(btn_neural.tooltip_text.to_lower().contains("unavailable") or btn_neural.tooltip_text.to_lower().contains("no validated"), "M20 hardening disabled neural button explains why in tooltip_text")
+
 	hud.close_all_panels()
 	_free_node(main)

@@ -1250,7 +1250,7 @@
           return true;
         },
 
-        loadBench(benchId, xmlText, specJson, policyJson, controlMode) {
+        loadBench(benchId, xmlText, specJson, policyJson, controlMode, controlModeEpoch) {
           const cleanId = String(benchId == null ? '' : benchId).trim();
           const cleanXml = String(xmlText == null ? '' : xmlText);
           const queuedCommand = pendingMujocoCommand;
@@ -1261,14 +1261,17 @@
           if (!this._ensureWorker()) {
             return false;
           }
+          const rawPolicy = policyJson == null ? '' : String(policyJson);
+          const safePolicy = rawPolicy.length <= 131072 ? rawPolicy : '';
           try {
             mujocoWorker.postMessage({
               type: 'loadBench',
               benchId: cleanId,
               xmlText: cleanXml,
               specJson: specJson == null ? '{}' : String(specJson),
-              policyJson: policyJson == null ? '' : String(policyJson),
+              policyJson: safePolicy,
               controlMode: controlMode == null ? 'manual_baseline' : String(controlMode),
+              controlModeEpoch: typeof controlModeEpoch === 'number' ? controlModeEpoch : undefined,
             });
             if (queuedCommand && queuedCommand.benchId === cleanId) {
               mujocoWorker.postMessage(queuedCommand);
@@ -1280,7 +1283,7 @@
           }
         },
 
-        setCommand(benchId, targetForceN, positionMm, speed, compliance, controlMode) {
+        setCommand(benchId, targetForceN, positionMm, speed, compliance, controlMode, controlModeEpoch) {
           if (!this.available || mujocoWorkerFailed) {
             return false;
           }
@@ -1291,7 +1294,8 @@
             positionMm: Number(positionMm),
             speed: Number(speed),
             compliance: Number(compliance),
-            controlMode: controlMode == null ? 'manual_baseline' : String(controlMode),
+            controlMode: controlMode == null ? undefined : String(controlMode),
+            controlModeEpoch: typeof controlModeEpoch === 'number' ? controlModeEpoch : undefined,
           };
           if (mujocoWorker) {
             try {
@@ -1307,7 +1311,7 @@
           return true;
         },
 
-        stepBench(benchId, targetForceN, positionMm, speed, compliance, substeps, controlMode) {
+        stepBench(benchId, targetForceN, positionMm, speed, compliance, substeps, controlMode, controlModeEpoch) {
           if (!this._ensureWorker()) {
             return false;
           }
@@ -1320,7 +1324,8 @@
               speed: Number(speed),
               compliance: Number(compliance),
               substeps: Number(substeps),
-              controlMode: controlMode == null ? 'manual_baseline' : String(controlMode),
+              controlMode: controlMode == null ? undefined : String(controlMode),
+              controlModeEpoch: typeof controlModeEpoch === 'number' ? controlModeEpoch : undefined,
             });
             return true;
           } catch (err) {

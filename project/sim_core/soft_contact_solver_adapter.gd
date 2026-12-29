@@ -75,6 +75,16 @@ var _policy_json_by_bench: Dictionary = {}
 var _policies_path: String = DEFAULT_POLICIES_PATH
 var _disp_m: float = 0.0
 var _vel_m_s: float = 0.0
+var _neural_ctrl_held: bool = false
+var _held_neural_cmd_force: float = 0.0
+var _held_neural_gantry_x: float = 0.0
+var _neural_force_filt: float = 0.0
+var _gantry_x_m: float = 0.0
+var _gantry_vx_m_s: float = 0.0
+var _remote_policy_known: bool = false
+var _remote_policy_loaded: bool = false
+var _remote_policy_id: String = ""
+var control_mode_epoch: int = 0
 var _trial_counted_pass: bool = false
 var _trial_counted_fault: bool = false
 
@@ -236,6 +246,12 @@ func _reset_live_telemetry() -> void:
 	fault_reason = ""
 	_disp_m = 0.0
 	_vel_m_s = 0.0
+	_neural_ctrl_held = false
+	_held_neural_cmd_force = 0.0
+	_held_neural_gantry_x = 0.0
+	_neural_force_filt = 0.0
+	_gantry_x_m = 0.0
+	_gantry_vx_m_s = 0.0
 	_trial_counted_pass = false
 	_trial_counted_fault = false
 
@@ -267,9 +283,59 @@ func select_bench(bench_id: String) -> bool:
 	running = false
 	command_position_mm = 0.0
 	target_force_n = _default_nominal_force_for(clean_id)
+	clear_remote_policy_status()
 	if control_mode == "neural_policy" and not has_bench_policy(clean_id):
 		control_mode = "manual_baseline"
 	_reset_live_telemetry()
+	return true
+
+
+func clear_remote_policy_status() -> void:
+	_remote_policy_known = false
+	_remote_policy_loaded = false
+	_remote_policy_id = ""
+
+
+static func _is_valid_policy_id(s: String) -> bool:
+	if s.is_empty() or s.length() > 64:
+		return false
+	for i in range(s.length()):
+		var c := s.unicode_at(i)
+		var ok_ch := (
+			(c >= 48 and c <= 57)
+			or (c >= 65 and c <= 90)
+			or (c >= 97 and c <= 122)
+			or c == 95
+			or c == 46
+			or c == 45
+		)
+		if not ok_ch:
+			return false
+	return true
+
+
+static func _is_strict_base64_str(s: String) -> bool:
+	if s.is_empty() or s.length() % 4 != 0:
+		return false
+	var pad_seen := 0
+	for i in range(s.length()):
+		var c := s.unicode_at(i)
+		if c == 61: # '='
+			pad_seen += 1
+			if pad_seen > 2 or i < s.length() - 2:
+				return false
+			continue
+		if pad_seen > 0:
+			return false
+		var ok_b64 := (
+			(c >= 65 and c <= 90)
+			or (c >= 97 and c <= 122)
+			or (c >= 48 and c <= 57)
+			or c == 43
+			or c == 47
+		)
+		if not ok_b64:
+			return false
 	return true
 
 
@@ -328,10 +394,12 @@ static func _has_forbidden_policy_keys(node: Variant, depth: int = 0) -> bool:
 	return false
 
 
-static func _decode_f32_b64_packed(b64_str: String, expected_count: int) -> PackedFloat32Array:
+static func _decode_f32_b64_packed(raw_val: Variant, expected_count: int) -> PackedFloat32Array:
 	var empty := PackedFloat32Array()
-	var clean := b64_str.strip_edges()
-	if clean.is_empty() or clean.length() % 4 != 0:
+	if typeof(raw_val) != TYPE_STRING:
+		return empty
+	var clean := str(raw_val).strip_edges()
+	if not _is_strict_base64_str(clean):
 		return empty
 	var raw_bytes: PackedByteArray = Marshalls.base64_to_raw(clean)
 	if raw_bytes.size() != expected_count * 4:
@@ -349,6 +417,7 @@ static func _decode_f32_b64_packed(b64_str: String, expected_count: int) -> Pack
 func load_policy_bundle_from_json(raw_text: String) -> bool:
 	_policies.clear()
 	_policy_json_by_bench.clear()
+	clear_remote_policy_status()
 	if raw_text.is_empty():
 		control_mode = "manual_baseline"
 		return false
@@ -369,10 +438,10 @@ func load_policy_bundle_from_json(raw_text: String) -> bool:
 		control_mode = "manual_baseline"
 		return false
 
-	if str(root.get("schema", "")) != SOFT_CONTACT_POLICY_SCHEMA:
+	if typeof(root.get("schema", null)) != TYPE_STRING or str(root["schema"]) != SOFT_CONTACT_POLICY_SCHEMA:
 		control_mode = "manual_baseline"
 		return false
-	if str(root.get("mujoco_version", "")) != "4.1.0":
+	if typeof(root.get("mujoco_version", null)) != TYPE_STRING or str(root["mujoco_version"]) != "4.1.0":
 		control_mode = "manual_baseline"
 		return false
 	var root_obs_v := _val_int_key(root, "obs_dim", SOFT_CONTACT_OBS_DIM)
@@ -392,6 +461,9 @@ func load_policy_bundle_from_json(raw_text: String) -> bool:
 		control_mode = "manual_baseline"
 		return false
 	var pmap := raw_policies as Dictionary
+	if pmap.size() != _bench_ids.size():
+		control_mode = "manual_baseline"
+		return false
 
 	var next_policies: Dictionary = {}
 	var next_jsons: Dictionary = {}
@@ -406,13 +478,37 @@ func load_policy_bundle_from_json(raw_text: String) -> bool:
 			control_mode = "manual_baseline"
 			return false
 		next_policies[bid] = compiled
-		var worker_payload := entry.duplicate(true)
-		worker_payload["schema"] = SOFT_CONTACT_POLICY_SCHEMA
-		worker_payload["mujoco_version"] = "4.1.0"
-		worker_payload["simulation_only"] = true
-		worker_payload["physical_operation_authorized"] = false
-		worker_payload["clinical_or_pediatric_authorized"] = false
-		worker_payload["manufacturing_release"] = false
+		# Construct worker payload strictly from allowlisted validated fields
+		var worker_layers: Array = []
+		for rl_v in (entry["layers"] as Array):
+			var rl := rl_v as Dictionary
+			worker_layers.append({
+				"in_dim": int(rl["in_dim"]),
+				"out_dim": int(rl["out_dim"]),
+				"activation": str(rl["activation"]).strip_edges().to_lower(),
+				"weight_f32_b64": str(rl["weight_f32_b64"]).strip_edges(),
+				"bias_f32_b64": str(rl["bias_f32_b64"]).strip_edges(),
+			})
+		var worker_payload := {
+			"schema": SOFT_CONTACT_POLICY_SCHEMA,
+			"mujoco_version": "4.1.0",
+			"simulation_only": true,
+			"physical_operation_authorized": false,
+			"clinical_or_pediatric_authorized": false,
+			"manufacturing_release": false,
+			"bench_id": bid,
+			"policy_id": str(compiled["policy_id"]),
+			"xml_sha256": str(compiled["xml_sha256"]),
+			"obs_dim": SOFT_CONTACT_OBS_DIM,
+			"action_dim": int(compiled["action_dim"]),
+			"policy_frame_skip": int(compiled["policy_frame_skip"]),
+			"obs_clip": float(compiled["obs_clip"]),
+			"obs_mean": (entry["obs_mean"] as Array).duplicate(),
+			"obs_std": (entry["obs_std"] as Array).duplicate(),
+			"action_low": (entry["action_low"] as Array).duplicate(),
+			"action_high": (entry["action_high"] as Array).duplicate(),
+			"layers": worker_layers,
+		}
 		next_jsons[bid] = JSON.stringify(worker_payload)
 
 	_policies = next_policies
@@ -427,16 +523,38 @@ func _validate_and_compile_policy_entry(
 	entry: Dictionary,
 	spec: Dictionary
 ) -> Dictionary:
-	if str(entry.get("bench_id", "")) != bench_id:
+	if typeof(entry.get("bench_id", null)) != TYPE_STRING or str(entry["bench_id"]) != bench_id:
 		return {}
-	var pid := str(entry.get("policy_id", "")).strip_edges()
-	if pid.is_empty() or pid.length() > 64:
+	# Reject any conflicting per-bench safety flags rather than silently overwriting
+	if entry.has("simulation_only") and (typeof(entry["simulation_only"]) != TYPE_BOOL or not bool(entry["simulation_only"])):
 		return {}
-	var sha := str(entry.get("xml_sha256", "")).strip_edges().to_lower()
-	if not _is_lower_sha256(sha):
+	for fkey in ["physical_operation_authorized", "clinical_or_pediatric_authorized", "manufacturing_release"]:
+		if entry.has(fkey) and (typeof(entry[fkey]) != TYPE_BOOL or bool(entry[fkey])):
+			return {}
+
+	if typeof(entry.get("policy_id", null)) != TYPE_STRING:
 		return {}
-	var exp_sha := str(spec.get("xml_sha256", "")).strip_edges().to_lower()
-	if not exp_sha.is_empty() and sha != exp_sha:
+	var pid := str(entry["policy_id"]).strip_edges()
+	if not _is_valid_policy_id(pid):
+		return {}
+
+	# Cryptographically bind policy to real non-empty mjcf_xml digest (refuse fail-open on fallback specs)
+	if typeof(spec.get("mjcf_xml", null)) != TYPE_STRING:
+		return {}
+	var mjcf_xml := str(spec["mjcf_xml"])
+	if mjcf_xml.strip_edges().is_empty():
+		return {}
+	var computed_xml_sha := mjcf_xml.sha256_text().to_lower()
+	if typeof(spec.get("xml_sha256", null)) != TYPE_STRING:
+		return {}
+	var exp_sha := str(spec["xml_sha256"]).strip_edges().to_lower()
+	if not _is_lower_sha256(exp_sha) or exp_sha != computed_xml_sha:
+		return {}
+
+	if typeof(entry.get("xml_sha256", null)) != TYPE_STRING:
+		return {}
+	var sha := str(entry["xml_sha256"]).strip_edges().to_lower()
+	if not _is_lower_sha256(sha) or sha != computed_xml_sha:
 		return {}
 
 	var obs_v := _val_int_key(entry, "obs_dim", SOFT_CONTACT_OBS_DIM)
@@ -446,8 +564,8 @@ func _validate_and_compile_policy_entry(
 	if not act_v["ok"] or int(act_v["value"]) > 16:
 		return {}
 	var action_dim := int(act_v["value"])
-	var act_names: Variant = spec.get("actuator_names", [])
-	if act_names is Array and not (act_names as Array).is_empty() and action_dim != (act_names as Array).size():
+	var act_names: Variant = spec.get("actuator_names", null)
+	if not (act_names is Array) or (act_names as Array).is_empty() or action_dim != (act_names as Array).size():
 		return {}
 
 	var skip_v := _val_int_key(entry, "policy_frame_skip", 1)
@@ -514,13 +632,13 @@ func _validate_and_compile_policy_entry(
 		var out_dim := int(out_v["value"])
 		if in_dim != expected_in or in_dim > MAX_POLICY_LAYER_DIM or out_dim > MAX_POLICY_LAYER_DIM:
 			return {}
-		var act := str(rl.get("activation", "")).strip_edges().to_lower()
+		if typeof(rl.get("activation", null)) != TYPE_STRING:
+			return {}
+		var act := str(rl["activation"]).strip_edges().to_lower()
 		if act != "tanh" and act != "relu" and act != "linear":
 			return {}
-		var w_b64 := str(rl.get("weight_f32_b64", ""))
-		var b_b64 := str(rl.get("bias_f32_b64", ""))
-		var weights := _decode_f32_b64_packed(w_b64, out_dim * in_dim)
-		var biases := _decode_f32_b64_packed(b_b64, out_dim)
+		var weights := _decode_f32_b64_packed(rl.get("weight_f32_b64", null), out_dim * in_dim)
+		var biases := _decode_f32_b64_packed(rl.get("bias_f32_b64", null), out_dim)
 		if weights.size() != out_dim * in_dim or biases.size() != out_dim:
 			return {}
 		compiled_layers.append({
@@ -533,6 +651,56 @@ func _validate_and_compile_policy_entry(
 		expected_in = out_dim
 	if expected_in != action_dim:
 		return {}
+
+	# Strictly validate training_provenance and eval_metrics types & finiteness
+	var raw_prov: Variant = entry.get("training_provenance", null)
+	if not (raw_prov is Dictionary):
+		return {}
+	var prov_d := raw_prov as Dictionary
+	for req_s in ["backend", "algorithm", "trained_at_utc"]:
+		if typeof(prov_d.get(req_s, null)) != TYPE_STRING or str(prov_d[req_s]).strip_edges().is_empty():
+			return {}
+	var v_seed := _val_int_key(prov_d, "seed", 0)
+	var v_iters := _val_int_key(prov_d, "iterations", 1)
+	var v_roll := _val_int_key(prov_d, "rollouts", 1)
+	if not v_seed["ok"] or not v_iters["ok"] or not v_roll["ok"]:
+		return {}
+	var clean_prov := {
+		"backend": str(prov_d["backend"]).strip_edges(),
+		"algorithm": str(prov_d["algorithm"]).strip_edges(),
+		"trained_at_utc": str(prov_d["trained_at_utc"]).strip_edges(),
+		"seed": int(v_seed["value"]),
+		"iterations": int(v_iters["value"]),
+		"rollouts": int(v_roll["value"]),
+	}
+
+	var raw_em: Variant = entry.get("eval_metrics", null)
+	if not (raw_em is Dictionary):
+		return {}
+	var em_d := raw_em as Dictionary
+	if typeof(em_d.get("all_finite", null)) != TYPE_BOOL or not bool(em_d["all_finite"]):
+		return {}
+	var v_haz := _val_int_key(em_d, "neural_hazards_nominal_suite", 0)
+	if not v_haz["ok"]:
+		return {}
+	var clean_em := {
+		"all_finite": true,
+		"neural_hazards_nominal_suite": int(v_haz["value"]),
+	}
+	for num_k in [
+		"baseline_nominal_peak_n",
+		"neural_nominal_peak_n",
+		"baseline_nominal_overshoot_pct",
+		"neural_nominal_overshoot_pct",
+		"baseline_stiff_peak_n",
+		"neural_stiff_peak_n",
+		"neural_steady_force_n",
+		"neural_rest_force_n",
+	]:
+		var nv := _val_num_key(em_d, num_k, -1e6, 1e6)
+		if not nv["ok"]:
+			return {}
+		clean_em[num_k] = float(nv["value"])
 
 	return {
 		"bench_id": bench_id,
@@ -547,13 +715,21 @@ func _validate_and_compile_policy_entry(
 		"action_low": action_low,
 		"action_high": action_high,
 		"layers": compiled_layers,
-		"training_provenance": (entry.get("training_provenance", {}) as Dictionary).duplicate(true) if entry.get("training_provenance", null) is Dictionary else {},
-		"eval_metrics": (entry.get("eval_metrics", {}) as Dictionary).duplicate(true) if entry.get("eval_metrics", null) is Dictionary else {},
+		"training_provenance": clean_prov,
+		"eval_metrics": clean_em,
 	}
 
 
 func has_bench_policy(bench_id: String) -> bool:
 	return _policies.has(bench_id.strip_edges())
+
+
+func is_active_policy_available() -> bool:
+	if not has_bench_policy(active_bench_id):
+		return false
+	if _remote_policy_known:
+		return _remote_policy_loaded
+	return true
 
 
 func get_bench_policy_json(bench_id: String) -> String:
@@ -562,32 +738,39 @@ func get_bench_policy_json(bench_id: String) -> String:
 
 
 func get_active_policy_id() -> String:
-	if not _policies.has(active_bench_id):
+	if not is_active_policy_available():
 		return ""
+	if _remote_policy_known and not _remote_policy_id.is_empty():
+		return _remote_policy_id
 	return str((_policies[active_bench_id] as Dictionary).get("policy_id", ""))
 
 
 func get_bench_policy_summary(bench_id: String) -> Dictionary:
 	var clean := bench_id.strip_edges()
-	if not _policies.has(clean):
+	var spec: Dictionary = _benches.get(clean, {}) as Dictionary
+	var bench_title := str(spec.get("title", clean))
+	var available := has_bench_policy(clean) and (clean != active_bench_id or not _remote_policy_known or _remote_policy_loaded)
+	if not available:
 		return {
 			"loaded": false,
 			"policy_id": "",
-			"text": "No validated neural policy loaded for %s (Manual Baseline active; simulation only)." % clean,
+			"text": "No validated neural policy loaded for %s (Manual Baseline active; simulation only)." % bench_title,
 		}
 	var pol := _policies[clean] as Dictionary
 	var em: Dictionary = pol.get("eval_metrics", {}) as Dictionary
 	var prov: Dictionary = pol.get("training_provenance", {}) as Dictionary
 	var pid := str(pol.get("policy_id", ""))
+	var nom_f := float(spec.get("nominal_command_n", 4.0))
 	var base_pk := float(em.get("baseline_nominal_peak_n", 0.0))
 	var neur_pk := float(em.get("neural_nominal_peak_n", 0.0))
 	var base_ov := float(em.get("baseline_nominal_overshoot_pct", 0.0))
 	var neur_ov := float(em.get("neural_nominal_overshoot_pct", 0.0))
 	var rollouts := int(prov.get("rollouts", 0))
 	var summary_text := (
-		"Policy %s (Colab MuJoCo 4.1.0, %d rollouts): nominal peak %.2f N (%.1f%% ov) -> %.2f N (%.1f%% ov). "
+		"%s (Colab MuJoCo 4.1.0, %d rollouts, at %.1f N nominal): "
+		+ "baseline peak %.2f N (+%.1f%% overshoot) -> neural %.2f N (+%.1f%% overshoot). "
 		+ "Simulation-only hobby policy; no clinical, pediatric, or physical hardware authorization."
-	) % [pid, rollouts, base_pk, base_ov, neur_pk, neur_ov]
+	) % [pid, rollouts, nom_f, base_pk, base_ov, neur_pk, neur_ov]
 	return {
 		"loaded": true,
 		"policy_id": pid,
@@ -608,18 +791,22 @@ func set_control_mode(p_mode: String) -> Dictionary:
 			"error": "invalid_control_mode",
 			"control_mode": control_mode,
 		}
-	if clean == "neural_policy" and not has_bench_policy(active_bench_id):
+	if clean == "neural_policy" and not is_active_policy_available():
 		return {
 			"ok": false,
 			"error": "policy_unavailable",
 			"control_mode": control_mode,
 		}
 	control_mode = clean
+	control_mode_epoch += 1
+	if clean != "neural_policy":
+		_neural_ctrl_held = false
 	return {
 		"ok": true,
 		"error": "",
 		"control_mode": control_mode,
-		"policy_loaded": has_bench_policy(active_bench_id),
+		"control_mode_epoch": control_mode_epoch,
+		"policy_loaded": is_active_policy_available(),
 		"policy_id": get_active_policy_id(),
 	}
 
@@ -1007,14 +1194,46 @@ func apply_external_snapshot(
 			return {"ok": false, "error": "invalid_slip_detected"}
 		next_slip = bool(snapshot["slip_detected"])
 
+	var next_remote_known := _remote_policy_known
+	var next_remote_loaded := _remote_policy_loaded
+	var next_remote_pid := _remote_policy_id
+	if snapshot.has("policy_loaded"):
+		if typeof(snapshot["policy_loaded"]) != TYPE_BOOL:
+			return {"ok": false, "error": "invalid_policy_loaded"}
+		next_remote_known = true
+		next_remote_loaded = bool(snapshot["policy_loaded"])
+		if not next_remote_loaded:
+			next_remote_pid = ""
+	if snapshot.has("policy_id"):
+		if typeof(snapshot["policy_id"]) != TYPE_STRING:
+			return {"ok": false, "error": "invalid_policy_id"}
+		var cand_pid := str(snapshot["policy_id"]).strip_edges()
+		if not cand_pid.is_empty() and not _is_valid_policy_id(cand_pid):
+			return {"ok": false, "error": "invalid_policy_id"}
+		next_remote_pid = cand_pid if (not next_remote_known or next_remote_loaded) else ""
+
+	var effective_pol_avail := has_bench_policy(active_bench_id) and (not next_remote_known or next_remote_loaded)
+
+	var snap_mode_epoch := -1
+	if snapshot.has("control_mode_epoch"):
+		var ep_v := _val_int_val(snapshot["control_mode_epoch"], 0)
+		if not ep_v["ok"]:
+			return {"ok": false, "error": "invalid_control_mode_epoch"}
+		snap_mode_epoch = int(ep_v["value"])
+
 	var next_control_mode := control_mode
-	if snapshot.has("control_mode"):
+	if not effective_pol_avail:
+		next_control_mode = "manual_baseline"
+	elif snapshot.has("control_mode"):
 		if typeof(snapshot["control_mode"]) != TYPE_STRING:
 			return {"ok": false, "error": "invalid_control_mode"}
 		var cand_mode := str(snapshot["control_mode"]).strip_edges()
 		if not VALID_CONTROL_MODES.has(cand_mode):
 			return {"ok": false, "error": "invalid_control_mode"}
-		next_control_mode = cand_mode
+		# Ignore stale in-flight snapshots from an older control_mode_epoch so Play-mode
+		# frames cannot overwrite a fresh operator mode toggle.
+		if snap_mode_epoch < 0 or snap_mode_epoch >= control_mode_epoch:
+			next_control_mode = cand_mode
 
 	var explicit_hazard := false
 	if snapshot.has("hazard_triggered"):
@@ -1050,6 +1269,9 @@ func apply_external_snapshot(
 			if not reset_hid.is_empty():
 				hazards.clear_hazard(reset_hid)
 	backend_mode = next_backend
+	_remote_policy_known = next_remote_known
+	_remote_policy_loaded = next_remote_loaded
+	_remote_policy_id = next_remote_pid
 	control_mode = next_control_mode
 	worker_started = next_worker_started
 	mujoco_version = next_version
@@ -1064,6 +1286,8 @@ func apply_external_snapshot(
 	slip_detected = next_slip
 	_disp_m = indentation_mm * 0.001
 	_vel_m_s = 0.0
+	_neural_ctrl_held = false
+	_neural_force_filt = next_contact_f
 
 	_evaluate_fault_and_hazards(hazards, now_h, explicit_hazard)
 	var out := get_state_summary()
@@ -1094,39 +1318,57 @@ func step_analytical(
 	var frame_skip := DEFAULT_POLICY_FRAME_SKIP
 	if use_neural:
 		frame_skip = int((_policies[active_bench_id] as Dictionary).get("policy_frame_skip", DEFAULT_POLICY_FRAME_SKIP))
+	else:
+		_neural_ctrl_held = false
+
 	var cmd_force := clampf(target_force_n, MIN_TARGET_FORCE_N, MAX_TARGET_FORCE_N)
 	var drive_force := cmd_force * contact_gain
 
-	# Compliance softens stiffness proportionally; speed tunes approach bandwidth & overshoot
+	# Compliance softens stiffness proportionally; speed tunes approach bandwidth & overshoot.
+	# Under neural_policy, match the damped MuJoCo armature bandwidth and actuator force lag so
+	# the 100 Hz closed-loop MLP never excites a Kelvin-Voigt discretization limit cycle.
 	var k_eff := k_base / compliance
-	var omega_0 := 220.0 * (0.7 + 0.6 * speed)
+	var omega_0 := 75.0 if use_neural else (220.0 * (0.7 + 0.6 * speed))
 	var m_eff := maxf(1e-5, k_eff / (omega_0 * omega_0))
 	var base_zeta := clampf(0.36 + 0.14 * (c_base / maxf(1.0, sqrt(k_base * 100.0))), 0.36, 0.58)
-	var zeta := clampf(base_zeta * sqrt(compliance) / sqrt(0.5 + speed), 0.15, 0.95)
-	if use_neural:
-		zeta = maxf(zeta, 0.92)
+	var zeta := 1.05 if use_neural else clampf(base_zeta * sqrt(compliance) / sqrt(0.5 + speed), 0.15, 0.95)
 	var c_eff := 2.0 * zeta * sqrt(k_eff * m_eff)
 
 	var sub_dt := dt / float(ANALYTICAL_MICROSTEPS)
 	var last_force := contact_force_n
-	var neural_gantry_x := clampf(command_position_mm * 0.001, -0.18, 0.18)
+	var act_alpha := dt / (0.040 + dt)
+	var gantry_alpha := dt / (0.055 + dt)
 
-	for s_idx in range(n_steps):
-		if use_neural and (step_count % frame_skip == 0 or s_idx == 0):
-			_update_analytical_qpos(last_force > 0.01 or _disp_m > 1e-6)
-			var obs := _build_analytical_obs(last_force, maxf(0.0, _disp_m * 1000.0))
-			var neural_u := evaluate_bench_policy(active_bench_id, obs)
-			if not neural_u.is_empty():
-				if active_bench_id == "bioprint_gripper_bench" and neural_u.size() >= 2:
-					cmd_force = maxf(0.0, 0.5 * (neural_u[0] + neural_u[1]))
-				elif active_bench_id == "diaper_soft_actuator_bench" and neural_u.size() >= 2:
-					neural_gantry_x = clampf(neural_u[0], -0.18, 0.18)
-					cmd_force = maxf(0.0, neural_u[1])
-				elif active_bench_id == "drone_fixture_assembly_bench" and neural_u.size() >= 3:
-					cmd_force = maxf(0.0, neural_u[2])
-				else:
-					cmd_force = maxf(0.0, neural_u[0])
-				drive_force = cmd_force * contact_gain
+	for _s_idx in range(n_steps):
+		if use_neural:
+			if (not _neural_ctrl_held) or (step_count % frame_skip == 0):
+				_update_analytical_qpos(last_force > 0.01 or _disp_m > 1e-6, true)
+				var obs := _build_analytical_obs(last_force, maxf(0.0, _disp_m * 1000.0))
+				var neural_u := evaluate_bench_policy(active_bench_id, obs)
+				if not neural_u.is_empty():
+					if active_bench_id == "bioprint_gripper_bench" and neural_u.size() >= 2:
+						_held_neural_cmd_force = maxf(0.0, 0.5 * (neural_u[0] + neural_u[1]))
+					elif active_bench_id == "diaper_soft_actuator_bench" and neural_u.size() >= 2:
+						_held_neural_gantry_x = clampf(neural_u[0], -0.18, 0.18)
+						_held_neural_cmd_force = maxf(0.0, neural_u[1])
+					elif active_bench_id == "drone_fixture_assembly_bench" and neural_u.size() >= 3:
+						_held_neural_cmd_force = maxf(0.0, neural_u[2])
+					else:
+						_held_neural_cmd_force = maxf(0.0, neural_u[0])
+					_neural_ctrl_held = true
+
+			# Update persistent M01 gantry_x response smoothly without snapping qpos[0]
+			if active_bench_id == "diaper_soft_actuator_bench":
+				var prev_gx := _gantry_x_m
+				_gantry_x_m = clampf(_gantry_x_m + gantry_alpha * (_held_neural_gantry_x - _gantry_x_m), -0.18, 0.18)
+				_gantry_vx_m_s = (_gantry_x_m - prev_gx) / dt
+
+			# Match physical MuJoCo jaw clearance/friction deadband on unloaded rest commands
+			var raw_neural_f := 0.0 if target_force_n <= 0.05 else _held_neural_cmd_force
+			_neural_force_filt = maxf(0.0, _neural_force_filt + act_alpha * (raw_neural_f - _neural_force_filt))
+			cmd_force = _neural_force_filt
+			drive_force = cmd_force * contact_gain
+
 		for _m in range(ANALYTICAL_MICROSTEPS):
 			if cmd_force <= 0.01:
 				# Gentle relaxation back to zero contact when unloaded
@@ -1140,7 +1382,7 @@ func step_analytical(
 				else:
 					_disp_m = x_rel
 					_vel_m_s = v_rel
-					last_force = maxf(0.0, k_eff * _disp_m + c_eff * _vel_m_s)
+					last_force = maxf(0.0, k_eff * _disp_m) if use_neural else maxf(0.0, k_eff * _disp_m + c_eff * _vel_m_s)
 			else:
 				var denom := m_eff + c_eff * sub_dt + k_eff * sub_dt * sub_dt
 				var v_next := (m_eff * _vel_m_s + sub_dt * (drive_force - k_eff * _disp_m)) / denom
@@ -1150,7 +1392,7 @@ func step_analytical(
 					v_next = maxf(0.0, v_next)
 				_disp_m = x_next
 				_vel_m_s = v_next
-				var kv_force := k_eff * _disp_m + c_eff * _vel_m_s
+				var kv_force := (k_eff * _disp_m) if use_neural else (k_eff * _disp_m + c_eff * _vel_m_s)
 				last_force = maxf(0.0, kv_force)
 				if last_force > peak_force_n:
 					peak_force_n = last_force
@@ -1162,7 +1404,7 @@ func step_analytical(
 	indentation_mm = maxf(0.0, _disp_m * 1000.0)
 	contact_pressure_kpa = (contact_force_n / area_m2) / 1000.0
 
-	var in_contact := (cmd_force > 0.01) and (contact_force_n > 0.01 or _disp_m > 1e-6)
+	var in_contact := (target_force_n > 0.05) and (cmd_force > 0.01) and (contact_force_n > 0.01 or _disp_m > 1e-6)
 	if in_contact:
 		ncon = _reference_contact_count(spec)
 	else:
@@ -1175,9 +1417,7 @@ func step_analytical(
 		(speed >= 2.2 and compliance <= 0.45)
 		or (cmd_force < 1.2 and speed > 1.8)
 	)
-	_update_analytical_qpos(in_contact)
-	if use_neural and active_bench_id == "diaper_soft_actuator_bench" and qpos.size() >= 1:
-		qpos[0] = neural_gantry_x
+	_update_analytical_qpos(in_contact, use_neural)
 
 	if not in_contact and not fault_active:
 		_trial_counted_pass = false
@@ -1196,11 +1436,12 @@ func _build_analytical_obs(cur_force_n: float, cur_indent_mm: float) -> Array:
 		obs[i] = 0.0
 	for i in range(mini(4, qpos.size())):
 		obs[i] = qpos[i] if is_finite(qpos[i]) else 0.0
-	var vel_v := clampf(_vel_m_s * 0.05, -0.05, 0.05) if is_finite(_vel_m_s) else 0.0
+	var vel_v := clampf(_vel_m_s, -0.25, 0.25) if is_finite(_vel_m_s) else 0.0
 	if active_bench_id == "bioprint_gripper_bench":
 		obs[4] = vel_v
 		obs[5] = vel_v
 	elif active_bench_id == "diaper_soft_actuator_bench":
+		obs[4] = clampf(_gantry_vx_m_s, -1.0, 1.0) if is_finite(_gantry_vx_m_s) else 0.0
 		obs[5] = vel_v
 	elif active_bench_id == "drone_fixture_assembly_bench":
 		obs[7] = vel_v
@@ -1224,7 +1465,7 @@ func _reference_contact_count(spec: Dictionary) -> int:
 	return 4
 
 
-func _update_analytical_qpos(in_contact: bool) -> void:
+func _update_analytical_qpos(in_contact: bool, use_neural_gantry: bool = false) -> void:
 	qpos.clear()
 	if active_bench_id == "bioprint_gripper_bench":
 		var jaw := clampf((0.00025 if in_contact else 0.0) + _disp_m, -0.030, 0.01125)
@@ -1233,7 +1474,7 @@ func _update_analytical_qpos(in_contact: bool) -> void:
 		qpos.append(jaw)
 		qpos.append(slip_y)
 	elif active_bench_id == "diaper_soft_actuator_bench":
-		var gantry_x := clampf(command_position_mm * 0.001, -0.18, 0.18)
+		var gantry_x := _gantry_x_m if use_neural_gantry else clampf(command_position_mm * 0.001, -0.18, 0.18)
 		var head_z := clampf((0.0004 if in_contact else 0.0) + _disp_m, -0.020, 0.080)
 		var phantom_z := clampf(_disp_m * 0.72, -0.005, 0.045)
 		qpos.append(gantry_x)
@@ -1286,7 +1527,7 @@ func _evaluate_fault_and_hazards(
 
 func get_state_summary() -> Dictionary:
 	var spec: Dictionary = _benches.get(active_bench_id, {})
-	var pol_loaded := has_bench_policy(active_bench_id)
+	var pol_loaded := is_active_policy_available()
 	var eff_mode := control_mode if pol_loaded else "manual_baseline"
 	return {
 		"active_bench_id": active_bench_id,
@@ -1457,8 +1698,15 @@ func from_save_dict(d: Dictionary) -> bool:
 	passed_trials = int(v_pass["value"])
 	faulted_trials = int(v_fault["value"])
 	worker_started = false
+	clear_remote_policy_status()
 	_disp_m = indentation_mm * 0.001
 	_vel_m_s = 0.0
+	_neural_ctrl_held = false
+	_held_neural_cmd_force = 0.0
+	_held_neural_gantry_x = 0.0
+	_neural_force_filt = contact_force_n
+	_gantry_x_m = qpos[0] if (next_bench == "diaper_soft_actuator_bench" and qpos.size() >= 1) else 0.0
+	_gantry_vx_m_s = 0.0
 	_trial_counted_fault = fault_active
 	_trial_counted_pass = (not fault_active and ncon > 0 and contact_force_n > 0.1)
 	return true

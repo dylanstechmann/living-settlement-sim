@@ -3835,7 +3835,7 @@ func _refresh_soft_contact_panel() -> void:
 
 	# Control mode selector buttons & Colab neural policy provenance
 	var ctrl_mode := str(st.get("control_mode", sim.soft_contact.control_mode))
-	var pol_loaded := bool(st.get("policy_loaded", sim.soft_contact.has_bench_policy(active_bid)))
+	var pol_loaded := bool(st.get("policy_loaded", sim.soft_contact.is_active_policy_available()))
 	for mid in _sc_mode_buttons.keys():
 		var mbtn := _sc_mode_buttons[mid] as Button
 		if mbtn != null:
@@ -3843,11 +3843,25 @@ func _refresh_soft_contact_panel() -> void:
 			var msel := (mstr == ctrl_mode)
 			var mcol := COL_EMERALD if (mstr == "neural_policy" and msel) else (COL_CYAN if msel else COL_BORDER)
 			_style_chip_button(mbtn, mcol, msel)
+			mbtn.set_pressed_no_signal(msel)
 			if mstr == "neural_policy":
 				mbtn.disabled = not pol_loaded
+				if not pol_loaded:
+					mbtn.tooltip_text = "Trained Neural Policy unavailable: no validated SHA-256-matched policy bundle is loaded for this bench."
+				else:
+					mbtn.tooltip_text = "Closed-loop Colab MuJoCo 4.1.0 MLP policy. Force/Speed/Compliance sliders act as target setpoints and physical perturbations."
+			else:
+				mbtn.tooltip_text = "Open-loop manual actuation. Force/Speed/Compliance sliders drive unclamped bench actuators directly (0..200 N)."
 	if _sc_policy_provenance_label != null:
 		var prov_d: Dictionary = st.get("policy_provenance", {}) as Dictionary if st.get("policy_provenance", null) is Dictionary else sim.soft_contact.get_bench_policy_summary(active_bid)
-		_sc_policy_provenance_label.text = str(prov_d.get("text", "Manual baseline active (simulation only)."))
+		var engine_note := "MuJoCo %s WASM" % mj_ver if backend_mode == "mujoco_wasm_worker" else ("MuJoCo %s Sidecar" % mj_ver if backend_mode == "local_mujoco_sidecar" else "Analytical Fallback")
+		var active_prefix := (
+			"Active: Trained Neural Policy (%s)" % engine_note
+			if (ctrl_mode == "neural_policy" and pol_loaded)
+			else "Active: Manual (Baseline) (%s) | Available" % engine_note
+		)
+		var prov_body := str(prov_d.get("text", "Manual baseline active (simulation only)."))
+		_sc_policy_provenance_label.text = "%s: %s" % [active_prefix, prov_body]
 		_sc_policy_provenance_label.add_theme_color_override("font_color", COL_EMERALD if (ctrl_mode == "neural_policy" and pol_loaded) else COL_MUTED)
 
 	# Play / Pause button
@@ -3906,11 +3920,12 @@ func _refresh_soft_contact_panel() -> void:
 	# Telemetry summary & qpos preview
 	if _sc_telemetry_label != null:
 		var slip_str := "SLIP DETECTED" if slip_val else "NO"
+		var mode_tag := "Neural" if (ctrl_mode == "neural_policy" and pol_loaded) else "Manual"
 		var state_note := status_msg if not status_msg.is_empty() else ("RUNNING" if is_running else "READY")
 		_sc_telemetry_label.text = (
-			"Active Contacts (ncon): %d  |  Steps: %d  |  Sim Time: %.3f s  |  Slip: %s\n"
+			"Mode: %s  |  Active Contacts (ncon): %d  |  Steps: %d  |  Sim Time: %.3f s  |  Slip: %s\n"
 			+ "Trials: %d passed / %d faulted  |  State: %s"
-		) % [ncon_val, steps_val, sim_t, slip_str, passed_val, faulted_val, state_note]
+		) % [mode_tag, ncon_val, steps_val, sim_t, slip_str, passed_val, faulted_val, state_note]
 
 	if _sc_qpos_label != null:
 		var q_arr: Variant = st.get("qpos", sim.soft_contact.qpos)
@@ -7707,7 +7722,7 @@ func _build_soft_contact_modal() -> void:
 		"Soft-Contact Focus Bench (MuJoCo 4.1.0)",
 		COL_CYAN,
 		840.0,
-		560.0
+		600.0
 	)
 
 	var scroll := ScrollContainer.new()
@@ -7717,7 +7732,7 @@ func _build_soft_contact_modal() -> void:
 
 	var body := VBoxContainer.new()
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 8)
+	body.add_theme_constant_override("separation", 6)
 	scroll.add_child(body)
 
 	# Row 1: Backend status pill + educational hobby-sim note
@@ -7799,13 +7814,30 @@ func _build_soft_contact_modal() -> void:
 	mode_row.add_child(mode_lbl)
 
 	for mspec in [
-		{"id": "manual_baseline", "label": "Manual (Baseline)"},
-		{"id": "neural_policy", "label": "Trained Neural Policy"},
+		{
+			"id": "manual_baseline",
+			"label": "Manual (Baseline)",
+			"a11y_name": "Manual Baseline control mode",
+			"a11y_desc": "Open-loop direct actuator force control without neural feedback.",
+			"tip": "Open-loop manual actuation. Force/Speed/Compliance sliders drive unclamped bench actuators directly (0..200 N).",
+		},
+		{
+			"id": "neural_policy",
+			"label": "Trained Neural Policy",
+			"a11y_name": "Trained Neural Policy control mode",
+			"a11y_desc": "Closed-loop Colab MuJoCo 4.1.0 MLP controller regulating contact force and overshoot.",
+			"tip": "Closed-loop Colab MuJoCo 4.1.0 MLP policy. Force/Speed/Compliance sliders act as target setpoints and physical perturbations.",
+		},
 	]:
 		var mid := str(mspec["id"])
 		var mbtn := Button.new()
 		mbtn.name = "SoftContactModeBtn_%s" % mid
 		mbtn.text = str(mspec["label"])
+		mbtn.toggle_mode = true
+		mbtn.button_pressed = (mid == "manual_baseline")
+		mbtn.accessibility_name = str(mspec["a11y_name"])
+		mbtn.accessibility_description = str(mspec["a11y_desc"])
+		mbtn.tooltip_text = str(mspec["tip"])
 		_style_chip_button(mbtn, COL_CYAN if mid == "manual_baseline" else COL_BORDER, mid == "manual_baseline")
 		mbtn.pressed.connect(_on_sc_control_mode_selected.bind(mid))
 		mode_row.add_child(mbtn)
@@ -7813,7 +7845,7 @@ func _build_soft_contact_modal() -> void:
 
 	_sc_policy_provenance_label = Label.new()
 	_sc_policy_provenance_label.name = "SoftContactPolicyProvenanceLabel"
-	_sc_policy_provenance_label.text = "Colab MuJoCo 4.1.0 closed-loop MLP policy available. Simulation-only hobby policy; no clinical, pediatric, or physical hardware authorization."
+	_sc_policy_provenance_label.text = "Active: Manual (Baseline) (Analytical Fallback) | Available: Colab MuJoCo 4.1.0 closed-loop MLP policy (simulation-only)."
 	_sc_policy_provenance_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_sc_policy_provenance_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_sc_policy_provenance_label.add_theme_font_size_override("font_size", 11)
@@ -9529,10 +9561,24 @@ func _on_sc_control_mode_selected(mode: String) -> void:
 		res = sim.soft_contact.set_control_mode(mode)
 	if bool(res.get("ok", false)):
 		var lbl := "Trained Neural Policy" if mode == "neural_policy" else "Manual (Baseline)"
-		show_toast("Soft-contact control mode: %s." % lbl, false)
+		var has_prior := (
+			sim != null
+			and sim.soft_contact != null
+			and (sim.soft_contact.step_count > 0 or sim.soft_contact.fault_active)
+		)
+		var cue := " (click Reset Bench to clear prior peak/hazard telemetry)" if has_prior else ""
+		show_toast("Soft-contact control mode: %s%s." % [lbl, cue], false)
 		state_mutated.emit()
 	else:
-		show_toast("Unable to switch control mode: %s." % str(res.get("error", mode)), true)
+		var err_code := str(res.get("error", ""))
+		var err_msg := "Unable to switch soft-contact control mode."
+		if err_code == "policy_unavailable":
+			err_msg = "Trained Neural Policy is unavailable because no validated policy bundle is loaded for this bench."
+		elif err_code == "invalid_control_mode":
+			err_msg = "Requested soft-contact control mode is not recognized."
+		elif err_code == "soft_contact_unavailable":
+			err_msg = "Soft-contact workbench is not initialized yet."
+		show_toast(err_msg, true)
 	refresh_hud()
 
 

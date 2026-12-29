@@ -40,15 +40,17 @@ uv run soft_contact/verify_mjcf.py --check
 For local desktop development without compiling C++, run the opt-in loopback-only HTTP JSON sidecar:
 
 ```bash
-uv run soft_contact/mujoco_sidecar.py --host 127.0.0.1 --port 8765
+uv run soft_contact/mujoco_sidecar.py --host 127.0.0.1 --port 8765 \
+  --benches-json project/data/soft-contact-benches.json \
+  --policies-json project/data/soft-contact-policies.json
 ```
 
-Security guardrail: `--host` strictly accepts only `127.0.0.1`, `localhost`, or `::1` and exits non-zero on any non-loopback address (such as `0.0.0.0`).
+Security guardrails: `--host` strictly accepts only `127.0.0.1`, `localhost`, or `::1` and exits non-zero on any non-loopback address (such as `0.0.0.0`). `POST` endpoints reject non-loopback `Origin` headers (`403`) and require `Content-Type: application/json` (`415`).
 
 Endpoints:
-- `GET /health` -> `{"ok": true, "backend": "mujoco_python_sidecar", "mujoco_version": "4.1.0", "benches": [...]}`
-- `POST /reset` -> `{"bench_id": "bioprint_gripper_bench"}`
-- `POST /step` -> `{"bench_id": "bioprint_gripper_bench", "command_force_n": 4.0, "command_position_mm": 0.0, "substeps": 25}`
+- `GET /health` -> `{"ok": true, "backend": "mujoco_python_sidecar", "mujoco_version": "4.1.0", "benches": [...], "policies_loaded": [...]}`
+- `POST /reset` -> `{"bench_id": "bioprint_gripper_bench", "control_mode": "manual_baseline"}` (`control_mode` optional; preserves current mode if omitted)
+- `POST /step` -> `{"bench_id": "bioprint_gripper_bench", "command_force_n": 4.0, "command_position_mm": 0.0, "substeps": 25, "control_mode": "neural_policy", "pad_compliance": 1.0, "actuator_speed": 0.5}`
 
 ## 3. Native Desktop C++ GDExtension Scaffold (`gdextension/`)
 
@@ -73,18 +75,20 @@ In web builds, `living-settlement-sim` loads the exact same verified `mjcf_xml` 
 
 ## 5. Closed-Loop Neural Policies (`soft-contact-policies.json`, Milestone 20)
 
-All three soft-contact focus benches also ship compact, pure-Float32 `14 -> 32 -> 32 -> nu` closed-loop MLP policies in `project/data/soft-contact-policies.json` (`31,809 B <= 128 KiB`, `living-settlement-sim/soft-contact-policy/1`, `policy_frame_skip = 5` / `100 Hz`), trained in real `MuJoCo 4.1.0` via Google Colab (`soft_contact/train_soft_contact_policies.py`) and bound to each bench's exact `xml_sha256`.
+All three soft-contact focus benches also ship compact, pure-Float32 `14 -> 32 -> 32 -> nu` closed-loop MLP policies in `project/data/soft-contact-policies.json` (`31,809 B <= 128 KiB`, `living-settlement-sim/soft-contact-policy/1`, `policy_frame_skip = 5` / `100 Hz`), trained in real `MuJoCo 4.1.0` via Google Colab (`soft_contact/train_soft_contact_policies.py`) and cryptographically bound to each bench's exact `mjcf_xml` SHA-256 digest. Every policy bundle enforces fail-closed safety flags (`simulation_only: true`, `physical_operation_authorized: false`, `clinical_or_pediatric_authorized: false`, `manufacturing_release: false`).
 
-| Bench ID | Baseline Nominal Peak (Overshoot) | Neural Policy Peak (Overshoot) | Stiff Compliance (`0.45x`) Peak | Steady / Rest (`0 N`) |
+The benchmark metrics below are measured directly in real `MuJoCo 4.1.0` rollouts (browser WASM worker and Python sidecar; the desktop analytical Kelvin-Voigt fallback uses a damped surrogate for responsiveness when MuJoCo is not attached):
+
+| Bench ID | Baseline Nominal Peak (Overshoot) | Neural Policy Nominal Peak (Overshoot) | Stiff Compliance (`0.45x`) Baseline -> Neural Peak | Neural Steady / Rest (`0 N`) |
 | --- | --- | --- | --- | --- |
 | `bioprint_gripper_bench` (`4.0 N` nom / `12.0 N` limit) | `6.07 N` (`+51.8%`) | `3.91 N` (`0.0%`) | `7.03 N` -> `3.98 N` | `3.90 N` / `0.000 N` |
 | `diaper_soft_actuator_bench` (`12.0 N` nom / `35.0 N` limit) | `14.63 N` (`+21.9%`) | `12.01 N` (`+0.1%`) | `16.21 N` -> `12.74 N` | `12.00 N` / `0.060 N` |
 | `drone_fixture_assembly_bench` (`10.0 N` nom / `40.0 N` limit) | `14.10 N` (`+41.0%`) | `9.94 N` (`0.0%`) | `17.92 N` -> `9.84 N` | `9.94 N` / `0.123 N` |
 
-Players can toggle **Manual (Baseline)** vs. **Trained Neural Policy** live inside `SoftContactPanel` (or via `window.__LIVING_SETTLEMENT__.setSoftContactControlMode('manual_baseline' | 'neural_policy')` and sidecar `POST /step` `control_mode`), while keeping default `manual_baseline` unclamped (`0..200 N`, zero artificial safety lockouts). Cross-runtime Float32 parity (`< 1e-5` across Python, pure-JS `web/mujoco-worker.js`, and Godot GDScript `SoftContactSolverAdapter`) and real `MuJoCo 4.1.0` rollouts are verified in CI:
+Players can toggle **Manual (Baseline)** vs. **Trained Neural Policy** live inside `SoftContactPanel` (or via `window.__LIVING_SETTLEMENT__.setSoftContactControlMode('manual_baseline' | 'neural_policy')` and sidecar `POST /step` / `POST /reset` `control_mode`). Default `manual_baseline` stays completely unclamped across `0..200 N` (zero artificial safety lockouts); trained neural policies operate over wide per-bench actuator spans (`30 N` bioprint, `70 N` diaper pad, `80 N` drone press, trained around `0..1.55x` nominal force so excessive commands still expose hazards honestly). Cross-runtime Float32 parity (`< 1e-5` across Python, pure-JS `web/mujoco-worker.js`, and Godot GDScript `SoftContactSolverAdapter`), real `MuJoCo 4.1.0` rollouts, and loopback sidecar HTTP checks are verified in CI:
 
 ```bash
-# Verify schema, xml_sha256 pins, safety flags, parity fixtures, and MuJoCo 4.1.0 rollouts
+# Verify schema, mjcf_xml sha256 pins, safety flags, parity fixtures, MuJoCo 4.1.0 rollouts, and sidecar HTTP
 uv run soft_contact/verify_policies.py --check
 
 # Verify pure-JS worker parser + < 1e-5 parity across all 9 bench fixtures
