@@ -1572,7 +1572,8 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: diaper neural_policy WASM expected safe contact & gantry tracking > 50mm, got ${JSON.stringify(diaperNeurSc)}`
     );
 
-    // resetSoftContactBench under neural_policy clears worker state & stepping 25 substeps proves worker retained neural_policy
+    // resetSoftContactBench clears worker physics state (qpos & peak) and stepping 25 substeps re-engages neural_policy cleanly
+    // (direct worker resetBench mode preservation without re-sending controlMode is proven in tools/test_policy_worker_parity.cjs)
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.resetSoftContactBench();
       window.__LIVING_SETTLEMENT__.stepSoftContact(25);
@@ -1582,13 +1583,17 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         st.softContactState.backend === 'mujoco_wasm_worker' &&
         st.softContactState.benchId === 'diaper_soft_actuator_bench' &&
         st.softContactState.controlMode === 'neural_policy' &&
+        st.softContactState.policyLoaded === true &&
         Number(st.softContactState.stepCount) === 25,
       'diaper_soft_actuator_bench reset + 25-step worker verification under neural_policy'
     );
+    const resetNeurSc = stateResetNeural.softContactState;
     assert(
-      stateResetNeural.softContactState.controlMode === 'neural_policy' &&
-        Number(stateResetNeural.softContactState.stepCount) === 25,
-      'Pass C: resetSoftContactBench + stepSoftContact(25) must preserve neural_policy on worker'
+      resetNeurSc.policyLoaded === true &&
+        Array.isArray(resetNeurSc.qpos) &&
+        Number(resetNeurSc.qpos[0]) < Number(diaperNeurSc.qpos[0]) &&
+        Number(resetNeurSc.peakForceN) < Number(diaperNeurSc.peakForceN),
+      `Pass C: resetSoftContactBench + stepSoftContact(25) must reset worker physics state under neural_policy, got ${JSON.stringify(resetNeurSc)} vs pre-reset ${JSON.stringify(diaperNeurSc)}`
     );
 
     // Swap live to drone_fixture_assembly_bench (nu=3) while keeping neural_policy active

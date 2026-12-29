@@ -299,6 +299,35 @@ def test_read_policy_bytes_bounded_rejects_oversized_and_symlink(tmp_path: Path)
     with pytest.raises(ValueError):
         pr.read_policy_bytes_bounded(sym)
 
+    # Missing file error must NOT leak parent host directory path
+    missing = tmp_path / "secret_dir_name" / "nope.json"
+    with pytest.raises(ValueError) as exc_info:
+        pr.read_policy_bytes_bounded(missing)
+    assert "nope.json" in str(exc_info.value)
+    assert "secret_dir_name" not in str(exc_info.value)
+
+
+def test_policy_runtime_standalone_json_fallback_and_obs_stat_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise standalone Colab JSON depth/overflow/duplicate-key fallback and obs_mean/obs_std bounds."""
+    monkeypatch.setattr(pr, "_hub_loads_bounded", None)
+    monkeypatch.setattr(pr, "_hub_check_depth", None)
+    assert pr.loads_bounded_json('{"ok": 1.5}') == {"ok": 1.5}
+    with pytest.raises(ValueError):
+        pr.loads_bounded_json("[" * 100 + "0" + "]" * 100)
+    with pytest.raises(ValueError):
+        pr.loads_bounded_json('{"x": 1e309}')
+    with pytest.raises(ValueError):
+        pr.loads_bounded_json('{"x": NaN}')
+    with pytest.raises(ValueError):
+        pr.loads_bounded_json('{"a": 1, "a": 2}')
+
+    benches = _load_benches()
+    for field in ("obs_mean", "obs_std"):
+        mut = copy.deepcopy(_make_valid_bundle())
+        mut["policies"]["bioprint_gripper_bench"][field] = [1e35] * 14
+        with pytest.raises(ValueError):
+            pr.validate_policy_bundle_bytes(json.dumps(mut).encode("ascii"), benches)
+
 
 def test_checked_in_soft_contact_policies_bundle_and_parity() -> None:
     """Verify real Colab-trained project/data/soft-contact-policies.json offline."""

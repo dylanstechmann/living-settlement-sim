@@ -35,6 +35,7 @@ import math
 import socket
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -70,7 +71,11 @@ def _safe_round(val: float, digits: int) -> float:
 
 def _truncate_log(text: str, limit: int = 80) -> str:
     clean = "".join(ch if 32 <= ord(ch) <= 126 else "?" for ch in str(text))
-    return clean if len(clean) <= limit else clean[:limit] + "..."
+    if len(clean) <= limit:
+        return clean
+    if limit <= 3:
+        return clean[:max(0, limit)]
+    return clean[: limit - 3] + "..."
 
 
 def _parse_finite_float(payload: dict[str, Any], key: str, default: float) -> float:
@@ -411,7 +416,10 @@ class SidecarEngine:
         benches_json: Path = DEFAULT_BENCHES_JSON,
         policies_json: Path = DEFAULT_POLICIES_JSON,
     ) -> None:
-        raw = pr.loads_bounded_json(benches_json.read_text(encoding="utf-8"))
+        raw_bytes = pr.read_regular_file_bytes_bounded(
+            benches_json, max_bytes=pr.MAX_BENCHES_BUNDLE_BYTES, label="Benches"
+        )
+        raw = pr.loads_bounded_json(raw_bytes.decode("utf-8"))
         benches_by_id = {str(s["id"]): s for s in raw.get("benches", [])}
         policies_by_id: dict[str, dict[str, Any]] = {}
         self.policy_load_error: str = ""
@@ -506,9 +514,18 @@ class SidecarHTTPServer(ThreadingHTTPServer):
 
     def process_request(self, request: Any, client_address: Any) -> None:
         if not self._conn_sem.acquire(blocking=False):
+            print(
+                f"sidecar WARNING: shedding connection (active >= {MAX_CONCURRENT_CONNECTIONS})",
+                file=sys.stderr,
+            )
             self.close_request(request)
             return
-        super().process_request(request, client_address)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._conn_sem.release()
+            self.close_request(request)
+            raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         try:
@@ -542,15 +559,18 @@ class SidecarRequestHandler(BaseHTTPRequestHandler):
 
     def _write_json(self, status: int, payload: dict[str, Any]) -> None:
         body = (json.dumps(payload, ensure_ascii=True, allow_nan=False) + "\n").encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        canon_origin = canonicalize_loopback_origin(self.headers.get("Origin", ""))
-        if canon_origin is not None:
-            self.send_header("Access-Control-Allow-Origin", canon_origin)
-            self.send_header("Vary", "Origin")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            canon_origin = canonicalize_loopback_origin(self.headers.get("Origin", ""))
+            if canon_origin is not None:
+                self.send_header("Access-Control-Allow-Origin", canon_origin)
+                self.send_header("Vary", "Origin")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
 
     def _read_json_body(self) -> dict[str, Any]:
         length_str = self.headers.get("Content-Length", "0")
@@ -560,7 +580,24 @@ class SidecarRequestHandler(BaseHTTPRequestHandler):
             raise ValueError("Invalid Content-Length header") from exc
         if length < 0 or length > MAX_BODY_BYTES:
             raise ValueError(f"Request body exceeds limit ({MAX_BODY_BYTES} bytes)")
-        raw = self.rfile.read(length) if length > 0 else b"{}"
+        if length == 0:
+            raw = b"{}"
+        else:
+            deadline = time.monotonic() + float(self.timeout)
+            chunks: list[bytes] = []
+            remaining = length
+            while remaining > 0:
+                rem_time = deadline - time.monotonic()
+                if rem_time <= 0.0:
+                    raise TimeoutError("Request body read deadline exceeded")
+                if self.connection is not None:
+                    self.connection.settimeout(rem_time)
+                chunk = self.rfile.read(min(remaining, 8192))
+                if not chunk:
+                    raise ValueError("Unexpected EOF while reading request body")
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            raw = b"".join(chunks)
         parsed = pr.loads_bounded_json(raw.decode("utf-8"))
         if not isinstance(parsed, dict):
             raise ValueError("JSON body must be an object")
@@ -632,24 +669,21 @@ class SidecarRequestHandler(BaseHTTPRequestHandler):
             parsed_mode = _parse_control_mode(payload)
             if path == "/reset":
                 snap = self.server.engine.reset(bench_id, control_mode=parsed_mode)
-                self._write_json(200, snap)
-                return
-            cmd_force = _parse_finite_float(payload, "command_force_n", 0.0)
-            cmd_pos = _parse_finite_float(payload, "command_position_mm", 0.0)
-            substeps = _parse_substeps(payload, "substeps", 25)
-            pad_comp = _parse_finite_float(payload, "pad_compliance", 1.0)
-            act_spd = _parse_finite_float(payload, "actuator_speed", 0.5)
-            snap = self.server.engine.step(
-                bench_id,
-                cmd_force,
-                cmd_pos,
-                substeps,
-                control_mode=parsed_mode,
-                pad_compliance=pad_comp,
-                actuator_speed=act_spd,
-            )
-            self._write_json(200, snap)
-            return
+            else:
+                cmd_force = _parse_finite_float(payload, "command_force_n", 0.0)
+                cmd_pos = _parse_finite_float(payload, "command_position_mm", 0.0)
+                substeps = _parse_substeps(payload, "substeps", 25)
+                pad_comp = _parse_finite_float(payload, "pad_compliance", 1.0)
+                act_spd = _parse_finite_float(payload, "actuator_speed", 0.5)
+                snap = self.server.engine.step(
+                    bench_id,
+                    cmd_force,
+                    cmd_pos,
+                    substeps,
+                    control_mode=parsed_mode,
+                    pad_compliance=pad_comp,
+                    actuator_speed=act_spd,
+                )
         except KeyError as exc:
             self._log_error(404, path, str(exc))
             self._write_json(404, {"ok": False, "error": str(exc)})
@@ -662,6 +696,7 @@ class SidecarRequestHandler(BaseHTTPRequestHandler):
             self._log_error(500, path, f"internal error: {type(exc).__name__}")
             self._write_json(500, {"ok": False, "error": "Internal sidecar error"})
             return
+        self._write_json(200, snap)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

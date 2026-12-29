@@ -21,9 +21,11 @@ var _web_worker_failed: bool = false
 var _last_backend: String = "analytical_soft_contact"
 var _sidecar_http: HTTPRequest = null
 var _sidecar_busy: bool = false
+var _sidecar_failed: bool = false
 var _sidecar_epoch: int = 0
 var _inflight_sidecar_epoch: int = 0
-var _web_step_inflight: bool = false
+var _web_load_inflight: bool = false
+var _web_step_inflight_count: int = 0
 var _web_step_dispatched_ms: int = 0
 
 
@@ -32,12 +34,19 @@ func _ready() -> void:
 
 
 func is_web_step_inflight() -> bool:
-	if not _web_step_inflight:
+	if not _web_load_inflight and _web_step_inflight_count <= 0:
 		return false
 	if Time.get_ticks_msec() - _web_step_dispatched_ms > 3000:
-		_web_step_inflight = false
+		_web_load_inflight = false
+		_web_step_inflight_count = 0
 		return false
 	return true
+
+
+func _clear_web_inflight() -> void:
+	_web_load_inflight = false
+	_web_step_inflight_count = 0
+	_web_step_dispatched_ms = 0
 
 
 func _exit_tree() -> void:
@@ -85,7 +94,8 @@ func bind_sim(p_sim: SettlementSim) -> void:
 
 	worker_started = false
 	_web_worker_failed = false
-	_web_step_inflight = false
+	_sidecar_failed = false
+	_clear_web_inflight()
 	adapter.worker_started = false
 	_last_backend = adapter.backend_mode
 	status_message = DEFAULT_IDLE_STATUS
@@ -97,7 +107,8 @@ func sync_from_sim() -> void:
 	if sim == null:
 		return
 	_bump_sidecar_epoch()
-	_web_step_inflight = false
+	_sidecar_failed = false
+	_clear_web_inflight()
 	if sim.soft_contact == null:
 		sim.soft_contact = SoftContactSolverAdapter.new()
 	adapter = sim.soft_contact
@@ -118,7 +129,11 @@ func _load_bench_in_web_worker(mj_obj: Variant, target_id: String) -> bool:
 		policy_json,
 		adapter.control_mode
 	)
-	return _js_call_succeeded(loaded)
+	if _js_call_succeeded(loaded):
+		_web_load_inflight = true
+		_web_step_dispatched_ms = Time.get_ticks_msec()
+		return true
+	return false
 
 
 ## Lazily initializes the browser @mujoco/mujoco 4.1.0 WASM Web Worker (on Web) or optional
@@ -135,7 +150,7 @@ func activate_bench(bench_id: String = "") -> Dictionary:
 			}
 
 	_bump_sidecar_epoch()
-	_web_step_inflight = false
+	_clear_web_inflight()
 	var target_id := adapter.active_bench_id
 	if OS.has_feature("web"):
 		if _web_worker_failed:
@@ -178,7 +193,7 @@ func select_bench(bench_id: String) -> Dictionary:
 		}
 
 	_bump_sidecar_epoch()
-	_web_step_inflight = false
+	_clear_web_inflight()
 	var target_id := adapter.active_bench_id
 	if OS.has_feature("web"):
 		if worker_started and not _web_worker_failed:
@@ -238,6 +253,7 @@ func set_control_mode(mode: String) -> Dictionary:
 
 func set_sidecar_url(url: String) -> Dictionary:
 	_ensure_adapter()
+	_sidecar_failed = false
 	return adapter.set_sidecar_url(url)
 
 
@@ -270,7 +286,7 @@ func step_bench(steps: int = 25) -> Dictionary:
 						adapter.control_mode
 					)
 					if _js_call_succeeded(stepped):
-						_web_step_inflight = true
+						_web_step_inflight_count += 1
 						_web_step_dispatched_ms = Time.get_ticks_msec()
 						var pending_state := get_state()
 						pending_state["ok"] = true
@@ -291,7 +307,7 @@ func step_bench(steps: int = 25) -> Dictionary:
 			"pad_compliance": adapter.pad_compliance,
 			"actuator_speed": adapter.actuator_speed,
 		})
-		if posted or (_sidecar_busy and adapter.backend_mode == "local_mujoco_sidecar"):
+		if posted or _sidecar_busy:
 			var sidecar_state := get_state()
 			sidecar_state["ok"] = true
 			sidecar_state["error"] = ""
@@ -312,7 +328,7 @@ func step_bench(steps: int = 25) -> Dictionary:
 func reset_bench() -> Dictionary:
 	_ensure_adapter()
 	_bump_sidecar_epoch()
-	_web_step_inflight = false
+	_clear_web_inflight()
 	adapter.reset_bench(hazards)
 
 	var target_id := adapter.active_bench_id
@@ -399,6 +415,7 @@ func _can_use_local_sidecar() -> bool:
 	return (
 		not OS.has_feature("web")
 		and try_local_sidecar
+		and not _sidecar_failed
 		and adapter != null
 		and SoftContactSolverAdapter.is_loopback_url(adapter.sidecar_url)
 		and not _is_headless()
@@ -499,21 +516,37 @@ func _wire_web_callbacks() -> void:
 
 
 func _on_js_snapshot(js_args: Array) -> void:
-	_web_step_inflight = false
-	if not worker_started or js_args.is_empty():
+	if not worker_started or _web_worker_failed or js_args.is_empty():
 		return
 	var raw := str(js_args[0]).strip_edges()
 	if raw.is_empty():
 		return
 	var parser := JSON.new()
-	if parser.parse(raw) == OK and parser.data is Dictionary:
-		ingest_external_snapshot(parser.data as Dictionary)
+	if parser.parse(raw) != OK or not (parser.data is Dictionary):
+		return
+	var snap_dict := parser.data as Dictionary
+	var snap_bid := str(snap_dict.get("bench_id", "")).strip_edges()
+	if adapter != null and (snap_bid.is_empty() or snap_bid == adapter.active_bench_id):
+		if bool(snap_dict.get("reset", false)):
+			_web_load_inflight = false
+		else:
+			_web_step_inflight_count = maxi(0, _web_step_inflight_count - 1)
+	var res := ingest_external_snapshot(snap_dict)
+	if not bool(res.get("ok", false)) and not bool(res.get("ignored", false)):
+		var err_str := str(res.get("error", "invalid_snapshot"))
+		push_warning("MuJoCoBridge: rejected browser WASM snapshot (%s)" % err_str)
+		status_message = "WASM snapshot rejected (%s) - Reset bench" % err_str
+		snapshot_updated.emit(get_state())
 
 
 func _on_js_backend_state(js_args: Array) -> void:
 	_ensure_adapter()
-	if js_args.is_empty():
+	if not worker_started or _web_worker_failed or js_args.is_empty():
 		return
+	if js_args.size() > 2:
+		var msg_bid := str(js_args[2]).strip_edges()
+		if not msg_bid.is_empty() and msg_bid != adapter.active_bench_id:
+			return
 	var next_mode := str(js_args[0]).strip_edges()
 	if SoftContactSolverAdapter.VALID_BACKENDS.has(next_mode):
 		adapter.backend_mode = next_mode
@@ -532,7 +565,7 @@ func _on_js_backend_state(js_args: Array) -> void:
 
 
 func _on_js_error(js_args: Array) -> void:
-	_web_step_inflight = false
+	_clear_web_inflight()
 	_web_worker_failed = true
 	var err_text := str(js_args[0]).strip_edges() if js_args.size() > 0 else "worker_error"
 	_fallback_to_analytical("WASM fallback (%s)" % err_text)
@@ -582,6 +615,7 @@ func _on_sidecar_http_completed(
 		return
 
 	if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
+		_sidecar_failed = true
 		_fallback_to_analytical("Local sidecar unreachable - analytical fallback active")
 		snapshot_updated.emit(get_state())
 		return
@@ -589,6 +623,7 @@ func _on_sidecar_http_completed(
 	var text := body.get_string_from_utf8()
 	var parser := JSON.new()
 	if parser.parse(text) != OK or not (parser.data is Dictionary):
+		_sidecar_failed = true
 		_fallback_to_analytical("Local sidecar invalid response - analytical fallback active")
 		snapshot_updated.emit(get_state())
 		return
@@ -597,5 +632,6 @@ func _on_sidecar_http_completed(
 	if not bool(res.get("ok", false)):
 		if bool(res.get("ignored", false)):
 			return
+		_sidecar_failed = true
 		_fallback_to_analytical("Local sidecar invalid snapshot - analytical fallback active")
 		snapshot_updated.emit(get_state())

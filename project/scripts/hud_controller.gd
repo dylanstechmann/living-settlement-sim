@@ -568,6 +568,8 @@ var _sc_bench_info_label: Label = null
 var _sc_mode_buttons: Dictionary = {}
 var _sc_mode_button_group: ButtonGroup = null
 var _sc_mode_cache_sig: String = ""
+var _sc_last_rendered_mode: String = ""
+var _sc_last_rendered_pol_avail: bool = true
 var _sc_policy_provenance_label: Label = null
 var _sc_force_slider: HSlider = null
 var _sc_force_spin: SpinBox = null
@@ -3841,7 +3843,18 @@ func _refresh_soft_contact_panel() -> void:
 	var pol_err := str(st.get("policy_error", sim.soft_contact.get_active_policy_error()))
 	var mode_sig := "%s|%s|%s|%s|%s|%s" % [active_bid, ctrl_mode, "1" if pol_loaded else "0", pol_err, backend_mode, mj_ver]
 	if mode_sig != _sc_mode_cache_sig:
+		var was_forced_demote := (
+			_sc_last_rendered_mode == "neural_policy"
+			and _sc_last_rendered_pol_avail
+			and not pol_loaded
+			and ctrl_mode == "manual_baseline"
+		)
 		_sc_mode_cache_sig = mode_sig
+		_sc_last_rendered_mode = ctrl_mode
+		_sc_last_rendered_pol_avail = pol_loaded
+		var err_copy := _humanize_policy_error(pol_err)
+		if was_forced_demote:
+			show_toast(str(err_copy.get("toast", "Neural policy unavailable - Manual active.")), true)
 		for mid in _sc_mode_buttons.keys():
 			var mbtn := _sc_mode_buttons[mid] as Button
 			if mbtn != null:
@@ -3851,10 +3864,13 @@ func _refresh_soft_contact_panel() -> void:
 				_style_chip_button(mbtn, mcol, msel)
 				mbtn.set_pressed_no_signal(msel)
 				if mstr == "neural_policy":
+					if not pol_loaded and mbtn.has_focus() and _sc_mode_buttons.has("manual_baseline"):
+						var man_focus_btn := _sc_mode_buttons["manual_baseline"] as Button
+						if man_focus_btn != null and man_focus_btn.is_inside_tree():
+							man_focus_btn.grab_focus()
 					mbtn.disabled = not pol_loaded
 					if not pol_loaded:
-						var err_detail := " (%s)" % pol_err if not pol_err.is_empty() else ""
-						var unavail_msg := "Trained Neural Policy unavailable: no validated policy bundle is loaded for this bench%s." % err_detail
+						var unavail_msg := "Trained Neural Policy unavailable: %s" % str(err_copy.get("detail", "No validated policy bundle is loaded for this bench."))
 						mbtn.tooltip_text = unavail_msg
 						mbtn.accessibility_description = unavail_msg
 					else:
@@ -3875,9 +3891,10 @@ func _refresh_soft_contact_panel() -> void:
 				active_prefix = "Active: Manual (Baseline) (%s) | Available" % engine_note
 			else:
 				active_prefix = "Active: Manual (Baseline) (%s) | Policy Unavailable" % engine_note
-			var prov_body := str(prov_d.get("text", "No validated neural policy loaded."))
+			var prov_body := str(prov_d.get("text", "No validated neural policy loaded.")) if pol_loaded else str(err_copy.get("detail", "No validated policy bundle is loaded for this bench."))
 			_sc_policy_provenance_label.text = "%s: %s" % [active_prefix, prov_body]
-			_sc_policy_provenance_label.add_theme_color_override("font_color", COL_EMERALD if (ctrl_mode == "neural_policy" and pol_loaded) else COL_MUTED)
+			var prov_col := COL_EMERALD if (ctrl_mode == "neural_policy" and pol_loaded) else (COL_AMBER if not pol_loaded else COL_MUTED)
+			_sc_policy_provenance_label.add_theme_color_override("font_color", prov_col)
 
 	# Play / Pause button
 	if _sc_play_pause_btn != null:
@@ -9579,6 +9596,54 @@ func _on_sc_bench_selected(bench_id: String) -> void:
 	refresh_hud()
 
 
+func _humanize_policy_error(raw_err: String) -> Dictionary:
+	var code := raw_err.strip_edges().to_lower()
+	if code.is_empty():
+		return {
+			"toast": "Neural policy unavailable for this bench.",
+			"detail": "No validated policy bundle is loaded for this bench. Staying on Manual (Baseline).",
+		}
+	if code.contains("xml_sha256") or code.contains("sha256"):
+		return {
+			"toast": "Policy checksum mismatch - Manual active.",
+			"detail": "Policy checksum does not match this bench model. Re-verify or retrain the policy bundle.",
+		}
+	if code == "remote_policy_status_absent":
+		return {
+			"toast": "Sidecar missing policy status - Manual active.",
+			"detail": "Connected MuJoCo backend did not report policy status. Restart or update the local sidecar.",
+		}
+	if code == "crypto_or_validation_error":
+		return {
+			"toast": "Policy verification failed - Manual active.",
+			"detail": "Browser policy verification failed (Web Crypto requires HTTPS or localhost, or bundle failed validation).",
+		}
+	if code.contains("policy_file_not_found"):
+		return {
+			"toast": "Policy file not found - Manual active.",
+			"detail": "Policy bundle file was not found on disk. Restore soft-contact-policies.json or use Manual (Baseline).",
+		}
+	if code == "policy_too_large":
+		return {
+			"toast": "Policy exceeds 128 KiB limit - Manual active.",
+			"detail": "Policy bundle exceeds the 128 KiB safety budget and was rejected fail-closed.",
+		}
+	if code == "invalid_schema" or code == "invalid_json" or code == "forbidden_or_non_ascii_key" or code == "json_depth_exceeded":
+		return {
+			"toast": "Policy bundle format invalid - Manual active.",
+			"detail": "Policy bundle failed strict schema or JSON validation and was rejected fail-closed.",
+		}
+	if code.contains("action_dim"):
+		return {
+			"toast": "Policy actuator mismatch - Manual active.",
+			"detail": "Policy output dimensions do not match this bench's actuators. Staying on Manual (Baseline).",
+		}
+	return {
+		"toast": "Neural policy unavailable - Manual active.",
+		"detail": "Policy validation failed on the active backend; Manual (Baseline) remains active.",
+	}
+
+
 func _on_sc_control_mode_selected(mode: String) -> void:
 	var cur_mode := sim.soft_contact.control_mode if (sim != null and sim.soft_contact != null) else ""
 	if mode == cur_mode:
@@ -9607,7 +9672,7 @@ func _on_sc_control_mode_selected(mode: String) -> void:
 		var err_msg := "Unable to switch control mode."
 		if err_code == "policy_unavailable":
 			var pol_err := str(res.get("policy_error", ""))
-			err_msg = "Neural policy unavailable (%s)." % pol_err if not pol_err.is_empty() else "Neural policy unavailable for this bench."
+			err_msg = str(_humanize_policy_error(pol_err).get("toast", "Neural policy unavailable - Manual active."))
 		elif err_code == "invalid_control_mode":
 			err_msg = "Requested control mode is not recognized."
 		elif err_code == "soft_contact_unavailable":

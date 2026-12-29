@@ -874,6 +874,27 @@ func _test_m20_soft_contact_neural_policies_parity_and_save(t: TestHarness) -> v
 	t.assert_true(bool(stale_res.get("ok", false)), "M20 hardening accepts valid telemetry snapshot")
 	t.assert_eq(snap_adapter.control_mode, "neural_policy", "M20 hardening operator-owned neural_policy preserved across in-flight manual snapshot")
 
+	# Reverse direction: operator switched back to manual_baseline; in-flight neural_policy snapshot MUST NOT revert it
+	snap_adapter.set_control_mode("manual_baseline")
+	var stale_neur_res := snap_adapter.apply_external_snapshot({
+		"bench_id": "bioprint_gripper_bench",
+		"backend_mode": "mujoco_wasm_worker",
+		"control_mode": "neural_policy",
+		"policy_loaded": true,
+		"policy_id": "bioprint_gripper_bench_mlp_v1",
+		"sim_time_s": 0.06,
+		"step_count": 30,
+		"ncon": 8,
+		"contact_force_n": 3.8,
+		"peak_force_n": 3.9,
+		"indentation_mm": 1.1,
+		"qpos": [0.002, 0.002, 0.0],
+		"all_finite": true,
+	}, hazards, 4.05)
+	t.assert_true(bool(stale_neur_res.get("ok", false)), "M20 hardening accepts valid in-flight neural snapshot")
+	t.assert_eq(snap_adapter.control_mode, "manual_baseline", "M20 hardening operator-owned manual_baseline preserved across in-flight neural snapshot")
+	snap_adapter.set_control_mode("neural_policy")
+
 	# Backend reporting policy_loaded=false + policy_error MUST demote control_mode and propagate to get_state_summary()
 	var fail_closed_res := snap_adapter.apply_external_snapshot({
 		"bench_id": "bioprint_gripper_bench",
@@ -964,18 +985,34 @@ func _test_m20_soft_contact_neural_policies_parity_and_save(t: TestHarness) -> v
 		"M20 hardening get_bench_policy_json emits canonical policies[benchId] wire envelope"
 	)
 
-	# Mid-unload consistency: lowering loaded neural force to 0 N relaxes smoothly without wiping non-zero force while _disp_m > 0
+	# Mid-unload consistency: lowering loaded neural OR manual force to 0 N relaxes smoothly without wiping non-zero force while _disp_m > 0
 	var a_unload := SoftContactSolverAdapter.new()
 	a_unload.select_bench("bioprint_gripper_bench")
 	a_unload.set_control_mode("neural_policy")
 	a_unload.set_command(4.0, 0.5, 1.0, 0.0)
 	a_unload.step_analytical(80, hazards, 5.0)
+	var pre_unload_force := a_unload.contact_force_n
+	t.assert_true(a_unload.indentation_mm > 0.1 and pre_unload_force > 1.0, "M20 hardening pre-unload neural bench establishes non-zero load")
 	a_unload.set_command(0.0, 0.5, 1.0, 0.0)
 	a_unload.step_analytical(25, hazards, 5.1)
-	if a_unload.indentation_mm > 0.01:
-		t.assert_true(a_unload.contact_force_n > 0.01, "M20 hardening mid-unload preserves non-zero contact_force_n while indentation_mm > 0")
+	t.assert_true(a_unload.indentation_mm > 0.01, "M20 hardening mid-unload neural indentation relaxes gradually rather than snapping to zero")
+	t.assert_true(a_unload.contact_force_n > 0.01 and a_unload.contact_force_n < pre_unload_force, "M20 hardening mid-unload neural contact_force_n stays non-zero and decays smoothly")
+	t.assert_true(a_unload.ncon >= 1, "M20 hardening mid-unload maintains contact count while compressed")
+	a_unload.step_analytical(400, hazards, 5.2)
+	t.assert_eq(a_unload.ncon, 0, "M20 hardening full unload relaxes to ncon == 0")
+	t.assert_eq(a_unload.contact_force_n, 0.0, "M20 hardening full unload relaxes to 0.0 N")
 
-	# Behavioral MuJoCoBridge race guards: sidecar set_control_mode bumps _sidecar_epoch, _on_js_snapshot drops when worker_started == false
+	# Manual mid-unload relaxation consistency as well (cmd_force == 0 while _disp_m > 0)
+	var m_unload := SoftContactSolverAdapter.new()
+	m_unload.select_bench("bioprint_gripper_bench")
+	m_unload.set_control_mode("manual_baseline")
+	m_unload.set_command(6.0, 0.5, 1.0, 0.0)
+	m_unload.step_analytical(80, hazards, 5.3)
+	m_unload.set_command(0.0, 0.5, 1.0, 0.0)
+	m_unload.step_analytical(5, hazards, 5.35)
+	t.assert_true(m_unload.indentation_mm > 0.01 and m_unload.contact_force_n > 0.01 and m_unload.ncon >= 1, "M20 hardening manual mid-unload preserves non-zero contact telemetry while compressed")
+
+	# Behavioral MuJoCoBridge race, backpressure, backendState & sidecar failure latch guards
 	var race_sim := SettlementSim.new()
 	var race_bridge := MuJoCoBridge.new()
 	race_bridge.setup(race_sim)
@@ -1000,7 +1037,21 @@ func _test_m20_soft_contact_neural_policies_parity_and_save(t: TestHarness) -> v
 	t.assert_eq(race_sim.soft_contact.control_mode, "neural_policy", "M20 hardening stale sidecar HTTP response dropped after set_control_mode")
 	t.assert_eq(race_sim.soft_contact.step_count, 0, "M20 hardening stale sidecar HTTP telemetry dropped after set_control_mode")
 
+	# Sidecar failure latches _sidecar_failed = true so analytical fallback executes instead of infinite retries
+	race_bridge.try_local_sidecar = true
+	race_bridge._sidecar_busy = true
+	race_bridge._inflight_sidecar_epoch = race_bridge._sidecar_epoch
+	race_bridge._on_sidecar_http_completed(HTTPRequest.RESULT_CANT_CONNECT, 0, PackedStringArray(), PackedByteArray())
+	t.assert_true(race_bridge._sidecar_failed, "M20 hardening sidecar connection error latches _sidecar_failed = true")
+	t.assert_false(race_bridge._can_use_local_sidecar(), "M20 hardening _can_use_local_sidecar returns false while _sidecar_failed latched")
+	race_bridge.set_sidecar_url("http://127.0.0.1:8765")
+	t.assert_false(race_bridge._sidecar_failed, "M20 hardening explicit set_sidecar_url clears _sidecar_failed latch")
+
+	# _on_js_backend_state and _on_js_snapshot BOTH drop late pre-load replies when worker_started == false
 	race_bridge.worker_started = false
+	race_bridge._on_js_backend_state(["mujoco_wasm_worker", "Late backendState", "bioprint_gripper_bench"])
+	t.assert_false(race_bridge.worker_started, "M20 hardening _on_js_backend_state ignores late reply when worker_started == false")
+	t.assert_eq(race_sim.soft_contact.backend_mode, "analytical_soft_contact", "M20 hardening late _on_js_backend_state does not flip backend_mode")
 	race_bridge._on_js_snapshot([JSON.stringify({
 		"backend": "mujoco_wasm_worker",
 		"bench_id": "bioprint_gripper_bench",
@@ -1017,4 +1068,47 @@ func _test_m20_soft_contact_neural_policies_parity_and_save(t: TestHarness) -> v
 	})])
 	t.assert_false(race_sim.soft_contact.fault_active, "M20 hardening _on_js_snapshot drops late pre-load worker snapshot when worker_started == false")
 	t.assert_eq(race_sim.soft_contact.step_count, 0, "M20 hardening dropped pre-load worker snapshot leaves save state intact")
+
+	# Play-mode Web inflight backpressure: load + step counter, reset snapshot does not clear queued step, watchdog auto-clears after >3000ms
+	race_bridge.worker_started = true
+	race_bridge._web_load_inflight = true
+	race_bridge._web_step_inflight_count = 1
+	race_bridge._web_step_dispatched_ms = Time.get_ticks_msec()
+	t.assert_true(race_bridge.is_web_step_inflight(), "M20 hardening is_web_step_inflight returns true while load+step inflight")
+	# Reset snapshot clears _web_load_inflight only, keeping _web_step_inflight_count == 1
+	race_bridge._on_js_snapshot([JSON.stringify({
+		"backend_mode": "mujoco_wasm_worker",
+		"bench_id": "bioprint_gripper_bench",
+		"reset": true,
+		"policy_loaded": true,
+		"sim_time_s": 0.0,
+		"step_count": 0,
+		"ncon": 0,
+		"contact_force_n": 0.0,
+		"peak_force_n": 0.0,
+		"indentation_mm": 0.0,
+		"qpos": [0.0, 0.0, 0.0],
+		"all_finite": true,
+	})])
+	t.assert_true(race_bridge.is_web_step_inflight(), "M20 hardening reset snapshot does not prematurely clear queued step backpressure")
+	# Step snapshot decrements _web_step_inflight_count to 0
+	race_bridge._on_js_snapshot([JSON.stringify({
+		"backend_mode": "mujoco_wasm_worker",
+		"bench_id": "bioprint_gripper_bench",
+		"reset": false,
+		"policy_loaded": true,
+		"sim_time_s": 0.05,
+		"step_count": 25,
+		"ncon": 4,
+		"contact_force_n": 3.5,
+		"peak_force_n": 3.5,
+		"indentation_mm": 0.9,
+		"qpos": [0.002, 0.002, 0.0],
+		"all_finite": true,
+	})])
+	t.assert_false(race_bridge.is_web_step_inflight(), "M20 hardening step snapshot clears backpressure when inflight count hits 0")
+	# Watchdog auto-clears stale >3000ms inflight state
+	race_bridge._web_step_inflight_count = 1
+	race_bridge._web_step_dispatched_ms = Time.get_ticks_msec() - 3500
+	t.assert_false(race_bridge.is_web_step_inflight(), "M20 hardening >3000ms stall watchdog auto-clears web inflight backpressure")
 	race_bridge.free()

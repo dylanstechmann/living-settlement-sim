@@ -957,6 +957,7 @@ async function handleLoadBench(msg) {
   self.postMessage({
     type: 'backendState',
     backendMode: 'mujoco_wasm_worker',
+    benchId: activeBenchId,
     mujocoVersion,
     statusText: `MuJoCo ${mujocoVersion} WASM Worker Active`,
   });
@@ -1040,6 +1041,11 @@ async function handleStepBench(msg) {
       !isArrayAllFinite(data.qvel) ||
       !isArrayAllFinite(data.sensordata)
     ) {
+      if (allFinite) {
+        console.warn(
+          `[mujoco-worker] non-finite state detected in ${activeBenchId} at step ${stepCount}; reset bench to recover`
+        );
+      }
       allFinite = false;
       break;
     }

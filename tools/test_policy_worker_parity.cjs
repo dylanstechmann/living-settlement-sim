@@ -691,6 +691,13 @@ async function runTests() {
     ['physical_operation_authorized=true', (p) => { p.physical_operation_authorized = true; }],
     ['clinical_or_pediatric_authorized=true', (p) => { p.clinical_or_pediatric_authorized = true; }],
     ['manufacturing_release=true', (p) => { p.manufacturing_release = true; }],
+    ['entry physical_operation_authorized=true', (p) => { p.policies.bioprint_gripper_bench.physical_operation_authorized = true; }],
+    ['obs_std exceeds 1e30 bound', (p) => { p.policies.bioprint_gripper_bench.obs_std = Array(14).fill(1e35); }],
+    ['legacy flat non-policies payload', (p) => {
+      const entry = p.policies.bioprint_gripper_bench;
+      delete p.policies;
+      Object.assign(p, entry);
+    }],
     ['action_low >= action_high', (p) => { p.policies.bioprint_gripper_bench.action_low = [30.0, 0.0]; }],
     ['non-finite bias', (p) => {
       const e = p.policies.bioprint_gripper_bench;

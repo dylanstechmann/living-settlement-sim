@@ -721,7 +721,8 @@ func _test_m20_soft_contact_control_mode_ui_and_bridge(t: TestHarness) -> void:
 	t.assert_false(st_drone.has("policy_provenance"), "M20 hardening bridge softContactState erases duplicate snake_case policy_provenance")
 	var sc_panel := hud.find_child("SoftContactPanel", true, false) as Control
 	if sc_panel != null:
-		t.assert_true(sc_panel.custom_minimum_size.y <= 560.5, "M20 hardening SoftContactPanel height <= 560 px so Close button never overlaps _status_toast")
+		var panel_h := sc_panel.offset_bottom - sc_panel.offset_top
+		t.assert_true(panel_h > 400.0 and panel_h <= 560.5, "M20 hardening SoftContactPanel layout height in (400, 560] px so Close button never overlaps _status_toast")
 	if btn_manual != null and btn_neural != null:
 		t.assert_true(btn_manual.toggle_mode and btn_neural.toggle_mode, "M20 hardening mode buttons set toggle_mode=true")
 		t.assert_true(btn_manual.button_group != null and btn_manual.button_group == btn_neural.button_group, "M20 hardening mode buttons share a mutually exclusive ButtonGroup")
@@ -751,15 +752,19 @@ func _test_m20_soft_contact_control_mode_ui_and_bridge(t: TestHarness) -> void:
 		var man_pressed_sb := btn_manual.get_theme_stylebox("pressed") as StyleBoxFlat
 		t.assert_true(man_pressed_sb != null and man_pressed_sb.border_color.is_equal_approx(HudController.COL_CYAN), "M20 hardening active Manual toggle renders cyan border (not theme emerald)")
 
-	# Unloaded policies disable neural button with explanatory tooltip, accessibility_description, and non-contradictory provenance
+	# Unloaded policies disable neural button with plain-language tooltip, accessibility_description, amber provenance, and bridge policyError
 	sm.sim.soft_contact.load_policy_bundle_from_json("{}")
 	hud.refresh_hud()
+	var st_err: Dictionary = sm.get_bridge_state().get("softContactState", {}) as Dictionary
+	t.assert_eq(str(st_err.get("policyError", "")), "invalid_schema", "M20 hardening bridge softContactState.policyError surfaces runtime load error")
 	if btn_neural != null:
 		t.assert_true(btn_neural.disabled, "M20 hardening neural button disabled when no valid policy loaded")
-		t.assert_true(btn_neural.tooltip_text.to_lower().contains("unavailable") or btn_neural.tooltip_text.to_lower().contains("no validated"), "M20 hardening disabled neural button explains why in tooltip_text")
-		t.assert_true(btn_neural.accessibility_description.to_lower().contains("unavailable"), "M20 hardening disabled neural button updates accessibility_description")
+		t.assert_true(btn_neural.tooltip_text.to_lower().contains("unavailable"), "M20 hardening disabled neural button explains why in tooltip_text")
+		t.assert_false(btn_neural.tooltip_text.contains("invalid_schema"), "M20 hardening disabled tooltip translates raw snake_case error codes into plain language")
+		t.assert_true(btn_neural.accessibility_description.to_lower().contains("unavailable") and not btn_neural.accessibility_description.contains("invalid_schema"), "M20 hardening disabled neural button uses plain-language accessibility_description")
 	if prov_lbl != null:
 		t.assert_true(prov_lbl.text.contains("Policy Unavailable") and not prov_lbl.text.contains("| Available:"), "M20 hardening unavailable provenance never shows contradictory '| Available: No validated...'")
+		t.assert_true(prov_lbl.get_theme_color("font_color").is_equal_approx(HudController.COL_AMBER), "M20 hardening unavailable provenance uses amber highlight color")
 
 	hud.close_all_panels()
 	_free_node(main)

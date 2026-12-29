@@ -1159,7 +1159,8 @@
               safeMujocoCallback(
                 mujocoBridge._onBackendState,
                 mujocoBridge.backendMode,
-                String(msg.statusText || '')
+                String(msg.statusText || ''),
+                String(msg.benchId || '')
               );
             } else if (msg.type === 'error') {
               mujocoBridge._handleWorkerFailure(msg.message || 'mujoco_worker_error');

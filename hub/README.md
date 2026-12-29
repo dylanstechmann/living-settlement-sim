@@ -198,7 +198,7 @@ The hub is designed to run locally on a personal laptop or workstation with zero
 uv run --no-project --with ruff==0.17.8 ruff check --no-cache --select E,F,W,B --ignore E501 hub tools soft_contact
 python3 -B -m py_compile hub/*.py hub/tests/*.py tools/*.py soft_contact/*.py
 
-# Hub Python unit & integration tests (183 tests, including M9-M19 sync/feed/companion/hardening suites, M20 Wave 20 uniStem, M37 17-clip Mars showcase, and soft-contact neural policy validation, plus Windows launchers)
+# Hub Python unit & integration tests (184 tests, including M9-M19 sync/feed/companion/hardening suites, M20 Wave 20 uniStem, M37 17-clip Mars showcase, and soft-contact neural policy validation, plus Windows launchers)
 uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
 # Playwright live hub + Godot web E2E test (isolated temporary git repos including DCM, GCA, and uniStem live feeds + hubLiveAnchors === 25 propagation)

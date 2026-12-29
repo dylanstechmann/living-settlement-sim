@@ -39,7 +39,7 @@ from soft_contact import mujoco_sidecar as sidecar  # noqa: E402
 from soft_contact import policy_runtime as pr  # noqa: E402
 
 
-def _http_req(
+def _http_req_full(
     base: str,
     endpoint: str,
     raw_body: bytes | None = None,
@@ -48,7 +48,7 @@ def _http_req(
     content_type: str = "application/json",
     origin: str | None = None,
     host: str | None = None,
-) -> tuple[int, dict[str, Any]]:
+) -> tuple[int, dict[str, str], dict[str, Any]]:
     headers: dict[str, str] = {}
     if raw_body is not None:
         headers["Content-Type"] = content_type
@@ -59,26 +59,69 @@ def _http_req(
     req = urllib.request.Request(f"{base}{endpoint}", data=raw_body, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
+            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+            raw = resp.read().decode("utf-8").strip()
+            return resp.status, resp_headers, (json.loads(raw) if raw else {})
     except urllib.error.HTTPError as err:
-        return err.code, json.loads(err.read().decode("utf-8"))
+        resp_headers = {k.lower(): v for k, v in err.headers.items()}
+        raw = err.read().decode("utf-8").strip()
+        return err.code, resp_headers, (json.loads(raw) if raw else {})
+
+
+def _http_req(
+    base: str,
+    endpoint: str,
+    raw_body: bytes | None = None,
+    *,
+    method: str = "POST",
+    content_type: str = "application/json",
+    origin: str | None = None,
+    host: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    status, _hdrs, data = _http_req_full(
+        base,
+        endpoint,
+        raw_body,
+        method=method,
+        content_type=content_type,
+        origin=origin,
+        host=host,
+    )
+    return status, data
 
 
 def run_sidecar_tests() -> int:
     benches_path = pr.DEFAULT_BENCHES_JSON
     policies_path = pr.DEFAULT_POLICIES_JSON
 
-    # 1. CLI --policies-json parsing & canonicalize_loopback_origin unit checks
+    # 1. CLI --policies-json parsing, validate_loopback_host, _truncate_log & canonicalize_loopback_origin unit checks
     parsed_args = sidecar.parse_args(
         ["--benches-json", str(benches_path), "--policies-json", str(policies_path)]
     )
     assert parsed_args.policies_json == policies_path
+    try:
+        sidecar.validate_loopback_host("0.0.0.0")
+        raise AssertionError("validate_loopback_host must reject 0.0.0.0")
+    except ValueError:
+        pass
+    assert len(sidecar._truncate_log("x" * 200, 160)) == 160
     assert sidecar.canonicalize_loopback_origin("http://127.0.0.1:8700") == "http://127.0.0.1:8700"
     assert sidecar.canonicalize_loopback_origin("http://127.0.0.1:8700\r\n Set-Cookie: x=1") is None
     assert sidecar.canonicalize_loopback_origin("http://evil.example@127.0.0.1:8700") is None
     assert sidecar.canonicalize_loopback_origin("http://127.0.0.1:8700/path") is None
 
-    # 2. Fail-closed SidecarEngine startup on missing and tampered policy bundles
+    # 2. Fail-closed SidecarEngine & BenchRuntime startup checks (missing file, tampered xml_sha256, action_dim mismatch)
+    benches_by_id = pr.load_benches_by_id(benches_path)
+    valid_bundle = pr.load_and_validate_policy_bundle(policies_path, benches_path)
+    mismatched_rt = sidecar.BenchRuntime(
+        benches_by_id["bioprint_gripper_bench"],
+        policy=valid_bundle["policies"]["drone_fixture_assembly_bench"],
+    )
+    assert mismatched_rt.policy_loaded is False
+    assert "action_dim" in mismatched_rt.snapshot()["policy_error"]
+    snap_mm = mismatched_rt.step(4.0, substeps=5, control_mode="neural_policy")
+    assert snap_mm["control_mode"] == "manual_baseline" and "action_dim" in snap_mm["policy_error"]
+
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
         missing_engine = sidecar.SidecarEngine(benches_path, td_path / "missing_policies.json")
@@ -87,6 +130,7 @@ def run_sidecar_tests() -> int:
         assert "policy_file_not_found" in mh["policy_error"]
         snap_m = missing_engine.step("bioprint_gripper_bench", 4.0, substeps=10, control_mode="neural_policy")
         assert snap_m["control_mode"] == "manual_baseline" and snap_m["policy_loaded"] is False
+        assert "policy_file_not_found" in snap_m["policy_error"]
 
         tampered = json.loads(policies_path.read_text(encoding="ascii"))
         tampered["policies"]["bioprint_gripper_bench"]["xml_sha256"] = "0" * 64
@@ -95,9 +139,10 @@ def run_sidecar_tests() -> int:
         bad_engine = sidecar.SidecarEngine(benches_path, tampered_path)
         bh = bad_engine.health()
         assert bh["policies_loaded"] == []
-        assert len(bh["policy_error"]) > 0
+        assert len(bh["policy_error"]) > 0 and len(bh["policy_error"]) <= 160
         snap_b = bad_engine.reset("bioprint_gripper_bench", control_mode="neural_policy")
         assert snap_b["control_mode"] == "manual_baseline" and snap_b["policy_loaded"] is False
+        assert len(snap_b["policy_error"]) > 0 and len(snap_b["policy_error"]) <= 160
 
     # 3. Valid SidecarEngine chunk-size invariance (500x1 vs 3-step chunks)
     engine = sidecar.SidecarEngine(benches_path, policies_path)
@@ -140,9 +185,11 @@ def run_sidecar_tests() -> int:
         st, health = _http_req(base, "/health", method="GET")
         assert st == 200 and len(health["policies_loaded"]) == 3 and health["policy_error"] == ""
 
-        # DNS rebinding guard: non-loopback Host header rejected 403 on GET & POST
+        # DNS rebinding guard: non-loopback / wrong-port Host rejected 403 on GET, POST & OPTIONS
         st_host_get, _ = _http_req(base, "/health", method="GET", host=f"rebind.evil.example:{port}")
         assert st_host_get == 403
+        st_host_port, _ = _http_req(base, "/health", method="GET", host=f"127.0.0.1:{port + 1}")
+        assert st_host_port == 403
         st_host_post, _ = _http_req(
             base,
             "/reset",
@@ -150,6 +197,23 @@ def run_sidecar_tests() -> int:
             host=f"rebind.evil.example:{port}",
         )
         assert st_host_post == 403
+        st_opt_bad_host, _, _ = _http_req_full(
+            base, "/step", method="OPTIONS", host=f"rebind.evil.example:{port}"
+        )
+        assert st_opt_bad_host == 403
+
+        # Canonical CORS headers emitted ONLY for valid loopback Origin and omitted for evil Origin
+        st_opt_ok, hdr_opt_ok, _ = _http_req_full(
+            base, "/step", method="OPTIONS", origin="http://127.0.0.1:8700"
+        )
+        assert st_opt_ok == 204
+        assert hdr_opt_ok.get("access-control-allow-origin") == "http://127.0.0.1:8700"
+        assert hdr_opt_ok.get("vary") == "Origin"
+        st_get_evil, hdr_get_evil, _ = _http_req_full(
+            base, "/health", method="GET", origin="https://evil.example"
+        )
+        assert st_get_evil == 200
+        assert "access-control-allow-origin" not in hdr_get_evil
 
         # /reset sets neural_policy, omitted or null control_mode on /reset and /step preserves it
         st, r1 = _http_req(
@@ -200,9 +264,13 @@ def run_sidecar_tests() -> int:
         )
         assert st_ct == 415
 
-        # Malformed / deep / overflow / invalid control_mode -> HTTP 400 cleanly
+        # Malformed / deep / oversized / duplicate-key / overflow / invalid control_mode -> HTTP 400 cleanly
         deep_body = b"{" + b'"a":[' * 1000 + b"0" + b"]" * 1000 + b"}"
         assert _http_req(base, "/reset", deep_body)[0] == 400
+        oversized_body = b'{"bench_id":"bioprint_gripper_bench","pad":"' + (b"x" * (sidecar.MAX_BODY_BYTES + 128)) + b'"}'
+        assert _http_req(base, "/reset", oversized_body)[0] == 400
+        dup_key_body = b'{"bench_id":"bioprint_gripper_bench","bench_id":"bioprint_gripper_bench"}'
+        assert _http_req(base, "/reset", dup_key_body)[0] == 400
         assert _http_req(base, "/step", b'{"bench_id":"bioprint_gripper_bench","command_force_n":1e309}')[0] == 400
         big_int_body = b'{"bench_id":"bioprint_gripper_bench","command_force_n":' + (b"9" * 400) + b"}"
         assert _http_req(base, "/step", big_int_body)[0] == 400

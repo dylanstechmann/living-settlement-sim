@@ -31,6 +31,7 @@ SOFT_CONTACT_POLICY_SCHEMA = "living-settlement-sim/soft-contact-policy/1"
 SOFT_CONTACT_OBS_DIM = 14
 DEFAULT_POLICY_FRAME_SKIP = 5
 MAX_POLICY_BUNDLE_BYTES = 131_072
+MAX_BENCHES_BUNDLE_BYTES = 524_288
 MAX_POLICY_JSON_DEPTH = 64
 MAX_LAYERS = 16
 MAX_LAYER_DIM = 256
@@ -126,23 +127,28 @@ def loads_bounded_json(
     )
 
 
-def read_policy_bytes_bounded(path: Path, max_bytes: int = MAX_POLICY_BUNDLE_BYTES) -> bytes:
-    """Safely read a regular non-symlink policy file via O_NOFOLLOW + fstat enforcing max_bytes."""
+def read_regular_file_bytes_bounded(
+    path: Path,
+    max_bytes: int,
+    label: str = "File",
+) -> bytes:
+    """Safely read a regular non-symlink file via O_NOFOLLOW + fstat enforcing max_bytes without leaking host paths."""
     if path.is_symlink():
-        raise ValueError(f"Refusing symlink policy file: {path.name}")
+        raise ValueError(f"Refusing symlink {label.lower()} file: {path.name}")
     if os.name != "nt" and hasattr(os, "O_NOFOLLOW"):
         flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(str(path), flags)
         except OSError as exc:
-            raise ValueError(f"Unable to open policy file {path.name}: {exc}") from exc
+            err_msg = exc.strerror or type(exc).__name__
+            raise ValueError(f"Unable to open {label.lower()} file {path.name}: {err_msg}") from exc
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
-                raise ValueError(f"Policy path is not a regular file: {path.name}")
+                raise ValueError(f"{label} path is not a regular file: {path.name}")
             if st.st_size > max_bytes:
                 raise ValueError(
-                    f"Policy bundle size {st.st_size} bytes exceeds <= {max_bytes} byte budget"
+                    f"{label} bundle size {st.st_size} bytes exceeds <= {max_bytes} byte budget"
                 )
             with os.fdopen(fd, "rb") as fh:
                 fd = -1
@@ -154,19 +160,25 @@ def read_policy_bytes_bounded(path: Path, max_bytes: int = MAX_POLICY_BUNDLE_BYT
         try:
             st = path.lstat()
         except OSError as exc:
-            raise ValueError(f"Unable to stat policy file {path.name}: {exc}") from exc
+            err_msg = exc.strerror or type(exc).__name__
+            raise ValueError(f"Unable to stat {label.lower()} file {path.name}: {err_msg}") from exc
         if not stat.S_ISREG(st.st_mode):
-            raise ValueError(f"Policy path is not a regular file: {path.name}")
+            raise ValueError(f"{label} path is not a regular file: {path.name}")
         if st.st_size > max_bytes:
             raise ValueError(
-                f"Policy bundle size {st.st_size} bytes exceeds <= {max_bytes} byte budget"
+                f"{label} bundle size {st.st_size} bytes exceeds <= {max_bytes} byte budget"
             )
         with path.open("rb") as fh:
             raw = fh.read(max_bytes + 1)
 
     if len(raw) > max_bytes:
-        raise ValueError(f"Policy bundle size > {max_bytes} byte budget")
+        raise ValueError(f"{label} bundle size > {max_bytes} byte budget")
     return raw
+
+
+def read_policy_bytes_bounded(path: Path, max_bytes: int = MAX_POLICY_BUNDLE_BYTES) -> bytes:
+    """Safely read a regular non-symlink policy file via O_NOFOLLOW + fstat enforcing max_bytes."""
+    return read_regular_file_bytes_bounded(path, max_bytes=max_bytes, label="Policy")
 
 
 def _is_printable_ascii(text: str) -> bool:
@@ -597,7 +609,10 @@ def validate_policy_bundle_bytes(
 
 
 def load_benches_by_id(benches_path: Path = DEFAULT_BENCHES_JSON) -> dict[str, dict[str, Any]]:
-    doc = loads_bounded_json(benches_path.read_text(encoding="utf-8"))
+    raw = read_regular_file_bytes_bounded(
+        benches_path, max_bytes=MAX_BENCHES_BUNDLE_BYTES, label="Benches"
+    )
+    doc = loads_bounded_json(raw.decode("utf-8"))
     return {str(b["id"]): b for b in doc["benches"]}
 
 

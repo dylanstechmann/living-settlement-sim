@@ -1322,8 +1322,8 @@ func apply_external_snapshot(
 		if typeof(snapshot["policy_error"]) != TYPE_STRING:
 			return {"ok": false, "error": "invalid_policy_error"}
 		var cand_err := str(snapshot["policy_error"]).strip_edges()
-		if _is_printable_ascii_str(cand_err, false) and cand_err.length() <= 160:
-			next_remote_err = cand_err
+		if _is_printable_ascii_str(cand_err, false):
+			next_remote_err = cand_err.left(160)
 
 	var effective_pol_avail := has_bench_policy(active_bench_id) and (not next_remote_known or next_remote_loaded)
 
@@ -1486,7 +1486,7 @@ func step_analytical(
 				else:
 					_disp_m = x_rel
 					_vel_m_s = v_rel
-					last_force = maxf(0.0, k_eff * _disp_m) if use_neural else maxf(0.0, k_eff * _disp_m + c_eff * _vel_m_s)
+					last_force = maxf(0.0, k_eff * _disp_m)
 			else:
 				var denom := m_eff + c_eff * sub_dt + k_eff * sub_dt * sub_dt
 				var v_next := (m_eff * _vel_m_s + sub_dt * (drive_force - k_eff * _disp_m)) / denom
@@ -1508,7 +1508,7 @@ func step_analytical(
 	indentation_mm = maxf(0.0, _disp_m * 1000.0)
 	contact_pressure_kpa = (contact_force_n / area_m2) / 1000.0
 
-	var in_contact := (cmd_force > 0.01) and (contact_force_n > 0.01 or _disp_m > 1e-6)
+	var in_contact := (contact_force_n > 0.01) or (_disp_m > 1e-6)
 	if in_contact:
 		ncon = _reference_contact_count(spec)
 	else:
