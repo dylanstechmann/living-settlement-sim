@@ -6,8 +6,15 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { crc32, deflateSync } = require('node:zlib');
-const { SCENE_REGION, compareWeatherBrightening, compareWeatherDimming, waitForRenderFrames } = require('./_web_visual_sweep.cjs');
-const { captureAndVerify } = require('./verify_web.cjs');
+const {
+  SCENE_REGION,
+  compareWeatherBrightening,
+  compareWeatherDimming,
+  runVisualSweep,
+  sampleFrameIntervals,
+  waitForRenderFrames,
+} = require('./_web_visual_sweep.cjs');
+const { attachPageGuards, captureAndVerify } = require('./verify_web.cjs');
 
 function pngChunk(type, data) {
   const chunk = Buffer.alloc(12 + data.length);
@@ -104,12 +111,15 @@ test('render frame wait releases its handle and propagates the Playwright timeou
 });
 
 test('solar storm comparison requires a brighter scene', () => {
-  const clear = { scene: 'orbital-clear', tier: 'tier1', stats: { meanLuma: 60 } };
+  const orbitalClear = observation('orbital-clear', 'tier1', 60);
   const compare = (meanLuma) => compareWeatherBrightening(
-    [clear], 'orbital-clear', { scene: 'orbital-solar-storm', tier: 'tier1', stats: { meanLuma } },
+    [orbitalClear], 'orbital-clear', observation('orbital-solar-storm', 'tier1', meanLuma),
   );
   assert.equal(compare(70).meanLumaRise, 10);
   assert.equal(compare(70).passed, true);
+  assert.equal(compare(64).meanLumaRise, 4);
+  assert.equal(compare(64).passed, true);
+  assert.equal(compare(63.99).passed, false);
   assert.equal(Object.is(compare(60).meanLumaRise, 0), true);
   assert.equal(compare(60).passed, false);
   assert.equal(compare(40).passed, false);
@@ -121,4 +131,97 @@ test('captureAndVerify rejects malformed sample regions', async () => {
   const page = { screenshot: async () => png };
   await assert.rejects(captureAndVerify(page, null, 'bad.png', [0.8, 0.2, 0.4, 0.9]), /out of bounds/);
   await assert.rejects(captureAndVerify(page, null, 'bad.png', [0, 0, NaN, 1]), /Invalid sampleRegion/);
+});
+
+test('runVisualSweep captures failure details, browserErrorDetails, and closes context on boot failure', async () => {
+  let closed = false;
+  const browser = {
+    version: () => 'test-chromium',
+    newContext: async () => ({
+      newPage: async () => ({ goto: async () => {} }),
+      close: async () => {
+        closed = true;
+        throw new Error('browser already crashed');
+      },
+    }),
+  };
+  const report = await runVisualSweep(browser, 9999, { timeoutMs: 1000, shotsDir: null }, {
+    attachPageGuards: () => ({
+      ready: Promise.resolve(),
+      getNavigationCount: () => 1,
+      assertClean: () => {},
+      counts: () => ({ consoleErrors: 1, pageErrors: 0, httpErrors: 1, requestFailures: 0, externalRequests: 0 }),
+      details: () => ({ consoleErrors: ['WebGL context lost'], httpErrors: ['http_404: /missing.pck'] }),
+    }),
+    waitForSimulationReady: async () => { throw new Error('boot timeout'); },
+    captureAndVerify: async () => { throw new Error('unexpected capture'); },
+  });
+  assert.equal(closed, true);
+  assert.equal(report.status, 'failed');
+  assert.equal(report.failure.step, 'boot');
+  assert.match(report.failure.message, /boot timeout/);
+  assert.deepEqual(report.browserErrorDetails, {
+    consoleErrors: ['WebGL context lost'],
+    httpErrors: ['http_404: /missing.pck'],
+  });
+});
+
+test('sampleFrameIntervals computes median/max for odd/even arrays, handles empty, and disposes on error', async () => {
+  const makePage = (values, shouldThrow = false) => {
+    let disposed = false;
+    return {
+      get disposed() { return disposed; },
+      async waitForFunction() {
+        return {
+          async jsonValue() {
+            if (shouldThrow) throw new Error('jsonValue boom');
+            return values;
+          },
+          async dispose() { disposed = true; },
+        };
+      },
+    };
+  };
+
+  const pEmpty = makePage([]);
+  assert.deepEqual(await sampleFrameIntervals(pEmpty, 500), { samples: 0, medianMs: null, maxMs: null });
+  assert.equal(pEmpty.disposed, true);
+
+  const pOdd = makePage([30.2, 16.5, 20.1]);
+  assert.deepEqual(await sampleFrameIntervals(pOdd, 500), { samples: 3, medianMs: 20.1, maxMs: 30.2 });
+  assert.equal(pOdd.disposed, true);
+
+  const pEven = makePage([40, 10, 20, 30]);
+  assert.deepEqual(await sampleFrameIntervals(pEven, 500), { samples: 4, medianMs: 25, maxMs: 40 });
+  assert.equal(pEven.disposed, true);
+
+  const pErr = makePage([], true);
+  await assert.rejects(sampleFrameIntervals(pErr, 500), /jsonValue boom/);
+  assert.equal(pErr.disposed, true);
+});
+
+test('attachPageGuards().details() omits empty buckets and caps item count and string length', async () => {
+  const listeners = new Map();
+  const stubPage = {
+    on(event, fn) { listeners.set(event, fn); },
+    async route() {},
+  };
+  const guards = attachPageGuards(stubPage, 8700);
+  await guards.ready;
+
+  assert.deepEqual(guards.details(), {});
+  const onConsole = listeners.get('console');
+  const longMsg = 'X'.repeat(400);
+  for (let i = 0; i < 25; i += 1) {
+    onConsole({ type: () => 'error', text: () => `${i}:${longMsg}` });
+  }
+  const onPageError = listeners.get('pageerror');
+  onPageError(new Error('boom'));
+
+  const d = guards.details(20);
+  assert.deepEqual(Object.keys(d).sort(), ['consoleErrors', 'pageErrors']);
+  assert.equal(d.consoleErrors.length, 20);
+  assert.equal(d.consoleErrors[0].length, 300);
+  assert.equal(d.pageErrors.length, 1);
+  assert.match(d.pageErrors[0], /boom/);
 });

@@ -12,7 +12,7 @@ const OFFWORLD_POSE = [-1.5, 0.05, -5.5, 6, -8];
 const EARTH = 'earth_underground_fl';
 const MARS = 'martian_lava_tube';
 const ORBITAL = 'orbital_spin_ring';
-// A loose directional check on the 0–255 luma scale, not a golden image.
+// A loose directional check on the 0-255 luma scale, not a golden image.
 const MIN_WEATHER_LUMA_DROP = 8;
 const MIN_WEATHER_LUMA_RISE = 4;
 const SCENES = [
@@ -25,11 +25,16 @@ const SCENES = [
   { id: 'orbital-solar-storm', biome: ORBITAL, weather: 'clear', sequence: 'orbital_solar_storm_48h', pose: OFFWORLD_POSE, reference: 'orbital-clear', expect: 'brighter' },
 ];
 
-function compareWeatherDimming(captures, referenceScene, capture) {
+function measureMeanLumaDelta(captures, referenceScene, capture) {
   const clear = captures.find((c) => c.scene === referenceScene && c.tier === capture.tier);
   assert.ok(clear, `Missing ${referenceScene}/${capture.tier} reference capture`);
-  const meanLumaDrop = Math.round((clear.stats.meanLuma - capture.stats.meanLuma) * 100) / 100;
-  assert.ok(Number.isFinite(meanLumaDrop), `Invalid luma for ${capture.scene}/${capture.tier}`);
+  const delta = Math.round((clear.stats.meanLuma - capture.stats.meanLuma) * 100) / 100;
+  assert.ok(Number.isFinite(delta), `Invalid luma for ${capture.scene}/${capture.tier}`);
+  return delta === 0 ? 0 : delta;
+}
+
+function compareWeatherDimming(captures, referenceScene, capture) {
+  const meanLumaDrop = measureMeanLumaDelta(captures, referenceScene, capture);
   return {
     referenceScene,
     meanLumaDrop,
@@ -39,8 +44,8 @@ function compareWeatherDimming(captures, referenceScene, capture) {
 }
 
 function compareWeatherBrightening(captures, referenceScene, capture) {
-  const { meanLumaDrop } = compareWeatherDimming(captures, referenceScene, capture);
-  const meanLumaRise = meanLumaDrop === 0 ? 0 : -meanLumaDrop;
+  const drop = measureMeanLumaDelta(captures, referenceScene, capture);
+  const meanLumaRise = drop === 0 ? 0 : -drop;
   return {
     referenceScene,
     meanLumaRise,
@@ -60,30 +65,41 @@ async function waitForRenderFrames(page, timeoutMs) {
 }
 
 async function sampleFrameIntervals(page, timeoutMs) {
-  const intervals = await page.evaluate((limitMs) => new Promise((resolve) => {
-    const samples = [];
-    let previous;
-    let frame;
-    function finish() {
-      clearTimeout(deadline);
-      cancelAnimationFrame(frame);
-      resolve(samples);
-    }
-    const deadline = setTimeout(finish, limitMs);
-    function tick(now) {
-      if (previous !== undefined) samples.push(now - previous);
-      previous = now;
-      if (samples.length === 15) {
-        finish();
-      } else {
-        frame = requestAnimationFrame(tick);
+  const limitMs = Math.min(timeoutMs, 1500);
+  const handle = await page.waitForFunction(
+    (maxMs) => new Promise((resolve) => {
+      const samples = [];
+      let previous;
+      let frame;
+      function finish() {
+        clearTimeout(deadline);
+        cancelAnimationFrame(frame);
+        resolve(samples);
       }
-    }
-    frame = requestAnimationFrame(tick);
-  }), Math.min(timeoutMs, 5000));
+      const deadline = setTimeout(finish, maxMs);
+      function tick(now) {
+        if (previous !== undefined) samples.push(now - previous);
+        previous = now;
+        if (samples.length === 5) {
+          finish();
+        } else {
+          frame = requestAnimationFrame(tick);
+        }
+      }
+      frame = requestAnimationFrame(tick);
+    }),
+    limitMs,
+    { timeout: timeoutMs },
+  );
+  let intervals = [];
+  try {
+    intervals = await handle.jsonValue();
+  } finally {
+    await handle.dispose();
+  }
   intervals.sort((a, b) => a - b);
   const count = intervals.length;
-  const median = (intervals[Math.floor((count - 1) / 2)] + intervals[Math.floor(count / 2)]) / 2;
+  const median = count ? (intervals[Math.floor((count - 1) / 2)] + intervals[Math.floor(count / 2)]) / 2 : 0;
   return {
     samples: count,
     medianMs: count ? Number(median.toFixed(2)) : null,
@@ -129,25 +145,25 @@ async function runVisualSweep(browser, port, opts, helpers) {
     assert.equal(clock.paused, true, 'Simulation must be paused for matched tier captures');
     report.simHours = clock.sim_hours;
 
-    for (const scene of SCENES) {
-      step = scene.id;
-      const setup = await page.evaluate(({ biome, weather, sequence, pose }) => {
-        const sim = window.__LIVING_SETTLEMENT__;
-        return {
-          biome: sim.setBiomeScenario(biome),
-          weather: sequence ? sim.startWeatherSequence(sequence) : sim.setWeather(weather),
-          pose: sim.setPlayerPose(...pose),
-        };
-      }, scene);
-      assert.equal(setup.biome?.ok, true, `Biome switch failed: ${JSON.stringify(setup.biome)}`);
-      assert.equal(setup.pose?.ok, true, `Camera placement failed: ${JSON.stringify(setup.pose)}`);
-      if (scene.sequence) assert.equal(setup.weather?.ok, true, `Could not start ${scene.sequence}`);
-      else assert.equal(setup.weather, scene.weather, 'Could not set the requested weather');
+    for (const tier of ['tier0', 'tier1']) {
+      step = `switch tier ${tier}`;
+      const tierRes = await page.evaluate((id) => window.__LIVING_SETTLEMENT__.setVisualAssetTier(id), tier);
+      assert.equal(tierRes?.ok, true, `Could not switch asset tier: ${JSON.stringify(tierRes)}`);
 
-      for (const tier of ['tier0', 'tier1']) {
+      for (const scene of SCENES) {
         step = `${scene.id}/${tier}`;
-        const result = await page.evaluate((id) => window.__LIVING_SETTLEMENT__.setVisualAssetTier(id), tier);
-        assert.equal(result?.ok, true, `Could not switch asset tier: ${JSON.stringify(result)}`);
+        const setup = await page.evaluate(({ biome, weather, sequence, pose }) => {
+          const sim = window.__LIVING_SETTLEMENT__;
+          return {
+            biome: sim.setBiomeScenario(biome),
+            weather: sequence ? sim.startWeatherSequence(sequence) : sim.setWeather(weather),
+            pose: sim.setPlayerPose(...pose),
+          };
+        }, scene);
+        assert.equal(setup.biome?.ok, true, `Biome switch failed: ${JSON.stringify(setup.biome)}`);
+        assert.equal(setup.pose?.ok, true, `Camera placement failed: ${JSON.stringify(setup.pose)}`);
+        if (scene.sequence) assert.equal(setup.weather?.ok, true, `Could not start ${scene.sequence}`);
+        else assert.equal(setup.weather, scene.weather, 'Could not set the requested weather');
         await waitForRenderFrames(page, opts.timeoutMs);
         await page.waitForTimeout(250);
 
@@ -203,10 +219,23 @@ async function runVisualSweep(browser, port, opts, helpers) {
   } catch (error) {
     report.failure = { step, message: error.message || String(error) };
   } finally {
-    if (guards) report.browserErrors = guards.counts();
-    await context.close();
+    if (guards) {
+      report.browserErrors = guards.counts();
+      if (typeof guards.details === 'function') {
+        const details = guards.details();
+        if (Object.keys(details).length > 0) report.browserErrorDetails = details;
+      }
+    }
+    await context.close().catch(() => {});
   }
   return report;
 }
 
-module.exports = { SCENE_REGION, compareWeatherBrightening, compareWeatherDimming, runVisualSweep, waitForRenderFrames };
+module.exports = {
+  SCENE_REGION,
+  compareWeatherBrightening,
+  compareWeatherDimming,
+  runVisualSweep,
+  sampleFrameIntervals,
+  waitForRenderFrames,
+};

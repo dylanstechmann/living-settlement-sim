@@ -173,6 +173,7 @@ func _default_sequences() -> Dictionary:
 					"base_regime": "clear",
 					"solar_factor": 0.35,
 					"wind_kph": 0.0,
+					"ambient_fixed_c": -223.15,
 					"grid_solar_outage": true,
 					"radiation_msv_h": 5.0,
 				},
@@ -182,6 +183,7 @@ func _default_sequences() -> Dictionary:
 					"base_regime": "clear",
 					"solar_factor": 0.65,
 					"wind_kph": 0.0,
+					"ambient_fixed_c": -223.15,
 					"grid_solar_outage": true,
 					"radiation_msv_h": 2.0,
 				},
@@ -302,6 +304,9 @@ func ambient_temp_c(hour_of_day: float) -> float:
 	var h := 12.0
 	if not is_nan(hour_of_day) and not is_inf(hour_of_day):
 		h = fposmod(hour_of_day, 24.0)
+	if active_sequence_id == ORBITAL_SOLAR_STORM:
+		var orb_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
+		return float(orb_def.get("ambient_fixed_c", -223.15))
 	if active_sequence_id == "lunar_eclipse_24h":
 		var ecl_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
 		return float(ecl_def.get("ambient_fixed_c", -170.0))

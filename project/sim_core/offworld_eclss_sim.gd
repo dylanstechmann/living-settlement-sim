@@ -56,6 +56,7 @@ const ECLSS_HAZARD_IDS: Array[String] = [
 const SHELTER_DOSE_FACTOR := 0.2
 const SHELTER_POWER_KW := 2.5
 const SHELTER_CO2_PENALTY_PPM := 1800.0
+const SHELTER_SCRUBBER_TARGET_KW := 3.2
 const EVENT_DOSE_RED_MSV := 100.0
 const MAX_EVENT_DOSE_MSV := 100000.0
 
@@ -340,8 +341,8 @@ func step_hours(
 	if power_available and co2_scrubber_power_kw >= 0.8:
 		var target_co2 := clampf(520.0 - (co2_scrubber_power_kw - 1.6) * 40.0, 420.0, 750.0)
 		if storm_shelter_active:
-			# The whole crew shares one small volume, so it takes about 3.2 kW of scrubbing to keep up.
-			target_co2 += SHELTER_CO2_PENALTY_PPM * clampf((3.2 - co2_scrubber_power_kw) / 2.4, 0.0, 1.0)
+			# The whole crew shares one small volume, so it takes about SHELTER_SCRUBBER_TARGET_KW of scrubbing to keep up.
+			target_co2 += SHELTER_CO2_PENALTY_PPM * clampf((SHELTER_SCRUBBER_TARGET_KW - co2_scrubber_power_kw) / (SHELTER_SCRUBBER_TARGET_KW - 0.8), 0.0, 1.0)
 		cabin_co2_ppm = lerpf(cabin_co2_ppm, target_co2, clampf(dt_h * 0.65, 0.0, 1.0))
 	else:
 		var deficit_frac := 1.0 if (not power_available) else clampf((0.8 - co2_scrubber_power_kw) / 0.8, 0.0, 1.0)
@@ -560,7 +561,7 @@ func sync_radiation_hazard(hazards: HazardEngine, now_h: float) -> void:
 		return
 	if pressurized_habitat and radiation_rate_msv_h > 0.0:
 		var over_limit := radiation_event_dose_msv >= EVENT_DOSE_RED_MSV
-		var advice := "crew is in the storm shelter" if storm_shelter_active else "move crew to the storm shelter"
+		var advice := "crew is in the storm shelter" if storm_shelter_active else "move crew to the storm shelter (Biome panel)"
 		hazards.raise_hazard(
 			"eclss_radiation_storm",
 			"red" if over_limit else "amber",
@@ -704,8 +705,11 @@ func from_save_dict(d: Dictionary) -> bool:
 		"radiation_event_start_h": d.get("radiation_event_start_h", -1.0),
 	}
 	var v_dose := _parse_bounded_float(storm_fields, "radiation_event_dose_msv", 0.0, MAX_EVENT_DOSE_MSV)
-	var v_storm_start := _parse_bounded_float(storm_fields, "radiation_event_start_h", -1.0, 1e9)
+	var v_storm_start := _parse_bounded_float(storm_fields, "radiation_event_start_h", -1.0, 1e12)
 	if not v_dose["ok"] or not v_storm_start["ok"]:
+		return false
+	var next_storm_start := float(v_storm_start["value"])
+	if next_storm_start < 0.0 and not is_equal_approx(next_storm_start, -1.0):
 		return false
 
 	var next_cap := float(v_cap["value"])
@@ -740,7 +744,7 @@ func from_save_dict(d: Dictionary) -> bool:
 	storm_shelter_active = bool(d.get("storm_shelter_active", false)) and pressurized_habitat
 	radiation_rate_msv_h = 0.0
 	radiation_event_dose_msv = float(v_dose["value"])
-	radiation_event_start_h = float(v_storm_start["value"])
+	radiation_event_start_h = -1.0 if next_storm_start < 0.0 else next_storm_start
 
 	_recompute_instantaneous(0.0, true)
 	return true

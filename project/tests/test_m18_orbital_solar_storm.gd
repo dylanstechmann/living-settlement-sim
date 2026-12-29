@@ -19,6 +19,23 @@ func run(t: TestHarness) -> void:
 	_test_weather_menu_names_and_ends_events(t)
 
 
+func _spawn_main_scene(t: TestHarness) -> Node:
+	var packed: PackedScene = load("res://scenes/main.tscn")
+	var main := packed.instantiate()
+	t.tree.root.add_child(main)
+	if not main.is_node_ready():
+		main._ready()
+	return main
+
+
+func _free_node(t: TestHarness, node: Node) -> void:
+	if node == null:
+		return
+	if node.get_parent() == t.tree.root:
+		t.tree.root.remove_child(node)
+	node.free()
+
+
 func _orbital_sim() -> SettlementSim:
 	var sim := SettlementSim.new()
 	sim.set_biome_scenario(ORBITAL)
@@ -42,6 +59,7 @@ func _test_storm_phases(t: TestHarness) -> void:
 	t.assert_near(weather.solar_multiplier(12.0), 0.35, 1e-4, "arrays are partly safed on day 1")
 	t.assert_near(weather.wind_kph(), 0.0, 1e-6, "no wind in vacuum")
 	t.assert_near(weather.rain_intensity(), 0.0, 1e-6, "no rain in vacuum")
+	t.assert_near(weather.ambient_temp_c(12.0), -223.15, 1e-4, "orbital solar storm uses deep-space sink temperature")
 	t.assert_true(weather.is_delivery_delayed(), "docking is on hold during the storm")
 	weather.step_sequence(24.0)
 	t.assert_near(weather.radiation_msv_h(), 2.0, 1e-6, "dose rate decays on day 2")
@@ -224,10 +242,38 @@ func _test_save_round_trip_and_validation(t: TestHarness) -> void:
 	t.assert_true(old_eclss.from_save_dict(old_save), "saves from before Milestone 18 still load")
 	t.assert_false(old_eclss.storm_shelter_active, "older saves default to an empty shelter")
 	t.assert_near(old_eclss.radiation_event_dose_msv, 0.0, 1e-9, "older saves default to zero dose")
-	for bad in [["storm_shelter_active", "yes"], ["radiation_event_dose_msv", -1.0], ["radiation_event_dose_msv", NAN], ["radiation_event_start_h", "soon"]]:
+
+	# Full SettlementSim backward compatibility with a pre-Milestone 18 save/7 payload.
+	var pre_m18_root: Dictionary = JSON.parse_string(raw)
+	var pre_m18_seq: Dictionary = pre_m18_root["weather_sequence"]
+	pre_m18_seq["active_sequence_id"] = ""
+	pre_m18_seq["sequence_start_h"] = 0.0
+	pre_m18_seq["sequence_elapsed_h"] = 0.0
+	pre_m18_seq["sequence_duration_h"] = 0.0
+	var pre_m18_eclss: Dictionary = pre_m18_root["offworld_eclss"]
+	for key in ["storm_shelter_active", "radiation_event_dose_msv", "radiation_event_start_h"]:
+		pre_m18_eclss.erase(key)
+	var pre_m18_sim := SettlementSim.new()
+	t.assert_true(bool(pre_m18_sim.load_save_dict(pre_m18_root).get("ok", false)), "full pre-Milestone 18 save/7 loads cleanly")
+	t.assert_false(pre_m18_sim.offworld_eclss.storm_shelter_active, "full pre-M18 save defaults to empty shelter")
+	t.assert_near(pre_m18_sim.offworld_eclss.radiation_event_dose_msv, 0.0, 1e-9, "full pre-M18 save defaults to zero dose")
+
+	var late_game_save := saved.duplicate(true)
+	late_game_save["radiation_event_start_h"] = 1e11
+	t.assert_true(OffWorldEclssSim.new().from_save_dict(late_game_save), "late-game storm start hour up to 1e12 loads")
+
+	for bad in [
+		["storm_shelter_active", "yes"],
+		["radiation_event_dose_msv", -1.0],
+		["radiation_event_dose_msv", OffWorldEclssSim.MAX_EVENT_DOSE_MSV + 1.0],
+		["radiation_event_dose_msv", NAN],
+		["radiation_event_start_h", "soon"],
+		["radiation_event_start_h", -2.0],
+		["radiation_event_start_h", -0.5],
+	]:
 		var tampered := saved.duplicate(true)
 		tampered[bad[0]] = bad[1]
-		t.assert_false(OffWorldEclssSim.new().from_save_dict(tampered), "invalid %s rejected" % str(bad[0]))
+		t.assert_false(OffWorldEclssSim.new().from_save_dict(tampered), "invalid %s=%s rejected" % [str(bad[0]), str(bad[1])])
 
 
 func _test_weather_report_mentions_radiation(t: TestHarness) -> void:
@@ -236,6 +282,9 @@ func _test_weather_report_mentions_radiation(t: TestHarness) -> void:
 	var calm := str(router.handle_message("atlas-01", "What is the radiation level?", {"sim": sim}).get("reply", ""))
 	t.assert_contains(calm, "Weather", "radiation questions reach the weather report")
 	t.assert_false(calm.contains("mSv"), "no dose line without a storm")
+	var pre_storm_shelter := str(router.handle_message("atlas-01", "What is the shelter status?", {"sim": sim}).get("reply", ""))
+	t.assert_contains(pre_storm_shelter, "Storm shelter EMPTY", "pre-storm ECLSS shelter query reports shelter state in orbit")
+	t.assert_contains(pre_storm_shelter, "0.0 mSv", "pre-storm ECLSS shelter query reports zero dose")
 	sim.start_weather_sequence(STORM)
 	sim.step_hours(1.0)
 	var stormy := str(router.handle_message("atlas-01", "What is the radiation level?", {"sim": sim}).get("reply", ""))
@@ -247,10 +296,18 @@ func _test_weather_report_mentions_radiation(t: TestHarness) -> void:
 	t.assert_near(float((snap.get("eclss", {}) as Dictionary).get("dose_msv", -1.0)), 5.0, 0.1, "snapshot exposes event dose")
 	t.assert_false(bool((snap.get("eclss", {}) as Dictionary).get("shelter", true)), "snapshot exposes shelter state")
 	sim.set_weather_regime("clear")
+	var post_storm_empty := str(router.handle_message("atlas-01", "What is the radiation level?", {"sim": sim}).get("reply", ""))
+	t.assert_contains(post_storm_empty, "5.0 mSv", "post-storm weather report retains crew dose even when shelter is empty")
+	t.assert_contains(post_storm_empty, "shelter EMPTY", "post-storm weather report shows empty shelter")
+	var eclss_post_storm := str(router.handle_message("atlas-01", "What is the shelter status?", {"sim": sim}).get("reply", ""))
+	t.assert_contains(eclss_post_storm, "Storm shelter EMPTY", "ECLSS shelter report exposes shelter state")
+	t.assert_contains(eclss_post_storm, "5.0 mSv", "ECLSS shelter report exposes retained crew dose")
 	sim.offworld_eclss.set_controls({"storm_shelter_active": true})
 	var residual := str(router.handle_message("atlas-01", "What is the radiation level?", {"sim": sim}).get("reply", ""))
 	t.assert_contains(residual, "0.0 mSv/h", "report still shows radiation after the storm clears")
 	t.assert_contains(residual, "shelter OCCUPIED", "report shows a crew still in the shelter")
+	var eclss_occupied := str(router.handle_message("atlas-01", "What is the shelter status?", {"sim": sim}).get("reply", ""))
+	t.assert_contains(eclss_occupied, "Storm shelter OCCUPIED", "ECLSS report shows occupied shelter")
 
 
 # tools/test_dialogue_routes.cjs runs the same cases through the browser worker and the Python bridge.
@@ -267,13 +324,10 @@ func _test_storm_questions_share_routes(t: TestHarness) -> void:
 
 
 func _test_hud_controls_and_visuals(t: TestHarness) -> void:
-	var packed: PackedScene = load("res://scenes/main.tscn")
-	var main := packed.instantiate()
-	t.tree.root.add_child(main)
-	if not main.is_node_ready():
-		main._ready()
+	var main := _spawn_main_scene(t)
 	main.set_biome_scenario(ORBITAL)
 	var hud: Node = main.hud
+	hud.open_panel("biome")
 	var storm_btn := hud.find_child("BiomeWeatherBtn_" + STORM, true, false) as Button
 	var shelter_btn := hud.find_child("EclssShelterButton", true, false) as Button
 	var details := hud.find_child("EclssDetailsLabel", true, false) as Label
@@ -282,19 +336,26 @@ func _test_hud_controls_and_visuals(t: TestHarness) -> void:
 	var eclipse_btn := hud.find_child("BiomeWeatherBtn_lunar_eclipse_24h", true, false) as Button
 	t.assert_true(storm_btn != null and shelter_btn != null and details != null, "storm controls exist")
 	if storm_btn == null or shelter_btn == null or details == null:
-		main.free()
+		_free_node(t, main)
 		return
 
-	hud._refresh_biome_panel()
 	t.assert_false(storm_btn.disabled, "storm button is enabled on the orbital ring")
+	t.assert_eq(storm_btn.tooltip_text, "", "enabled storm button has no stale disabled tooltip")
 	t.assert_false(shelter_btn.disabled, "shelter button is enabled on the orbital ring")
+	t.assert_contains(shelter_btn.tooltip_text, "80%", "off-world shelter tooltip shows dose reduction")
 	t.assert_true(dust_btn != null and dust_btn.disabled, "Mars dust button is disabled in orbit")
+	t.assert_contains(dust_btn.tooltip_text, "Available only in", "disabled Mars dust button explains why")
 	t.assert_true(eclipse_btn != null and eclipse_btn.disabled, "lunar eclipse button is disabled in orbit")
 	t.assert_true(weather_selector != null, "top bar weather selector exists")
 	if weather_selector != null:
 		for i in range(HudController.WEATHER_OPTION_ITEMS.size()):
 			var entry := HudController.WEATHER_OPTION_ITEMS[i]
-			t.assert_eq(weather_selector.is_item_disabled(i), entry["kind"] == "sequence" and entry["id"] != STORM, "orbit disables every event but its own: " + str(entry["id"]))
+			var expect_disabled: bool = entry["kind"] == "sequence" and entry["id"] != STORM
+			t.assert_eq(weather_selector.is_item_disabled(i), expect_disabled, "orbit disables every event but its own: " + str(entry["id"]))
+			if expect_disabled:
+				t.assert_contains(weather_selector.get_item_tooltip(i), "Available only in", "disabled top-bar sequence has tooltip: " + str(entry["id"]))
+			else:
+				t.assert_eq(weather_selector.get_item_tooltip(i), "", "enabled top-bar item clears tooltip: " + str(entry["id"]))
 	main.consequence_vfx.update_from_sim(0.05)
 	var sun: DirectionalLight3D = main.get_sun_light()
 	var clear_energy := sun.light_energy
@@ -303,37 +364,77 @@ func _test_hud_controls_and_visuals(t: TestHarness) -> void:
 	var vfx: Dictionary = main.consequence_vfx.update_from_sim(0.05)
 	t.assert_true(bool(vfx.get("solar_storm_active", false)), "visuals report the storm")
 	t.assert_gt(sun.light_energy, clear_energy * 1.3, "storm brightens the sun")
+
+	# Satellite Desk delay banner names the orbital solar storm instead of CLEAR.
+	hud.open_panel("satellite_desk")
+	var sat_banner := hud.find_child("SatStormBanner", true, false) as Label
+	t.assert_true(sat_banner != null, "Satellite Desk delay banner exists")
+	if sat_banner != null:
+		t.assert_true(sat_banner.visible, "Satellite Desk shows delay banner during orbital solar storm")
+		t.assert_contains(sat_banner.text, "ORBITAL SOLAR STORM", "delay banner names the orbital solar storm")
+
+	# Trimmed whitespace in startWeatherSequence succeeds on orbit.
+	var trimmed_start: Variant = main.invoke_bridge_method("startWeatherSequence", ["  " + STORM + "  "])
+	t.assert_true(trimmed_start is Dictionary and bool((trimmed_start as Dictionary).get("ok", false)), "web bridge trims startWeatherSequence sequence id")
+
+	hud.open_panel("biome")
 	shelter_btn.pressed.emit()
 	t.assert_true(main.sim.offworld_eclss.storm_shelter_active, "shelter button moves the crew in")
-	hud._refresh_biome_panel()
+	hud.refresh_hud()
 	t.assert_contains(shelter_btn.text, "CREW INSIDE", "shelter button shows the crew inside")
+	t.assert_contains(details.text, "5.0 mSv/h outside (1.0 mSv/h crew)", "details show reduced sheltered dose rate")
 	t.assert_contains(details.text, "Crew Storm Dose", "details show the storm dose")
 	var bridge: Variant = main.invoke_bridge_method("setEclssControls", [{"stormShelterActive": false}])
 	t.assert_true(bridge is Dictionary and bool((bridge as Dictionary).get("ok", false)), "web bridge accepts stormShelterActive")
 	t.assert_false(main.sim.offworld_eclss.storm_shelter_active, "web bridge empties the shelter")
 
+	# Mars rejects orbital storm via web bridge with an explicit error payload, and shows MARS DUST STORM on Satellite Desk.
+	main.set_biome_scenario("martian_lava_tube")
+	var mars_reject: Variant = main.invoke_bridge_method("startWeatherSequence", [STORM])
+	t.assert_true(mars_reject is Dictionary and not bool((mars_reject as Dictionary).get("ok", true)), "Mars rejects orbital solar storm via web bridge")
+	t.assert_eq(str((mars_reject as Dictionary).get("error", "")), "incompatible_biome", "web bridge reports incompatible_biome error")
+	t.assert_eq(str((mars_reject as Dictionary).get("required_biome", "")), ORBITAL, "web bridge reports required_biome")
+	var unknown_reject: Variant = main.invoke_bridge_method("startWeatherSequence", ["not_a_real_sequence"])
+	t.assert_eq(str((unknown_reject as Dictionary).get("error", "")), "unknown_sequence", "web bridge reports unknown_sequence error")
+	t.assert_true(main.start_weather_sequence("mars_dust_72h"), "Mars dust storm starts on Mars")
+	hud.open_panel("satellite_desk")
+	if sat_banner != null:
+		t.assert_true(sat_banner.visible, "Satellite Desk shows delay banner during Mars dust storm")
+		t.assert_contains(sat_banner.text, "MARS DUST STORM", "delay banner names the Mars dust storm")
+	main.set_weather_regime("clear")
+	hud.refresh_hud()
+	if sat_banner != null:
+		t.assert_false(sat_banner.visible, "Satellite Desk hides delay banner once weather clears")
+
+	hud.open_panel("biome")
 	main.set_biome_scenario("earth_underground_fl")
-	hud._refresh_biome_panel()
+	hud.refresh_hud()
 	if weather_selector != null:
 		for i in range(HudController.WEATHER_OPTION_ITEMS.size()):
 			var entry := HudController.WEATHER_OPTION_ITEMS[i]
-			t.assert_eq(weather_selector.is_item_disabled(i), entry["id"] in ["lunar_eclipse_24h", "mars_dust_72h", STORM], "Florida disables only off-world events: " + str(entry["id"]))
+			var expect_disabled_fl: bool = entry["id"] in ["lunar_eclipse_24h", "mars_dust_72h", STORM]
+			t.assert_eq(weather_selector.is_item_disabled(i), expect_disabled_fl, "Florida disables only off-world events: " + str(entry["id"]))
+			if expect_disabled_fl:
+				t.assert_contains(weather_selector.get_item_tooltip(i), "Available only in", "disabled off-world item has tooltip in Florida: " + str(entry["id"]))
+			else:
+				t.assert_eq(weather_selector.get_item_tooltip(i), "", "enabled Earth item clears tooltip in Florida: " + str(entry["id"]))
 	t.assert_true(storm_btn.disabled, "storm button is disabled in Florida")
 	t.assert_true(shelter_btn.disabled, "shelter button is disabled in Florida")
+	t.assert_contains(shelter_btn.tooltip_text, "pressurized off-world habitats", "disabled shelter button explains why on Earth")
 	storm_btn.pressed.emit()
 	t.assert_eq(main.sim.weather.active_sequence_id, "", "storm button does nothing in Florida")
 	shelter_btn.pressed.emit()
 	t.assert_false(main.sim.offworld_eclss.storm_shelter_active, "shelter button does nothing in Florida")
-	t.tree.root.remove_child(main)
-	main.free()
+	_free_node(t, main)
 
 
 func _test_weather_menu_names_and_ends_events(t: TestHarness) -> void:
-	var main: Node = (load("res://scenes/main.tscn") as PackedScene).instantiate()
-	t.tree.root.add_child(main)
-	if not main.is_node_ready():
-		main._ready()
+	var main := _spawn_main_scene(t)
 	var menu := main.hud.find_child("WeatherSelector", true, false) as OptionButton
+	t.assert_true(menu != null, "top bar weather menu exists")
+	if menu == null:
+		_free_node(t, main)
+		return
 	for event in [
 		["lunar_south_pole", "lunar_eclipse_24h", "1d Eclipse"],
 		["martian_lava_tube", "mars_dust_72h", "3d Mars Dust"],
@@ -348,7 +449,13 @@ func _test_weather_menu_names_and_ends_events(t: TestHarness) -> void:
 		t.assert_eq(main.sim.weather.active_sequence_id, "", "choosing Clear ends the event: " + event[1])
 		t.assert_eq(menu.get_item_text(menu.selected), "Clear", "top bar shows Clear afterwards: " + event[1])
 
-	menu.get_popup().index_pressed.emit(menu.item_count - 1)
-	t.assert_eq(main.sim.weather.active_sequence_id, STORM, "the solar storm also starts from the top bar")
-	t.tree.root.remove_child(main)
-	main.free()
+	var storm_idx := -1
+	for i in range(menu.item_count):
+		if menu.get_item_text(i) == "2d Solar Storm":
+			storm_idx = i
+			break
+	t.assert_true(storm_idx >= 0, "2d Solar Storm item exists in top bar menu")
+	if storm_idx >= 0:
+		menu.get_popup().index_pressed.emit(storm_idx)
+		t.assert_eq(main.sim.weather.active_sequence_id, STORM, "the solar storm also starts from the top bar")
+	_free_node(t, main)

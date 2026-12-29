@@ -259,45 +259,13 @@ function routeIntentLocally(text, snap, allowedTools) {
   const isQuery = hasAny(q, QUERY_TOKENS);
   const isLabAction = hasAny(q, LAB_ACTION_TOKENS);
 
-  // 1. Weighted semantic scoring for telemetry / lab metric queries
+  // 1. Deterministic precedence matching DialogueRouter & local_llm_bridge for telemetry queries
   if (allowedTools.has('report_lab_metrics')) {
     const labCandidates = [
       {
-        lab: 'eclss',
-        requireQuery: false,
-        minScore: isQuery ? 2 : isLabAction ? 99 : 5,
-        score: scoreWeighted(q, [
-          ['eclss', 5],
-          ['o2 closure', 5],
-          ['oxygen closure', 5],
-          ['fission', 4],
-          ['reactor', 4],
-          ['sabatier', 4],
-          ['pyrolysis', 4],
-          ['bosch', 4],
-          ['radiator', 4],
-          ['cabin pressure', 4],
-          ['habitat pressure', 4],
-          ['air pressure', 4],
-          ['depressuriz', 4],
-          ['scram', 4],
-          ['o2', 3],
-          ['oxygen', 3],
-          ['ppa', 3],
-          ['airlock', 3],
-          ['biome', 3],
-          ['lunar', 3],
-          ['moon', 2],
-          ['martian', 3],
-          ['mars', 3],
-          ['orbital', 3],
-          ['co2', 2],
-        ]),
-      },
-      {
         lab: 'soft_contact',
         requireQuery: true,
-        minScore: 2,
+        minScore: 3,
         score: scoreWeighted(q, [
           ['mujoco', 5],
           ['soft contact', 5],
@@ -307,7 +275,6 @@ function routeIntentLocally(text, snap, allowedTools) {
           ['indentation', 3],
           ['contact force', 3],
           ['ncon', 3],
-          ['bench', 2],
         ]),
       },
       {
@@ -422,22 +389,59 @@ function routeIntentLocally(text, snap, allowedTools) {
       {
         lab: 'weather',
         requireQuery: false,
-        // Without a question, only "weather" asks for the report: "clean up before the storm" is a command.
-        minScore: isQuery ? 3 : q.includes('weather') ? 5 : 99,
-        // Event names outrank a bare place name: "orbital solar storm", "lunar eclipse".
+        // Without a question, only "weather" or "forecast" asks for the report: "clean up before the storm" is a command.
+        minScore: isQuery ? 3 : q.includes('weather') || q.includes('forecast') ? 5 : 99,
         score: scoreWeighted(q, [
           ['weather', 5],
           ['forecast', 5],
           ['dust storm', 4],
-          ['solar storm', 1],
-          ['storm', 3],
-          ['heatwave', 3],
-          ['squall', 3],
-          ['rainfall', 3],
-          ['raining', 3],
-          [' rain', 3],
+          ['storm', 4],
+          ['heatwave', 4],
+          ['squall', 4],
+          ['rainfall', 4],
+          ['raining', 4],
+          [' rain', 4],
           ['eclipse', 4],
           ['radiation', 4],
+        ]),
+      },
+      {
+        lab: 'soft_contact',
+        requireQuery: true,
+        minScore: 2,
+        score: scoreWeighted(q, [['bench', 2]]),
+      },
+      {
+        lab: 'eclss',
+        requireQuery: false,
+        minScore: isQuery ? 2 : isLabAction ? 99 : 5,
+        score: scoreWeighted(q, [
+          ['eclss', 5],
+          ['o2 closure', 5],
+          ['oxygen closure', 5],
+          ['fission', 4],
+          ['reactor', 4],
+          ['sabatier', 4],
+          ['pyrolysis', 4],
+          ['bosch', 4],
+          ['radiator', 4],
+          ['cabin pressure', 4],
+          ['habitat pressure', 4],
+          ['air pressure', 4],
+          ['depressuriz', 4],
+          ['scram', 4],
+          ['o2', 3],
+          ['oxygen', 3],
+          ['ppa', 3],
+          ['airlock', 3],
+          ['shelter', 3],
+          ['biome', 3],
+          ['lunar', 3],
+          ['moon', 2],
+          ['martian', 3],
+          ['mars', 3],
+          ['orbital', 3],
+          ['co2', 2],
         ]),
       },
       {
@@ -497,17 +501,11 @@ function routeIntentLocally(text, snap, allowedTools) {
       },
     ];
 
-    let bestLab = null;
-    let bestScore = 0;
     for (const cand of labCandidates) {
       if (cand.requireQuery && !isQuery) continue;
-      if (cand.score >= cand.minScore && cand.score > bestScore) {
-        bestScore = cand.score;
-        bestLab = cand.lab;
+      if (cand.score >= cand.minScore) {
+        return { tool_called: 'report_lab_metrics', tool_args: { lab: cand.lab } };
       }
-    }
-    if (bestLab) {
-      return { tool_called: 'report_lab_metrics', tool_args: { lab: bestLab } };
     }
   }
 
@@ -652,8 +650,21 @@ function buildGroundedReply(robotId, toolCalled, toolArgs, snap, activeLabel) {
     const radMargin = fmtNum(e.rad_margin_pct, 1);
     if (grav && o2Pct && o2Days && kpa && co2 && fission && radMargin) {
       const scramTag = e.scram ? ' [SCRAM]' : '';
+      const radRate = fmtNum(snap.weather && snap.weather.rad_msv_h, 1);
+      const doseMsv = fmtNum(e.dose_msv, 1);
+      let shelterClause = '';
+      if (
+        Boolean(b.pressurized) ||
+        Boolean(e.shelter) ||
+        (doseMsv !== null && Number(doseMsv) > 0) ||
+        (radRate !== null && Number(radRate) > 0)
+      ) {
+        const shelterState = e.shelter ? 'OCCUPIED' : 'EMPTY';
+        const radText = radRate !== null ? `, outside ${radRate} mSv/h` : '';
+        shelterClause = ` | Storm shelter ${shelterState} (dose ${doseMsv || '0.0'} mSv${radText}).`;
+      }
       return sanitizeAscii(
-        `${robotName} [${tag}]: ${title} (${grav} m/s2) | ECLSS ${arch} | O2 closure ${o2Pct}% (reserve ${o2Days} d) | Cabin ${kpa} kPa, CO2 ${co2} ppm | Fission ${fission} kWe${scramTag} | Radiator margin ${radMargin}%.`,
+        `${robotName} [${tag}]: ${title} (${grav} m/s2) | ECLSS ${arch} | O2 closure ${o2Pct}% (reserve ${o2Days} d) | Cabin ${kpa} kPa, CO2 ${co2} ppm | Fission ${fission} kWe${scramTag} | Radiator margin ${radMargin}%.${shelterClause}`,
         440
       );
     }

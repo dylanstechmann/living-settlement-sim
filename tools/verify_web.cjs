@@ -438,6 +438,16 @@ function attachPageGuards(page, originPrefix) {
       requestFailures: requestFailures.length,
       externalRequests: externalRequests.length,
     }),
+    details: (maxPerType = 20) => {
+      const cap = (items) => items.slice(0, maxPerType).map((entry) => String(entry).slice(0, 300));
+      const out = {};
+      if (consoleErrors.length) out.consoleErrors = cap(consoleErrors);
+      if (pageErrors.length) out.pageErrors = cap(pageErrors);
+      if (httpErrors.length) out.httpErrors = cap(httpErrors);
+      if (requestFailures.length) out.requestFailures = cap(requestFailures);
+      if (externalRequests.length) out.externalRequests = cap(externalRequests);
+      return out;
+    },
   };
 }
 
@@ -3911,4 +3921,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { captureAndVerify };
+module.exports = { attachPageGuards, captureAndVerify };

@@ -311,6 +311,7 @@ def route_user_text_to_intent(user_text: str) -> dict[str, Any]:
             "scram",
             "radiator",
             "airlock",
+            "shelter",
             "cabin pressure",
             "eclss",
             "biome",

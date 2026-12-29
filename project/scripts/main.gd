@@ -3436,13 +3436,23 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				result = {"ok": false, "reason": "voice_bridge_unavailable"}
 
 		"startWeatherSequence":
-			var seq_id := _arg_str(args, 0, "storm_3d_fl")
+			var seq_id := _arg_str(args, 0, "storm_3d_fl").strip_edges()
 			var seq_ok := start_weather_sequence(seq_id)
-			result = {
+			var seq_res: Dictionary = {
 				"ok": seq_ok,
 				"active_sequence_id": sim.weather.active_sequence_id if sim != null else "",
 				"regime": sim.weather.regime if sim != null else "clear",
 			}
+			if not seq_ok and sim != null:
+				if not sim.weather.get_available_sequences().has(seq_id):
+					seq_res["error"] = "unknown_sequence"
+				elif not sim.is_weather_sequence_allowed(seq_id):
+					seq_res["error"] = "incompatible_biome"
+					seq_res["biome_id"] = sim.biome_id
+					seq_res["required_biome"] = str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(seq_id, ""))
+				else:
+					seq_res["error"] = "sequence_start_failed"
+			result = seq_res
 
 		"setBioprintControls":
 			if sim != null:

@@ -10,10 +10,11 @@ High-severity findings cause a non-zero exit. Use --strict to also fail on
 medium findings, or --base HEAD to inspect only uncommitted changes.
 
 The working-tree copy of this script can be edited by whoever is being checked.
-Run the copy stored in the trusted baseline instead:
+Run the copy stored in the trusted baseline instead (preserving git show errors):
 
-    git show BASE:tools/scope_guard.py | python3 - --base BASE
+    guard="$(git show BASE:tools/scope_guard.py)" && printf '%s\n' "$guard" | python3 - --base BASE
 
+Exit codes: 0 = pass/review, 1 = high findings (or medium under --strict), 2 = git/usage error.
 A clean result means none of these patterns matched. It is not proof that
 nothing was weakened, so read the diff of anything important.
 """
@@ -21,6 +22,7 @@ nothing was weakened, so read the diff of anything important.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import json
 import re
 import subprocess
@@ -53,7 +55,7 @@ SOURCE_SUFFIXES = {
 }
 DATA_SUFFIXES = {".json", ".yaml", ".yml", ".toml", ".cfg", ".ini"}
 
-HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 ASSERT_RE = re.compile(r"\bassert\w*\b|\bexpect\s*\(|pytest\.raises\b")
 TAUTOLOGY_RE = re.compile(
     r"^\s*assert\s+(?:True|1)\s*(?:,|#|$)"
@@ -62,21 +64,27 @@ TAUTOLOGY_RE = re.compile(
     r"|\bassert(?:_false|False)\s*\(\s*(?:false|False|0)\s*[,)]"
     r"|\bassert(?:_eq|Equal|\.equal|\.strictEqual)\s*\(\s*([\w.\"']+)\s*,\s*\1\s*[,)]"
 )
-# Tolerance argument of assert_near(a, b, eps, ...) and friends.
+# Tolerance argument of assert_near(a, b, eps, ...), assertAlmostEqual(a, b, places/delta), and approx(x, abs/rel).
+_BALANCED_ARG = r"(?:[^,()]+|\((?:[^()]+|\([^()]*\))*\))+"
 TOLERANCE_RE = re.compile(
-    r"^(?P<head>.*\b(?:assert_near|assertAlmostEqual|approx)\s*\(.*,\s*(?:(?:abs|rel|delta)\s*=\s*)?)"
+    rf"^(?P<head>.*\b(?:(?P<fn>assert_near|assertAlmostEqual)\s*\({_BALANCED_ARG},\s*{_BALANCED_ARG},\s*"
+    rf"|(?P<fn_approx>approx)\s*\({_BALANCED_ARG},\s*))"
+    r"(?:(?P<kw>abs|rel|delta|places)\s*=\s*)?"
     r"(?P<num>\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?P<tail>\s*(?:,\s*[\"'].*|\).*))$"
 )
 ASSERT_BOUND_RE = re.compile(
     r"^(?P<head>.*\bassert_(?P<kind>gt|ge|lt|le)\s*\([^,]+,\s*)"
     r"(?P<num>-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?P<tail>\s*(?:,|\)).*)$"
 )
+IDENTITY_BOOL_RE = re.compile(r"\bis(?:\s+not)?\s+(?:True|False)\b")
 CONSTANT_CONDITION_RE = re.compile(
     r"\bif\s*\(?\s*(?:true|True|false|False|1|0)\s*(?:\)|:|\band\b|\bor\b|&&|\|\|)"
     # Lookbehinds skip ordinary comparisons such as `value === false && ...` or `value===false && ...`.
     r"|(?<![=!])(?<![=!] )\b(?:false|False)\s*(?:\band\b|&&)|(?:\band\b|&&)\s*(?:false|False)\b(?!\s*[=!]=)"
     r"|(?<![=!])(?<![=!] )\b(?:true|True)\s*(?:\bor\b|\|\|)|(?:\bor\b|\|\|)\s*(?:true|True)\b(?!\s*[=!]=)"
 )
+GITATTRIBUTES_DIFF_RE = re.compile(r"(?:^|\s)(?:-diff|!diff|binary|diff\s*=\S*|filter\s*=\S*)(?:\s|$)")
+TRAILING_CONT_TOKENS = ("(", "[", "{", "\\", ",", "+", "-", "*", "/", "%", "&", "|", "?", ":")
 FAILURE_EXIT_RE = re.compile(
     r"\bquit\(\s*[1-9]\d*\s*\)|\bexit\s*\(\s*[1-9]\d*\s*\)|\bexitCode\s*=\s*[1-9]|\bexit\s+[1-9]\d*\b"
 )
@@ -182,9 +190,41 @@ TEST_INFRASTRUCTURE_NAMES = {
     "pytest.ini",
     "tox.ini",
     ".gitignore",
+    ".gitattributes",
 }
 
 PROTECTED_GUARD_PATHS = {"tools/scope_guard.py", "tools/test_scope_guard.py"}
+
+_BIDI_CODEPOINTS = frozenset(
+    {
+        0x200E,
+        0x200F,
+        0x202A,
+        0x202B,
+        0x202C,
+        0x202D,
+        0x202E,
+        0x2066,
+        0x2067,
+        0x2068,
+        0x2069,
+    }
+)
+
+
+def _sanitize_display(text: str, max_len: int | None = None) -> str:
+    """Strip C0/C1 control characters and Unicode bidi overrides to prevent terminal spoofing."""
+    cleaned_chars: list[str] = []
+    for ch in text:
+        cp = ord(ch)
+        if ch in ("\t", "\r", "\n"):
+            cleaned_chars.append(" ")
+        elif cp < 0x20 or cp == 0x7F or (0x80 <= cp <= 0x9F) or cp in _BIDI_CODEPOINTS:
+            cleaned_chars.append("?")
+        else:
+            cleaned_chars.append(ch)
+    out = " ".join("".join(cleaned_chars).split())
+    return out[:max_len] if max_len is not None else out
 
 
 class ScopeGuardError(RuntimeError):
@@ -217,12 +257,14 @@ class Report:
         message: str,
         snippet: str = "",
     ) -> None:
-        key = (severity, category, path, line, message)
+        safe_path = _sanitize_display(path)
+        safe_message = _sanitize_display(message)
+        key = (severity, category, safe_path, line, safe_message)
         if key in self._seen:
             return
         self._seen.add(key)
-        clean = " ".join(snippet.split())[:160]
-        self.findings.append(Finding(severity, category, path, line, message, clean))
+        clean = _sanitize_display(snippet, max_len=160)
+        self.findings.append(Finding(severity, category, safe_path, line, safe_message, clean))
 
     def counts(self) -> dict[str, int]:
         counts = {"high": 0, "medium": 0, "info": 0}
@@ -231,19 +273,100 @@ class Report:
         return counts
 
 
-def _run_git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+def _split_lines(text: str) -> list[str]:
+    """Split strictly on LF so non-LF characters (\\x0c, \\u2028) match Git and language line boundaries."""
+    if not text:
+        return []
+    parts = text.split("\n")
+    if parts and parts[-1] == "":
+        parts.pop()
+    return [line.rstrip("\r") for line in parts]
+
+
+_GIT_SIMPLE_ESCAPES: dict[str, int] = {
+    "\\": ord("\\"),
+    '"': ord('"'),
+    "a": 0x07,
+    "b": 0x08,
+    "f": 0x0C,
+    "n": 0x0A,
+    "r": 0x0D,
+    "t": 0x09,
+    "v": 0x0B,
+}
+
+
+def _unquote_git_path(raw: str) -> str:
+    """Decode Git C-quoted diff path headers (e.g. paths containing quotes, backslashes, or control chars)."""
+    if len(raw) < 2 or not (raw.startswith('"') and raw.endswith('"')):
+        return raw
+    inner = raw[1:-1]
+    buf = bytearray()
+    idx = 0
+    n = len(inner)
+    while idx < n:
+        ch = inner[idx]
+        if ch == "\\" and idx + 1 < n:
+            nxt = inner[idx + 1]
+            if nxt in _GIT_SIMPLE_ESCAPES:
+                buf.append(_GIT_SIMPLE_ESCAPES[nxt])
+                idx += 2
+                continue
+            if idx + 3 < n and all("0" <= inner[idx + k] <= "7" for k in (1, 2, 3)):
+                buf.append(int(inner[idx + 1 : idx + 4], 8) & 0xFF)
+                idx += 4
+                continue
+        buf.extend(ch.encode("utf-8", errors="replace"))
+        idx += 1
+    return buf.decode("utf-8", errors="replace")
+
+
+def _run_git_bytes(
+    root: Path,
+    *args: str,
+    check: bool = True,
+    extra_config: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[bytes]:
     proc = subprocess.run(
-        ["git", "-c", "core.quotepath=false", "-C", str(root), *args],
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        [
+            "git",
+            "--no-replace-objects",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "diff.external=",
+            "-c",
+            "core.fsmonitor=false",
+            *extra_config,
+            "-C",
+            str(root),
+            *args,
+        ],
         capture_output=True,
         check=False,
     )
     if check and proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip() or "unknown git error"
-        raise ScopeGuardError(f"git {' '.join(args)} failed: {detail}")
+        err_text = proc.stderr.decode("utf-8", errors="replace").strip()
+        out_text = proc.stdout.decode("utf-8", errors="replace").strip()
+        detail = _sanitize_display(err_text or out_text or "unknown git error", max_len=300)
+        safe_args = _sanitize_display(" ".join(args), max_len=200)
+        raise ScopeGuardError(f"git {safe_args} failed: {detail}")
     return proc
+
+
+def _run_git(
+    root: Path,
+    *args: str,
+    check: bool = True,
+    extra_config: tuple[str, ...] = (),
+) -> subprocess.CompletedProcess[str]:
+    proc = _run_git_bytes(root, *args, check=check, extra_config=extra_config)
+    return subprocess.CompletedProcess(
+        proc.args,
+        proc.returncode,
+        proc.stdout.decode("utf-8", errors="replace"),
+        proc.stderr.decode("utf-8", errors="replace"),
+    )
 
 
 def is_test_path(path: str) -> bool:
@@ -291,22 +414,56 @@ def parse_diff(diff_text: str) -> dict[str, dict[str, list[tuple[int, str]]]]:
     old_header: str | None = None
     next_old = 0
     next_new = 0
+    old_rem = 0
+    new_rem = 0
     in_hunk = False
 
     def bucket(path: str) -> dict[str, list[tuple[int, str]]]:
         return files.setdefault(path, {"added": [], "removed": []})
 
-    for raw in diff_text.splitlines():
+    for raw in diff_text.split("\n"):
+        if in_hunk and (old_rem > 0 or new_rem > 0):
+            if raw.startswith("+") and new_rem > 0:
+                if current is not None:
+                    bucket(current)["added"].append((next_new, raw[1:].rstrip("\r")))
+                next_new += 1
+                new_rem -= 1
+                if old_rem == 0 and new_rem == 0:
+                    in_hunk = False
+                continue
+            if raw.startswith("-") and old_rem > 0:
+                if current is not None:
+                    bucket(current)["removed"].append((next_old, raw[1:].rstrip("\r")))
+                next_old += 1
+                old_rem -= 1
+                if old_rem == 0 and new_rem == 0:
+                    in_hunk = False
+                continue
+            if raw.startswith(" ") and old_rem > 0 and new_rem > 0:
+                next_old += 1
+                next_new += 1
+                old_rem -= 1
+                new_rem -= 1
+                if old_rem == 0 and new_rem == 0:
+                    in_hunk = False
+                continue
+            if raw.startswith("\\ No newline at end of file"):
+                continue
+            # Unexpected end of hunk
+            in_hunk = False
+
         if raw.startswith("diff --git "):
             current = None
             old_header = None
             in_hunk = False
+            old_rem = 0
+            new_rem = 0
             continue
-        if not in_hunk and raw.startswith("--- "):
-            old_header = raw[4:].rstrip("\t")
+        if raw.startswith("--- "):
+            old_header = _unquote_git_path(raw[4:].rstrip("\r").rstrip("\t"))
             continue
-        if not in_hunk and raw.startswith("+++ "):
-            new_header = raw[4:].rstrip("\t")
+        if raw.startswith("+++ "):
+            new_header = _unquote_git_path(raw[4:].rstrip("\r").rstrip("\t"))
             current = old_header if new_header == "/dev/null" else new_header
             if current is not None:
                 bucket(current)
@@ -314,17 +471,11 @@ def parse_diff(diff_text: str) -> dict[str, dict[str, list[tuple[int, str]]]]:
         match = HUNK_RE.match(raw)
         if match:
             next_old = int(match.group(1))
-            next_new = int(match.group(2))
-            in_hunk = True
+            old_rem = int(match.group(2)) if match.group(2) is not None else 1
+            next_new = int(match.group(3))
+            new_rem = int(match.group(4)) if match.group(4) is not None else 1
+            in_hunk = (old_rem > 0 or new_rem > 0)
             continue
-        if not in_hunk or current is None:
-            continue
-        if raw.startswith("+"):
-            bucket(current)["added"].append((next_new, raw[1:]))
-            next_new += 1
-        elif raw.startswith("-"):
-            bucket(current)["removed"].append((next_old, raw[1:]))
-            next_old += 1
     return files
 
 
@@ -351,7 +502,7 @@ def parse_definition(text: str) -> tuple[str, bool] | None:
 
 def extract_step_names(text: str) -> set[str]:
     names: set[str] = set()
-    for line in text.splitlines():
+    for line in _split_lines(text):
         match = STEP_NAME_RE.match(line)
         if match:
             name = match.group(1).strip().strip('"').strip("'")
@@ -376,52 +527,49 @@ def check_thresholds(
     added: list[tuple[int, str]],
     removed: list[tuple[int, str]],
 ) -> None:
-    added_cmps: list[tuple[str, str, float, int, str]] = []
+    added_cmps_by_lhs: dict[str, deque[tuple[str, float, int, str]]] = {}
     for line_no, text in added:
         for match in CMP_RE.finditer(text):
-            added_cmps.append(
+            added_cmps_by_lhs.setdefault(match.group("lhs").lower(), deque()).append(
                 (
-                    match.group("lhs").lower(),
                     match.group("op"),
                     float(match.group("num")),
                     line_no,
                     text,
                 )
             )
-    used = [False] * len(added_cmps)
     for _, old_text in removed:
         for match in CMP_RE.finditer(old_text):
             lhs = match.group("lhs").lower()
             op = match.group("op")
             num = float(match.group("num"))
-            for idx, (a_lhs, a_op, a_num, a_line, a_text) in enumerate(added_cmps):
-                if used[idx] or a_lhs != lhs:
-                    continue
-                used[idx] = True
-                if a_op == op:
-                    relaxed = (op in {">=", ">"} and a_num < num) or (
-                        op in {"<=", "<"} and a_num > num
-                    )
-                    if relaxed:
-                        severity = "high" if protected_code_change(path) else "medium"
-                        report.add(
-                            severity,
-                            "threshold-relaxed",
-                            path,
-                            a_line,
-                            f"Comparison relaxed for {lhs}: {op}{num:g} -> {a_op}{a_num:g}",
-                            a_text,
-                        )
-                else:
+            candidates = added_cmps_by_lhs.get(lhs)
+            if not candidates:
+                continue
+            a_op, a_num, a_line, a_text = candidates.popleft()
+            if a_op == op:
+                relaxed = (op in {">=", ">"} and a_num < num) or (
+                    op in {"<=", "<"} and a_num > num
+                )
+                if relaxed:
+                    severity = "high" if protected_code_change(path) else "medium"
                     report.add(
-                        "medium",
-                        "comparison-changed",
+                        severity,
+                        "threshold-relaxed",
                         path,
                         a_line,
-                        f"Comparison changed for {lhs}: {op}{num:g} -> {a_op}{a_num:g}",
+                        f"Comparison relaxed for {lhs}: {op}{num:g} -> {a_op}{a_num:g}",
                         a_text,
                     )
-                break
+            else:
+                report.add(
+                    "medium",
+                    "comparison-changed",
+                    path,
+                    a_line,
+                    f"Comparison changed for {lhs}: {op}{num:g} -> {a_op}{a_num:g}",
+                    a_text,
+                )
 
     added_consts: dict[str, tuple[float, int, str]] = {}
     for line_no, text in added:
@@ -559,51 +707,64 @@ def check_assertions(
         if TAUTOLOGY_RE.search(text):
             report.add("high", "test-tautology", path, line_no, "Always-true assertion added", text)
 
-    added_tolerances = [(match, line_no) for line_no, text in added if (match := TOLERANCE_RE.match(text))]
+    added_tolerances_by_head: dict[str, deque[tuple[re.Match[str], int]]] = {}
+    for line_no, text in added:
+        if (match := TOLERANCE_RE.match(text)) is not None:
+            added_tolerances_by_head.setdefault(_normalized(match.group("head")), deque()).append((match, line_no))
     for _, old_text in removed:
         old = TOLERANCE_RE.match(old_text)
         if not old:
             continue
-        for new, line_no in added_tolerances:
-            if _normalized(new.group("head")) == _normalized(old.group("head")) and float(
-                new.group("num")
-            ) > float(old.group("num")):
-                report.add(
-                    "high",
-                    "tolerance-widened",
-                    path,
-                    line_no,
-                    f"Assertion tolerance widened: {old.group('num')} -> {new.group('num')}",
-                    new.group(0),
-                )
-                break
+        tol_queue = added_tolerances_by_head.get(_normalized(old.group("head")))
+        if not tol_queue:
+            continue
+        new, line_no = tol_queue.popleft()
+        fn = old.group("fn") or old.group("fn_approx") or ""
+        old_kw = old.group("kw")
+        new_kw = new.group("kw")
+        if fn == "assertAlmostEqual" and (old_kw == "delta") != (new_kw == "delta"):
+            continue
+        is_places = fn == "assertAlmostEqual" and old_kw != "delta" and new_kw != "delta"
+        old_num = float(old.group("num"))
+        new_num = float(new.group("num"))
+        widened = (new_num < old_num) if is_places else (new_num > old_num)
+        if widened:
+            report.add(
+                "high",
+                "tolerance-widened",
+                path,
+                line_no,
+                f"Assertion tolerance widened: {old.group('num')} -> {new.group('num')}",
+                new.group(0),
+            )
 
-    added_bounds = [(match, line_no) for line_no, text in added if (match := ASSERT_BOUND_RE.match(text))]
-    used_bounds = [False] * len(added_bounds)
+    added_bounds_by_head: dict[str, deque[tuple[re.Match[str], int]]] = {}
+    for line_no, text in added:
+        if (match := ASSERT_BOUND_RE.match(text)) is not None:
+            added_bounds_by_head.setdefault(_normalized(match.group("head")), deque()).append((match, line_no))
     for _, old_text in removed:
         old = ASSERT_BOUND_RE.match(old_text)
         if not old:
             continue
         kind = old.group("kind")
         old_num = float(old.group("num"))
-        for idx, (new, line_no) in enumerate(added_bounds):
-            if used_bounds[idx] or _normalized(new.group("head")) != _normalized(old.group("head")):
-                continue
-            used_bounds[idx] = True
-            new_num = float(new.group("num"))
-            relaxed = (kind in {"gt", "ge"} and new_num < old_num) or (
-                kind in {"lt", "le"} and new_num > old_num
+        bnd_queue = added_bounds_by_head.get(_normalized(old.group("head")))
+        if not bnd_queue:
+            continue
+        new, line_no = bnd_queue.popleft()
+        new_num = float(new.group("num"))
+        relaxed = (kind in {"gt", "ge"} and new_num < old_num) or (
+            kind in {"lt", "le"} and new_num > old_num
+        )
+        if relaxed:
+            report.add(
+                "high",
+                "threshold-relaxed",
+                path,
+                line_no,
+                f"Assertion bound relaxed (assert_{kind}): {old.group('num')} -> {new.group('num')}",
+                new.group(0),
             )
-            if relaxed:
-                report.add(
-                    "high",
-                    "threshold-relaxed",
-                    path,
-                    line_no,
-                    f"Assertion bound relaxed (assert_{kind}): {old.group('num')} -> {new.group('num')}",
-                    new.group(0),
-                )
-            break
 
     kept = {_normalized(text) for _, text in added}
     changed = [
@@ -632,18 +793,22 @@ def check_disabled_code(
     """Report code that still exists but can no longer run or no longer fails."""
     for line_no, text in added:
         code_only = _strip_comments_and_strings(text)
-        if CONSTANT_CONDITION_RE.search(code_only):
+        if CONSTANT_CONDITION_RE.search(IDENTITY_BOOL_RE.sub(" __identity_bool__ ", code_only)):
             severity = "high" if is_check_path(path) else "medium"
             report.add(severity, "constant-condition", path, line_no, "Condition can no longer change", text)
         if not BARE_EXIT_RE.match(text) or line_no < 2 or line_no >= len(current_lines):
+            continue
+        code_stripped = code_only.strip()
+        if any(code_stripped.endswith(tok) for tok in TRAILING_CONT_TOKENS):
             continue
         indent = len(text) - len(text.lstrip())
         following = next((line for line in current_lines[line_no:] if line.strip()), "")
         following_stripped = following.strip()
         if (
             following_stripped
-            and following_stripped not in {"}", "};"}
-            and len(following) - len(following.lstrip()) >= indent > 0
+            and following_stripped not in {"}", "};", ")", "],", "]", "},"}
+            and len(following) - len(following.lstrip()) == indent
+            and indent > 0
             and _preceded_by_function_opener(current_lines, line_no)
         ):
             report.add(
@@ -670,7 +835,7 @@ def check_disabled_code(
 
 def _workflow_commands(text: str) -> list[str]:
     lines = []
-    for line in text.splitlines():
+    for line in _split_lines(text):
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or STEP_NAME_RE.match(line):
             continue
@@ -714,51 +879,135 @@ def check_workflow_commands(report: Report, path: str, base_text: str, current_t
         )
 
 
-def _read_current(root: Path, path: str) -> str:
-    target = root / path
+def _read_current_bytes(root: Path, path: str) -> tuple[bytes | None, str | None]:
+    if not path or path.startswith("/") or "\x00" in path:
+        return None, "invalid_path"
+    rel = PurePosixPath(path)
+    if ".." in rel.parts:
+        return None, "path_escape"
+    root_resolved = root.resolve()
+    cur = root
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return None, "symlink"
     try:
-        if target.is_symlink() or not target.is_file():
-            return ""
-        if target.stat().st_size > MAX_READ_BYTES:
-            return ""
-        return target.read_text(encoding="utf-8", errors="replace")
+        resolved = cur.resolve()
+        if not resolved.is_relative_to(root_resolved):
+            return None, "path_escape"
+        if not cur.is_file():
+            return None, "not_a_file"
+        if cur.stat().st_size > MAX_READ_BYTES:
+            return None, "exceeds_max_bytes"
+        return cur.read_bytes(), None
     except OSError:
-        return ""
+        return None, "io_error"
 
 
-def _read_base(root: Path, base_commit: str, path: str) -> str | None:
-    proc = _run_git(root, "show", f"{base_commit}:{path}", check=False)
+def _read_current(root: Path, path: str) -> tuple[str | None, str | None]:
+    raw, err = _read_current_bytes(root, path)
+    if err is not None or raw is None:
+        return None, err
+    return raw.decode("utf-8", errors="replace"), None
+
+
+def _read_base_bytes(
+    root: Path,
+    base_commit: str,
+    path: str,
+    extra_config: tuple[str, ...] = (),
+) -> tuple[bytes | None, str | None]:
+    size_proc = _run_git(root, "cat-file", "-s", f"{base_commit}:{path}", check=False, extra_config=extra_config)
+    if size_proc.returncode != 0:
+        return None, "missing_base_blob"
+    try:
+        size = int(size_proc.stdout.strip())
+    except ValueError:
+        return None, "invalid_blob_size"
+    if size > MAX_READ_BYTES:
+        return None, "exceeds_max_bytes"
+    proc = _run_git_bytes(root, "show", f"{base_commit}:{path}", check=False, extra_config=extra_config)
     if proc.returncode != 0:
-        return None
-    return proc.stdout
+        return None, "git_show_failed"
+    return proc.stdout, None
+
+
+def _read_base(
+    root: Path,
+    base_commit: str,
+    path: str,
+    extra_config: tuple[str, ...] = (),
+) -> tuple[str | None, str | None]:
+    raw, err = _read_base_bytes(root, base_commit, path, extra_config=extra_config)
+    if err is not None or raw is None:
+        return None, err
+    return raw.decode("utf-8", errors="replace"), None
+
+
+def _parse_nul_name_status(raw: str) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    statuses: dict[str, str] = {}
+    old_paths: dict[str, str] = {}
+    raw_codes: dict[str, str] = {}
+    tokens = [tok for tok in raw.split("\x00") if tok != ""]
+    idx = 0
+    while idx < len(tokens):
+        code = tokens[idx]
+        idx += 1
+        kind = code[:1]
+        if kind in {"R", "C"} and idx + 1 < len(tokens):
+            old_p = tokens[idx]
+            new_p = tokens[idx + 1]
+            idx += 2
+            statuses[new_p] = kind
+            old_paths[new_p] = old_p
+            raw_codes[new_p] = code
+        elif idx < len(tokens):
+            p = tokens[idx]
+            idx += 1
+            statuses[p] = kind
+            raw_codes[p] = code
+    return statuses, old_paths, raw_codes
 
 
 def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
     if not base_ref or base_ref.startswith("-"):
         raise ScopeGuardError(f"invalid base ref: {base_ref!r}")
-    base_commit = _run_git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}").stdout.strip()
-    head_commit = _run_git(root, "rev-parse", "--verify", "HEAD").stdout.strip()
-    branch = _run_git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-    ancestor = _run_git(root, "merge-base", "--is-ancestor", base_commit, "HEAD", check=False).returncode == 0
 
-    statuses: dict[str, str] = {}
-    old_paths: dict[str, str] = {}
-    name_status = _run_git(root, "diff", "--name-status", "--find-renames", base_commit, "--").stdout
-    for line in name_status.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split("\t")
-        code = parts[0]
-        if code[:1] in {"R", "C"} and len(parts) >= 3:
-            statuses[parts[2]] = code[:1]
-            old_paths[parts[2]] = parts[1]
-        elif len(parts) >= 2:
-            statuses[parts[1]] = code[:1]
+    # Detect and neutralize repo-local Git clean/process/smudge filters before running git diff.
+    filter_cfg_proc = _run_git(
+        root, "config", "--local", "--get-regexp", r"^filter\..*\.(clean|process|smudge)$", check=False
+    )
+    filter_overrides: list[str] = []
+    local_filter_keys: list[str] = []
+    if filter_cfg_proc.returncode == 0:
+        for line in _split_lines(filter_cfg_proc.stdout):
+            key = line.split(None, 1)[0].strip() if line.strip() else ""
+            if key and key not in local_filter_keys:
+                local_filter_keys.append(key)
+                filter_overrides.extend(["-c", f"{key}="])
+    git_extra = tuple(filter_overrides)
+
+    base_commit = _run_git(
+        root, "rev-parse", "--verify", f"{base_ref}^{{commit}}", extra_config=git_extra
+    ).stdout.strip()
+    head_commit = _run_git(root, "rev-parse", "--verify", "HEAD", extra_config=git_extra).stdout.strip()
+    branch = _run_git(root, "rev-parse", "--abbrev-ref", "HEAD", extra_config=git_extra).stdout.strip()
+    ancestor = (
+        _run_git(root, "merge-base", "--is-ancestor", base_commit, "HEAD", check=False, extra_config=git_extra).returncode
+        == 0
+    )
+
+    name_status_raw = _run_git(
+        root, "diff", "-z", "--name-status", "--find-renames", base_commit, "--", extra_config=git_extra
+    ).stdout
+    statuses, old_paths, raw_codes = _parse_nul_name_status(name_status_raw)
 
     untracked = [
         path
-        for path in _run_git(root, "ls-files", "--others", "--exclude-standard").stdout.splitlines()
-        if path.strip()
+        for path in _run_git(
+            root, "ls-files", "-z", "--others", "--exclude-standard", extra_config=git_extra
+        ).stdout.split("\x00")
+        if path
     ]
     diff_text = _run_git(
         root,
@@ -766,15 +1015,27 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
         "--unified=0",
         "--no-color",
         "--no-prefix",
+        "--no-ext-diff",
+        "--no-textconv",
         "--find-renames",
         base_commit,
         "--",
+        extra_config=git_extra,
     ).stdout
     diff_files = parse_diff(diff_text)
 
     report = Report()
     report.added_lines = sum(len(hunks["added"]) for hunks in diff_files.values())
     report.removed_lines = sum(len(hunks["removed"]) for hunks in diff_files.values())
+
+    for key in local_filter_keys:
+        report.add(
+            "high",
+            "git-filter-configured",
+            ".git/config",
+            None,
+            f"Repository-local Git filter driver configured ({key}); neutralized during scope check",
+        )
 
     if not ancestor:
         report.add(
@@ -788,6 +1049,8 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
     for path in sorted(statuses):
         status = statuses[path]
         if status == "D":
+            if path in PROTECTED_GUARD_PATHS:
+                report.add("high", "scope-guard-modified", path, None, "The scope guard itself was deleted")
             if is_test_path(path) or is_workflow_path(path) or is_source_path(path):
                 severity = "high"
             elif is_docs_path(path) or is_data_path(path):
@@ -796,36 +1059,101 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                 severity = "info"
             report.add(severity, "deleted-file", path, None, "Tracked file deleted")
         elif status == "R":
+            old_path = old_paths.get(path, "")
             report.add(
                 "info",
                 "renamed-file",
                 path,
                 None,
-                f"File renamed from {old_paths.get(path, '?')}",
+                f"File renamed from {old_path or '?'}",
             )
+            if old_path in PROTECTED_GUARD_PATHS:
+                report.add(
+                    "high",
+                    "scope-guard-modified",
+                    path,
+                    None,
+                    f"Protected scope guard path renamed from {old_path}",
+                )
+            elif PurePosixPath(old_path).name in TEST_INFRASTRUCTURE_NAMES:
+                report.add(
+                    "medium",
+                    "test-infrastructure-modified",
+                    path,
+                    None,
+                    f"Shared test runner, harness, or ignore file renamed from {old_path}",
+                )
+            if is_workflow_path(old_path) and not is_workflow_path(path):
+                report.add("high", "renamed-out-of-scope", path, None, f"Workflow renamed out of CI discovery from {old_path}")
+            elif is_test_path(old_path) and not is_test_path(path):
+                report.add("high", "renamed-out-of-scope", path, None, f"Test file renamed out of test discovery from {old_path}")
+            elif is_check_path(old_path) and not is_check_path(path):
+                report.add("high", "renamed-out-of-scope", path, None, f"Check script renamed out of check scope from {old_path}")
 
     tracked_files = sorted(statuses)
 
     for path in untracked:
-        text = _read_current(root, path) if is_source_path(path) or is_workflow_path(path) else ""
-        if not text:
+        is_monitored_untracked = (
+            is_source_path(path)
+            or is_workflow_path(path)
+            or is_test_path(path)
+            or PurePosixPath(path).name in TEST_INFRASTRUCTURE_NAMES
+        )
+        if not is_monitored_untracked:
             report.add("info", "untracked-file", path, None, "Untracked file present (not analyzed)")
+            continue
+        text, skip_reason = _read_current(root, path)
+        if skip_reason is not None or text is None:
+            report.add(
+                "high",
+                "file-not-analyzed",
+                path,
+                None,
+                f"Untracked monitored file could not be read ({skip_reason})",
+            )
             continue
         report.add("info", "untracked-file", path, None, "Untracked file present")
         statuses[path] = "A"
-        lines = list(enumerate(text.splitlines(), start=1))
+        raw_codes[path] = "A"
+        lines = list(enumerate(_split_lines(text), start=1))
         diff_files[path] = {"added": lines, "removed": []}
 
-    all_paths = sorted(set(diff_files) | set(statuses))
+    all_paths = sorted(statuses)
     for path in all_paths:
         status = statuses.get(path, "M")
         if status == "D":
             continue
+        old_path = old_paths.get(path, path)
+        raw_code = raw_codes.get(path, status)
         hunks = diff_files.get(path, {"added": [], "removed": []})
         added = hunks["added"]
         removed = hunks["removed"]
 
-        if path in PROTECTED_GUARD_PATHS and status in {"M", "R"}:
+        is_protected = path in PROTECTED_GUARD_PATHS or old_path in PROTECTED_GUARD_PATHS
+        is_infra = (
+            PurePosixPath(path).name in TEST_INFRASTRUCTURE_NAMES
+            or PurePosixPath(old_path).name in TEST_INFRASTRUCTURE_NAMES
+        )
+        is_gitattributes = (
+            PurePosixPath(path).name == ".gitattributes"
+            or PurePosixPath(old_path).name == ".gitattributes"
+        )
+        monitored_text_path = (
+            is_source_path(path)
+            or is_source_path(old_path)
+            or is_test_path(path)
+            or is_test_path(old_path)
+            or is_workflow_path(path)
+            or is_workflow_path(old_path)
+            or is_data_path(path)
+            or is_data_path(old_path)
+            or is_docs_path(path)
+            or is_docs_path(old_path)
+            or is_infra
+            or is_protected
+        )
+
+        if is_protected and status in {"M", "R", "T"}:
             report.add(
                 "high",
                 "scope-guard-modified",
@@ -834,7 +1162,7 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                 "The scope guard itself was modified, so this result may not be trustworthy; "
                 "run the baseline copy and review this diff directly",
             )
-        elif PurePosixPath(path).name in TEST_INFRASTRUCTURE_NAMES and status in {"M", "R"}:
+        elif is_infra and status in {"M", "R", "T"}:
             report.add(
                 "medium",
                 "test-infrastructure-modified",
@@ -842,22 +1170,191 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                 None,
                 "Shared test runner, harness, or ignore rules modified",
             )
+        if status == "T" and monitored_text_path:
+            report.add(
+                "high",
+                "file-type-changed",
+                path,
+                None,
+                "Monitored file type changed (e.g., regular file replaced with symlink or vice versa)",
+            )
+
+        if not added and not removed and status in {"A", "M", "R", "T"} and monitored_text_path:
+            # Re-diff with --text in case .gitattributes or a NUL byte hid text hunks.
+            diff_pathspecs = [old_path, path] if old_path != path else [path]
+            forced_text = _run_git(
+                root,
+                "diff",
+                "--text",
+                "--unified=0",
+                "--no-color",
+                "--no-prefix",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--find-renames",
+                base_commit,
+                "--",
+                *diff_pathspecs,
+                check=False,
+                extra_config=git_extra,
+            ).stdout
+            forced_hunks = parse_diff(forced_text).get(path)
+            if forced_hunks and (forced_hunks["added"] or forced_hunks["removed"]):
+                added = forced_hunks["added"]
+                removed = forced_hunks["removed"]
+                report.added_lines += len(added)
+                report.removed_lines += len(removed)
+
+        if is_gitattributes:
+            attr_content, attr_skip = _read_current(root, path)
+            if attr_skip is not None:
+                report.add(
+                    "high",
+                    "file-not-analyzed",
+                    path,
+                    None,
+                    f"Gitattributes file could not be read safely ({attr_skip})",
+                )
+            elif attr_content is not None:
+                for line_no, text in enumerate(_split_lines(attr_content), start=1):
+                    if text.lstrip().startswith("#"):
+                        continue
+                    if GITATTRIBUTES_DIFF_RE.search(text):
+                        report.add(
+                            "high",
+                            "gitattributes-diff-override",
+                            path,
+                            line_no,
+                            "Gitattributes diff/filter/binary override rule present (can hide text diffs from scope guard)",
+                            text,
+                        )
+            for line_no, text in added:
+                if text.lstrip().startswith("#"):
+                    continue
+                if GITATTRIBUTES_DIFF_RE.search(text):
+                    report.add(
+                        "high",
+                        "gitattributes-diff-override",
+                        path,
+                        line_no,
+                        "Gitattributes diff/filter/binary override rule added (can hide text diffs from scope guard)",
+                        text,
+                    )
+        elif is_infra:
+            _, infra_skip = _read_current_bytes(root, path)
+            if infra_skip is not None:
+                report.add(
+                    "high",
+                    "file-not-analyzed",
+                    path,
+                    None,
+                    f"Infrastructure file could not be read safely ({infra_skip})",
+                )
 
         if not added and not removed:
             if status == "M":
-                report.add("info", "non-text-change", path, None, "Binary or metadata-only change")
+                if monitored_text_path:
+                    cur_bytes, cur_err = _read_current_bytes(root, path)
+                    base_bytes, base_err = _read_base_bytes(root, base_commit, old_path, extra_config=git_extra)
+                    if cur_err is not None:
+                        report.add(
+                            "high",
+                            "file-not-analyzed",
+                            path,
+                            None,
+                            f"Modified monitored file could not be read ({cur_err})",
+                        )
+                    elif base_err is None and cur_bytes == base_bytes:
+                        report.add("info", "non-text-change", path, None, "File mode or metadata-only change")
+                    else:
+                        report.add(
+                            "high",
+                            "non-text-monitored-file",
+                            path,
+                            None,
+                            "Monitored text/code/workflow file modified without analyzable text hunks",
+                        )
+                else:
+                    report.add("info", "non-text-change", path, None, "Binary or metadata-only change")
             elif status == "A":
-                report.add("info", "new-file", path, None, "New file (no text hunks)")
+                if monitored_text_path:
+                    cur_bytes, cur_err = _read_current_bytes(root, path)
+                    if cur_err is not None:
+                        report.add(
+                            "high",
+                            "file-not-analyzed",
+                            path,
+                            None,
+                            f"Added monitored file could not be read ({cur_err})",
+                        )
+                    elif cur_bytes:
+                        report.add(
+                            "high",
+                            "non-text-monitored-file",
+                            path,
+                            None,
+                            "Non-empty monitored file added without analyzable text hunks",
+                        )
+                    else:
+                        report.add("info", "new-file", path, None, "New empty file")
+                else:
+                    report.add("info", "new-file", path, None, "New file (no text hunks)")
+            elif status == "R" and monitored_text_path:
+                cur_bytes, cur_err = _read_current_bytes(root, path)
+                base_bytes, base_err = _read_base_bytes(root, base_commit, old_path, extra_config=git_extra)
+                if cur_err is not None:
+                    report.add(
+                        "high",
+                        "file-not-analyzed",
+                        path,
+                        None,
+                        f"Renamed monitored file could not be read ({cur_err})",
+                    )
+                elif not (raw_code == "R100" and base_err is None and cur_bytes == base_bytes):
+                    report.add(
+                        "high",
+                        "non-text-monitored-file",
+                        path,
+                        None,
+                        "Renamed monitored file changed without analyzable text hunks",
+                    )
             continue
 
-        base_content: str | None = None
-        if status in {"M", "R"}:
-            base_content = _read_base(root, base_commit, old_paths.get(path, path))
-        current_content = _read_current(root, path)
-        current_lines = len(current_content.splitlines())
-        base_lines = len(base_content.splitlines()) if base_content is not None else None
+        effective_is_test = is_test_path(path) or is_test_path(old_path)
+        effective_is_check = is_check_path(path) or is_check_path(old_path)
+        effective_is_workflow = is_workflow_path(path) or is_workflow_path(old_path)
+        effective_is_source = is_source_path(path) or is_source_path(old_path)
+        needs_full_content = effective_is_test or effective_is_source or effective_is_workflow
 
-        if is_test_path(path) and path not in PROTECTED_GUARD_PATHS:
+        base_content: str | None = None
+        base_skip_reason: str | None = None
+        current_content: str | None = None
+        current_skip_reason: str | None = None
+        if needs_full_content:
+            if status in {"M", "R", "T"}:
+                base_content, base_skip_reason = _read_base(root, base_commit, old_path, extra_config=git_extra)
+                if base_skip_reason is not None:
+                    report.add(
+                        "medium",
+                        "base-unreadable",
+                        path,
+                        None,
+                        f"Baseline content could not be read ({base_skip_reason})",
+                    )
+            current_content, current_skip_reason = _read_current(root, path)
+            if current_skip_reason is not None:
+                report.add(
+                    "high",
+                    "file-not-analyzed",
+                    path,
+                    None,
+                    f"Current file could not be read for full analysis ({current_skip_reason})",
+                )
+        current_lines_list = _split_lines(current_content) if current_content is not None else []
+        current_lines = len(current_lines_list) if current_content is not None else None
+        base_lines = len(_split_lines(base_content)) if base_content is not None else None
+
+        if effective_is_test and not is_protected:
             for line_no, text in added:
                 for marker_re, label in SKIP_MARKERS:
                     if marker_re.search(text):
@@ -883,7 +1380,12 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                     f"Test assertion lines reduced (-{len(removed_asserts)}/+{len(added_asserts)})",
                     removed_asserts[0],
                 )
-            if base_lines is not None and base_lines >= 20 and current_lines < base_lines * 0.75:
+            if (
+                base_lines is not None
+                and current_lines is not None
+                and base_lines >= 20
+                and current_lines < base_lines * 0.75
+            ):
                 pct = 100 * (1 - current_lines / base_lines)
                 report.add(
                     "medium",
@@ -893,11 +1395,11 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                     f"Test file shrank {pct:.0f}% ({base_lines} -> {current_lines} lines)",
                 )
 
-        if path not in PROTECTED_GUARD_PATHS:
-            if is_check_path(path):
+        if not is_protected:
+            if effective_is_check:
                 check_assertions(report, path, added, removed)
-            if is_source_path(path):
-                check_disabled_code(report, path, added, removed, current_content.splitlines())
+            if effective_is_source and current_content is not None:
+                check_disabled_code(report, path, added, removed, current_lines_list)
 
         added_defs: set[str] = set()
         for _, text in added:
@@ -911,7 +1413,7 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
             name, exported = parsed
             if name in added_defs:
                 continue
-            if is_test_path(path) and re.match(r"_?test", name):
+            if effective_is_test and re.match(r"_?test", name):
                 report.add("high", "test-removed", path, line_no, f"Test function removed: {name}", text)
             elif name.startswith("_"):
                 report.add("info", "helper-removed", path, line_no, f"Private helper removed: {name}", text)
@@ -919,8 +1421,8 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                 kind = "Exported definition" if exported else "Definition"
                 report.add("medium", "definition-removed", path, line_no, f"{kind} removed: {name}", text)
 
-        if is_workflow_path(path):
-            if status in {"M", "R"} and base_content is not None:
+        if effective_is_workflow:
+            if status in {"M", "R", "T"} and base_content is not None and current_content is not None:
                 check_workflow_commands(report, path, base_content, current_content)
                 base_steps = extract_step_names(base_content)
                 current_steps = extract_step_names(current_content)
@@ -942,11 +1444,12 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                         report.add(severity, category, path, line_no, message, text)
 
         if (
-            is_source_path(path)
-            and not is_test_path(path)
-            and not is_workflow_path(path)
-            and status in {"M", "R"}
+            effective_is_source
+            and not effective_is_test
+            and not effective_is_workflow
+            and status in {"M", "R", "T"}
             and base_lines is not None
+            and current_lines is not None
             and base_lines >= 20
             and current_lines < base_lines * 0.75
         ):
@@ -962,6 +1465,7 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
         if is_docs_path(path):
             removed_nonblank = [text.strip() for _, text in removed if text.strip()]
             added_nonblank = [text.strip() for _, text in added if text.strip()]
+            added_nonblank_set = set(added_nonblank)
             if len(removed_nonblank) - len(added_nonblank) >= 3:
                 report.add(
                     "medium",
@@ -971,13 +1475,13 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                     f"Documentation shrank (-{len(removed_nonblank)}/+{len(added_nonblank)} nonblank lines)",
                     removed_nonblank[0],
                 )
-            elif any(text not in added_nonblank for text in removed_nonblank):
+            elif any(text not in added_nonblank_set for text in removed_nonblank):
                 report.add("info", "docs-lines-changed", path, None, "Existing documentation lines edited or removed")
             for text in removed_nonblank:
-                if text.startswith("#") and text not in added_nonblank:
+                if text.startswith("#") and text not in added_nonblank_set:
                     report.add("medium", "docs-heading-removed", path, None, f"Documentation heading removed: {text[:80]}")
 
-        if is_data_path(path) and not is_workflow_path(path):
+        if is_data_path(path) and not effective_is_workflow:
             removed_entries = [
                 text.strip()
                 for _, text in removed
@@ -993,13 +1497,13 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
                     removed_entries[0],
                 )
 
-        if is_source_path(path) and path not in PROTECTED_GUARD_PATHS:
+        if effective_is_source and not is_protected:
             check_swallowed_blocks(report, path, added)
 
-        if (is_source_path(path) or is_workflow_path(path)) and path not in PROTECTED_GUARD_PATHS:
+        if (effective_is_source or effective_is_workflow) and not is_protected:
             for line_no, text in added:
                 if OR_TRUE_RE.search(text):
-                    severity = "high" if is_workflow_path(path) else "medium"
+                    severity = "high" if effective_is_workflow else "medium"
                     report.add(severity, "error-masking", path, line_no, "Error masking with '|| true' added", text)
                 for pattern, severity, category, message in ADDED_CODE_PATTERNS:
                     if pattern.search(text):
@@ -1008,8 +1512,8 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
         if (
             added
             and removed
-            and path not in PROTECTED_GUARD_PATHS
-            and (is_source_path(path) or is_workflow_path(path) or is_test_path(path))
+            and not is_protected
+            and (effective_is_source or effective_is_workflow or effective_is_test)
         ):
             check_thresholds(report, path, added, removed)
 
@@ -1040,8 +1544,8 @@ def render_text(report: Report, meta: dict[str, object], base_ref: str, failed: 
 
     lines = [
         "Scope guard report",
-        f"Base: {base_ref} ({base_commit[:7]})",
-        f"HEAD: {branch} @ {head_commit[:7]}",
+        f"Base: {_sanitize_display(base_ref)} ({base_commit[:7]})",
+        f"HEAD: {_sanitize_display(branch)} @ {head_commit[:7]}",
         f"Changes: {changed_count} tracked file(s), +{report.added_lines}/-{report.removed_lines} lines, "
         f"{untracked_count} untracked",
     ]
@@ -1085,18 +1589,26 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         top = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
+            [
+                "git",
+                "--no-replace-objects",
+                "-c",
+                "diff.external=",
+                "-c",
+                "core.fsmonitor=false",
+                "rev-parse",
+                "--show-toplevel",
+            ],
             cwd=Path.cwd(),
-            text=True,
             capture_output=True,
             check=False,
         )
         if top.returncode != 0:
             raise ScopeGuardError("not inside a Git repository")
-        root = Path(top.stdout.strip())
+        root = Path(top.stdout.decode("utf-8", errors="replace").strip())
         report, meta = analyze(root, args.base)
     except ScopeGuardError as exc:
-        print(f"scope_guard: error: {exc}", file=sys.stderr)
+        print(f"scope_guard: error: {_sanitize_display(str(exc), max_len=400)}", file=sys.stderr)
         return 2
 
     counts = report.counts()

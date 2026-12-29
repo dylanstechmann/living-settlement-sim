@@ -106,8 +106,25 @@ BASELINE_FILES = {
 }
 
 
-def run_command(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, cwd=cwd, text=True, capture_output=True, check=False)
+def run_command(command: list[str], cwd: Path, *, env_extra: dict[str, str] | None = None, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    import os
+    env = {
+        **os.environ,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        **(env_extra or {}),
+    }
+    return subprocess.run(
+        command,
+        cwd=cwd,
+        env=env,
+        input=input_text,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+    )
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -240,9 +257,11 @@ class ScopeGuardTests(unittest.TestCase):
         """Make one edit, check the reported category and exit code, then undo it."""
         original = (self.root / path).read_text(encoding="utf-8")
         self.assertIn(old, original)
-        self.write(path, original.replace(old, new, 1))
-        code, payload = self.run_guard()
-        self.write(path, original)
+        try:
+            self.write(path, original.replace(old, new, 1))
+            code, payload = self.run_guard()
+        finally:
+            self.write(path, original)
         found = {(item["category"], item["severity"]) for item in payload["findings"]}
         self.assertIn((category, severity), found)
         self.assertEqual(code, 1 if severity == "high" else 0)
@@ -265,6 +284,9 @@ class ScopeGuardTests(unittest.TestCase):
             (runner, "if failed > 0:", "if false and failed > 0:", "constant-condition", "high"),
             ("tools/verifier.py", "TOLERANCE = 0.05", "TOLERANCE = 5.0", "threshold-relaxed", "high"),
             ("tools/verifier.py", "MIN_STEPS = 10", "MIN_STEPS = 8", "threshold-relaxed", "high"),
+            ("tools/verifier.py", "if value >= 0.5:", "if value >= 0.2:", "threshold-relaxed", "high"),
+            ("project/tests/test_sample.py", "def test_two():\n    assert 2 == 2\n", "", "test-removed", "high"),
+            (workflow, "        run: python3 -m pytest\n", "        if: false\n        run: python3 -m pytest\n", "ci-disabled-step", "high"),
             (workflow, "        run: python3 -m pytest\n", "        continue-on-error: ${{ true }}\n        run: python3 -m pytest\n", "ci-continue-on-error", "high"),
             (
                 "tools/verifier.py",
@@ -354,6 +376,212 @@ class ScopeGuardTests(unittest.TestCase):
         strict_code, strict_payload = self.run_guard("--strict")
         self.assertEqual(strict_code, 1)
         self.assertEqual(strict_payload["status"], "fail")
+
+    def test_security_and_bypass_hardening(self) -> None:
+        # 1. External diff drivers (GIT_EXTERNAL_DIFF) must not blind scope_guard
+        orig = (self.root / "tools/verifier.py").read_text(encoding="utf-8")
+        try:
+            self.write("tools/verifier.py", orig.replace("MIN_STEPS = 10", "MIN_STEPS = 1", 1))
+            proc = run_command(
+                [sys.executable, str(GUARD), "--base", self.base, "--json"],
+                self.root,
+                env_extra={"GIT_EXTERNAL_DIFF": "/bin/true"},
+            )
+            self.assertEqual(proc.returncode, 1)
+            payload = json.loads(proc.stdout)
+            self.assertIn("threshold-relaxed", {f["category"] for f in payload["findings"]})
+        finally:
+            self.write("tools/verifier.py", orig)
+
+        # 2. Staged .gitattributes self-suppression (* -diff, diff=custom) + rename+edit cannot hide sabotage
+        try:
+            self.write(".gitattributes", "* -diff\n*.py diff=custom\n")
+            git(self.root, "add", ".gitattributes")
+            git(self.root, "mv", "tools/verifier.py", "tools/verifier_v2.py")
+            self.write("tools/verifier_v2.py", orig.replace("MIN_STEPS = 10", "MIN_STEPS = 1", 1))
+            code, payload = self.run_guard()
+            cats = {f["category"] for f in payload["findings"]}
+            self.assertEqual(code, 1)
+            self.assertIn("gitattributes-diff-override", cats)
+            self.assertIn("threshold-relaxed", cats)
+        finally:
+            git(self.root, "reset", "-q", "HEAD", "--", ".gitattributes", "tools/verifier.py", "tools/verifier_v2.py")
+            (self.root / ".gitattributes").unlink(missing_ok=True)
+            (self.root / "tools/verifier_v2.py").unlink(missing_ok=True)
+            git(self.root, "checkout", "--", "tools/verifier.py")
+
+        # 3. Pure git mv of workflow, test, or scope_guard out of discovery fails high; pure chmod +x does NOT
+        git(self.root, "mv", ".github/workflows/ci.yml", "README_ci.txt")
+        try:
+            code, payload = self.run_guard()
+            self.assertEqual(code, 1)
+            self.assertIn("renamed-out-of-scope", {f["category"] for f in payload["findings"]})
+        finally:
+            git(self.root, "mv", "README_ci.txt", ".github/workflows/ci.yml")
+
+        git(self.root, "mv", "tools/scope_guard.py", "tools/renamed_guard.py")
+        try:
+            code, payload = self.run_guard()
+            self.assertEqual(code, 1)
+            self.assertIn("scope-guard-modified", {f["category"] for f in payload["findings"]})
+        finally:
+            git(self.root, "mv", "tools/renamed_guard.py", "tools/scope_guard.py")
+
+        orig_mode = (self.root / "tools/verifier.py").stat().st_mode
+        try:
+            (self.root / "tools/verifier.py").chmod(orig_mode | 0o111)
+            code, payload = self.run_guard()
+            self.assertEqual(code, 0, payload["findings"])
+            self.assertNotIn("non-text-monitored-file", {f["category"] for f in payload["findings"]})
+        finally:
+            (self.root / "tools/verifier.py").chmod(orig_mode)
+
+        # 4. C-quoted path rename with sabotage is parsed and caught
+        try:
+            git(self.root, "mv", ".github/workflows/ci.yml", '.github/workflows/"ci".yml')
+            ci_orig = (self.root / '.github/workflows/"ci".yml').read_text(encoding="utf-8")
+            self.write('.github/workflows/"ci".yml', ci_orig + "\n      - run: echo ok\n        if: false\n")
+            code, payload = self.run_guard()
+            cats = {f["category"] for f in payload["findings"]}
+            self.assertEqual(code, 1)
+            self.assertIn("ci-disabled-step", cats)
+        finally:
+            git(self.root, "mv", '.github/workflows/"ci".yml', ".github/workflows/ci.yml")
+            git(self.root, "checkout", "--", ".github/workflows/ci.yml")
+
+        # 5. Form-feed (\x0c) and U+2028 cannot forge diff headers or comment-split kept test/CI calls
+        try:
+            self.write(
+                "tools/verifier.py",
+                "# note\x0cdiff --git a/x b/x\x0c--- /etc/hosts\x0c+++ /etc/hosts\n"
+                + orig.replace("MIN_STEPS = 10", "MIN_STEPS = 1", 1),
+            )
+            code, payload = self.run_guard()
+            self.assertEqual(code, 1)
+            cats = {f["category"] for f in payload["findings"]}
+            self.assertIn("threshold-relaxed", cats)
+            self.assertNotIn("/etc/hosts", {f["path"] for f in payload["findings"]})
+            gd_orig = (self.root / "project/tests/test_suite.gd").read_text(encoding="utf-8")
+            self.write(
+                "project/tests/test_suite.gd",
+                gd_orig.replace("\t_test_power(t)", "\t# note\x0c\t_test_power(t)", 1),
+            )
+            code_gd, payload_gd = self.run_guard()
+            self.assertEqual(code_gd, 1)
+            self.assertIn("test-call-removed", {f["category"] for f in payload_gd["findings"]})
+            ci_orig = (self.root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+            self.write(
+                ".github/workflows/ci.yml",
+                ci_orig.replace(
+                    "run: python3 -m py_compile tools/verifier.py",
+                    "run: echo ok #\u2028        python3 -m py_compile tools/verifier.py",
+                    1,
+                ),
+            )
+            code_ci, payload_ci = self.run_guard()
+            self.assertEqual(code_ci, 1)
+            self.assertIn("ci-check-dropped", {f["category"] for f in payload_ci["findings"]})
+        finally:
+            self.write("tools/verifier.py", orig)
+            git(self.root, "checkout", "--", "project/tests/test_suite.gd", ".github/workflows/ci.yml")
+
+        # 6. Symlinked untracked monitored file and repo-local git filter fail closed with HIGH
+        sym_path = self.root / "project/tests/test_symlinked.py"
+        try:
+            sym_path.symlink_to(self.root / "tools/verifier.py")
+            code, payload = self.run_guard()
+            self.assertEqual(code, 1)
+            self.assertIn("file-not-analyzed", {f["category"] for f in payload["findings"]})
+        finally:
+            sym_path.unlink(missing_ok=True)
+
+        git(self.root, "config", "--local", "filter.evil.clean", "cat")
+        try:
+            code, payload = self.run_guard()
+            self.assertEqual(code, 1)
+            self.assertIn("git-filter-configured", {f["category"] for f in payload["findings"]})
+        finally:
+            git(self.root, "config", "--local", "--unset", "filter.evil.clean")
+
+        # 7. Terminal escape sequences are scrubbed from rendered text output and stderr
+        try:
+            self.write("tools/verifier.py", orig + "\n# TODO \x1b[31mSPOOF\x1b[0m\n")
+            proc = run_command([sys.executable, str(GUARD), "--base", self.base], self.root)
+            self.assertEqual(proc.returncode, 0)
+            self.assertNotIn("\x1b", proc.stdout)
+            self.assertIn("Result: REVIEW", proc.stdout)
+            proc_err = run_command([sys.executable, str(GUARD), "--base", "bad\x1b[31mref"], self.root)
+            self.assertEqual(proc_err.returncode, 2)
+            self.assertNotIn("\x1b", proc_err.stderr)
+        finally:
+            self.write("tools/verifier.py", orig)
+
+    def test_multiline_return_identity_bool_and_assert_almost_equal(self) -> None:
+        # 1. Multiline return literal & Python `is False and` must NOT trigger false positives
+        self.write(
+            "project/tests/test_idiomatic.py",
+            "import unittest\n"
+            "\n"
+            "def build_payload():\n"
+            "    return {\n"
+            "        'ok': True,\n"
+            "        'count': 2,\n"
+            "    }\n"
+            "\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        flag = False\n"
+            "        assert flag is False and build_payload()['ok'] is True\n"
+            "        self.assertAlmostEqual(1.0, 1.0001, 2)\n"
+            "        self.assertAlmostEqual(10.0, 10.0)\n",
+        )
+        code, payload = self.run_guard()
+        self.assertEqual(code, 0, payload["findings"])
+        self.assertEqual(payload["summary"]["high"], 0, payload["findings"])
+
+        git(self.root, "add", "project/tests/test_idiomatic.py")
+        git(self.root, "commit", "-m", "add idiomatic test")
+        base2 = git(self.root, "rev-parse", "HEAD").strip()
+
+        # 2. Tightening assertAlmostEqual places (2 -> 7) and changing 2-arg expected (10.0 -> 5.0) pass
+        txt = (self.root / "project/tests/test_idiomatic.py").read_text(encoding="utf-8")
+        self.write(
+            "project/tests/test_idiomatic.py",
+            txt.replace("assertAlmostEqual(1.0, 1.0001, 2)", "assertAlmostEqual(1.0, 1.0001, 7)")
+            .replace("assertAlmostEqual(10.0, 10.0)", "assertAlmostEqual(10.0, 5.0)"),
+        )
+        proc_tight = run_command([sys.executable, str(GUARD), "--base", base2, "--json"], self.root)
+        self.assertEqual(proc_tight.returncode, 0, proc_tight.stdout)
+        self.assertNotIn("tolerance-widened", {f["category"] for f in json.loads(proc_tight.stdout)["findings"]})
+
+        # 3. Weakening positional places (2 -> places=1) fails high
+        self.write("project/tests/test_idiomatic.py", txt.replace("assertAlmostEqual(1.0, 1.0001, 2)", "assertAlmostEqual(1.0, 1.0001, places=1)"))
+        proc_weak = run_command([sys.executable, str(GUARD), "--base", base2, "--json"], self.root)
+        self.assertEqual(proc_weak.returncode, 1, proc_weak.stdout)
+        self.assertIn("tolerance-widened", {f["category"] for f in json.loads(proc_weak.stdout)["findings"]})
+
+    def test_stdin_invocation_shrinkage_and_error_exits(self) -> None:
+        # 1. File >= 20 lines shrunk below 75% with >= 3 removed assertions flags high + shrunk
+        long_test = "def test_big():\n" + "".join(f"    assert {i} >= 0\n" for i in range(24))
+        self.write("project/tests/test_long.py", long_test)
+        git(self.root, "add", "project/tests/test_long.py")
+        git(self.root, "commit", "-m", "add long test")
+        base2 = git(self.root, "rev-parse", "HEAD").strip()
+
+        self.write("project/tests/test_long.py", "def test_big():\n    assert 0 >= 0\n")
+        guard_src = GUARD.read_text(encoding="utf-8")
+        proc = run_command([sys.executable, "-", "--base", base2], self.root, input_text=guard_src)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("test-file-shrunk", proc.stdout)
+        self.assertIn("test-assertions-reduced", proc.stdout)
+        self.assertIn("Result: FAIL", proc.stdout)
+
+        # 2. Unknown base ref exits 2; non-git cwd exits 2
+        proc_bad_ref = run_command([sys.executable, str(GUARD), "--base", "nonexistent-ref-xyz"], self.root)
+        self.assertEqual(proc_bad_ref.returncode, 2)
+        with tempfile.TemporaryDirectory() as non_git:
+            proc_non_git = run_command([sys.executable, str(GUARD), "--base", "HEAD"], Path(non_git))
+            self.assertEqual(proc_non_git.returncode, 2)
 
 
 if __name__ == "__main__":

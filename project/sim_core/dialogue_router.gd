@@ -282,6 +282,7 @@ func parse_and_route(_robot_id: String, text: String, context: Dictionary = {}) 
 		or q.contains("scram")
 		or q.contains("radiator")
 		or q.contains("airlock")
+		or q.contains("shelter")
 		or q.contains("cabin pressure")
 		or q.contains("habitat pressure")
 		or q.contains("air pressure")
@@ -585,6 +586,12 @@ func _exec_report_lab_metrics(
 				scram_tag,
 				offworld_eclss.radiator_margin_pct,
 			]
+			if offworld_eclss.pressurized_habitat or offworld_eclss.storm_shelter_active or offworld_eclss.radiation_rate_msv_h > 0.0 or offworld_eclss.radiation_event_dose_msv > 0.0:
+				eclss_reply += " Storm shelter %s (crew storm dose %.1f mSv, outside %.1f mSv/h)." % [
+					"OCCUPIED" if offworld_eclss.storm_shelter_active else "EMPTY",
+					offworld_eclss.radiation_event_dose_msv,
+					offworld_eclss.radiation_rate_msv_h,
+				]
 			return {
 				"reply": eclss_reply,
 				"tool_result": {
@@ -606,6 +613,9 @@ func _exec_report_lab_metrics(
 					"radiator_area_m2": offworld_eclss.radiator_area_m2,
 					"radiator_required_m2": offworld_eclss.radiator_required_m2,
 					"radiator_margin_pct": offworld_eclss.radiator_margin_pct,
+					"storm_shelter_active": offworld_eclss.storm_shelter_active,
+					"radiation_rate_msv_h": offworld_eclss.radiation_rate_msv_h,
+					"radiation_event_dose_msv": offworld_eclss.radiation_event_dose_msv,
 				},
 			}
 
@@ -1021,7 +1031,7 @@ func _exec_report_lab_metrics(
 				"YES" if makeup_outage else "NO",
 			]
 			var radiation := weather.radiation_msv_h()
-			if offworld_eclss != null and (radiation > 0.0 or offworld_eclss.storm_shelter_active):
+			if offworld_eclss != null and (radiation > 0.0 or offworld_eclss.storm_shelter_active or offworld_eclss.radiation_event_dose_msv > 0.0):
 				w_reply += " Radiation: %.1f mSv/h outside, crew storm dose %.1f mSv, shelter %s." % [
 					radiation,
 					offworld_eclss.radiation_event_dose_msv,

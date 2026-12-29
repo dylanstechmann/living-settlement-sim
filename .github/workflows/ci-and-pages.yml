@@ -136,7 +136,7 @@ jobs:
         timeout-minutes: 15
         run: node tools/verify_web.cjs --visual-sweep --dist dist/web
 
-      - name: "Run Playwright E2E verifier (iOS ST + COI Guard + Desktop MT + 1024px PBR + 26/29 AI-ingested Tier-1 GLBs + MuJoCo 4.1.0 WASM + M9-M17 Autonomy/Slots/save/7/12 Pinned Lab Cards)"
+      - name: "Run Playwright E2E verifier (iOS ST + COI Guard + Desktop MT + 1024px PBR + 26/29 AI-ingested Tier-1 GLBs + MuJoCo 4.1.0 WASM + M9-M18 Autonomy/Slots/save/7/12 Pinned Lab Cards/Orbital Storm)"
         run: node tools/verify_web.cjs --dist dist/web --shots-dir dist/web-verify-screenshots
 
       - name: "Run Playwright Local Settlement Hub E2E verifier (COOP/COEP + cross-port iframe + worktree action + watcher + CLI xterm + M9-M17 Artifacts/Promotion/Sync/GCA & uniStem Feeds/Spectator)"
