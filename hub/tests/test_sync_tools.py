@@ -1620,8 +1620,8 @@ def test_integration_pulse_include_humanoid_showcase_opt_in(tmp_path: Path) -> N
     assert (dest / sync_anthro_showcase.SHOWCASE_PIN_REL).is_file()
 
 
-def test_checked_in_17clip_anthro_showcase_pin_and_hierarchical_controller(tmp_path: Path) -> None:
-    """Verify vendored 17-clip showcase pin offline and hierarchical/Mars GRU schema acceptance."""
+def test_checked_in_16clip_anthro_showcase_pin_and_hierarchical_controller(tmp_path: Path) -> None:
+    """Verify vendored 17-clip showcase pin offline (M37 Mars addition) and hierarchical/Mars GRU schema acceptance."""
     assert sync_anthro_showcase.run_check(tmp_path / "missing-sibling", False, offline=True) == 0
     pin = json.loads(
         (sync_anthro_showcase.REPO_ROOT / sync_anthro_showcase.SHOWCASE_PIN_REL).read_text(encoding="ascii")
