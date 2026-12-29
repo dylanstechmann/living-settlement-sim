@@ -30,29 +30,29 @@
       "zone_id": "drone_lab"
     },
     "anagen": {
-      "source_commit_sha": "91220e5d4d88c2be6be6de26acc0dbb5f17e9fe6",
+      "source_commit_sha": "110f2123bd035fcfa730e59b1fb8175111f00324",
       "source_files": {
         "docs/data/vdphl01.json": {
-          "source_bytes": 4234,
-          "source_sha256": "db30b06c1aa7af4251974de2c77db6feac702519f855b815fbe4f970dd1f1583"
+          "source_bytes": 6800,
+          "source_sha256": "8525e94e67f9c1ad0eafd4b819bb797bb8e41d57a7c983ea591b93a426a2f671"
         },
         "examples/settlement-007/owner-review-refresh-checklist.json": {
           "source_bytes": 20210,
           "source_sha256": "1083275fab250860c5d0603bfc12268c7697914165799d279b2d0c130d66e110"
         }
       },
-      "source_ref": "origin/agy/settlement-007",
+      "source_ref": "origin/main",
       "source_repo": "anagen",
-      "summary_bytes": 1340,
+      "summary_bytes": 1326,
       "summary_relpath": "project/data/companions/anagen.summary.json",
-      "summary_sha256": "1d15f36fdef9251b69d73802766f94dd8e84ad4c435d7640e6dd812ea27295c1",
+      "summary_sha256": "412a99421471a0fecb4b65708938c08b74b49ceba68bb659f6eccf019172c7ea",
       "verified_anchors": {
         "anagen_atlas_2026_09_28_entries": 21,
         "anagen_atlas_2026_11_12_entries": 18,
         "anagen_earliest_days_remaining": 25,
         "anagen_imminent_deadlines_30d": 2,
         "anagen_vdphl01_registry_study_count": 2,
-        "anagen_vdphl01_source_count": 3
+        "anagen_vdphl01_source_count": 4
       },
       "zone_id": "regen_lab"
     },
@@ -115,8 +115,12 @@
       "zone_id": "bio_wing"
     },
     "bioprinting-workbench": {
-      "source_commit_sha": "e0868a5fb59716db6402ed48d7c44381ed7742f5",
+      "source_commit_sha": "24ed66da8817826a6060f9084cc2dbf2ce15683f",
       "source_files": {
+        "assets/gpu-studies/manifest.json": {
+          "source_bytes": 2169,
+          "source_sha256": "217cb09f331a67405f83a700851beab114b590b691ff11d16a3a128864ee2304"
+        },
         "examples/settlement-007/virtual-cell-exchange/bundle.json": {
           "source_bytes": 14443,
           "source_sha256": "3cff6b67dd222241d83042abe0577b2b644e0b4b9e0526278742db9d190d838e"
@@ -124,12 +128,15 @@
       },
       "source_ref": "origin/main",
       "source_repo": "bioprinting-workbench",
-      "summary_bytes": 1145,
+      "summary_bytes": 1862,
       "summary_relpath": "project/data/companions/bioprinting-workbench.summary.json",
-      "summary_sha256": "947a0a226277ac81a8dce464456db6122d87655571736db8ec0f9cdc50a28ad9",
+      "summary_sha256": "529f22d1547a361428c855c1210bff4762c34225cffe2b70e58e5635d688d872",
       "verified_anchors": {
         "bioprint_exchange_artifact_count": 4,
         "bioprint_exchange_query_count": 2,
+        "bioprint_gpu_study_count": 4,
+        "bioprint_gpu_study_max_bytes": 262144,
+        "bioprint_gpu_study_total_bytes": 129846,
         "bioprint_hypothesis_count": 2
       },
       "zone_id": "bioprinting_lab"
@@ -243,15 +250,19 @@
       "zone_id": "regen_lab"
     },
     "reversible-iris-color-change": {
-      "source_commit_sha": "7b573832494a02b3f7114414b28fc9046157f1e6",
+      "source_commit_sha": "0f736ab8822528030b4ce3330ae5c533d104073d",
       "source_files": {
         "analysis/bace-assay-readiness-run-2026-12-22/receipt.json": {
           "source_bytes": 6806,
-          "source_sha256": "f803cfe667f20c0026d3237c360ac9b8f5d502c592091a9c7ec0add85f1a2182"
+          "source_sha256": "bbf40e729cfd43c9a3057cffb05806a16d2f22557708261ed76f9e05b8eed384"
         },
         "analysis/bace-compound-triage-run-2026-12-22/receipt.json": {
           "source_bytes": 38846,
-          "source_sha256": "725611cdfb84abab3464f309e59eaa69efb206ac4e75f3bc3dc064c864ef92fc"
+          "source_sha256": "76112b754406bdb7ab30c5b586919efec221f451d7b0d26b385d5a3c453bca38"
+        },
+        "analysis/bace-wave29-native-recognition-audit-run-2026-12-25/receipt.json": {
+          "source_bytes": 3129,
+          "source_sha256": "f55eab20d4a4b15e71e9671fc2d59acf5d5ea086c44291a04f2a26bae6d823ae"
         },
         "analysis/coupled-pk-optics-run-2026-12-06/summary.json": {
           "source_bytes": 8283,
@@ -278,16 +289,17 @@
           "source_sha256": "54ec92c8254636523256911e404fab4f7bdd15f6466006b4f58037a8e1f0edd6"
         }
       },
-      "source_ref": "7b573832494a02b3f7114414b28fc9046157f1e6",
+      "source_ref": "origin/main",
       "source_repo": "reversible-iris-color-change",
-      "summary_bytes": 4146,
+      "summary_bytes": 4607,
       "summary_relpath": "project/data/companions/reversible-iris-color-change.summary.json",
-      "summary_sha256": "79d66a4826e772b7ce329566e3642067f1d4f78507edaf5297ace94d30e67d9b",
+      "summary_sha256": "f5d74304c32a431508ad6b5bd43bec4d3dd7414b1e815b4dec23bdd8010a8c84",
       "verified_anchors": {
         "iris_bace_assay_sourcing_rows": 11,
         "iris_bace_triage_docking_eligible": 72,
         "iris_bace_triage_docking_excluded": 21,
         "iris_bace_triage_library_rows": 93,
+        "iris_bace_wave29_output_count": 8,
         "iris_clear_shift_scenario_count": 10,
         "iris_coupled_scenario_count": 12,
         "iris_gate_count": 3,
@@ -305,23 +317,23 @@
       "zone_id": "bio_wing"
     },
     "uniStemCourseSimulators": {
-      "source_commit_sha": "12942c0516f122e9553c7b51d96d3d2c7655ded8",
+      "source_commit_sha": "27f1431916224b870aafd4cfd9f90d085b09f5c7",
       "source_files": {
         "content/curriculum-map.json": {
-          "source_bytes": 117957,
-          "source_sha256": "87da06668d0c8e7d4bed5a132bd404a002c576928642d8fe009431e6d0a16009"
+          "source_bytes": 133592,
+          "source_sha256": "ec6beeef52a8e9ec0399d71416c32db1ef786f4e6680465e339bbefa3468a699"
         }
       },
       "source_ref": "origin/main",
       "source_repo": "uniStemCourseSimulators",
-      "summary_bytes": 2494,
+      "summary_bytes": 2652,
       "summary_relpath": "project/data/companions/uniStemCourseSimulators.summary.json",
-      "summary_sha256": "a351d8cc5d09cb0b5d1a81ea558df9830e0f2a1791d0c75f16d966482eb9abb6",
+      "summary_sha256": "7f396914d964ad5232925ed6e7b200479aaa4eff57c57cbb1a3a9e792cea8fd0",
       "verified_anchors": {
         "unistem_alignment_map_count": 1,
-        "unistem_degree_track_count": 22,
-        "unistem_mapped_course_count": 98,
-        "unistem_pathway_count": 10
+        "unistem_degree_track_count": 24,
+        "unistem_mapped_course_count": 102,
+        "unistem_pathway_count": 11
       },
       "zone_id": "satellite_desk"
     }

@@ -2095,3 +2095,144 @@ def test_milestone17_ascii_safe_and_dwpm_strict_validation(tmp_path: Path) -> No
         assert pre_meta["settlement"] == "007"
     _, pre_esc = parse_aerial_workload_preflight({**pre_base, "settlement": "007\x1b[31m"})
     assert "\x1b" not in pre_esc["settlement"]
+
+
+def test_milestone19_bioprint_gpu_studies_and_iris_wave29_validators(tmp_path: Path) -> None:
+    from hub.companion_validators import (
+        BIOPRINT_GPU_SAFETY_BOUNDARIES,
+        IRIS_WAVE29_SAFETY_BOUNDARIES,
+        parse_bioprinting_gpu_studies_manifest,
+        parse_iris_wave29_receipt,
+    )
+    from hub.feeds import compute_repo_feed
+
+    valid_gpu = {
+        "schema": "bioprinting-workbench/gpu-studies-manifest/1",
+        "synthetic_in_silico_gpu_study": True,
+        "not_wet_lab_validated": True,
+        "not_independently_scientifically_reviewed": True,
+        "generatedAt": "2026-12-28T19:30:33Z",
+        "totalBytes": 43829,
+        "maxTotalBytes": 262144,
+        "artifacts": [
+            {
+                "id": "pde-convergence-atlas",
+                "file": "assets/gpu-studies/pde-convergence-atlas.json",
+                "schema": "bioprinting-workbench/gpu-pde-convergence-atlas/1",
+                "bytes": 28328,
+                "maxBytes": 49152,
+                "sha256": "a" * 64,
+            },
+            {
+                "id": "oxygen-surrogate-weights",
+                "file": "assets/gpu-studies/oxygen-surrogate-weights.json",
+                "schema": "bioprinting-workbench/gpu-oxygen-surrogate/1",
+                "bytes": 15501,
+                "maxBytes": 102400,
+                "sha256": "b" * 64,
+            },
+        ],
+    }
+    gpu_anchors, gpu_meta = parse_bioprinting_gpu_studies_manifest(valid_gpu)
+    assert gpu_anchors == {
+        "bioprint_gpu_study_count": 2,
+        "bioprint_gpu_study_max_bytes": 262144,
+        "bioprint_gpu_study_total_bytes": 43829,
+    }
+    assert gpu_meta["gpu_study_ids"] == ["oxygen-surrogate-weights", "pde-convergence-atlas"]
+    assert BIOPRINT_GPU_SAFETY_BOUNDARIES["not_wet_lab_validated"] is True
+
+    # Fail-closed GPU manifest mutations
+    for bad_gpu in (
+        {**valid_gpu, "schema": "wrong/1"},
+        {**valid_gpu, "synthetic_in_silico_gpu_study": False},
+        {**valid_gpu, "not_wet_lab_validated": False},
+        {**valid_gpu, "not_independently_scientifically_reviewed": False},
+        {**valid_gpu, "totalBytes": 262145},
+        {**valid_gpu, "totalBytes": 100},
+        {**valid_gpu, "artifacts": [{**valid_gpu["artifacts"][0], "sha256": "BAD"}]},
+        {**valid_gpu, "artifacts": [valid_gpu["artifacts"][0], valid_gpu["artifacts"][0]]},
+    ):
+        with pytest.raises(ValueError):
+            parse_bioprinting_gpu_studies_manifest(bad_gpu)
+
+    valid_w29 = {
+        "schema": "reversible-iris-color-change/bace-wave29-receipt/1",
+        "wave": 29,
+        "output_count": 4,
+        "claims": {
+            "candidate_promotion_allowed": False,
+            "colab_allowed": False,
+            "distance_contacts_are_not_hbond_validation": True,
+            "docking_executed": False,
+            "native_gate_cleared": False,
+        },
+        "flags": {
+            "candidate_promotion_allowed": False,
+            "colab_allowed": False,
+            "docking_executed": False,
+            "native_gate_cleared": False,
+        },
+    }
+    w29_anchors, w29_meta = parse_iris_wave29_receipt(valid_w29)
+    assert w29_anchors == {"iris_bace_wave29_output_count": 4}
+    assert w29_meta["iris_bace_wave29_schema"] == "reversible-iris-color-change/bace-wave29-receipt/1"
+    assert IRIS_WAVE29_SAFETY_BOUNDARIES["native_gate_cleared"] is False
+
+    for bad_w29 in (
+        {**valid_w29, "schema": "wrong/1"},
+        {**valid_w29, "wave": 28},
+        {**valid_w29, "claims": {**valid_w29["claims"], "native_gate_cleared": True}},
+        {**valid_w29, "claims": {**valid_w29["claims"], "distance_contacts_are_not_hbond_validation": False}},
+        {**valid_w29, "flags": {**valid_w29["flags"], "candidate_promotion_allowed": True}},
+        {**valid_w29, "flags": {**valid_w29["flags"], "docking_executed": True}},
+    ):
+        with pytest.raises(ValueError):
+            parse_iris_wave29_receipt(bad_w29)
+
+    # Live Hub feed integration for optional bioprinting GPU studies manifest & Iris Wave 29 receipt
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    bp_repo = init_temp_repo(
+        ws,
+        "bioprinting-workbench",
+        {
+            "examples/settlement-007/virtual-cell-exchange/bundle.json": json.dumps(
+                {"schema": "bioprinting-workbench/research-exchange/1", "bundleId": "b1", "hypotheses": [{"id": "h1"}]}
+            ),
+            "assets/gpu-studies/manifest.json": json.dumps(valid_gpu),
+        },
+    )
+    iris_repo = init_temp_repo(
+        ws,
+        "reversible-iris-color-change",
+        {
+            "analysis/coupled-pk-optics-run-2026-12-06/summary.json": json.dumps(
+                {"scenario_count": 1, "scenarios": [{"scenario_id": "s1", "peak_delta_E00": 6.1, "crosses_clear_shift_de00_ge_5": True}]}
+            ),
+            "analysis/pk-optics-uncertainty-run-2026-12-06/summary.json": json.dumps(
+                {"sample_count_per_regimen": 100, "ode_integration_count": 200, "evaluation_row_count": 300}
+            ),
+            "analysis/gate_criteria.json": json.dumps({"gates": {"g1": {}}}),
+            "analysis/bace-wave29-native-recognition-audit-run-2026-12-25/receipt.json": json.dumps(valid_w29),
+        },
+    )
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec("bioprinting-workbench", hub_port=8703, zone_id="bioprinting_lab", feed_adapter="bioprinting_workbench"),
+                make_repo_spec("reversible-iris-color-change", hub_port=8714, zone_id="bio_wing", feed_adapter="reversible_iris_color_change"),
+            ],
+        },
+        workspace_dir=ws,
+    )
+    bp_feed = compute_repo_feed(reg.by_id["bioprinting-workbench"], bp_repo)
+    assert bp_feed["errors"] == []
+    assert bp_feed["verified_anchors"]["bioprint_gpu_study_count"] == 2
+    assert bp_feed["data"]["not_wet_lab_validated"] is True
+
+    iris_feed = compute_repo_feed(reg.by_id["reversible-iris-color-change"], iris_repo)
+    assert iris_feed["errors"] == []
+    assert iris_feed["verified_anchors"]["iris_bace_wave29_output_count"] == 4
+    assert iris_feed["data"]["native_gate_cleared"] is False

@@ -3488,7 +3488,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       `Pass C: getPinnedEvidenceSummary() verification failed: ${JSON.stringify(pinnedSnap)}`
     );
     const requiredCardSubstrings = {
-      BioprintPinnedEvidenceLabel: ['bioprinting-workbench'],
+      BioprintPinnedEvidenceLabel: ['bioprinting-workbench', '4 synthetic GPU studies'],
       RegenPinnedEvidenceLabel: ['regen-workbench', 'anagen'],
       WombPinnedEvidenceLabel: [
         'artificial-womb-models',
@@ -3501,8 +3501,8 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       AnimalPenPinnedLabel: ['dog-walk-potty-machines'],
       SatDeskPinnedLabel: [
         'uniStemCourseSimulators',
-        '22 degree tracks (4 mission, 18 discipline)',
-        '98 mapped courses',
+        '24 degree tracks (4 mission, 20 discipline)',
+        '102 mapped courses',
         'aerial-workload-study',
         'follow-me-drone-agent',
       ],

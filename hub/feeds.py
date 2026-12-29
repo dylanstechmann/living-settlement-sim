@@ -15,22 +15,26 @@ from typing import Any
 
 from hub.companion_validators import (
     AWS_SAFETY_BOUNDARIES,
+    BIOPRINT_GPU_SAFETY_BOUNDARIES,
     DWPM_BASE_SAFETY_BOUNDARIES,
     FMD_SAFETY_BOUNDARIES,
     FORBIDDEN_ANAGEN_ATLAS_SLUG as _FORBIDDEN_ANAGEN_ATLAS_SLUG,
     GCA_SAFETY_BOUNDARIES,
+    IRIS_WAVE29_SAFETY_BOUNDARIES,
     UNISTEM_SAFETY_BOUNDARIES,
     contains_forbidden_slug as _contains_forbidden_slug,
     is_printable_ascii as _is_printable_ascii,
     is_strict_int as _is_strict_int,
     parse_aerial_workload_audit,
     parse_aerial_workload_preflight,
+    parse_bioprinting_gpu_studies_manifest,
     parse_dwpm_ctp_rig,
     parse_dwpm_home_fit,
     parse_dwpm_safety_hil,
     parse_follow_me_drone_ops,
     parse_follow_me_drone_spc,
     parse_geroscience_compound_atlas_catalog,
+    parse_iris_wave29_receipt,
     parse_unistem_curriculum_map,
     require_finite_decimal_float as _require_finite_decimal_float,
     require_finite_float as _require_finite_float,
@@ -1202,6 +1206,21 @@ def _adapt_bioprinting(worktree: Path) -> tuple[dict[str, Any], dict[str, Any], 
         }
     except (KeyError, TypeError, ValueError) as exc:
         errors.append(f"parse error in {used_rel}: {exc}")
+
+    gpu_rel = "assets/gpu-studies/manifest.json"
+    gpu_doc, gpu_sha, gpu_err = _read_json_file(worktree, gpu_rel)
+    if gpu_doc is not None and gpu_sha is not None:
+        sources.append({"rel_path": gpu_rel, "sha256": gpu_sha})
+        try:
+            gpu_anchors, gpu_meta = parse_bioprinting_gpu_studies_manifest(gpu_doc)
+            anchors.update(gpu_anchors)
+            extra.update(gpu_meta)
+            extra.update(BIOPRINT_GPU_SAFETY_BOUNDARIES)
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {gpu_rel}: {exc}")
+    elif gpu_err and not gpu_err.startswith("missing file:"):
+        errors.append(gpu_err)
+
     return anchors, extra, sources, errors
 
 
@@ -1266,6 +1285,21 @@ def _adapt_regen_workbench(worktree: Path) -> tuple[dict[str, Any], dict[str, An
         }
     except (KeyError, TypeError, ValueError) as exc:
         errors.append(f"parse error in {used_rel}: {exc}")
+
+    gpu_rel = "assets/gpu-studies/manifest.json"
+    gpu_doc, gpu_sha, gpu_err = _read_json_file(worktree, gpu_rel)
+    if gpu_doc is not None and gpu_sha is not None:
+        sources.append({"rel_path": gpu_rel, "sha256": gpu_sha})
+        try:
+            gpu_anchors, gpu_meta = parse_bioprinting_gpu_studies_manifest(gpu_doc)
+            anchors.update(gpu_anchors)
+            extra.update(gpu_meta)
+            extra.update(BIOPRINT_GPU_SAFETY_BOUNDARIES)
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {gpu_rel}: {exc}")
+    elif gpu_err and not gpu_err.startswith("missing file:"):
+        errors.append(gpu_err)
+
     return anchors, extra, sources, errors
 
 
@@ -1639,6 +1673,20 @@ def _adapt_reversible_iris(worktree: Path) -> tuple[dict[str, Any], dict[str, An
             errors.append(f"parse error in {assay_rel}: {exc}")
     elif assay_err and not assay_err.startswith("missing file:"):
         errors.append(assay_err)
+
+    w29_rel = "analysis/bace-wave29-native-recognition-audit-run-2026-12-25/receipt.json"
+    w29_doc, w29_sha, w29_err = _read_json_file(worktree, w29_rel)
+    if w29_doc is not None and w29_sha is not None:
+        sources.append({"rel_path": w29_rel, "sha256": w29_sha})
+        try:
+            w29_anchors, w29_meta = parse_iris_wave29_receipt(w29_doc)
+            anchors.update(w29_anchors)
+            extra.update(w29_meta)
+            extra.update(IRIS_WAVE29_SAFETY_BOUNDARIES)
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {w29_rel}: {exc}")
+    elif w29_err and not w29_err.startswith("missing file:"):
+        errors.append(w29_err)
 
     return anchors, extra, sources, errors
 

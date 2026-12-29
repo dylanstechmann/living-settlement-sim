@@ -11748,12 +11748,19 @@ static func _format_bioprint_pinned_bbcode_from(bp: Dictionary) -> String:
 		var ds: Dictionary = bp.get("domain_summary", {}) if bp.get("domain_summary", null) is Dictionary else {}
 		var sb := _safety_boundaries_dict(ds)
 		var sha := _short_pin_sha(bp)
+		var gpu_suffix := ""
+		if va.has("bioprint_gpu_study_count"):
+			gpu_suffix = " | %s synthetic GPU studies (not_wet_lab_validated: %s)" % [
+				_safe_int_str(va, "bioprint_gpu_study_count"),
+				_safe_bool_str(sb, "not_wet_lab_validated"),
+			]
 		lines.append(
-			"  - [b]bioprinting-workbench[/b] (%s): %s hypotheses, %s exchange artifacts, %s queries | review: %s | claimsPrintability: %s, biologicalMaterialPresent: %s, simulation-only" % [
+			"  - [b]bioprinting-workbench[/b] (%s): %s hypotheses, %s exchange artifacts, %s queries%s | review: %s | claimsPrintability: %s, biologicalMaterialPresent: %s, simulation-only" % [
 				_escape_bbcode(sha),
 				_safe_int_str(va, "bioprint_hypothesis_count"),
 				_safe_int_str(va, "bioprint_exchange_artifact_count"),
 				_safe_int_str(va, "bioprint_exchange_query_count"),
+				gpu_suffix,
 				_escape_bbcode(_safe_str(ds, "publication_review_status", "unknown")),
 				_safe_bool_str(sb, "claimsPrintability"),
 				_safe_bool_str(sb, "biologicalMaterialPresent"),

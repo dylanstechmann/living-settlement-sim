@@ -636,7 +636,7 @@ def _create_bare_companion_remotes(tmp_path: Path, *, include_iris_stress: bool 
             )
             + "\n",
         },
-        branch="agy/settlement-007",
+        branch="main",
     )
 
     work_repos["regen-workbench"] = init_temp_repo(
@@ -1647,8 +1647,8 @@ def test_companion_specs_default_refs_track_main_for_merged_labs() -> None:
     assert sync_companion_labs.COMPANION_SPECS["aerial-workload-study"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["follow-me-drone-agent"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["geroscience-compound-atlas"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["anagen"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["regen-workbench"]["default_ref"] == "origin/agy/settlement-007"
-    assert sync_companion_labs.COMPANION_SPECS["anagen"]["default_ref"] == "origin/agy/settlement-007"
 
 
 def test_sync_companion_labs_artificial_womb_d29_and_dog_walk_potty_machines_fail_closed(tmp_path: Path) -> None:
@@ -2546,7 +2546,7 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
     (anagen_work / vdphl_rel).write_text(json.dumps(vdphl_doc, indent=2) + "\n", encoding="utf-8")
     git_run(anagen_work, "add", vdphl_rel)
     git_run(anagen_work, "commit", "-m", "forbidden anagen cross-atlas ref")
-    git_run(anagen_work, "push", "origin", "agy/settlement-007")
+    git_run(anagen_work, "push", "origin", "main")
     assert (
         sync_companion_labs.run_sync(
             absent_ws,
@@ -2693,20 +2693,22 @@ def test_sync_tools_share_common_git_file_primitives_and_unistem_wave18_pin(tmp_
     )
     assert _sync_common.read_git_blob(bare_3, expected_sha, "hello.txt") == b"ok\n"
 
-    # Verify checked-in uniStemCourseSimulators Wave 18 summary pin
+    # Verify checked-in uniStemCourseSimulators Wave 19 summary pin
     uni_sum_path = _sync_common.REPO_ROOT / "project" / "data" / "companions" / "uniStemCourseSimulators.summary.json"
     uni_sum = json.loads(uni_sum_path.read_text(encoding="ascii"))
     va = uni_sum["verified_anchors"]
     ds = uni_sum["domain_summary"]
-    assert va["unistem_degree_track_count"] == 22
-    assert va["unistem_pathway_count"] == 10
+    assert va["unistem_degree_track_count"] == 24
+    assert va["unistem_pathway_count"] == 11
     assert va["unistem_alignment_map_count"] == 1
-    assert va["unistem_mapped_course_count"] == 98
-    assert ds["track_group_counts"] == {"discipline": 18, "mission": 4}
+    assert va["unistem_mapped_course_count"] == 102
+    assert ds["track_group_counts"] == {"discipline": 20, "mission": 4}
     assert "track-semiconductors-photonics-microsystems" in ds["degree_track_ids"]
     assert "track-water-environmental-regenerative-infrastructure" in ds["degree_track_ids"]
     assert "track-biomedical-imaging-quantitative-diagnostics" in ds["degree_track_ids"]
     assert "track-geroscience-epigenetics-longevity-systems" in ds["degree_track_ids"]
+    assert "track-bioanalytical-proteomics-cryopreservation" in ds["degree_track_ids"]
+    assert "track-plasma-fusion-vacuum-cryogenic-engineering" in ds["degree_track_ids"]
     assert ds["safety_boundaries"] == {
         "academic_credit_or_equivalency_claimed": False,
         "non_credential_planning_only": True,

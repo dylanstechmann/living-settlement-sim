@@ -11,12 +11,14 @@ from typing import Any
 
 __all__ = [
     "AWS_SAFETY_BOUNDARIES",
+    "BIOPRINT_GPU_SAFETY_BOUNDARIES",
     "DWPM_BASE_SAFETY_BOUNDARIES",
     "DWPM_SAFETY_BOUNDARIES",
     "FMD_SAFETY_BOUNDARIES",
     "FORBIDDEN_ANAGEN_ATLAS_SLUG",
     "GCA_REQUIRED_STATUS",
     "GCA_SAFETY_BOUNDARIES",
+    "IRIS_WAVE29_SAFETY_BOUNDARIES",
     "UNISTEM_SAFETY_BOUNDARIES",
     "UNISTEM_VALID_TRACK_GROUPS",
     "ascii_safe",
@@ -28,6 +30,7 @@ __all__ = [
     "parse_aerial_workload_audit",
     "parse_aerial_workload_preflight",
     "parse_aerial_workload_study_docs",
+    "parse_bioprinting_gpu_studies_manifest",
     "parse_dog_walk_potty_machines_docs",
     "parse_dwpm_ctp_rig",
     "parse_dwpm_home_fit",
@@ -36,6 +39,7 @@ __all__ = [
     "parse_follow_me_drone_ops",
     "parse_follow_me_drone_spc",
     "parse_geroscience_compound_atlas_catalog",
+    "parse_iris_wave29_receipt",
     "parse_unistem_curriculum_map",
     "require_finite_decimal_float",
     "require_finite_float",
@@ -101,6 +105,22 @@ GCA_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
         "drug_or_evidence_ranking": False,
         "human_administration_selected": False,
         "simulation_only": True,
+    }
+)
+BIOPRINT_GPU_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "not_independently_scientifically_reviewed": True,
+        "not_wet_lab_validated": True,
+        "synthetic_in_silico_gpu_study": True,
+    }
+)
+IRIS_WAVE29_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "candidate_promotion_allowed": False,
+        "colab_allowed": False,
+        "distance_contacts_are_not_hbond_validation": True,
+        "docking_executed": False,
+        "native_gate_cleared": False,
     }
 )
 _FINITE_DECIMAL_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", re.ASCII)
@@ -981,3 +1001,94 @@ def parse_aerial_workload_study_docs(
     audit_anchors, audit_meta = parse_aerial_workload_audit(audit_doc)
     pre_anchors, pre_meta = parse_aerial_workload_preflight(preflight_doc)
     return {**audit_anchors, **pre_anchors}, {**audit_meta, **pre_meta}
+
+
+def parse_bioprinting_gpu_studies_manifest(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for bioprinting-workbench assets/gpu-studies/manifest.json."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"gpu-studies manifest root must be a JSON object, got {type(doc).__name__}")
+    if doc.get("schema") != "bioprinting-workbench/gpu-studies-manifest/1":
+        raise ValueError(f"unexpected gpu-studies manifest schema {_short_repr(doc.get('schema'))}")
+    for flag in (
+        "synthetic_in_silico_gpu_study",
+        "not_wet_lab_validated",
+        "not_independently_scientifically_reviewed",
+    ):
+        if doc.get(flag) is not True:
+            raise ValueError(f"gpu-studies manifest requires {flag} == True")
+
+    total_bytes = _require_nonneg_int(doc.get("totalBytes"), "gpu-studies.totalBytes")
+    max_total_bytes = _require_nonneg_int(doc.get("maxTotalBytes"), "gpu-studies.maxTotalBytes")
+    if max_total_bytes <= 0 or total_bytes <= 0 or total_bytes > max_total_bytes:
+        raise ValueError("gpu-studies manifest requires 0 < totalBytes <= maxTotalBytes")
+
+    artifacts = doc.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts:
+        raise ValueError("gpu-studies manifest requires non-empty artifacts list")
+
+    study_ids: list[str] = []
+    seen_ids: set[str] = set()
+    sum_bytes = 0
+    for idx, entry in enumerate(artifacts):
+        if not isinstance(entry, dict):
+            raise ValueError(f"gpu-studies artifacts[{idx}] must be an object")
+        aid = _require_trimmed_ascii(entry.get("id"), f"gpu-studies artifacts[{idx}].id", 80)
+        if aid in seen_ids:
+            raise ValueError(f"duplicate gpu-studies artifact id {aid!r}")
+        seen_ids.add(aid)
+        study_ids.append(aid)
+        _require_trimmed_ascii(entry.get("schema"), f"gpu-studies artifacts[{idx}].schema", 120)
+        art_bytes = _require_nonneg_int(entry.get("bytes"), f"gpu-studies artifacts[{idx}].bytes")
+        art_max = _require_nonneg_int(entry.get("maxBytes"), f"gpu-studies artifacts[{idx}].maxBytes")
+        if art_bytes <= 0 or art_max <= 0 or art_bytes > art_max:
+            raise ValueError(f"gpu-studies artifacts[{idx}] requires 0 < bytes <= maxBytes")
+        sha = entry.get("sha256")
+        if not isinstance(sha, str) or _GCA_LOWER_SHA256_RE.fullmatch(sha) is None:
+            raise ValueError(f"gpu-studies artifacts[{idx}].sha256 must be 64 lowercase hex chars")
+        sum_bytes += art_bytes
+
+    if sum_bytes != total_bytes:
+        raise ValueError(f"gpu-studies totalBytes ({total_bytes}) does not match sum of artifact bytes ({sum_bytes})")
+
+    anchors: dict[str, Any] = {
+        "bioprint_gpu_study_count": len(study_ids),
+        "bioprint_gpu_study_max_bytes": max_total_bytes,
+        "bioprint_gpu_study_total_bytes": total_bytes,
+    }
+    metadata: dict[str, Any] = {
+        "gpu_studies_generated_at": _ascii_safe(doc.get("generatedAt", ""), 40),
+        "gpu_studies_schema": _ascii_safe(doc["schema"], 120),
+        "gpu_study_ids": sorted(study_ids),
+    }
+    return anchors, metadata
+
+
+def parse_iris_wave29_receipt(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for reversible-iris-color-change Wave 29 native-recognition audit receipt."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"iris wave29 receipt root must be a JSON object, got {type(doc).__name__}")
+    if doc.get("schema") != "reversible-iris-color-change/bace-wave29-receipt/1":
+        raise ValueError(f"unexpected iris wave29 receipt schema {_short_repr(doc.get('schema'))}")
+    wave = _require_nonneg_int(doc.get("wave"), "iris wave29.wave")
+    if wave != 29:
+        raise ValueError(f"iris wave29 receipt requires wave == 29, got {wave}")
+
+    claims = doc.get("claims")
+    flags = doc.get("flags")
+    if not isinstance(claims, dict) or not isinstance(flags, dict):
+        raise ValueError("iris wave29 receipt requires claims and flags objects")
+    for section_name, section in (("claims", claims), ("flags", flags)):
+        for flag in ("candidate_promotion_allowed", "colab_allowed", "docking_executed", "native_gate_cleared"):
+            if section.get(flag) is not False:
+                raise ValueError(f"iris wave29 receipt requires {section_name}.{flag} == False")
+    if claims.get("distance_contacts_are_not_hbond_validation") is not True:
+        raise ValueError("iris wave29 receipt requires claims.distance_contacts_are_not_hbond_validation == True")
+
+    output_count = _require_nonneg_int(doc.get("output_count"), "iris wave29.output_count")
+    anchors: dict[str, Any] = {
+        "iris_bace_wave29_output_count": output_count,
+    }
+    metadata: dict[str, Any] = {
+        "iris_bace_wave29_schema": _ascii_safe(doc["schema"], 120),
+    }
+    return anchors, metadata

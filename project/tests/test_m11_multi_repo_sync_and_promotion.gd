@@ -105,12 +105,16 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 	t.assert_eq(int((dwpm_sum.get("verified_anchors", {}) as Dictionary).get("dwpm_hil_passed_count", 0)), 17, "DWPM summary reports 17 HIL passes")
 	var iris_sum := RobotFleetSim.read_pinned_companion_summary("reversible-iris-color-change")
 	t.assert_eq(int((iris_sum.get("verified_anchors", {}) as Dictionary).get("iris_bace_triage_library_rows", 0)), 93, "Iris summary reports 93 BACE triage rows")
+	t.assert_eq(int((iris_sum.get("verified_anchors", {}) as Dictionary).get("iris_bace_wave29_output_count", 0)), 8, "Iris summary reports 8 Wave 29 audit outputs")
+	var bp_sum := RobotFleetSim.read_pinned_companion_summary("bioprinting-workbench")
+	t.assert_eq(int((bp_sum.get("verified_anchors", {}) as Dictionary).get("bioprint_gpu_study_count", 0)), 4, "bioprinting summary reports 4 synthetic GPU studies")
 	var uni_sum := RobotFleetSim.read_pinned_companion_summary("uniStemCourseSimulators")
-	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_degree_track_count", 0)), 22, "uniStem summary reports 22 degree tracks")
-	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_mapped_course_count", 0)), 98, "uniStem summary reports 98 mapped courses")
+	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_degree_track_count", 0)), 24, "uniStem summary reports 24 degree tracks")
+	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_pathway_count", 0)), 11, "uniStem summary reports 11 pathways")
+	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_mapped_course_count", 0)), 102, "uniStem summary reports 102 mapped courses")
 	var uni_tgc: Dictionary = (uni_sum.get("domain_summary", {}) as Dictionary).get("track_group_counts", {}) as Dictionary
 	t.assert_eq(int(uni_tgc.get("mission", -1)), 4, "uniStem summary reports 4 mission tracks")
-	t.assert_eq(int(uni_tgc.get("discipline", -1)), 18, "uniStem summary reports 18 discipline tracks")
+	t.assert_eq(int(uni_tgc.get("discipline", -1)), 20, "uniStem summary reports 20 discipline tracks")
 	var gca_sum := RobotFleetSim.read_pinned_companion_summary("geroscience-compound-atlas")
 	var gca_va: Dictionary = gca_sum.get("verified_anchors", {}) as Dictionary
 	var gca_ds: Dictionary = gca_sum.get("domain_summary", {}) as Dictionary
@@ -356,7 +360,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 			t.assert_true(bp_promo_lbl.get_index() < bp_pin_card.get_index(), "BioprintPinnedEvidenceCard renders below interactive promotion controls")
 		var bptxt := bp_pin_lbl.text
 		t.assert_true(_is_pure_ascii(bptxt), "BioprintPinnedEvidenceLabel is pure ASCII")
-		t.assert_true(bptxt.contains("bioprinting-workbench") and bptxt.contains("2 hypotheses") and bptxt.contains("4 exchange artifacts") and bptxt.contains("2 queries"), "BioprintPinnedEvidenceLabel shows bioprinting counts")
+		t.assert_true(bptxt.contains("bioprinting-workbench") and bptxt.contains("2 hypotheses") and bptxt.contains("4 exchange artifacts") and bptxt.contains("2 queries") and bptxt.contains("4 synthetic GPU studies (not_wet_lab_validated: true)"), "BioprintPinnedEvidenceLabel shows bioprinting & GPU-study counts")
 		t.assert_true(bptxt.contains("not-approved") and bptxt.contains("claimsPrintability: false") and bptxt.contains("biologicalMaterialPresent: false"), "BioprintPinnedEvidenceLabel states safety boundaries")
 
 	# Tab 1: Regen / Virtual Cell + Anagen pinned card (strictly isolated from geroscience-compound-atlas)
@@ -468,7 +472,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_eq(sat_pin_lbl.mouse_filter, Control.MOUSE_FILTER_PASS, "SatDeskPinnedLabel passes mouse clicks to focusable SatDeskPinnedCard")
 		var stxt := sat_pin_lbl.text
 		t.assert_true(_is_pure_ascii(stxt), "SatDeskPinnedLabel is pure ASCII")
-		t.assert_true(stxt.contains("22 degree tracks (4 mission, 18 discipline)") and stxt.contains("98 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 18 counts and track groups")
+		t.assert_true(stxt.contains("24 degree tracks (4 mission, 20 discipline)") and stxt.contains("102 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 19 counts and track groups")
 		t.assert_true(stxt.contains("non-credential"), "SatDeskPinnedLabel states non-credential boundary")
 		t.assert_true(stxt.contains("0 eclipse collisions") and stxt.contains("18 downlinks/day") and stxt.contains("12 preflight checks"), "SatDeskPinnedLabel shows aerial-workload-study counts")
 		t.assert_true(stxt.contains("controls_flight: false"), "SatDeskPinnedLabel states controls_flight=false")
@@ -635,7 +639,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	var sat_card_txt := str((pes_cards.get("SatDeskPinnedLabel", {}) as Dictionary).get("text", ""))
 	var womb_card_txt := str((pes_cards.get("WombPinnedEvidenceLabel", {}) as Dictionary).get("text", ""))
 	var regen_card_txt := str((pes_cards.get("RegenPinnedEvidenceLabel", {}) as Dictionary).get("text", ""))
-	t.assert_true(sat_card_txt.contains("22 degree tracks (4 mission, 18 discipline)") and sat_card_txt.contains("98 mapped courses"), "SatDesk card text shows Wave 18 counts and track groups")
+	t.assert_true(sat_card_txt.contains("24 degree tracks (4 mission, 20 discipline)") and sat_card_txt.contains("102 mapped courses"), "SatDesk card text shows Wave 19 counts and track groups")
 	t.assert_true(womb_card_txt.contains("geroscience-compound-atlas") and womb_card_txt.contains("28 records") and womb_card_txt.contains("human_admin: false"), "Womb card text shows GCA counts and boundary")
 	t.assert_true(regen_card_txt.contains("anagen") and not regen_card_txt.to_lower().contains("geroscience" + "-compound-atlas"), "Regen card text shows anagen and stays isolated")
 	t.assert_true(hud.open_satellite_desk_tab("pinned") and hud._sat_tabs.current_tab == 2, "open_satellite_desk_tab(pinned) selects Tab 3 (index 2)")
@@ -646,7 +650,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	(pes["cards"] as Dictionary)["SatDeskPinnedLabel"]["text"] = "MUTATED"
 	var pes_cached_again := hud.get_pinned_evidence_summary()
 	t.assert_eq(int(pes_cached_again.get("pinnedLabCount", 0)), 12, "mutating returned summary does not corrupt internal cache")
-	t.assert_true(str((pes_cached_again["cards"]["SatDeskPinnedLabel"] as Dictionary).get("text", "")).contains("22 degree tracks"), "mutating nested card dict does not corrupt internal cache")
+	t.assert_true(str((pes_cached_again["cards"]["SatDeskPinnedLabel"] as Dictionary).get("text", "")).contains("24 degree tracks"), "mutating nested card dict does not corrupt internal cache")
 
 	var live_spy := SpyM11Transport.new()
 	hub.set_transport(live_spy)
@@ -731,7 +735,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_true(rg_lbl0 != null and rg_lbl0.text.contains("11 virtual-cell adapters") and rg_lbl0.text.contains("vdphl01"), "RegenPinnedEvidenceLabel populated at build time with sim == null")
 	t.assert_true(wb_lbl0 != null and wb_lbl0.text.contains("54 sources") and wb_lbl0.text.contains("26 loci") and wb_lbl0.text.contains("10 programs"), "WombPinnedEvidenceLabel populated at build time with sim == null")
 	t.assert_true(pen_lbl0 != null and pen_lbl0.text.contains("D01-D06"), "AnimalPenPinnedLabel populated at build time with sim == null")
-	t.assert_true(sat_lbl0 != null and sat_lbl0.text.contains("22 degree tracks"), "SatDeskPinnedLabel populated at build time with sim == null")
+	t.assert_true(sat_lbl0 != null and sat_lbl0.text.contains("24 degree tracks"), "SatDeskPinnedLabel populated at build time with sim == null")
 	_free_node(hud_no_sim)
 
 	_free_node(hud)
