@@ -8,6 +8,7 @@ func run(t: TestHarness) -> void:
 	_test_visual_asset_tier_toggle_sidecar_and_save_v3_roundtrip(t)
 	_test_m3_js_bridge_properties_and_methods(t)
 	_test_fix_round_1_regressions(t)
+	_test_m20_soft_contact_control_mode_ui_and_bridge(t)
 
 
 func _spawn_main_scene(t: TestHarness) -> Node:
@@ -661,6 +662,51 @@ func _test_fix_round_1_regressions(t: TestHarness) -> void:
 	t.assert_near(sm.sim.soft_contact.actuator_speed, 0.75, 1e-4, "partial command preserves actuator_speed == 0.75")
 	t.assert_near(sm.sim.soft_contact.pad_compliance, 1.25, 1e-4, "partial command preserves pad_compliance == 1.25")
 	t.assert_near(sm.sim.soft_contact.command_position_mm, 10.0, 1e-4, "partial command preserves command_position_mm == 10.0")
+
+	hud.close_all_panels()
+	_free_node(main)
+
+
+func _test_m20_soft_contact_control_mode_ui_and_bridge(t: TestHarness) -> void:
+	var main := _spawn_main_scene(t)
+	if not (main is SettlementMain):
+		_free_node(main)
+		return
+	var sm := main as SettlementMain
+	var hud: HudController = sm.hud
+
+	t.assert_true(hud.open_panel("soft_contact"), "M20 open SoftContactPanel succeeds")
+	var btn_manual := hud.find_child("SoftContactModeBtn_manual_baseline", true, false) as Button
+	var btn_neural := hud.find_child("SoftContactModeBtn_neural_policy", true, false) as Button
+	var prov_lbl := hud.find_child("SoftContactPolicyProvenanceLabel", true, false) as Label
+	t.assert_true(btn_manual != null, "M20 SoftContactModeBtn_manual_baseline exists")
+	t.assert_true(btn_neural != null, "M20 SoftContactModeBtn_neural_policy exists")
+	t.assert_true(prov_lbl != null, "M20 SoftContactPolicyProvenanceLabel exists")
+	if prov_lbl != null:
+		_assert_pure_ascii_text(t, prov_lbl.text, "SoftContactPolicyProvenanceLabel")
+		t.assert_true(prov_lbl.text.to_lower().contains("colab") and prov_lbl.text.to_lower().contains("simulation"), "M20 provenance label states Colab training and simulation-only boundary")
+
+	var st0: Dictionary = sm.get_bridge_state().get("softContactState", {}) as Dictionary
+	t.assert_eq(str(st0.get("controlMode", "")), "manual_baseline", "M20 bridge defaults controlMode == manual_baseline")
+	t.assert_true(bool(st0.get("policyLoaded", false)), "M20 bridge reports policyLoaded == true")
+	t.assert_eq(str(st0.get("policyId", "")), "bioprint_gripper_bench_mlp_v1", "M20 bridge reports bioprint policyId")
+
+	# Toggle via button
+	if btn_neural != null:
+		btn_neural.pressed.emit()
+	var st_btn: Dictionary = sm.get_bridge_state().get("softContactState", {}) as Dictionary
+	t.assert_eq(str(st_btn.get("controlMode", "")), "neural_policy", "M20 neural button switches controlMode to neural_policy")
+
+	# Toggle via JS bridge RPC + switch bench -> policyId updates
+	var bad_rpc: Variant = sm.invoke_bridge_method("setSoftContactControlMode", ["bogus_mode"])
+	t.assert_true(bad_rpc is Dictionary and not bool((bad_rpc as Dictionary).get("ok", true)), "M20 bridge rejects bogus controlMode")
+	var ok_rpc: Variant = sm.invoke_bridge_method("setSoftContactControlMode", ["manual_baseline"])
+	t.assert_true(ok_rpc is Dictionary and bool((ok_rpc as Dictionary).get("ok", false)), "M20 bridge switches back to manual_baseline")
+	sm.invoke_bridge_method("setSoftContactControlMode", ["neural_policy"])
+	sm.invoke_bridge_method("selectSoftContactBench", ["drone_fixture_assembly_bench"])
+	var st_drone: Dictionary = sm.get_bridge_state().get("softContactState", {}) as Dictionary
+	t.assert_eq(str(st_drone.get("policyId", "")), "drone_fixture_assembly_bench_mlp_v1", "M20 bench switch updates bridge policyId")
+	t.assert_eq(str(st_drone.get("controlMode", "")), "neural_policy", "M20 bench switch preserves neural_policy")
 
 	hud.close_all_panels()
 	_free_node(main)

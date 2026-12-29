@@ -565,6 +565,8 @@ var _sc_backend_pill: PanelContainer = null
 var _sc_backend_label: Label = null
 var _sc_bench_buttons: Dictionary = {}
 var _sc_bench_info_label: Label = null
+var _sc_mode_buttons: Dictionary = {}
+var _sc_policy_provenance_label: Label = null
 var _sc_force_slider: HSlider = null
 var _sc_force_spin: SpinBox = null
 var _sc_speed_slider: HSlider = null
@@ -3830,6 +3832,23 @@ func _refresh_soft_contact_panel() -> void:
 			threshold_n,
 			hazard_label,
 		]
+
+	# Control mode selector buttons & Colab neural policy provenance
+	var ctrl_mode := str(st.get("control_mode", sim.soft_contact.control_mode))
+	var pol_loaded := bool(st.get("policy_loaded", sim.soft_contact.has_bench_policy(active_bid)))
+	for mid in _sc_mode_buttons.keys():
+		var mbtn := _sc_mode_buttons[mid] as Button
+		if mbtn != null:
+			var mstr := str(mid)
+			var msel := (mstr == ctrl_mode)
+			var mcol := COL_EMERALD if (mstr == "neural_policy" and msel) else (COL_CYAN if msel else COL_BORDER)
+			_style_chip_button(mbtn, mcol, msel)
+			if mstr == "neural_policy":
+				mbtn.disabled = not pol_loaded
+	if _sc_policy_provenance_label != null:
+		var prov_d: Dictionary = st.get("policy_provenance", {}) as Dictionary if st.get("policy_provenance", null) is Dictionary else sim.soft_contact.get_bench_policy_summary(active_bid)
+		_sc_policy_provenance_label.text = str(prov_d.get("text", "Manual baseline active (simulation only)."))
+		_sc_policy_provenance_label.add_theme_color_override("font_color", COL_EMERALD if (ctrl_mode == "neural_policy" and pol_loaded) else COL_MUTED)
 
 	# Play / Pause button
 	if _sc_play_pause_btn != null:
@@ -7768,6 +7787,39 @@ func _build_soft_contact_modal() -> void:
 	_sc_bench_info_label.add_theme_color_override("font_color", COL_CYAN)
 	body.add_child(_sc_bench_info_label)
 
+	# Row 2b: Control Mode selector (Manual Baseline vs Colab-trained Neural Policy)
+	var mode_row := HFlowContainer.new()
+	mode_row.name = "SoftContactModeRow"
+	mode_row.add_theme_constant_override("h_separation", 8)
+	mode_row.add_theme_constant_override("v_separation", 4)
+	body.add_child(mode_row)
+
+	var mode_lbl := Label.new()
+	mode_lbl.text = "Control Mode:"
+	mode_row.add_child(mode_lbl)
+
+	for mspec in [
+		{"id": "manual_baseline", "label": "Manual (Baseline)"},
+		{"id": "neural_policy", "label": "Trained Neural Policy"},
+	]:
+		var mid := str(mspec["id"])
+		var mbtn := Button.new()
+		mbtn.name = "SoftContactModeBtn_%s" % mid
+		mbtn.text = str(mspec["label"])
+		_style_chip_button(mbtn, COL_CYAN if mid == "manual_baseline" else COL_BORDER, mid == "manual_baseline")
+		mbtn.pressed.connect(_on_sc_control_mode_selected.bind(mid))
+		mode_row.add_child(mbtn)
+		_sc_mode_buttons[mid] = mbtn
+
+	_sc_policy_provenance_label = Label.new()
+	_sc_policy_provenance_label.name = "SoftContactPolicyProvenanceLabel"
+	_sc_policy_provenance_label.text = "Colab MuJoCo 4.1.0 closed-loop MLP policy available. Simulation-only hobby policy; no clinical, pediatric, or physical hardware authorization."
+	_sc_policy_provenance_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sc_policy_provenance_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sc_policy_provenance_label.add_theme_font_size_override("font_size", 11)
+	_sc_policy_provenance_label.add_theme_color_override("font_color", COL_MUTED)
+	body.add_child(_sc_policy_provenance_label)
+
 	# Row 3: Unclamped actuator sliders & SpinBoxes
 	var ctrl_card := PanelContainer.new()
 	ctrl_card.add_theme_stylebox_override("panel", _make_panel_style(COL_BG_CARD, COL_BORDER, 6, 1, 10, 8))
@@ -9464,6 +9516,23 @@ func _on_sc_bench_selected(bench_id: String) -> void:
 		state_mutated.emit()
 	else:
 		show_toast("Unable to select bench: %s." % bench_id, true)
+	refresh_hud()
+
+
+func _on_sc_control_mode_selected(mode: String) -> void:
+	var res: Dictionary = {"ok": false}
+	if main_ref != null and main_ref.has_method("set_soft_contact_control_mode"):
+		res = main_ref.call("set_soft_contact_control_mode", mode)
+	elif mujoco_bridge != null:
+		res = mujoco_bridge.set_control_mode(mode)
+	elif sim != null and sim.soft_contact != null:
+		res = sim.soft_contact.set_control_mode(mode)
+	if bool(res.get("ok", false)):
+		var lbl := "Trained Neural Policy" if mode == "neural_policy" else "Manual (Baseline)"
+		show_toast("Soft-contact control mode: %s." % lbl, false)
+		state_mutated.emit()
+	else:
+		show_toast("Unable to switch control mode: %s." % str(res.get("error", mode)), true)
 	refresh_hud()
 
 

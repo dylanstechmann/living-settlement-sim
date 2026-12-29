@@ -9,6 +9,7 @@ func run(t: TestHarness) -> void:
 	_test_apply_external_snapshot_and_mujoco_bridge_lazy_init(t)
 	_test_extreme_analytical_parameter_sweeps(t)
 	_test_save_v1_and_v2_migration_to_v3_and_atomic_rollback(t)
+	_test_m20_soft_contact_neural_policies_parity_and_save(t)
 
 
 func _assert_ascii_only(t: TestHarness, text: String, label: String) -> void:
@@ -652,3 +653,103 @@ func _test_save_v1_and_v2_migration_to_v3_and_atomic_rollback(t: TestHarness) ->
 		t.assert_true(not str(cres.get("error", "")).is_empty(), "corrupt save/3 returns error: " + cname)
 		t.assert_false(loaded_v3.from_save_dict(cc["payload"]), "from_save_dict rejects corrupt save/3: " + cname)
 		t.assert_eq(loaded_v3.serialize_save_json(), pre_snapshot, "atomic rollback leaves live state 100% unchanged after: " + cname)
+
+
+func _test_m20_soft_contact_neural_policies_parity_and_save(t: TestHarness) -> void:
+	var adapter := SoftContactSolverAdapter.new()
+	var hazards := HazardEngine.new()
+
+	# 1. Default control_mode is manual_baseline, policies loaded for all 3 benches
+	t.assert_eq(adapter.control_mode, "manual_baseline", "M20 default control_mode is manual_baseline")
+	t.assert_true(adapter.has_bench_policy("bioprint_gripper_bench"), "M20 bioprint policy loaded")
+	t.assert_true(adapter.has_bench_policy("diaper_soft_actuator_bench"), "M20 diaper policy loaded")
+	t.assert_true(adapter.has_bench_policy("drone_fixture_assembly_bench"), "M20 drone policy loaded")
+
+	# 2. Cross-runtime Float32 parity (< 1e-5) across all 9 parity_fixtures from res://data/soft-contact-policies.json
+	var raw_pol := FileAccess.get_file_as_string(SoftContactSolverAdapter.DEFAULT_POLICIES_PATH)
+	var pol_doc: Dictionary = JSON.parse_string(raw_pol) as Dictionary
+	var policies_map: Dictionary = pol_doc.get("policies", {}) as Dictionary
+	for bid in SoftContactSolverAdapter.BENCH_ORDER:
+		var entry: Dictionary = policies_map.get(bid, {}) as Dictionary
+		var fixtures: Array = entry.get("parity_fixtures", []) as Array
+		t.assert_true(fixtures.size() >= 3, "M20 %s has >= 3 parity fixtures" % bid)
+		for fx_v in fixtures:
+			var fx: Dictionary = fx_v as Dictionary
+			var obs_arr: Array = fx.get("obs", []) as Array
+			var exp_arr: Array = fx.get("expected_action", []) as Array
+			var got_arr := adapter.evaluate_bench_policy(bid, obs_arr)
+			t.assert_eq(got_arr.size(), exp_arr.size(), "M20 %s:%s action dim matches" % [bid, str(fx.get("label", ""))])
+			var max_diff := 0.0
+			for i in range(mini(got_arr.size(), exp_arr.size())):
+				max_diff = maxf(max_diff, absf(got_arr[i] - float(exp_arr[i])))
+			t.assert_true(max_diff < 1e-5, "M20 %s:%s GDScript MLP parity max_diff=%.6f < 1e-5" % [bid, str(fx.get("label", "")), max_diff])
+
+	# 3. Switching modes and benches cleanly + extreme sweep finiteness
+	var bad_mode := adapter.set_control_mode("auto_override")
+	t.assert_false(bool(bad_mode.get("ok", true)), "M20 rejects invalid control_mode")
+	t.assert_eq(adapter.control_mode, "manual_baseline", "M20 invalid set_control_mode preserves state")
+
+	var ok_mode := adapter.set_control_mode("neural_policy")
+	t.assert_true(bool(ok_mode.get("ok", false)), "M20 switches to neural_policy")
+	t.assert_eq(adapter.control_mode, "neural_policy", "M20 control_mode == neural_policy")
+	for bid in SoftContactSolverAdapter.BENCH_ORDER:
+		t.assert_true(adapter.select_bench(bid), "M20 select_bench(%s) under neural_policy" % bid)
+		t.assert_eq(adapter.control_mode, "neural_policy", "M20 bench switch preserves neural_policy when target has policy")
+		var spec := adapter.get_bench_spec(bid)
+		var nom_f := float(spec.get("nominal_command_n", 6.0))
+		adapter.set_command(nom_f, 1.0, 0.45, 45.0 if bid == "diaper_soft_actuator_bench" else 0.0)
+		adapter.step_analytical(40, hazards, 10.0)
+		t.assert_true(adapter.ncon >= 1, "M20 %s neural_policy establishes contact" % bid)
+		t.assert_false(adapter.fault_active, "M20 %s neural_policy nominal/stiff has zero fault" % bid)
+		t.assert_true(is_finite(adapter.peak_force_n) and is_finite(adapter.indentation_mm), "M20 %s neural_policy finite" % bid)
+		# Extreme operator sweep stays finite
+		adapter.set_command(200.0, 3.0, 0.2, 180.0)
+		adapter.step_analytical(20, hazards, 10.5)
+		t.assert_true(is_finite(adapter.peak_force_n) and is_finite(adapter.contact_force_n), "M20 %s neural_policy extreme sweep finite" % bid)
+		adapter.reset_bench(hazards)
+
+	# 4. Fail-closed policy loader rejects mutated xml_sha256, safety flags, and NaN bias
+	var scratch := SoftContactSolverAdapter.new()
+	var bad_sha_doc: Dictionary = pol_doc.duplicate(true)
+	(bad_sha_doc["policies"]["bioprint_gripper_bench"] as Dictionary)["xml_sha256"] = "0".repeat(64)
+	t.assert_false(scratch.load_policy_bundle_from_json(JSON.stringify(bad_sha_doc)), "M20 rejects mismatched xml_sha256 bundle")
+	t.assert_false(scratch.has_bench_policy("bioprint_gripper_bench"), "M20 failed bundle clears bioprint policy")
+	t.assert_eq(scratch.control_mode, "manual_baseline", "M20 failed bundle keeps manual_baseline")
+	var refuse_neural := scratch.set_control_mode("neural_policy")
+	t.assert_false(bool(refuse_neural.get("ok", true)), "M20 refuses neural_policy when active bench has no valid policy")
+
+	var bad_safety_doc: Dictionary = pol_doc.duplicate(true)
+	bad_safety_doc["simulation_only"] = false
+	t.assert_false(scratch.load_policy_bundle_from_json(JSON.stringify(bad_safety_doc)), "M20 rejects simulation_only=false")
+
+	var bad_phys_doc: Dictionary = pol_doc.duplicate(true)
+	bad_phys_doc["physical_operation_authorized"] = true
+	t.assert_false(scratch.load_policy_bundle_from_json(JSON.stringify(bad_phys_doc)), "M20 rejects physical_operation_authorized=true")
+
+	# 5. Backward-compatible save/7 load (omitting control_mode -> manual_baseline) & atomic tampered rejection
+	var sim_m20 := SettlementSim.new()
+	sim_m20.soft_contact.set_control_mode("neural_policy")
+	var saved_neural := sim_m20.serialize_save_json()
+	var reloaded_neural := SettlementSim.new()
+	var r_ok := reloaded_neural.load_save_json(saved_neural)
+	t.assert_true(bool(r_ok.get("ok", false)), "M20 save/7 with control_mode=neural_policy loads cleanly")
+	t.assert_eq(reloaded_neural.soft_contact.control_mode, "neural_policy", "M20 save/7 preserves control_mode=neural_policy")
+	t.assert_eq(reloaded_neural.serialize_save_json(), saved_neural, "M20 save/7 round-trip deterministic")
+
+	# Pre-M20 save/7 payload without control_mode key defaults to manual_baseline
+	var pre_m20_dict: Dictionary = JSON.parse_string(saved_neural) as Dictionary
+	(pre_m20_dict["soft_contact"] as Dictionary).erase("control_mode")
+	var reloaded_legacy := SettlementSim.new()
+	reloaded_legacy.soft_contact.set_control_mode("neural_policy")
+	var leg_ok := reloaded_legacy.load_save_json(JSON.stringify(pre_m20_dict))
+	t.assert_true(bool(leg_ok.get("ok", false)), "M20 pre-M20 save/7 without control_mode loads cleanly")
+	t.assert_eq(reloaded_legacy.soft_contact.control_mode, "manual_baseline", "M20 pre-M20 save/7 defaults control_mode to manual_baseline")
+
+	# Tampered control_mode in save/7 fails closed atomically
+	var pre_snap := reloaded_neural.serialize_save_json()
+	for bad_cm in ["auto_hack", 42, null]:
+		var bad_save: Dictionary = JSON.parse_string(saved_neural) as Dictionary
+		(bad_save["soft_contact"] as Dictionary)["control_mode"] = bad_cm
+		var bad_res := reloaded_neural.load_save_json(JSON.stringify(bad_save))
+		t.assert_false(bool(bad_res.get("ok", true)), "M20 rejects tampered save/7 control_mode=%s" % str(bad_cm))
+		t.assert_eq(reloaded_neural.serialize_save_json(), pre_snap, "M20 atomic rollback preserves state on bad control_mode")

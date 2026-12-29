@@ -371,6 +371,7 @@ const WEB_BRIDGE_BOOTSTRAP_JS := """
         : this._call("stopShowcaseClip", []);
     },
     selectSoftContactBench: function(benchId) { return this._call("selectSoftContactBench", [benchId]); },
+    setSoftContactControlMode: function(mode) { return this._call("setSoftContactControlMode", [mode]); },
     setSoftContactCommand: function(targetForceN, speed, compliance, positionMm) {
       return this._call("setSoftContactCommand", [targetForceN, speed, compliance, positionMm]);
     },
@@ -1565,6 +1566,18 @@ func select_soft_contact_bench(bench_id: String) -> Dictionary:
 		out["error"] = ""
 		return out
 	return {"ok": false, "error": "soft_contact_unavailable"}
+
+
+func set_soft_contact_control_mode(mode: String) -> Dictionary:
+	var res: Dictionary = {"ok": false, "error": "soft_contact_unavailable"}
+	if mujoco_bridge != null:
+		res = mujoco_bridge.set_control_mode(mode)
+	elif sim != null and sim.soft_contact != null:
+		res = sim.soft_contact.set_control_mode(mode)
+	if bool(res.get("ok", false)) and hud != null:
+		hud.refresh_hud()
+	_push_js_bridge_state()
+	return res
 
 
 func set_soft_contact_command(
@@ -2867,6 +2880,10 @@ func _build_bridge_soft_contact_state() -> Dictionary:
 	out["workerStarted"] = bool(raw.get("worker_started", false))
 	out["backend"] = str(raw.get("backend", "analytical_soft_contact"))
 	out["backendMode"] = str(raw.get("backend_mode", "analytical_soft_contact"))
+	out["controlMode"] = str(raw.get("control_mode", "manual_baseline"))
+	out["policyLoaded"] = bool(raw.get("policy_loaded", false))
+	out["policyId"] = str(raw.get("policy_id", ""))
+	out["policyProvenance"] = raw.get("policy_provenance", {})
 	out["benchId"] = str(raw.get("bench_id", "bioprint_gripper_bench"))
 	out["activeBenchId"] = str(raw.get("active_bench_id", "bioprint_gripper_bench"))
 	out["benchTitle"] = str(raw.get("bench_title", ""))
@@ -3699,6 +3716,10 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 		"selectSoftContactBench":
 			var bid := _arg_str(args, 0, "")
 			result = select_soft_contact_bench(bid)
+
+		"setSoftContactControlMode":
+			var cm := _arg_str(args, 0, "")
+			result = set_soft_contact_control_mode(cm)
 
 		"setSoftContactCommand":
 			if sim != null and sim.soft_contact != null:

@@ -119,7 +119,8 @@ func activate_bench(bench_id: String = "") -> Dictionary:
 			if mj_obj != null:
 				var xml := adapter.get_bench_mjcf_xml(target_id)
 				var spec_json := build_bench_worker_spec_json(target_id)
-				var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json)
+				var policy_json := adapter.get_bench_policy_json(target_id)
+				var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json, policy_json, adapter.control_mode)
 				if _js_call_succeeded(loaded):
 					worker_started = true
 					adapter.worker_started = true
@@ -161,7 +162,8 @@ func select_bench(bench_id: String) -> Dictionary:
 			if mj_obj != null:
 				var xml := adapter.get_bench_mjcf_xml(target_id)
 				var spec_json := build_bench_worker_spec_json(target_id)
-				var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json)
+				var policy_json := adapter.get_bench_policy_json(target_id)
+				var loaded: Variant = mj_obj.loadBench(target_id, xml, spec_json, policy_json, adapter.control_mode)
 				if not _js_call_succeeded(loaded):
 					_web_worker_failed = true
 					_fallback_to_analytical(FALLBACK_STATUS)
@@ -186,6 +188,28 @@ func set_command(
 	var state := get_state()
 	state["ok"] = bool(cmd_res.get("ok", false))
 	state["error"] = str(cmd_res.get("error", ""))
+	return state
+
+
+func set_control_mode(mode: String) -> Dictionary:
+	_ensure_adapter()
+	var mode_res := adapter.set_control_mode(mode)
+	if bool(mode_res.get("ok", false)) and OS.has_feature("web") and worker_started and not _web_worker_failed:
+		var mj_obj: Variant = _get_web_mujoco_interface()
+		if mj_obj != null:
+			mj_obj.setCommand(
+				adapter.active_bench_id,
+				adapter.target_force_n,
+				adapter.command_position_mm,
+				adapter.actuator_speed,
+				adapter.pad_compliance,
+				adapter.control_mode
+			)
+	var state := get_state()
+	state["ok"] = bool(mode_res.get("ok", false))
+	state["error"] = str(mode_res.get("error", ""))
+	if bool(state["ok"]):
+		snapshot_updated.emit(state)
 	return state
 
 
@@ -222,7 +246,8 @@ func step_bench(steps: int = 25) -> Dictionary:
 						adapter.command_position_mm,
 						adapter.actuator_speed,
 						adapter.pad_compliance,
-						safe_steps
+						safe_steps,
+						adapter.control_mode
 					)
 					if _js_call_succeeded(stepped):
 						var pending_state := get_state()
@@ -240,6 +265,9 @@ func step_bench(steps: int = 25) -> Dictionary:
 			"command_force_n": adapter.target_force_n,
 			"command_position_mm": adapter.command_position_mm,
 			"substeps": safe_steps,
+			"control_mode": adapter.control_mode,
+			"pad_compliance": adapter.pad_compliance,
+			"actuator_speed": adapter.actuator_speed,
 		})
 		if posted and adapter.backend_mode == "local_mujoco_sidecar":
 			var sidecar_state := get_state()
