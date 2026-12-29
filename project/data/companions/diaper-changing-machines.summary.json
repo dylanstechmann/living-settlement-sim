@@ -1,0 +1,71 @@
+{
+  "domain_summary": {
+    "btp_rig_schema": "diaper-changing-machines/btp-test-rig-summary/1",
+    "closed_loop_sim_schema": "diaper-changing-machines/closed-loop-sim-summary/1",
+    "home_fit_schema": "diaper-changing-machines/home-fit/1",
+    "machine_codes": [
+      "M01",
+      "M02",
+      "M03",
+      "M04",
+      "M05",
+      "M06",
+      "M07",
+      "M08",
+      "M09",
+      "M10",
+      "M11",
+      "M12",
+      "M13",
+      "M14"
+    ],
+    "mujoco_version": "4.1.0",
+    "overall_closed_loop_status": "pass",
+    "safety_boundaries": {
+      "hardware_status": "unmeasured",
+      "human_review_required": true,
+      "manufacturing_release": false,
+      "ordinary_task_benchmarks_accepted_as_proof": false,
+      "physical_operation_authorized": false,
+      "simulation_only": true,
+      "simulation_rehearsal_only": true,
+      "software_safety_reliance": false
+    }
+  },
+  "schema": "living-settlement-sim/companion-lab-summary/1",
+  "source_commit_sha": "749e76157d378137f9d09d7c6102cfbb70e9acc3",
+  "source_files": {
+    "machines/btp-test-rig-summary.json": {
+      "source_bytes": 38550,
+      "source_sha256": "f366b97b447168c22b2bc2e82940202367e8a4fbb71953f48d686d7cb818167a"
+    },
+    "machines/closed-loop-sim-summary.json": {
+      "source_bytes": 14747,
+      "source_sha256": "989aa9b0247558066db9a7ec12edaef61b513417318b36783644698878b3304f"
+    },
+    "machines/home-fit-summary.json": {
+      "source_bytes": 45149,
+      "source_sha256": "02173206455251643f55e076e5fa2f718671917d490e290e5deb3d8577a4ed23"
+    }
+  },
+  "source_ref": "origin/main",
+  "source_repo": "diaper-changing-machines",
+  "verified_anchors": {
+    "dcm_btp_floor_clip_count": 0,
+    "dcm_btp_interference_count": 0,
+    "dcm_btp_rehearsal_passed": 30,
+    "dcm_btp_rehearsal_total": 30,
+    "dcm_btp_rig_part_count": 76,
+    "dcm_btp_rig_subassembly_count": 6,
+    "dcm_carryable_count": 3,
+    "dcm_closed_loop_fault_scenario_count": 9,
+    "dcm_doorway_pass_count": 10,
+    "dcm_machine_count": 14,
+    "dcm_stability_tested_count": 11,
+    "dcm_tier_a_automated_count": 5,
+    "dcm_tier_a_zero_elec_count": 2,
+    "dcm_tier_b_count": 3,
+    "dcm_tier_c_count": 4
+  },
+  "zone_id": "bio_wing"
+}

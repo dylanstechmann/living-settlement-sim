@@ -16,6 +16,7 @@ from typing import Any
 from hub.companion_validators import (
     AWS_SAFETY_BOUNDARIES,
     BIOPRINT_GPU_SAFETY_BOUNDARIES,
+    DCM_BASE_SAFETY_BOUNDARIES,
     DWPM_BASE_SAFETY_BOUNDARIES,
     FMD_SAFETY_BOUNDARIES,
     FORBIDDEN_ANAGEN_ATLAS_SLUG as _FORBIDDEN_ANAGEN_ATLAS_SLUG,
@@ -28,6 +29,9 @@ from hub.companion_validators import (
     parse_aerial_workload_audit,
     parse_aerial_workload_preflight,
     parse_bioprinting_gpu_studies_manifest,
+    parse_dcm_btp_rig,
+    parse_dcm_closed_loop_sim,
+    parse_dcm_home_fit,
     parse_dwpm_ctp_rig,
     parse_dwpm_home_fit,
     parse_dwpm_safety_hil,
@@ -1963,6 +1967,60 @@ def _adapt_geroscience_compound_atlas(
     return anchors, extra, sources, errors
 
 
+def _adapt_diaper_changing_machines(
+    worktree: Path,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, str]], list[str]]:
+    hf_rel = "machines/home-fit-summary.json"
+    btp_rel = "machines/btp-test-rig-summary.json"
+    cl_rel = "machines/closed-loop-sim-summary.json"
+    sources: list[dict[str, str]] = []
+    errors: list[str] = []
+    anchors: dict[str, Any] = {}
+    extra: dict[str, Any] = dict(DCM_BASE_SAFETY_BOUNDARIES)
+
+    hf_doc, hf_sha, hf_err = _read_json_file(worktree, hf_rel)
+    if hf_doc is not None and hf_sha is not None:
+        sources.append({"rel_path": hf_rel, "sha256": hf_sha})
+        try:
+            hf_anchors, hf_meta = parse_dcm_home_fit(hf_doc)
+            anchors.update(hf_anchors)
+            extra.update(hf_meta)
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {hf_rel}: {exc}")
+    else:
+        errors.append(hf_err or f"missing {hf_rel}")
+
+    btp_doc, btp_sha, btp_err = _read_json_file(worktree, btp_rel)
+    if btp_doc is not None and btp_sha is not None:
+        sources.append({"rel_path": btp_rel, "sha256": btp_sha})
+        try:
+            btp_anchors, btp_meta = parse_dcm_btp_rig(btp_doc)
+            anchors.update(btp_anchors)
+            extra.update(btp_meta)
+            extra["simulation_rehearsal_only"] = True
+            extra["hardware_status"] = "unmeasured"
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {btp_rel}: {exc}")
+    else:
+        errors.append(btp_err or f"missing {btp_rel}")
+
+    cl_doc, cl_sha, cl_err = _read_json_file(worktree, cl_rel)
+    if cl_doc is not None and cl_sha is not None:
+        sources.append({"rel_path": cl_rel, "sha256": cl_sha})
+        try:
+            cl_anchors, cl_meta = parse_dcm_closed_loop_sim(cl_doc)
+            anchors.update(cl_anchors)
+            extra.update(cl_meta)
+            extra["software_safety_reliance"] = False
+            extra["hardware_status"] = "unmeasured"
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"parse error in {cl_rel}: {exc}")
+    elif cl_err and not cl_err.startswith("missing file:"):
+        errors.append(cl_err)
+
+    return anchors, extra, sources, errors
+
+
 _ADAPTER_DISPATCH = {
     "rural_florida_agriculture": _adapt_rural_florida,
     "follow_me_drone_agent": _adapt_follow_me_drone,
@@ -1975,6 +2033,7 @@ _ADAPTER_DISPATCH = {
     "reversible_iris_color_change": _adapt_reversible_iris,
     "base_editing_hub": _adapt_base_editing_hub,
     "anagen": _adapt_anagen,
+    "diaper_changing_machines": _adapt_diaper_changing_machines,
     "dog_walk_potty_machines": _adapt_dog_walk_potty_machines,
     "unistem_course_simulators": _adapt_unistem_course_simulators,
     "aerial_workload_study": _adapt_aerial_workload_study,

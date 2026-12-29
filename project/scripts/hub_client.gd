@@ -192,10 +192,10 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 	},
 	{
 		"id": "diaper-changing-machines",
-		"title": "Diaper-Changing Machines (M01-M10)",
+		"title": "Diaper-Changing Machines (M01-M14)",
 		"zone_id": "bio_wing",
-		"description": "Automated diaper-changing gantry concept studies and M01 mechanical CAD fixtures.",
-		"feed_adapter": "generic",
+		"description": "Personal hobby AI-assisted non-humanoid diaper-changing machine concept studies (M01-M14), Home-Fit scorecards, MuJoCo 4.1.0 BTP test-rig virtual rehearsals, and closed-loop fault simulations (hardware unmeasured, simulation only, no physical or pediatric authorization).",
+		"feed_adapter": "diaper_changing_machines",
 		"ui_kind": "cli",
 		"hub_port": 8710,
 		"anchor_keys": [],

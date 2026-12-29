@@ -12,6 +12,8 @@ from typing import Any
 __all__ = [
     "AWS_SAFETY_BOUNDARIES",
     "BIOPRINT_GPU_SAFETY_BOUNDARIES",
+    "DCM_BASE_SAFETY_BOUNDARIES",
+    "DCM_SAFETY_BOUNDARIES",
     "DWPM_BASE_SAFETY_BOUNDARIES",
     "DWPM_SAFETY_BOUNDARIES",
     "FMD_SAFETY_BOUNDARIES",
@@ -31,6 +33,10 @@ __all__ = [
     "parse_aerial_workload_preflight",
     "parse_aerial_workload_study_docs",
     "parse_bioprinting_gpu_studies_manifest",
+    "parse_dcm_btp_rig",
+    "parse_dcm_closed_loop_sim",
+    "parse_dcm_home_fit",
+    "parse_diaper_changing_machines_docs",
     "parse_dog_walk_potty_machines_docs",
     "parse_dwpm_ctp_rig",
     "parse_dwpm_home_fit",
@@ -121,6 +127,23 @@ IRIS_WAVE29_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
         "distance_contacts_are_not_hbond_validation": True,
         "docking_executed": False,
         "native_gate_cleared": False,
+    }
+)
+DCM_BASE_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        "hardware_status": "unmeasured",
+        "human_review_required": True,
+        "manufacturing_release": False,
+        "ordinary_task_benchmarks_accepted_as_proof": False,
+        "physical_operation_authorized": False,
+        "simulation_only": True,
+    }
+)
+DCM_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
+    {
+        **DCM_BASE_SAFETY_BOUNDARIES,
+        "simulation_rehearsal_only": True,
+        "software_safety_reliance": False,
     }
 )
 _FINITE_DECIMAL_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", re.ASCII)
@@ -1092,3 +1115,173 @@ def parse_iris_wave29_receipt(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]
         "iris_bace_wave29_schema": _ascii_safe(doc["schema"], 120),
     }
     return anchors, metadata
+
+
+def _require_dcm_status_boundary(doc: dict[str, Any], label: str) -> None:
+    sb = doc.get("status_boundary")
+    if not isinstance(sb, dict):
+        raise ValueError(f"{label} requires status_boundary object")
+    for flag, expected in (
+        ("simulation_only", True),
+        ("physical_operation_authorized", False),
+        ("manufacturing_release", False),
+        ("human_review_required", True),
+        ("ordinary_task_benchmarks_accepted_as_proof", False),
+    ):
+        if sb.get(flag) is not expected:
+            raise ValueError(f"{label} status_boundary requires {flag} == {expected!r}")
+
+
+def parse_dcm_home_fit(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for diaper-changing-machines machines/home-fit-summary.json."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"dcm home-fit root must be a JSON object, got {type(doc).__name__}")
+    if doc.get("schema") != "diaper-changing-machines/home-fit/1":
+        raise ValueError(f"unexpected dcm home-fit schema {_short_repr(doc.get('schema'))}")
+    _require_dcm_status_boundary(doc, "home-fit-summary.json")
+
+    machines = doc.get("machines")
+    if not isinstance(machines, list) or not machines:
+        raise ValueError("dcm home-fit requires non-empty machines list")
+    track_summary = doc.get("track_summary")
+    if not isinstance(track_summary, dict):
+        raise ValueError("dcm home-fit requires track_summary object")
+
+    tier_a_auto = track_summary.get("tier_a_automated_home")
+    tier_a_zero = track_summary.get("tier_a_zero_electronics_home")
+    tier_b = track_summary.get("tier_b_conditional_home")
+    tier_c = track_summary.get("tier_c_not_home_class")
+    if not all(isinstance(v, list) for v in (tier_a_auto, tier_a_zero, tier_b, tier_c)):
+        raise ValueError("dcm home-fit track_summary tier lists must be JSON arrays")
+
+    doorway_pass = _require_nonneg_int(track_summary.get("doorway_pass_count"), "track_summary.doorway_pass_count")
+    carryable = _require_nonneg_int(
+        track_summary.get("single_person_carryable_count"), "track_summary.single_person_carryable_count"
+    )
+    stability = _require_nonneg_int(
+        track_summary.get("home_stability_tested_count"), "track_summary.home_stability_tested_count"
+    )
+    machine_codes = sorted(
+        code
+        for m in machines
+        if isinstance(m, dict)
+        for code in (ascii_safe(m.get("code") or m.get("machine_id") or "", 32),)
+        if code
+    )
+    anchors: dict[str, Any] = {
+        "dcm_carryable_count": carryable,
+        "dcm_doorway_pass_count": doorway_pass,
+        "dcm_machine_count": len(machines),
+        "dcm_stability_tested_count": stability,
+        "dcm_tier_a_automated_count": len(tier_a_auto),
+        "dcm_tier_a_zero_elec_count": len(tier_a_zero),
+        "dcm_tier_b_count": len(tier_b),
+        "dcm_tier_c_count": len(tier_c),
+    }
+    metadata: dict[str, Any] = {
+        "home_fit_schema": ascii_safe(doc["schema"], 120),
+        "machine_codes": machine_codes,
+    }
+    return anchors, metadata
+
+
+def parse_dcm_btp_rig(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for diaper-changing-machines machines/btp-test-rig-summary.json."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"dcm btp-test-rig root must be a JSON object, got {type(doc).__name__}")
+    if doc.get("schema") != "diaper-changing-machines/btp-test-rig-summary/1":
+        raise ValueError(f"unexpected dcm btp-test-rig schema {_short_repr(doc.get('schema'))}")
+    _require_dcm_status_boundary(doc, "btp-test-rig-summary.json")
+    if doc.get("hardware_status") != "unmeasured":
+        raise ValueError("dcm btp-test-rig requires hardware_status == 'unmeasured'")
+    if doc.get("simulation_rehearsal_only") is not True:
+        raise ValueError("dcm btp-test-rig requires simulation_rehearsal_only == True")
+
+    reh = doc.get("mujoco_virtual_rehearsals")
+    if not isinstance(reh, dict):
+        raise ValueError("dcm btp-test-rig requires mujoco_virtual_rehearsals object")
+    if reh.get("simulation_rehearsal_only") is not True:
+        raise ValueError("dcm mujoco_virtual_rehearsals requires simulation_rehearsal_only == True")
+    if reh.get("hardware_status") != "unmeasured":
+        raise ValueError("dcm mujoco_virtual_rehearsals requires hardware_status == 'unmeasured'")
+    passed = _require_nonneg_int(reh.get("passed_checks"), "mujoco_virtual_rehearsals.passed_checks")
+    total = _require_nonneg_int(reh.get("total_checks"), "mujoco_virtual_rehearsals.total_checks")
+    if total <= 0 or passed > total:
+        raise ValueError("dcm mujoco_virtual_rehearsals requires 0 <= passed_checks <= total_checks and total_checks > 0")
+
+    cad = doc.get("rig_cad_summary")
+    if not isinstance(cad, dict):
+        raise ValueError("dcm btp-test-rig requires rig_cad_summary object")
+    part_count = _require_nonneg_int(cad.get("part_count"), "rig_cad_summary.part_count")
+    subassembly_count = _require_nonneg_int(cad.get("subassembly_count"), "rig_cad_summary.subassembly_count")
+    floor_clip_count = _require_nonneg_int(cad.get("floor_clip_count"), "rig_cad_summary.floor_clip_count")
+    interference_count = _require_nonneg_int(cad.get("interference_count"), "rig_cad_summary.interference_count")
+    mujoco_ver = _require_trimmed_ascii(doc.get("mujoco_version"), "btp-test-rig.mujoco_version", 32)
+
+    anchors: dict[str, Any] = {
+        "dcm_btp_floor_clip_count": floor_clip_count,
+        "dcm_btp_interference_count": interference_count,
+        "dcm_btp_rehearsal_passed": passed,
+        "dcm_btp_rehearsal_total": total,
+        "dcm_btp_rig_part_count": part_count,
+        "dcm_btp_rig_subassembly_count": subassembly_count,
+    }
+    metadata: dict[str, Any] = {
+        "btp_rig_schema": ascii_safe(doc["schema"], 120),
+        "mujoco_version": mujoco_ver,
+    }
+    return anchors, metadata
+
+
+def parse_dcm_closed_loop_sim(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed validator for diaper-changing-machines machines/closed-loop-sim-summary.json."""
+    if not isinstance(doc, dict):
+        raise ValueError(f"dcm closed-loop-sim root must be a JSON object, got {type(doc).__name__}")
+    if doc.get("schema") != "diaper-changing-machines/closed-loop-sim-summary/1":
+        raise ValueError(f"unexpected dcm closed-loop-sim schema {_short_repr(doc.get('schema'))}")
+    _require_dcm_status_boundary(doc, "closed-loop-sim-summary.json")
+    if doc.get("hardware_status") != "unmeasured":
+        raise ValueError("dcm closed-loop-sim requires hardware_status == 'unmeasured'")
+    if doc.get("software_safety_reliance") is not False:
+        raise ValueError("dcm closed-loop-sim requires software_safety_reliance == False")
+    bench_meas = doc.get("bench_measurements")
+    if not isinstance(bench_meas, list) or len(bench_meas) != 0:
+        raise ValueError("dcm closed-loop-sim requires empty bench_measurements while unmeasured")
+
+    overall_status = _require_trimmed_ascii(doc.get("overall_status"), "closed-loop-sim.overall_status", 64)
+    mujoco_ver = _require_trimmed_ascii(doc.get("mujoco_version"), "closed-loop-sim.mujoco_version", 32)
+    active_faults = doc.get("active_faults")
+    if not isinstance(active_faults, dict) or not active_faults:
+        raise ValueError("dcm closed-loop-sim requires non-empty active_faults object")
+    fault_scenarios = 0
+    for fk, fv in active_faults.items():
+        if not isinstance(fk, str) or not fk.strip():
+            raise ValueError("dcm active_faults keys must be non-empty strings")
+        if isinstance(fv, dict):
+            fault_scenarios += 1
+        elif isinstance(fv, list) and fv and all(isinstance(item, dict) for item in fv):
+            fault_scenarios += len(fv)
+        else:
+            raise ValueError(f"dcm active_faults[{fk!r}] must be a dict or non-empty list of dicts")
+
+    anchors: dict[str, Any] = {
+        "dcm_closed_loop_fault_scenario_count": fault_scenarios,
+    }
+    metadata: dict[str, Any] = {
+        "closed_loop_sim_schema": ascii_safe(doc["schema"], 120),
+        "mujoco_version": mujoco_ver,
+        "overall_closed_loop_status": overall_status,
+    }
+    return anchors, metadata
+
+
+def parse_diaper_changing_machines_docs(
+    home_fit: Any,
+    btp_rig: Any,
+    closed_loop: Any,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed combined validator for all three diaper-changing-machines documents."""
+    hf_anchors, hf_meta = parse_dcm_home_fit(home_fit)
+    btp_anchors, btp_meta = parse_dcm_btp_rig(btp_rig)
+    cl_anchors, cl_meta = parse_dcm_closed_loop_sim(closed_loop)
+    return {**hf_anchors, **btp_anchors, **cl_anchors}, {**hf_meta, **btp_meta, **cl_meta}

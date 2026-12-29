@@ -2236,3 +2236,158 @@ def test_milestone19_bioprint_gpu_studies_and_iris_wave29_validators(tmp_path: P
     assert iris_feed["errors"] == []
     assert iris_feed["verified_anchors"]["iris_bace_wave29_output_count"] == 4
     assert iris_feed["data"]["native_gate_cleared"] is False
+
+
+def test_milestone19_diaper_changing_machines_validator_and_live_feed(tmp_path: Path) -> None:
+    from hub.companion_validators import (
+        DCM_BASE_SAFETY_BOUNDARIES,
+        DCM_SAFETY_BOUNDARIES,
+        parse_dcm_btp_rig,
+        parse_dcm_closed_loop_sim,
+        parse_dcm_home_fit,
+        parse_diaper_changing_machines_docs,
+    )
+    from hub.feeds import compute_repo_feed
+
+    sb_ok = {
+        "simulation_only": True,
+        "physical_operation_authorized": False,
+        "manufacturing_release": False,
+        "human_review_required": True,
+        "ordinary_task_benchmarks_accepted_as_proof": False,
+    }
+    valid_hf = {
+        "schema": "diaper-changing-machines/home-fit/1",
+        "status_boundary": sb_ok,
+        "machines": [{"machine_id": f"m{i:02d}", "code": f"M{i:02d}"} for i in range(1, 15)],
+        "track_summary": {
+            "tier_a_automated_home": ["M02", "M05", "M06", "M11", "M12"],
+            "tier_a_zero_electronics_home": ["M08", "M14"],
+            "tier_b_conditional_home": ["M01", "M03", "M13"],
+            "tier_c_not_home_class": ["M04", "M07", "M09", "M10"],
+            "doorway_pass_count": 10,
+            "single_person_carryable_count": 3,
+            "home_stability_tested_count": 11,
+        },
+    }
+    valid_btp = {
+        "schema": "diaper-changing-machines/btp-test-rig-summary/1",
+        "mujoco_version": "4.1.0",
+        "status_boundary": sb_ok,
+        "simulation_rehearsal_only": True,
+        "hardware_status": "unmeasured",
+        "mujoco_virtual_rehearsals": {
+            "passed_checks": 30,
+            "total_checks": 30,
+            "simulation_rehearsal_only": True,
+            "hardware_status": "unmeasured",
+        },
+        "rig_cad_summary": {
+            "part_count": 76,
+            "subassembly_count": 6,
+            "floor_clip_count": 0,
+            "interference_count": 0,
+        },
+    }
+    valid_cl = {
+        "schema": "diaper-changing-machines/closed-loop-sim-summary/1",
+        "hardware_status": "unmeasured",
+        "mujoco_version": "4.1.0",
+        "overall_status": "pass",
+        "software_safety_reliance": False,
+        "bench_measurements": [],
+        "status_boundary": sb_ok,
+        "active_faults": {
+            "fault_stuck_blower_on": {"status": "pass"},
+            "fault_motor_stall": [{"status": "pass"}, {"status": "pass"}],
+        },
+    }
+
+    anchors, meta = parse_diaper_changing_machines_docs(valid_hf, valid_btp, valid_cl)
+    assert anchors == {
+        "dcm_btp_floor_clip_count": 0,
+        "dcm_btp_interference_count": 0,
+        "dcm_btp_rehearsal_passed": 30,
+        "dcm_btp_rehearsal_total": 30,
+        "dcm_btp_rig_part_count": 76,
+        "dcm_btp_rig_subassembly_count": 6,
+        "dcm_carryable_count": 3,
+        "dcm_closed_loop_fault_scenario_count": 3,
+        "dcm_doorway_pass_count": 10,
+        "dcm_machine_count": 14,
+        "dcm_stability_tested_count": 11,
+        "dcm_tier_a_automated_count": 5,
+        "dcm_tier_a_zero_elec_count": 2,
+        "dcm_tier_b_count": 3,
+        "dcm_tier_c_count": 4,
+    }
+    assert meta["mujoco_version"] == "4.1.0"
+    assert meta["overall_closed_loop_status"] == "pass"
+    assert DCM_BASE_SAFETY_BOUNDARIES["ordinary_task_benchmarks_accepted_as_proof"] is False
+    assert DCM_SAFETY_BOUNDARIES["simulation_rehearsal_only"] is True
+
+    # Fail-closed boundary mutations across all 3 parsers
+    for flag, bad_val in (
+        ("simulation_only", False),
+        ("physical_operation_authorized", True),
+        ("manufacturing_release", True),
+        ("human_review_required", False),
+        ("ordinary_task_benchmarks_accepted_as_proof", True),
+    ):
+        bad_sb = {**sb_ok, flag: bad_val}
+        with pytest.raises(ValueError):
+            parse_dcm_home_fit({**valid_hf, "status_boundary": bad_sb})
+        with pytest.raises(ValueError):
+            parse_dcm_btp_rig({**valid_btp, "status_boundary": bad_sb})
+        with pytest.raises(ValueError):
+            parse_dcm_closed_loop_sim({**valid_cl, "status_boundary": bad_sb})
+
+    with pytest.raises(ValueError):
+        parse_dcm_btp_rig({**valid_btp, "hardware_status": "measured"})
+    with pytest.raises(ValueError):
+        parse_dcm_btp_rig({**valid_btp, "simulation_rehearsal_only": False})
+    with pytest.raises(ValueError):
+        parse_dcm_btp_rig(
+            {
+                **valid_btp,
+                "mujoco_virtual_rehearsals": {**valid_btp["mujoco_virtual_rehearsals"], "passed_checks": 31},
+            }
+        )
+    with pytest.raises(ValueError):
+        parse_dcm_closed_loop_sim({**valid_cl, "bench_measurements": [{"n": 1}]})
+    with pytest.raises(ValueError):
+        parse_dcm_closed_loop_sim({**valid_cl, "software_safety_reliance": True})
+
+    # Live Hub feed parity
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    dcm_repo = init_temp_repo(
+        ws,
+        "diaper-changing-machines",
+        {
+            "machines/home-fit-summary.json": json.dumps(valid_hf),
+            "machines/btp-test-rig-summary.json": json.dumps(valid_btp),
+            "machines/closed-loop-sim-summary.json": json.dumps(valid_cl),
+        },
+    )
+    reg = validate_registry_data(
+        {
+            "schema": "living-settlement-hub/registry/1",
+            "repos": [
+                make_repo_spec(
+                    "diaper-changing-machines",
+                    hub_port=8710,
+                    zone_id="bio_wing",
+                    feed_adapter="diaper_changing_machines",
+                )
+            ],
+        },
+        workspace_dir=ws,
+    )
+    feed = compute_repo_feed(reg.by_id["diaper-changing-machines"], dcm_repo)
+    assert feed["errors"] == []
+    assert feed["verified_anchors"]["dcm_machine_count"] == 14
+    assert feed["verified_anchors"]["dcm_btp_rehearsal_passed"] == 30
+    assert feed["verified_anchors"]["dcm_closed_loop_fault_scenario_count"] == 3
+    assert feed["data"]["simulation_rehearsal_only"] is True
+    assert feed["data"]["hardware_status"] == "unmeasured"

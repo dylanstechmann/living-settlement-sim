@@ -141,6 +141,46 @@
       },
       "zone_id": "bioprinting_lab"
     },
+    "diaper-changing-machines": {
+      "source_commit_sha": "749e76157d378137f9d09d7c6102cfbb70e9acc3",
+      "source_files": {
+        "machines/btp-test-rig-summary.json": {
+          "source_bytes": 38550,
+          "source_sha256": "f366b97b447168c22b2bc2e82940202367e8a4fbb71953f48d686d7cb818167a"
+        },
+        "machines/closed-loop-sim-summary.json": {
+          "source_bytes": 14747,
+          "source_sha256": "989aa9b0247558066db9a7ec12edaef61b513417318b36783644698878b3304f"
+        },
+        "machines/home-fit-summary.json": {
+          "source_bytes": 45149,
+          "source_sha256": "02173206455251643f55e076e5fa2f718671917d490e290e5deb3d8577a4ed23"
+        }
+      },
+      "source_ref": "origin/main",
+      "source_repo": "diaper-changing-machines",
+      "summary_bytes": 2210,
+      "summary_relpath": "project/data/companions/diaper-changing-machines.summary.json",
+      "summary_sha256": "0594e44b840b2a968282ba9f1c11ec297b515ce44a17bb7fa3bb8683c00e14b9",
+      "verified_anchors": {
+        "dcm_btp_floor_clip_count": 0,
+        "dcm_btp_interference_count": 0,
+        "dcm_btp_rehearsal_passed": 30,
+        "dcm_btp_rehearsal_total": 30,
+        "dcm_btp_rig_part_count": 76,
+        "dcm_btp_rig_subassembly_count": 6,
+        "dcm_carryable_count": 3,
+        "dcm_closed_loop_fault_scenario_count": 9,
+        "dcm_doorway_pass_count": 10,
+        "dcm_machine_count": 14,
+        "dcm_stability_tested_count": 11,
+        "dcm_tier_a_automated_count": 5,
+        "dcm_tier_a_zero_elec_count": 2,
+        "dcm_tier_b_count": 3,
+        "dcm_tier_c_count": 4
+      },
+      "zone_id": "bio_wing"
+    },
     "dog-walk-potty-machines": {
       "source_commit_sha": "95044214c57402e4c9e024c46bc5871a2bf40efb",
       "source_files": {

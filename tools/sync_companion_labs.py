@@ -31,6 +31,7 @@ if str(REPO_ROOT) not in sys.path:
 from hub.companion_validators import (  # noqa: E402
     AWS_SAFETY_BOUNDARIES,
     BIOPRINT_GPU_SAFETY_BOUNDARIES,
+    DCM_SAFETY_BOUNDARIES,
     DWPM_SAFETY_BOUNDARIES,
     FMD_SAFETY_BOUNDARIES,
     GCA_REQUIRED_STATUS as GCA_REQUIRED_STATUS,
@@ -42,6 +43,7 @@ from hub.companion_validators import (  # noqa: E402
     is_printable_ascii as _is_printable_ascii,
     parse_aerial_workload_study_docs,
     parse_bioprinting_gpu_studies_manifest,
+    parse_diaper_changing_machines_docs,
     parse_dog_walk_potty_machines_docs,
     parse_follow_me_drone_docs,
     parse_geroscience_compound_atlas_catalog,
@@ -648,6 +650,21 @@ def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tupl
     return anchors, domain_summary
 
 
+def _extract_diaper_changing_machines(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    home_fit = docs["machines/home-fit-summary.json"]
+    btp_rig = docs["machines/btp-test-rig-summary.json"]
+    closed_loop = docs["machines/closed-loop-sim-summary.json"]
+    try:
+        anchors, meta = parse_diaper_changing_machines_docs(home_fit, btp_rig, closed_loop)
+    except ValueError as exc:
+        raise ValueError(f"diaper-changing-machines {exc}") from exc
+    domain_summary: dict[str, Any] = {
+        **meta,
+        "safety_boundaries": dict(DCM_SAFETY_BOUNDARIES),
+    }
+    return anchors, domain_summary
+
+
 ExtractorFn = Callable[[dict[str, dict[str, Any]]], tuple[dict[str, Any], dict[str, Any]]]
 
 COMPANION_SPECS: dict[str, dict[str, Any]] = {
@@ -760,6 +777,16 @@ COMPANION_SPECS: dict[str, dict[str, Any]] = {
             "site/research-catalog.json",
         ),
         "extractor": _extract_geroscience_compound_atlas,
+    },
+    "diaper-changing-machines": {
+        "default_ref": "origin/main",
+        "zone_id": "bio_wing",
+        "sources": (
+            "machines/home-fit-summary.json",
+            "machines/btp-test-rig-summary.json",
+            "machines/closed-loop-sim-summary.json",
+        ),
+        "extractor": _extract_diaper_changing_machines,
     },
 }
 

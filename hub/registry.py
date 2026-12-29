@@ -39,6 +39,7 @@ VALID_FEED_ADAPTERS = frozenset(
         "reversible_iris_color_change",
         "base_editing_hub",
         "anagen",
+        "diaper_changing_machines",
         "dog_walk_potty_machines",
         "unistem_course_simulators",
         "aerial_workload_study",
