@@ -92,7 +92,7 @@ jobs:
       - name: Test storm question routing in the browser worker and Python bridge
         run: node --test tools/test_dialogue_routes.cjs
 
-      - name: "Run Local Settlement Hub Python test suite (153 tests: aiohttp, worktrees, M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync/ledger, M12 showcase sync, M13/M14 companion expansion, M15 Hub JSON depth hardening & drone pin/feed, M16 Wave 16/GCA/anagen isolation, M17 Wave 18 uniStem, shared companion_validators/_sync_common consolidation & vendor xterm loads_bounded, lab proxy, xterm PTY, Windows launchers)"
+      - name: "Run Local Settlement Hub Python test suite (157 tests: aiohttp, worktrees, M9 artifacts/policies/spectator, M10 promotion, M11 multi-repo sync/ledger, M12 showcase sync, M13/M14 companion expansion, M15 Hub JSON depth hardening & drone pin/feed, M16 Wave 16/GCA/anagen isolation, M17 Wave 18 uniStem & shared companion_validators/_sync_common consolidation, M19 Wave 19 uniStem/Iris W29/bioprint GPU studies/diaper-changing-machines Pin #13 & feed parity, lab proxy, xterm PTY, Windows launchers)"
         run: uv run --no-project --with aiohttp --with pytest --with pytest-aiohttp pytest hub/tests -v
 
       - name: Cache pinned Godot 4.7.2-stable binary and export templates
@@ -136,10 +136,10 @@ jobs:
         timeout-minutes: 15
         run: node tools/verify_web.cjs --visual-sweep --dist dist/web
 
-      - name: "Run Playwright E2E verifier (iOS ST + COI Guard + Desktop MT + 1024px PBR + 26/29 AI-ingested Tier-1 GLBs + MuJoCo 4.1.0 WASM + M9-M18 Autonomy/Slots/save/7/12 Pinned Lab Cards/Orbital Storm)"
+      - name: "Run Playwright E2E verifier (iOS ST + COI Guard + Desktop MT + 1024px PBR + 26/29 AI-ingested Tier-1 GLBs + MuJoCo 4.1.0 WASM + M9-M19 Autonomy/Slots/save/7/13 Pinned Lab Cards/Orbital Storm)"
         run: node tools/verify_web.cjs --dist dist/web --shots-dir dist/web-verify-screenshots
 
-      - name: "Run Playwright Local Settlement Hub E2E verifier (COOP/COEP + cross-port iframe + worktree action + watcher + CLI xterm + M9-M17 Artifacts/Promotion/Sync/GCA & uniStem Feeds/Spectator)"
+      - name: "Run Playwright Local Settlement Hub E2E verifier (COOP/COEP + cross-port iframe + worktree action + watcher + CLI xterm + M9-M19 Artifacts/Promotion/Sync/GCA, uniStem & DCM Feeds/Spectator)"
         env:
           VERIFY_HUB_TIMEOUT_SCALE: "3"
         run: node tools/verify_hub.cjs --dist dist/web --shots-dir dist/web-verify-screenshots

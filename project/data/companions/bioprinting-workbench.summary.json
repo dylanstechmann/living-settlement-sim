@@ -1,6 +1,14 @@
 {
   "domain_summary": {
     "bundle_id": "settlement-007-virtual-cell-dry-run",
+    "gpu_studies_generated_at": "2026-12-28T19:30:33Z",
+    "gpu_studies_schema": "bioprinting-workbench/gpu-studies-manifest/1",
+    "gpu_study_ids": [
+      "monte-carlo-phase-atlas",
+      "oxygen-surrogate-weights",
+      "pde-convergence-atlas",
+      "vascular-topologies"
+    ],
     "hypothesis_ids": [
       "vc-hyp-scaffold-stress-perturbation",
       "vc-hyp-spatial-vascular-spacing"
@@ -11,13 +19,20 @@
       "claimsPrintability": false,
       "claimsTissueViability": false,
       "clinicalOrSurgicalRelease": false,
-      "publicationReviewStatus": "not-approved"
+      "not_independently_scientifically_reviewed": true,
+      "not_wet_lab_validated": true,
+      "publicationReviewStatus": "not-approved",
+      "synthetic_in_silico_gpu_study": true
     },
     "schema": "bioprinting-workbench/research-exchange/1"
   },
   "schema": "living-settlement-sim/companion-lab-summary/1",
-  "source_commit_sha": "e0868a5fb59716db6402ed48d7c44381ed7742f5",
+  "source_commit_sha": "24ed66da8817826a6060f9084cc2dbf2ce15683f",
   "source_files": {
+    "assets/gpu-studies/manifest.json": {
+      "source_bytes": 2169,
+      "source_sha256": "217cb09f331a67405f83a700851beab114b590b691ff11d16a3a128864ee2304"
+    },
     "examples/settlement-007/virtual-cell-exchange/bundle.json": {
       "source_bytes": 14443,
       "source_sha256": "3cff6b67dd222241d83042abe0577b2b644e0b4b9e0526278742db9d190d838e"
@@ -28,6 +43,9 @@
   "verified_anchors": {
     "bioprint_exchange_artifact_count": 4,
     "bioprint_exchange_query_count": 2,
+    "bioprint_gpu_study_count": 4,
+    "bioprint_gpu_study_max_bytes": 262144,
+    "bioprint_gpu_study_total_bytes": 129846,
     "bioprint_hypothesis_count": 2
   },
   "zone_id": "bioprinting_lab"

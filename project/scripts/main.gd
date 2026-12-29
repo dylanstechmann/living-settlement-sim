@@ -3449,7 +3449,7 @@ func invoke_bridge_method(method_name: String, args: Array = []) -> Variant:
 				elif not sim.is_weather_sequence_allowed(seq_id):
 					seq_res["error"] = "incompatible_biome"
 					seq_res["biome_id"] = sim.biome_id
-					seq_res["required_biome"] = str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(seq_id, ""))
+					seq_res["required_biome"] = sim.weather.get_required_biome(seq_id)
 				else:
 					seq_res["error"] = "sequence_start_failed"
 			result = seq_res

@@ -77,6 +77,13 @@ def test_default_registry_loads_all_17_repos_cleanly() -> None:
     assert gca.ui.hub_port == 8706
     assert "no human administration" in gca.description.lower()
 
+    dcm = reg.by_id["diaper-changing-machines"]
+    assert dcm.zone_id == "bio_wing"
+    assert dcm.feed_adapter == "diaper_changing_machines"
+    assert dcm.ui.hub_port == 8710
+    assert "simulation only" in dcm.description.lower()
+    assert "unmeasured" in dcm.description.lower()
+
     aws = reg.by_id["aerial-workload-study"]
     assert aws.zone_id == "drone_lab"
     assert aws.feed_adapter == "aerial_workload_study"

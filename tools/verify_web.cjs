@@ -3470,25 +3470,25 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
     await page.evaluate(() => window.__LIVING_SETTLEMENT__.setQuality('medium'));
     await waitFrames(page, 200);
 
-    // 14. Milestone 14-17 Offline Pinned-Lab Evidence Cards & LabWorkbenchPanel Offline Summary
+    // 14. Milestone 14-19 Offline Pinned-Lab Evidence Cards & LabWorkbenchPanel Offline Summary
     const pinnedSnap = await page.evaluate(() => window.__LIVING_SETTLEMENT__.getPinnedEvidenceSummary());
     assert(
       pinnedSnap &&
-        pinnedSnap.pinnedLabCount === 12 &&
-        pinnedSnap.cardCount === 5 &&
+        pinnedSnap.pinnedLabCount === 13 &&
+        pinnedSnap.cardCount === 6 &&
         pinnedSnap.allCardsPopulated === true &&
         pinnedSnap.allCardsPureAscii === true &&
         pinnedSnap.allCardsResolved === true &&
         pinnedSnap.workbenchHeaderMatchesPinnedCount === true &&
         typeof pinnedSnap.workbenchHeader === 'string' &&
-        pinnedSnap.workbenchHeader.includes('12 PINNED LABS') &&
+        pinnedSnap.workbenchHeader.includes('13 PINNED LABS') &&
         pinnedSnap.workbenchSummaryNonEmpty === true &&
         pinnedSnap.workbenchSummaryPureAscii === true &&
         pinnedSnap.workbenchSummaryHasUnpinnedFallback === false,
       `Pass C: getPinnedEvidenceSummary() verification failed: ${JSON.stringify(pinnedSnap)}`
     );
     const requiredCardSubstrings = {
-      BioprintPinnedEvidenceLabel: ['bioprinting-workbench'],
+      BioprintPinnedEvidenceLabel: ['bioprinting-workbench', '4 synthetic GPU studies'],
       RegenPinnedEvidenceLabel: ['regen-workbench', 'anagen'],
       WombPinnedEvidenceLabel: [
         'artificial-womb-models',
@@ -3498,11 +3498,18 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         '28 records',
         'human_admin: false',
       ],
+      DiaperPinnedEvidenceLabel: [
+        'diaper-changing-machines',
+        '14 concepts (M01-M14)',
+        '30/30 MuJoCo 4.1.0 BTP test-rig rehearsals',
+        'hardware_status: unmeasured',
+        'simulation_only: true',
+      ],
       AnimalPenPinnedLabel: ['dog-walk-potty-machines'],
       SatDeskPinnedLabel: [
         'uniStemCourseSimulators',
-        '22 degree tracks (4 mission, 18 discipline)',
-        '98 mapped courses',
+        '24 degree tracks (4 mission, 20 discipline)',
+        '102 mapped courses',
         'aerial-workload-study',
         'follow-me-drone-agent',
       ],
@@ -3536,6 +3543,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       ['bio_labs', 'bioprinting', 0],
       ['bio_labs', 'regen', 1],
       ['bio_labs', 'womb', 2],
+      ['bio_labs', 'diaper', 3],
     ]) {
       const openedTab = await page.evaluate(
         ([p, t]) => window.__LIVING_SETTLEMENT__.openPanel(p, t),

@@ -562,11 +562,12 @@ async function main() {
       cliLabPort,
       gcaLabPort,
       unistemLabPort,
+      dcmLabPort,
       spectatorHubPort,
       spectatorLabPort,
-    ] = await allocateFreePorts(7);
+    ] = await allocateFreePorts(8);
 
-    // Create 4 fresh temporary git repos strictly inside os.tmpdir() (NEVER touching sibling repos).
+    // Create 5 fresh temporary git repos strictly inside os.tmpdir() (NEVER touching sibling repos).
     const staticRepoDir = initTempGitRepo(tmpWs, 'demo-static-lab', {
       'README.md': '# Demo Static Lab\n\nTemporary E2E repository.\n',
       'site/index.html':
@@ -675,6 +676,91 @@ async function main() {
         ) + '\n',
     });
 
+    initTempGitRepo(tmpWs, 'diaper-changing-machines', {
+      'README.md': '# Temporary diaper-changing-machines E2E Fixture\n',
+      'machines/home-fit-summary.json':
+        JSON.stringify(
+          {
+            schema: 'diaper-changing-machines/home-fit/1',
+            status_boundary: {
+              simulation_only: true,
+              physical_operation_authorized: false,
+              manufacturing_release: false,
+              human_review_required: true,
+              ordinary_task_benchmarks_accepted_as_proof: false,
+            },
+            machines: Array.from({ length: 14 }, (_, idx) => ({
+              code: `M${String(idx + 1).padStart(2, '0')}`,
+            })),
+            track_summary: {
+              tier_a_automated_home: ['M01', 'M02', 'M03', 'M04', 'M05'],
+              tier_a_zero_electronics_home: ['M06', 'M07'],
+              tier_b_conditional_home: ['M08', 'M09', 'M10'],
+              tier_c_not_home_class: ['M11', 'M12', 'M13', 'M14'],
+              doorway_pass_count: 10,
+              single_person_carryable_count: 3,
+              home_stability_tested_count: 11,
+            },
+          },
+          null,
+          2
+        ) + '\n',
+      'machines/btp-test-rig-summary.json':
+        JSON.stringify(
+          {
+            schema: 'diaper-changing-machines/btp-test-rig-summary/1',
+            status_boundary: {
+              simulation_only: true,
+              physical_operation_authorized: false,
+              manufacturing_release: false,
+              human_review_required: true,
+              ordinary_task_benchmarks_accepted_as_proof: false,
+            },
+            hardware_status: 'unmeasured',
+            simulation_rehearsal_only: true,
+            mujoco_version: '4.1.0',
+            mujoco_virtual_rehearsals: {
+              simulation_rehearsal_only: true,
+              hardware_status: 'unmeasured',
+              passed_checks: 30,
+              total_checks: 30,
+            },
+            rig_cad_summary: {
+              part_count: 76,
+              subassembly_count: 6,
+              floor_clip_count: 0,
+              interference_count: 0,
+            },
+          },
+          null,
+          2
+        ) + '\n',
+      'machines/closed-loop-sim-summary.json':
+        JSON.stringify(
+          {
+            schema: 'diaper-changing-machines/closed-loop-sim-summary/1',
+            status_boundary: {
+              simulation_only: true,
+              physical_operation_authorized: false,
+              manufacturing_release: false,
+              human_review_required: true,
+              ordinary_task_benchmarks_accepted_as_proof: false,
+            },
+            hardware_status: 'unmeasured',
+            software_safety_reliance: false,
+            bench_measurements: [],
+            mujoco_version: '4.1.0',
+            overall_status: 'pass',
+            active_faults: {
+              fault_stuck_blower_on: { passed: true },
+              fault_motor_stall: Array.from({ length: 8 }, (_, idx) => ({ id: `m${idx}` })),
+            },
+          },
+          null,
+          2
+        ) + '\n',
+    });
+
     const registryDoc = {
       schema: 'living-settlement-hub/registry/1',
       repos: [
@@ -750,6 +836,19 @@ async function main() {
           },
           actions: [],
         },
+        {
+          id: 'diaper-changing-machines',
+          title: 'Diaper-Changing Machines (E2E Fixture)',
+          rel_path: 'diaper-changing-machines',
+          zone_id: 'bio_wing',
+          description: 'Temporary isolated diaper-changing-machines fixture for live HTTP feed and sync-status verification.',
+          feed_adapter: 'diaper_changing_machines',
+          ui: {
+            kind: 'cli',
+            hub_port: dcmLabPort,
+          },
+          actions: [],
+        },
       ],
     };
     fs.writeFileSync(tmpReg, JSON.stringify(registryDoc, null, 2) + '\n', 'utf8');
@@ -797,11 +896,13 @@ async function main() {
       `http://127.0.0.1:${cliLabPort}`,
       `http://127.0.0.1:${gcaLabPort}`,
       `http://127.0.0.1:${unistemLabPort}`,
+      `http://127.0.0.1:${dcmLabPort}`,
       `ws://127.0.0.1:${hubPort}`,
       `ws://127.0.0.1:${staticLabPort}`,
       `ws://127.0.0.1:${cliLabPort}`,
       `ws://127.0.0.1:${gcaLabPort}`,
       `ws://127.0.0.1:${unistemLabPort}`,
+      `ws://127.0.0.1:${dcmLabPort}`,
     ];
 
     browser = await pw.chromium.launch({
@@ -897,7 +998,7 @@ async function main() {
         const s = window.__LIVING_SETTLEMENT__;
         const h = window.__LIVING_SETTLEMENT_HUB__;
         if (!s || !s.ready || !h) return null;
-        if (s.hubState !== 'connected' || s.hubRepoCount !== 4 || Number(s.hubLiveAnchors) !== 10) return null;
+        if (s.hubState !== 'connected' || s.hubRepoCount !== 5 || Number(s.hubLiveAnchors) !== 25) return null;
         return {
           crossOriginIsolated: Boolean(window.crossOriginIsolated),
           bootMode: window.__LIVING_SETTLEMENT_BOOT__ ? window.__LIVING_SETTLEMENT_BOOT__.mode : '',
@@ -908,11 +1009,11 @@ async function main() {
       },
       null,
       scaleTimeout(opts.timeoutMs),
-      'post-reload Godot ready + hubState === connected + hubRepoCount === 4 + hubLiveAnchors === 10'
+      'post-reload Godot ready + hubState === connected + hubRepoCount === 5 + hubLiveAnchors === 25'
     );
     assert(bootCheck.crossOriginIsolated === true, 'window.crossOriginIsolated must remain true');
     assert(bootCheck.bootMode === 'mt', `expected MT boot under hub COOP/COEP, got ${bootCheck.bootMode}`);
-    assert(bootCheck.hubLiveAnchors === 10, `expected 10 live GCA+uniStem anchors in Godot, got ${bootCheck.hubLiveAnchors}`);
+    assert(bootCheck.hubLiveAnchors === 25, `expected 25 live GCA+uniStem+DCM anchors in Godot, got ${bootCheck.hubLiveAnchors}`);
 
     // Open demo-static-lab workbench overlay
     const openRes = await page.evaluate(() =>
@@ -1292,9 +1393,9 @@ async function main() {
       `user checkout mutated by M10 promote (head ${userHeadBeforePromote} -> ${userHeadAfterPromote}, status=${userStatusAfterPromote})`
     );
 
-    // Milestone 11 & 17 Hub Sync Status, Ledger, /api/sync-status, /api/promotions, /api/saves & Live GCA/uniStem Feeds
+    // Milestone 11, 17 & 19 Hub Sync Status, Ledger, /api/sync-status, /api/promotions, /api/saves & Live GCA/uniStem/DCM Feeds
     const m11Apis = await page.evaluate(async () => {
-      const [rSync, rPromos, rSaves, rGcaFeed, rUniFeed] = await Promise.all([
+      const [rSync, rPromos, rSaves, rGcaFeed, rUniFeed, rDcmFeed] = await Promise.all([
         fetch('/api/sync-status', { credentials: 'same-origin', headers: { Accept: 'application/json' } }),
         fetch('/api/promotions?limit=20', { credentials: 'same-origin', headers: { Accept: 'application/json' } }),
         fetch('/api/saves', { credentials: 'same-origin', headers: { Accept: 'application/json' } }),
@@ -1303,6 +1404,10 @@ async function main() {
           headers: { Accept: 'application/json' },
         }),
         fetch('/api/repos/uniStemCourseSimulators/feed', {
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        }),
+        fetch('/api/repos/diaper-changing-machines/feed', {
           credentials: 'same-origin',
           headers: { Accept: 'application/json' },
         }),
@@ -1318,6 +1423,8 @@ async function main() {
         gcaFeedBody: await rGcaFeed.json(),
         uniFeedStatus: rUniFeed.status,
         uniFeedBody: await rUniFeed.json(),
+        dcmFeedStatus: rDcmFeed.status,
+        dcmFeedBody: await rDcmFeed.json(),
       };
     });
     assert(
@@ -1325,12 +1432,13 @@ async function main() {
         m11Apis.syncBody &&
         m11Apis.syncBody.ok === true &&
         Array.isArray(m11Apis.syncBody.repos) &&
-        m11Apis.syncBody.repos.length === 4 &&
+        m11Apis.syncBody.repos.length === 5 &&
         m11Apis.syncBody.repos.some((r) => r && r.repo_id === 'geroscience-compound-atlas' && r.pinned === true) &&
         m11Apis.syncBody.repos.some((r) => r && r.repo_id === 'uniStemCourseSimulators' && r.pinned === true) &&
+        m11Apis.syncBody.repos.some((r) => r && r.repo_id === 'diaper-changing-machines' && r.pinned === true) &&
         m11Apis.syncBody.summary &&
         Number(m11Apis.syncBody.summary.total_promotions) >= 1,
-      `M11/M17 GET /api/sync-status failed: ${JSON.stringify(m11Apis.syncBody)}`
+      `M11/M19 GET /api/sync-status failed: ${JSON.stringify(m11Apis.syncBody)}`
     );
     assert(
       m11Apis.gcaFeedStatus === 200 &&
@@ -1370,6 +1478,24 @@ async function main() {
       `M17 GET /api/repos/uniStemCourseSimulators/feed failed: ${JSON.stringify(m11Apis.uniFeedBody)}`
     );
     assert(
+      m11Apis.dcmFeedStatus === 200 &&
+        m11Apis.dcmFeedBody &&
+        m11Apis.dcmFeedBody.available === true &&
+        Array.isArray(m11Apis.dcmFeedBody.errors) &&
+        m11Apis.dcmFeedBody.errors.length === 0 &&
+        m11Apis.dcmFeedBody.verified_anchors &&
+        m11Apis.dcmFeedBody.verified_anchors.dcm_machine_count === 14 &&
+        m11Apis.dcmFeedBody.verified_anchors.dcm_btp_rehearsal_passed === 30 &&
+        m11Apis.dcmFeedBody.verified_anchors.dcm_btp_rehearsal_total === 30 &&
+        m11Apis.dcmFeedBody.verified_anchors.dcm_closed_loop_fault_scenario_count === 9 &&
+        m11Apis.dcmFeedBody.data &&
+        m11Apis.dcmFeedBody.data.hardware_status === 'unmeasured' &&
+        m11Apis.dcmFeedBody.data.simulation_only === true &&
+        m11Apis.dcmFeedBody.data.physical_operation_authorized === false &&
+        m11Apis.dcmFeedBody.data.manufacturing_release === false,
+      `M19 GET /api/repos/diaper-changing-machines/feed failed: ${JSON.stringify(m11Apis.dcmFeedBody)}`
+    );
+    assert(
       m11Apis.promosStatus === 200 &&
         m11Apis.promosBody &&
         m11Apis.promosBody.ok === true &&
@@ -1398,9 +1524,10 @@ async function main() {
           Boolean(p) &&
           window.getComputedStyle(p).display !== 'none' &&
           Boolean(tb) &&
-          tb.querySelectorAll('tr').length === 4 &&
+          tb.querySelectorAll('tr').length === 5 &&
           tb.textContent.includes('geroscience-compound-atlas') &&
           tb.textContent.includes('uniStemCourseSimulators') &&
+          tb.textContent.includes('diaper-changing-machines') &&
           Boolean(lb) &&
           lb.textContent.includes('e2e-m10-promo-001')
         );
@@ -1605,6 +1732,10 @@ async function main() {
         unistemDegreeTrackCount: m11Apis.uniFeedBody.verified_anchors.unistem_degree_track_count,
         unistemMappedCourseCount: m11Apis.uniFeedBody.verified_anchors.unistem_mapped_course_count,
         unistemTrackGroups: m11Apis.uniFeedBody.data.track_group_counts,
+        dcmFeedStatus: m11Apis.dcmFeedStatus,
+        dcmMachineCount: m11Apis.dcmFeedBody.verified_anchors.dcm_machine_count,
+        dcmBtpRehearsalPassed: m11Apis.dcmFeedBody.verified_anchors.dcm_btp_rehearsal_passed,
+        dcmHardwareStatus: m11Apis.dcmFeedBody.data.hardware_status,
       },
       screenshots: {
         staticLab: shot1Stats,

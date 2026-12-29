@@ -4,6 +4,7 @@
     "degree_track_ids": [
       "track-applied-mathematics-quantitative-modeling",
       "track-autonomous-labs-robotics",
+      "track-bioanalytical-proteomics-cryopreservation",
       "track-biomedical-engineering",
       "track-biomedical-imaging-quantitative-diagnostics",
       "track-chemical-bioprocess-materials-engineering",
@@ -20,6 +21,7 @@
       "track-molecular-drug-discovery-pharmacology",
       "track-nuclear-engineering-radiation-systems",
       "track-physics-optics-applied-biophysics",
+      "track-plasma-fusion-vacuum-cryogenic-engineering",
       "track-regenerative-medicine-bioengineering",
       "track-semiconductors-photonics-microsystems",
       "track-synthetic-biology-biomanufacturing",
@@ -34,6 +36,7 @@
       "geroscience-aging",
       "jhu-regenerative-stem-cell-prerequisites",
       "mechanical-engineering-robotics",
+      "nuclear-plasma-radiation-systems",
       "science-mathematics-foundation",
       "tissue-regenerative-medicine"
     ],
@@ -42,25 +45,25 @@
       "non_credential_planning_only": true
     },
     "track_group_counts": {
-      "discipline": 18,
+      "discipline": 20,
       "mission": 4
     }
   },
   "schema": "living-settlement-sim/companion-lab-summary/1",
-  "source_commit_sha": "12942c0516f122e9553c7b51d96d3d2c7655ded8",
+  "source_commit_sha": "27f1431916224b870aafd4cfd9f90d085b09f5c7",
   "source_files": {
     "content/curriculum-map.json": {
-      "source_bytes": 117957,
-      "source_sha256": "87da06668d0c8e7d4bed5a132bd404a002c576928642d8fe009431e6d0a16009"
+      "source_bytes": 133592,
+      "source_sha256": "ec6beeef52a8e9ec0399d71416c32db1ef786f4e6680465e339bbefa3468a699"
     }
   },
   "source_ref": "origin/main",
   "source_repo": "uniStemCourseSimulators",
   "verified_anchors": {
     "unistem_alignment_map_count": 1,
-    "unistem_degree_track_count": 22,
-    "unistem_mapped_course_count": 98,
-    "unistem_pathway_count": 10
+    "unistem_degree_track_count": 24,
+    "unistem_mapped_course_count": 102,
+    "unistem_pathway_count": 11
   },
   "zone_id": "satellite_desk"
 }

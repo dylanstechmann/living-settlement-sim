@@ -418,11 +418,11 @@
     },
     {
       "id": "diaper-changing-machines",
-      "title": "Diaper-Changing Machines (M01-M10)",
+      "title": "Diaper-Changing Machines (M01-M14)",
       "rel_path": "diaper-changing-machines",
       "zone_id": "bio_wing",
-      "description": "Automated diaper-changing gantry concept studies and M01 mechanical CAD fixtures.",
-      "feed_adapter": "generic",
+      "description": "Personal hobby AI-assisted non-humanoid diaper-changing machine concept studies (M01-M14), Home-Fit scorecards, MuJoCo 4.1.0 BTP test-rig virtual rehearsals, and closed-loop fault simulations (hardware unmeasured, simulation only, no physical or pediatric authorization).",
+      "feed_adapter": "diaper_changing_machines",
       "ui": {
         "kind": "cli",
         "hub_port": 8710
@@ -548,7 +548,7 @@
       "title": "Reversible Iris Color Change",
       "rel_path": "reversible-iris-color-change",
       "zone_id": "bio_wing",
-      "description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (Waves 1-24: coupled PK-optics, LHS/PRCC uncertainty, structural stress, MST cross-source, washout identifiability, BACE2/PMEL compound triage & assay readiness, and live GitHub Pages / offline HTML explorer).",
+      "description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (coupled PK-optics, LHS/PRCC uncertainty, structural stress, MST cross-source, washout identifiability, BACE2/PMEL compound triage, assay readiness & native-recognition audit receipts, and live GitHub Pages / offline HTML explorer).",
       "feed_adapter": "reversible_iris_color_change",
       "ui": {
         "kind": "static",

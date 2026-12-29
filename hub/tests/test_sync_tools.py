@@ -17,6 +17,7 @@ from hub.tests.conftest import (
     commit_file,
     git_run,
     init_temp_repo,
+    make_diaper_changing_machines_fixture_files,
     make_follow_me_drone_fixture_files,
     make_geroscience_compound_atlas_fixture_files,
 )
@@ -636,7 +637,7 @@ def _create_bare_companion_remotes(tmp_path: Path, *, include_iris_stress: bool 
             )
             + "\n",
         },
-        branch="agy/settlement-007",
+        branch="main",
     )
 
     work_repos["regen-workbench"] = init_temp_repo(
@@ -887,6 +888,13 @@ def _create_bare_companion_remotes(tmp_path: Path, *, include_iris_stress: bool 
         branch="main",
     )
 
+    work_repos["diaper-changing-machines"] = init_temp_repo(
+        work_root,
+        "diaper-changing-machines",
+        make_diaper_changing_machines_fixture_files(),
+        branch="main",
+    )
+
     for rid, wpath in work_repos.items():
         bare_path = remotes_dir / f"{rid}.git"
         subprocess.run(["git", "clone", "--bare", str(wpath), str(bare_path)], check=True, capture_output=True)
@@ -1124,6 +1132,7 @@ def test_sync_companion_labs_ci_gate_keep_pin_on_skip_and_integration_pulse(
         "anagen",
         "artificial-womb-models",
         "bioprinting-workbench",
+        "diaper-changing-machines",
         "dog-walk-potty-machines",
         "follow-me-drone-agent",
         "geroscience-compound-atlas",
@@ -1361,7 +1370,7 @@ def test_partial_repo_sync_completeness_stale_key_pruning_and_include_humanoid_p
     )
     assert rc == 0 and report["ok"] is True
     assert report["include_humanoid"] is True
-    assert report["counts"]["total"] == 12
+    assert report["counts"]["total"] == 13
     assert "humanoid-robotics" in report["groups"]["advanced"]
 
     # 3. Stale/retired repo keys in companion-labs-pin.json are pruned during pulse rather than breaking --check.
@@ -1647,8 +1656,9 @@ def test_companion_specs_default_refs_track_main_for_merged_labs() -> None:
     assert sync_companion_labs.COMPANION_SPECS["aerial-workload-study"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["follow-me-drone-agent"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["geroscience-compound-atlas"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["diaper-changing-machines"]["default_ref"] == "origin/main"
+    assert sync_companion_labs.COMPANION_SPECS["anagen"]["default_ref"] == "origin/main"
     assert sync_companion_labs.COMPANION_SPECS["regen-workbench"]["default_ref"] == "origin/agy/settlement-007"
-    assert sync_companion_labs.COMPANION_SPECS["anagen"]["default_ref"] == "origin/agy/settlement-007"
 
 
 def test_sync_companion_labs_artificial_womb_d29_and_dog_walk_potty_machines_fail_closed(tmp_path: Path) -> None:
@@ -2546,7 +2556,7 @@ def test_sync_companion_labs_geroscience_compound_atlas_and_anagen_isolation(tmp
     (anagen_work / vdphl_rel).write_text(json.dumps(vdphl_doc, indent=2) + "\n", encoding="utf-8")
     git_run(anagen_work, "add", vdphl_rel)
     git_run(anagen_work, "commit", "-m", "forbidden anagen cross-atlas ref")
-    git_run(anagen_work, "push", "origin", "agy/settlement-007")
+    git_run(anagen_work, "push", "origin", "main")
     assert (
         sync_companion_labs.run_sync(
             absent_ws,
@@ -2693,20 +2703,22 @@ def test_sync_tools_share_common_git_file_primitives_and_unistem_wave18_pin(tmp_
     )
     assert _sync_common.read_git_blob(bare_3, expected_sha, "hello.txt") == b"ok\n"
 
-    # Verify checked-in uniStemCourseSimulators Wave 18 summary pin
+    # Verify checked-in uniStemCourseSimulators Wave 19 summary pin
     uni_sum_path = _sync_common.REPO_ROOT / "project" / "data" / "companions" / "uniStemCourseSimulators.summary.json"
     uni_sum = json.loads(uni_sum_path.read_text(encoding="ascii"))
     va = uni_sum["verified_anchors"]
     ds = uni_sum["domain_summary"]
-    assert va["unistem_degree_track_count"] == 22
-    assert va["unistem_pathway_count"] == 10
+    assert va["unistem_degree_track_count"] == 24
+    assert va["unistem_pathway_count"] == 11
     assert va["unistem_alignment_map_count"] == 1
-    assert va["unistem_mapped_course_count"] == 98
-    assert ds["track_group_counts"] == {"discipline": 18, "mission": 4}
+    assert va["unistem_mapped_course_count"] == 102
+    assert ds["track_group_counts"] == {"discipline": 20, "mission": 4}
     assert "track-semiconductors-photonics-microsystems" in ds["degree_track_ids"]
     assert "track-water-environmental-regenerative-infrastructure" in ds["degree_track_ids"]
     assert "track-biomedical-imaging-quantitative-diagnostics" in ds["degree_track_ids"]
     assert "track-geroscience-epigenetics-longevity-systems" in ds["degree_track_ids"]
+    assert "track-bioanalytical-proteomics-cryopreservation" in ds["degree_track_ids"]
+    assert "track-plasma-fusion-vacuum-cryogenic-engineering" in ds["degree_track_ids"]
     assert ds["safety_boundaries"] == {
         "academic_credit_or_equivalency_claimed": False,
         "non_credential_planning_only": True,
@@ -2940,4 +2952,172 @@ def test_sync_common_security_timeout_redaction_and_unistem_wave18_run_sync(
         )
         == 0
     )
+
+
+def test_sync_companion_labs_diaper_changing_machines_pin_and_fail_closed(tmp_path: Path) -> None:
+    remotes_dir, work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=True)
+    absent_ws = tmp_path / "absent-ws"
+    dest = tmp_path / "sim-dest"
+    dest.mkdir()
+
+    assert sync_companion_labs.run_sync(absent_ws, dest_root=dest, remote=True, remote_base=str(remotes_dir)) == 0
+    assert sync_companion_labs.run_check(absent_ws, explicit_workspace=False, offline=True, dest_root=dest) == 0
+
+    dcm_sum = json.loads(
+        (dest / "project/data/companions/diaper-changing-machines.summary.json").read_text(encoding="ascii")
+    )
+    assert dcm_sum["zone_id"] == "bio_wing"
+    assert dcm_sum["verified_anchors"]["dcm_machine_count"] == 14
+    assert dcm_sum["verified_anchors"]["dcm_tier_a_automated_count"] == 5
+    assert dcm_sum["verified_anchors"]["dcm_tier_a_zero_elec_count"] == 2
+    assert dcm_sum["verified_anchors"]["dcm_btp_rehearsal_passed"] == 30
+    assert dcm_sum["verified_anchors"]["dcm_btp_rehearsal_total"] == 30
+    assert dcm_sum["verified_anchors"]["dcm_closed_loop_fault_scenario_count"] == 9
+    assert dcm_sum["domain_summary"]["mujoco_version"] == "4.1.0"
+    assert dcm_sum["domain_summary"]["safety_boundaries"]["hardware_status"] == "unmeasured"
+    assert dcm_sum["domain_summary"]["safety_boundaries"]["simulation_only"] is True
+    assert dcm_sum["domain_summary"]["safety_boundaries"]["physical_operation_authorized"] is False
+
+    # Mutated safety boundaries on diaper-changing-machines must fail closed during remote sync
+    dcm_work = work_repos["diaper-changing-machines"]
+    base_files = make_diaper_changing_machines_fixture_files()
+    bad_mutations = [
+        ("machines/home-fit-summary.json", '"ordinary_task_benchmarks_accepted_as_proof": false', '"ordinary_task_benchmarks_accepted_as_proof": true'),
+        ("machines/btp-test-rig-summary.json", '"hardware_status": "unmeasured"', '"hardware_status": "measured"'),
+        ("machines/btp-test-rig-summary.json", '"simulation_rehearsal_only": true', '"simulation_rehearsal_only": false'),
+        ("machines/btp-test-rig-summary.json", '"passed_checks": 30', '"passed_checks": 31'),
+        ("machines/closed-loop-sim-summary.json", '"software_safety_reliance": false', '"software_safety_reliance": true'),
+    ]
+    for rel_path, old_s, new_s in bad_mutations:
+        orig_text = base_files[rel_path]
+        assert old_s in orig_text
+        commit_file(dcm_work, rel_path, orig_text.replace(old_s, new_s, 1), f"bad mutation {rel_path}")
+        git_run(dcm_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["diaper-changing-machines"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
+        # Restore valid content before testing next mutation
+        commit_file(dcm_work, rel_path, orig_text, f"restore {rel_path}")
+        git_run(dcm_work, "push", "origin", "main")
+
+    # Checked-in offline diaper-changing-machines pin matches Milestone 19 expectations
+    checked_in_dcm = json.loads(
+        (sync_companion_labs.REPO_ROOT / "project/data/companions/diaper-changing-machines.summary.json").read_text(
+            encoding="ascii"
+        )
+    )
+    assert checked_in_dcm["verified_anchors"]["dcm_machine_count"] == 14
+    assert checked_in_dcm["verified_anchors"]["dcm_btp_rehearsal_passed"] == 30
+    assert checked_in_dcm["verified_anchors"]["dcm_btp_rehearsal_total"] == 30
+    assert checked_in_dcm["verified_anchors"]["dcm_closed_loop_fault_scenario_count"] == 9
+    assert checked_in_dcm["domain_summary"]["safety_boundaries"]["hardware_status"] == "unmeasured"
+
+
+def test_sync_companion_labs_bioprint_gpu_studies_and_iris_wave29_optional_sync_and_fail_closed(
+    tmp_path: Path,
+) -> None:
+    remotes_dir, work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=True)
+    absent_ws = tmp_path / "absent-ws"
+    dest = tmp_path / "sim-dest"
+    dest.mkdir()
+
+    valid_gpu = {
+        "schema": "bioprinting-workbench/gpu-studies-manifest/1",
+        "generatedAt": "2026-12-28T00:00:00Z",
+        "synthetic_in_silico_gpu_study": True,
+        "not_wet_lab_validated": True,
+        "not_independently_scientifically_reviewed": True,
+        "totalBytes": 30000,
+        "maxTotalBytes": 262144,
+        "artifacts": [
+            {
+                "id": "study-a",
+                "schema": "bioprinting-workbench/gpu-study/1",
+                "bytes": 30000,
+                "maxBytes": 65536,
+                "sha256": "a" * 64,
+            }
+        ],
+    }
+    valid_w29 = {
+        "schema": "reversible-iris-color-change/bace-wave29-receipt/1",
+        "wave": 29,
+        "output_count": 8,
+        "claims": {
+            "candidate_promotion_allowed": False,
+            "colab_allowed": False,
+            "distance_contacts_are_not_hbond_validation": True,
+            "docking_executed": False,
+            "native_gate_cleared": False,
+        },
+        "flags": {
+            "candidate_promotion_allowed": False,
+            "colab_allowed": False,
+            "docking_executed": False,
+            "native_gate_cleared": False,
+        },
+    }
+    bp_work = work_repos["bioprinting-workbench"]
+    iris_work = work_repos["reversible-iris-color-change"]
+    commit_file(bp_work, sync_companion_labs.BIOPRINT_GPU_STUDIES_MANIFEST_REL, json.dumps(valid_gpu) + "\n", "add gpu")
+    git_run(bp_work, "push", "origin", "main")
+    commit_file(iris_work, sync_companion_labs.IRIS_BACE_WAVE29_RECEIPT_REL, json.dumps(valid_w29) + "\n", "add w29")
+    git_run(iris_work, "push", "origin", "main")
+
+    assert sync_companion_labs.run_sync(absent_ws, dest_root=dest, remote=True, remote_base=str(remotes_dir)) == 0
+    assert sync_companion_labs.run_check(absent_ws, explicit_workspace=False, offline=True, dest_root=dest) == 0
+
+    bp_sum = json.loads((dest / "project/data/companions/bioprinting-workbench.summary.json").read_text(encoding="ascii"))
+    assert bp_sum["verified_anchors"]["bioprint_gpu_study_count"] == 1
+    assert bp_sum["domain_summary"]["safety_boundaries"]["not_wet_lab_validated"] is True
+    assert sync_companion_labs.BIOPRINT_GPU_STUDIES_MANIFEST_REL in bp_sum["source_files"]
+
+    iris_sum = json.loads(
+        (dest / "project/data/companions/reversible-iris-color-change.summary.json").read_text(encoding="ascii")
+    )
+    assert iris_sum["verified_anchors"]["iris_bace_wave29_output_count"] == 8
+    assert iris_sum["domain_summary"]["safety_boundaries"]["native_gate_cleared"] is False
+    assert sync_companion_labs.IRIS_BACE_WAVE29_RECEIPT_REL in iris_sum["source_files"]
+
+    # Mutated safety boundaries on optional GPU studies & Wave 29 receipt must fail closed
+    for bad_gpu in (
+        {**valid_gpu, "not_wet_lab_validated": False},
+        {**valid_gpu, "totalBytes": 300000},
+    ):
+        commit_file(bp_work, sync_companion_labs.BIOPRINT_GPU_STUDIES_MANIFEST_REL, json.dumps(bad_gpu) + "\n", "bad gpu")
+        git_run(bp_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["bioprinting-workbench"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
+
+    for bad_w29 in (
+        {**valid_w29, "claims": {**valid_w29["claims"], "native_gate_cleared": True}},
+        {**valid_w29, "flags": {**valid_w29["flags"], "candidate_promotion_allowed": True}},
+    ):
+        commit_file(iris_work, sync_companion_labs.IRIS_BACE_WAVE29_RECEIPT_REL, json.dumps(bad_w29) + "\n", "bad w29")
+        git_run(iris_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["reversible-iris-color-change"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
 

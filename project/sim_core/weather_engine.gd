@@ -28,6 +28,7 @@ var regime: String = "clear"
 var _squall_solar_mult: float = 0.25
 
 var active_sequence_id: String = ""
+var sequence_instance_id: int = 0
 var sequence_start_h: float = 0.0
 var sequence_elapsed_h: float = 0.0
 var sequence_duration_h: float = 0.0
@@ -49,6 +50,8 @@ func _default_sequences() -> Dictionary:
 		"storm_3d_fl": {
 			"id": "storm_3d_fl",
 			"duration_h": 72.0,
+			"required_biome": SEQUENCE_REQUIRED_BIOME["storm_3d_fl"],
+			"delivery_delayed": false,
 			"days": [
 				{
 					"day_index": 1,
@@ -79,6 +82,8 @@ func _default_sequences() -> Dictionary:
 		"heatwave_3d": {
 			"id": "heatwave_3d",
 			"duration_h": 72.0,
+			"required_biome": SEQUENCE_REQUIRED_BIOME["heatwave_3d"],
+			"delivery_delayed": false,
 			"days": [
 				{
 					"day_index": 1,
@@ -109,6 +114,9 @@ func _default_sequences() -> Dictionary:
 		"mars_dust_72h": {
 			"id": "mars_dust_72h",
 			"duration_h": 72.0,
+			"required_biome": SEQUENCE_REQUIRED_BIOME["mars_dust_72h"],
+			"delivery_delayed": true,
+			"delay_banner_label": "MARS DUST STORM",
 			"days": [
 				{
 					"day_index": 1,
@@ -148,6 +156,8 @@ func _default_sequences() -> Dictionary:
 		"lunar_eclipse_24h": {
 			"id": "lunar_eclipse_24h",
 			"duration_h": 24.0,
+			"required_biome": SEQUENCE_REQUIRED_BIOME["lunar_eclipse_24h"],
+			"delivery_delayed": false,
 			"days": [
 				{
 					"day_index": 1,
@@ -166,6 +176,9 @@ func _default_sequences() -> Dictionary:
 		ORBITAL_SOLAR_STORM: {
 			"id": ORBITAL_SOLAR_STORM,
 			"duration_h": 48.0,
+			"required_biome": SEQUENCE_REQUIRED_BIOME[ORBITAL_SOLAR_STORM],
+			"delivery_delayed": true,
+			"delay_banner_label": "ORBITAL SOLAR STORM",
 			"days": [
 				{
 					"day_index": 1,
@@ -211,11 +224,34 @@ func _load_anchors() -> void:
 				if entry is Dictionary:
 					var sid := str(entry.get("id", ""))
 					if not sid.is_empty() and entry.has("days") and entry["days"] is Array:
-						_sequences[sid] = entry.duplicate(true)
+						var merged: Dictionary = (
+							(_sequences[sid] as Dictionary).duplicate(true)
+							if (_sequences.has(sid) and _sequences[sid] is Dictionary)
+							else {}
+						)
+						for k in entry.keys():
+							var ev: Variant = entry[k]
+							merged[k] = ev.duplicate(true) if (ev is Dictionary or ev is Array) else ev
+						_sequences[sid] = merged
 
 
+## Defaults-only biome check (prefer instance method is_sequence_allowed_for_biome for catalog-merged sequences).
 static func is_sequence_allowed_in_biome(seq_id: String, biome_id: String) -> bool:
 	return str(SEQUENCE_REQUIRED_BIOME.get(seq_id, biome_id)) == biome_id
+
+
+func get_required_biome(seq_id: String) -> String:
+	if _sequences.has(seq_id) and _sequences[seq_id] is Dictionary:
+		var seq := _sequences[seq_id] as Dictionary
+		if seq.has("required_biome"):
+			var raw: Variant = seq["required_biome"]
+			return (raw as String).strip_edges() if raw is String else ""
+	return str(SEQUENCE_REQUIRED_BIOME.get(seq_id, ""))
+
+
+func is_sequence_allowed_for_biome(seq_id: String, biome_id: String) -> bool:
+	var req := get_required_biome(seq_id)
+	return req.is_empty() or req == biome_id
 
 
 func get_available_sequences() -> Array[String]:
@@ -410,9 +446,26 @@ static func _day_radiation_rate(day_def: Variant) -> float:
 
 
 func is_delivery_delayed() -> bool:
-	if active_sequence_id == "mars_dust_72h" or active_sequence_id == ORBITAL_SOLAR_STORM:
-		return true
+	if not active_sequence_id.is_empty() and _sequences.has(active_sequence_id):
+		var seq: Dictionary = _sequences[active_sequence_id]
+		var day_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
+		if day_def.has("delivery_delayed"):
+			if bool(day_def["delivery_delayed"]):
+				return true
+		elif bool(seq.get("delivery_delayed", false)):
+			return true
 	return regime == "convective_storm" or regime == "hurricane_squall"
+
+
+func get_delivery_delay_label() -> String:
+	if not active_sequence_id.is_empty() and _sequences.has(active_sequence_id):
+		var seq: Dictionary = _sequences[active_sequence_id]
+		var raw_label: Variant = seq.get("delay_banner_label", "")
+		if raw_label is String:
+			var label := (raw_label as String).strip_edges()
+			if not label.is_empty():
+				return label
+	return regime.replace("_", " ").to_upper()
 
 
 func start_sequence(seq_id: String, now_h: float) -> bool:
@@ -428,6 +481,7 @@ func start_sequence(seq_id: String, now_h: float) -> bool:
 	if is_nan(dur) or is_inf(dur) or dur <= 0.0:
 		return false
 	active_sequence_id = seq_id
+	sequence_instance_id += 1
 	sequence_start_h = now_h
 	sequence_elapsed_h = 0.0
 	sequence_duration_h = dur
@@ -547,6 +601,7 @@ func to_save_dict() -> Dictionary:
 	return {
 		"regime": regime,
 		"active_sequence_id": active_sequence_id,
+		"sequence_instance_id": sequence_instance_id,
 		"sequence_start_h": sequence_start_h,
 		"sequence_elapsed_h": sequence_elapsed_h,
 		"sequence_duration_h": sequence_duration_h,
@@ -566,6 +621,18 @@ func from_save_dict(d: Dictionary) -> bool:
 	if not seq_id.is_empty() and not _sequences.has(seq_id):
 		return false
 
+	# Added in Milestone 19; pre-M19 saves omit sequence_instance_id and default to 0.
+	var inst_id := 0
+	if d.has("sequence_instance_id"):
+		var iv: Variant = d["sequence_instance_id"]
+		var ivt := typeof(iv)
+		if ivt != TYPE_INT and ivt != TYPE_FLOAT:
+			return false
+		var ifv := float(iv)
+		if not is_finite(ifv) or ifv < 0.0 or ifv > 1e12 or absf(ifv - round(ifv)) > 1e-4:
+			return false
+		inst_id = int(round(ifv))
+
 	var start_v: Variant = d.get("sequence_start_h", 0.0)
 	var elapsed_v: Variant = d.get("sequence_elapsed_h", 0.0)
 	var dur_v: Variant = d.get("sequence_duration_h", 0.0)
@@ -583,6 +650,7 @@ func from_save_dict(d: Dictionary) -> bool:
 
 	if seq_id.is_empty():
 		clear_sequence()
+		sequence_instance_id = inst_id
 		set_regime(reg)
 		return true
 
@@ -592,6 +660,7 @@ func from_save_dict(d: Dictionary) -> bool:
 		dur_h = float((_sequences[seq_id] as Dictionary).get("duration_h", 72.0))
 
 	active_sequence_id = seq_id
+	sequence_instance_id = inst_id
 	sequence_start_h = start_h
 	sequence_elapsed_h = elapsed_h
 	sequence_duration_h = dur_h

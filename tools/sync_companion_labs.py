@@ -30,18 +30,24 @@ if str(REPO_ROOT) not in sys.path:
 
 from hub.companion_validators import (  # noqa: E402
     AWS_SAFETY_BOUNDARIES,
+    BIOPRINT_GPU_SAFETY_BOUNDARIES,
+    DCM_SAFETY_BOUNDARIES,
     DWPM_SAFETY_BOUNDARIES,
     FMD_SAFETY_BOUNDARIES,
     GCA_REQUIRED_STATUS as GCA_REQUIRED_STATUS,
     GCA_SAFETY_BOUNDARIES,
+    IRIS_WAVE29_SAFETY_BOUNDARIES,
     UNISTEM_SAFETY_BOUNDARIES,
     ascii_safe as _ascii_safe,
     contains_forbidden_slug,
     is_printable_ascii as _is_printable_ascii,
     parse_aerial_workload_study_docs,
+    parse_bioprinting_gpu_studies_manifest,
+    parse_diaper_changing_machines_docs,
     parse_dog_walk_potty_machines_docs,
     parse_follow_me_drone_docs,
     parse_geroscience_compound_atlas_catalog,
+    parse_iris_wave29_receipt,
     parse_unistem_curriculum_map,
     require_finite_float as _require_finite_float,
     require_nonneg_int as _require_nonneg_int,
@@ -190,6 +196,10 @@ IRIS_BACE_TRIAGE_RECEIPT_REL = "/".join(
 IRIS_BACE_ASSAY_RECEIPT_REL = "/".join(
     ("analysis", "bace-assay-readiness-run-2026-12-22", "receipt.json")
 )
+IRIS_BACE_WAVE29_RECEIPT_REL = "/".join(
+    ("analysis", "bace-wave29-native-recognition-audit-run-2026-12-25", "receipt.json")
+)
+BIOPRINT_GPU_STUDIES_MANIFEST_REL = "/".join(("assets", "gpu-studies", "manifest.json"))
 
 
 def _extract_iris(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -334,6 +344,12 @@ def _extract_iris(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict
         domain_summary["safety_boundaries"]["animal_ready"] = False
         domain_summary["safety_boundaries"]["candidate_promotion_allowed"] = False
 
+    if IRIS_BACE_WAVE29_RECEIPT_REL in docs:
+        w29_anchors, w29_meta = parse_iris_wave29_receipt(docs[IRIS_BACE_WAVE29_RECEIPT_REL])
+        anchors.update(w29_anchors)
+        domain_summary.update(w29_meta)
+        domain_summary["safety_boundaries"].update(IRIS_WAVE29_SAFETY_BOUNDARIES)
+
     return anchors, domain_summary
 
 
@@ -415,6 +431,11 @@ def _extract_bioprinting(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any
             "publicationReviewStatus": "not-approved",
         },
     }
+    if BIOPRINT_GPU_STUDIES_MANIFEST_REL in docs:
+        gpu_anchors, gpu_meta = parse_bioprinting_gpu_studies_manifest(docs[BIOPRINT_GPU_STUDIES_MANIFEST_REL])
+        anchors.update(gpu_anchors)
+        domain_summary.update(gpu_meta)
+        domain_summary["safety_boundaries"].update(BIOPRINT_GPU_SAFETY_BOUNDARIES)
     return anchors, domain_summary
 
 
@@ -629,6 +650,21 @@ def _extract_geroscience_compound_atlas(docs: dict[str, dict[str, Any]]) -> tupl
     return anchors, domain_summary
 
 
+def _extract_diaper_changing_machines(docs: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    home_fit = docs["machines/home-fit-summary.json"]
+    btp_rig = docs["machines/btp-test-rig-summary.json"]
+    closed_loop = docs["machines/closed-loop-sim-summary.json"]
+    try:
+        anchors, meta = parse_diaper_changing_machines_docs(home_fit, btp_rig, closed_loop)
+    except ValueError as exc:
+        raise ValueError(f"diaper-changing-machines {exc}") from exc
+    domain_summary: dict[str, Any] = {
+        **meta,
+        "safety_boundaries": dict(DCM_SAFETY_BOUNDARIES),
+    }
+    return anchors, domain_summary
+
+
 ExtractorFn = Callable[[dict[str, dict[str, Any]]], tuple[dict[str, Any], dict[str, Any]]]
 
 COMPANION_SPECS: dict[str, dict[str, Any]] = {
@@ -646,6 +682,7 @@ COMPANION_SPECS: dict[str, dict[str, Any]] = {
             IRIS_WASHOUT_RECEIPT_REL,
             IRIS_BACE_TRIAGE_RECEIPT_REL,
             IRIS_BACE_ASSAY_RECEIPT_REL,
+            IRIS_BACE_WAVE29_RECEIPT_REL,
         ),
         "extractor": _extract_iris,
     },
@@ -664,10 +701,13 @@ COMPANION_SPECS: dict[str, dict[str, Any]] = {
         "sources": (
             "examples/settlement-007/virtual-cell-exchange/bundle.json",
         ),
+        "optional_sources": (
+            BIOPRINT_GPU_STUDIES_MANIFEST_REL,
+        ),
         "extractor": _extract_bioprinting,
     },
     "anagen": {
-        "default_ref": "origin/agy/settlement-007",
+        "default_ref": "origin/main",
         "zone_id": "regen_lab",
         "sources": (
             "docs/data/vdphl01.json",
@@ -737,6 +777,16 @@ COMPANION_SPECS: dict[str, dict[str, Any]] = {
             "site/research-catalog.json",
         ),
         "extractor": _extract_geroscience_compound_atlas,
+    },
+    "diaper-changing-machines": {
+        "default_ref": "origin/main",
+        "zone_id": "bio_wing",
+        "sources": (
+            "machines/home-fit-summary.json",
+            "machines/btp-test-rig-summary.json",
+            "machines/closed-loop-sim-summary.json",
+        ),
+        "extractor": _extract_diaper_changing_machines,
     },
 }
 

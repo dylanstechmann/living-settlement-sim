@@ -26,6 +26,7 @@ from hub.tests.conftest import (
     commit_file,
     git_run,
     init_temp_repo,
+    make_diaper_changing_machines_fixture_files,
     make_follow_me_drone_fixture_files,
     make_geroscience_compound_atlas_fixture_files,
     make_repo_spec,
@@ -463,6 +464,12 @@ def _create_companion_source_repos(ws: Path) -> dict[str, Path]:
         make_geroscience_compound_atlas_fixture_files(),
     )
 
+    repos["diaper-changing-machines"] = init_temp_repo(
+        ws,
+        "diaper-changing-machines",
+        make_diaper_changing_machines_fixture_files(),
+    )
+
     return repos
 
 
@@ -782,6 +789,7 @@ def test_default_registry_m11_actions_and_adapters() -> None:
     assert reg.by_id["reversible-iris-color-change"].feed_adapter == "reversible_iris_color_change"
     assert reg.by_id["base-editing-hub"].feed_adapter == "base_editing_hub"
     assert reg.by_id["geroscience-compound-atlas"].feed_adapter == "geroscience_compound_atlas"
+    assert reg.by_id["diaper-changing-machines"].feed_adapter == "diaper_changing_machines"
 
     iris_actions = set(reg.by_id["reversible-iris-color-change"].actions.keys())
     assert {"verify_wave_receipts", "verify_artifacts", "audit_settlement_run"} <= iris_actions
@@ -871,6 +879,12 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
                 hub_port=8709,
                 zone_id="bio_wing",
                 feed_adapter="artificial_womb_models",
+            ),
+            make_repo_spec(
+                "diaper-changing-machines",
+                hub_port=8710,
+                zone_id="bio_wing",
+                feed_adapter="diaper_changing_machines",
             ),
             make_repo_spec(
                 "reversible-iris-color-change",
@@ -1040,6 +1054,7 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
     assert by_id["anagen"]["intake_ready"] is False
     for ro_repo in (
         "artificial-womb-models",
+        "diaper-changing-machines",
         "dog-walk-potty-machines",
         "uniStemCourseSimulators",
         "aerial-workload-study",
@@ -1052,8 +1067,9 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
         assert ro_repo in sync_body["synced_companion_ids"]
     assert by_id["follow-me-drone-agent"]["live_anchor_count"] == 9
     assert by_id["geroscience-compound-atlas"]["live_anchor_count"] == 6
-    assert sync_body["summary"]["pinned_repos"] == 12
-    assert len(sync_body["synced_companion_ids"]) == 12
+    assert by_id["diaper-changing-machines"]["live_anchor_count"] == 15
+    assert sync_body["summary"]["pinned_repos"] == 13
+    assert len(sync_body["synced_companion_ids"]) == 13
     assert sync_body["synced_companion_ids"][0] == "humanoid-robotics"
     assert sync_body["synced_companion_ids"][1:] == sorted(sync_body["synced_companion_ids"][1:])
     assert sync_body["summary"]["total_promotions"] == 1
@@ -1063,7 +1079,7 @@ async def test_m11_hub_sync_status_promotions_ledger_saves_and_option3a_non_coll
     assert r_spec.status == 200
     spec_text = await r_spec.text()
     spec_body = json.loads(spec_text)
-    assert spec_body["sync_summary"]["pinned_repos"] == 12
+    assert spec_body["sync_summary"]["pinned_repos"] == 13
     assert len(spec_body["recent_promotions"]) == 1
     spec_repos = {r["id"]: r for r in spec_body["repos"]}
     assert spec_repos["bioprinting-workbench"]["drift_state"] == "ahead"

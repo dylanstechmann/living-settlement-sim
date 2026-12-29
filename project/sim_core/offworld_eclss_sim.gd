@@ -97,6 +97,7 @@ var storm_shelter_active: bool = false
 var radiation_rate_msv_h: float = 0.0
 var radiation_event_dose_msv: float = 0.0
 var radiation_event_start_h: float = -1.0
+var radiation_event_instance_id: int = -1
 
 var pressurized_habitat: bool = false
 var exterior_pressure_kpa: float = 101.3
@@ -162,6 +163,7 @@ func configure_for_biome(p_biome_id: String, catalog: Dictionary = {}) -> void:
 	radiation_rate_msv_h = 0.0
 	radiation_event_dose_msv = 0.0
 	radiation_event_start_h = -1.0
+	radiation_event_instance_id = -1
 	cabin_pressure_kpa = 101.3
 	cabin_o2_pct = 20.9
 	cabin_co2_ppm = 520.0 if pressurized_habitat else 460.0
@@ -276,11 +278,21 @@ func set_controls(p: Dictionary) -> Dictionary:
 	return {"ok": true, "state": get_state_summary()}
 
 
-## Sets the outside dose rate. A new storm (different start time) restarts the event dose.
-func set_radiation_environment(rate_msv_h: float, event_start_h: float) -> void:
+## Sets the outside dose rate. A new storm (new sequence instance ID, or different start time
+## for pre-M19 callers/saves without instance IDs) restarts the event dose.
+func set_radiation_environment(rate_msv_h: float, event_start_h: float, event_instance_id: int = -1) -> void:
 	radiation_rate_msv_h = maxf(0.0, rate_msv_h) if (is_finite(rate_msv_h) and pressurized_habitat) else 0.0
-	if radiation_rate_msv_h > 0.0 and is_finite(event_start_h) and event_start_h != radiation_event_start_h:
-		radiation_event_start_h = event_start_h
+	if radiation_rate_msv_h <= 0.0:
+		return
+	var is_new_event := false
+	if event_instance_id > 0:
+		is_new_event = (event_instance_id != radiation_event_instance_id)
+	elif is_finite(event_start_h) and event_start_h >= 0.0:
+		is_new_event = (event_start_h != radiation_event_start_h)
+	if is_new_event:
+		radiation_event_instance_id = event_instance_id if event_instance_id > 0 else -1
+		if is_finite(event_start_h) and event_start_h >= 0.0:
+			radiation_event_start_h = event_start_h
 		radiation_event_dose_msv = 0.0
 
 
@@ -647,6 +659,7 @@ func to_save_dict() -> Dictionary:
 		"storm_shelter_active": storm_shelter_active,
 		"radiation_event_dose_msv": float(radiation_event_dose_msv),
 		"radiation_event_start_h": float(radiation_event_start_h),
+		"radiation_event_instance_id": int(radiation_event_instance_id),
 	}
 
 
@@ -711,6 +724,16 @@ func from_save_dict(d: Dictionary) -> bool:
 	var next_storm_start := float(v_storm_start["value"])
 	if next_storm_start < 0.0 and not is_equal_approx(next_storm_start, -1.0):
 		return false
+	# Added in Milestone 19; pre-M19 saves omit radiation_event_instance_id and default to -1.
+	var next_event_inst := -1
+	if d.has("radiation_event_instance_id"):
+		var v_inst_f := _parse_bounded_float(d, "radiation_event_instance_id", -1.0, 1e12)
+		if not v_inst_f["ok"]:
+			return false
+		var inst_f := float(v_inst_f["value"])
+		if absf(inst_f - round(inst_f)) > 1e-4:
+			return false
+		next_event_inst = int(round(inst_f))
 
 	var next_cap := float(v_cap["value"])
 	var next_tank := float(v_tank["value"])
@@ -745,6 +768,7 @@ func from_save_dict(d: Dictionary) -> bool:
 	radiation_rate_msv_h = 0.0
 	radiation_event_dose_msv = float(v_dose["value"])
 	radiation_event_start_h = -1.0 if next_storm_start < 0.0 else next_storm_start
+	radiation_event_instance_id = next_event_inst
 
 	_recompute_instantaneous(0.0, true)
 	return true

@@ -220,3 +220,65 @@ def make_geroscience_compound_atlas_fixture_files() -> dict[str, str]:
     return {
         "site/research-catalog.json": json.dumps(catalog_doc, indent=2) + "\n",
     }
+
+
+def make_diaper_changing_machines_fixture_files() -> dict[str, str]:
+    """Return a valid fail-closed diaper-changing-machines 3-file fixture."""
+    sb = {
+        "simulation_only": True,
+        "physical_operation_authorized": False,
+        "manufacturing_release": False,
+        "human_review_required": True,
+        "ordinary_task_benchmarks_accepted_as_proof": False,
+    }
+    home_fit_doc = {
+        "schema": "diaper-changing-machines/home-fit/1",
+        "status_boundary": sb,
+        "machines": [{"code": f"M{i:02d}"} for i in range(1, 15)],
+        "track_summary": {
+            "tier_a_automated_home": ["M01", "M02", "M03", "M04", "M05"],
+            "tier_a_zero_electronics_home": ["M06", "M07"],
+            "tier_b_conditional_home": ["M08", "M09", "M10"],
+            "tier_c_not_home_class": ["M11", "M12", "M13", "M14"],
+            "doorway_pass_count": 10,
+            "single_person_carryable_count": 3,
+            "home_stability_tested_count": 11,
+        },
+    }
+    btp_rig_doc = {
+        "schema": "diaper-changing-machines/btp-test-rig-summary/1",
+        "status_boundary": sb,
+        "hardware_status": "unmeasured",
+        "simulation_rehearsal_only": True,
+        "mujoco_version": "4.1.0",
+        "mujoco_virtual_rehearsals": {
+            "simulation_rehearsal_only": True,
+            "hardware_status": "unmeasured",
+            "passed_checks": 30,
+            "total_checks": 30,
+        },
+        "rig_cad_summary": {
+            "part_count": 76,
+            "subassembly_count": 6,
+            "floor_clip_count": 0,
+            "interference_count": 0,
+        },
+    }
+    closed_loop_doc = {
+        "schema": "diaper-changing-machines/closed-loop-sim-summary/1",
+        "status_boundary": sb,
+        "hardware_status": "unmeasured",
+        "software_safety_reliance": False,
+        "bench_measurements": [],
+        "mujoco_version": "4.1.0",
+        "overall_status": "pass",
+        "active_faults": {
+            "fault_stuck_blower_on": {"passed": True},
+            "fault_motor_stall": [{"id": f"m{i}"} for i in range(8)],
+        },
+    }
+    return {
+        "machines/home-fit-summary.json": json.dumps(home_fit_doc, indent=2) + "\n",
+        "machines/btp-test-rig-summary.json": json.dumps(btp_rig_doc, indent=2) + "\n",
+        "machines/closed-loop-sim-summary.json": json.dumps(closed_loop_doc, indent=2) + "\n",
+    }

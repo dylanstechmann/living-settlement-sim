@@ -3068,7 +3068,7 @@ func _refresh_top_bar() -> void:
 					_weather_option.set_item_disabled(wi, disabled)
 				var item_tip := ""
 				if disabled:
-					var req_bid := str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(wid, ""))
+					var req_bid := sim.weather.get_required_biome(wid)
 					var req_title := str(BiomeConfig.get_biome(req_bid, sim.get_catalog()).get("title", req_bid))
 					item_tip = "Available only in %s." % req_title
 				if _weather_option.get_item_tooltip(wi) != item_tip:
@@ -3601,19 +3601,17 @@ func _refresh_satellite_panel() -> void:
 			sim.get_closed_loop_autonomy_pct(),
 		]
 
+	var cons_cat := econ.get_consumable_catalog()
+	var delayed := sim.weather.is_delivery_delayed()
+	var delay_mult := (1.75 if sim.weather.regime == "hurricane_squall" else 1.5) if delayed else 1.0
 	if _sat_storm_banner != null:
-		var delayed := sim.weather.is_delivery_delayed()
 		_sat_storm_banner.visible = delayed
 		if delayed:
-			var delay_reason := sim.weather.regime.to_upper()
-			if sim.weather.active_sequence_id == WeatherEngine.ORBITAL_SOLAR_STORM:
-				delay_reason = "ORBITAL SOLAR STORM"
-			elif sim.weather.active_sequence_id == "mars_dust_72h":
-				delay_reason = "MARS DUST STORM"
-			_sat_storm_banner.text = "WEATHER DELAY (%s): Supply shipments delayed 1.5x-1.75x!" % delay_reason
-
-	var cons_cat := econ.get_consumable_catalog()
-	var delay_mult := (1.75 if sim.weather.regime == "hurricane_squall" else 1.5) if sim.weather.is_delivery_delayed() else 1.0
+			var mult_label := "1.75x" if delay_mult > 1.6 else "1.5x"
+			_sat_storm_banner.text = "WEATHER DELAY (%s): Supply shipments delayed %s!" % [
+				sim.weather.get_delivery_delay_label(),
+				mult_label,
+			]
 	for cid in cons_cat.keys():
 		var cid_str := str(cid)
 		var stock_lbl := _sat_consumable_stock_labels.get(cid_str, null) as Label
@@ -3950,7 +3948,7 @@ func _refresh_biome_panel() -> void:
 			var w_disabled := (wkey_s != "clear") and not sim.is_weather_sequence_allowed(wkey_s)
 			wbtn.disabled = w_disabled
 			if w_disabled:
-				var req_bid := str(WeatherEngine.SEQUENCE_REQUIRED_BIOME.get(wkey_s, ""))
+				var req_bid := sim.weather.get_required_biome(wkey_s)
 				var req_title := str(BiomeConfig.get_biome(req_bid, sim.get_catalog()).get("title", req_bid))
 				wbtn.tooltip_text = "Available only in %s." % req_title
 			else:
@@ -6348,6 +6346,7 @@ func _build_satellite_desk_modal() -> void:
 	_sat_storm_banner = Label.new()
 	_sat_storm_banner.name = "SatStormBanner"
 	_sat_storm_banner.visible = false
+	_sat_storm_banner.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_sat_storm_banner.add_theme_color_override("font_color", COL_AMBER)
 	sup_box.add_child(_sat_storm_banner)
 
@@ -6826,6 +6825,7 @@ func _build_bio_labs_modal() -> void:
 	bp_scroll.name = "Bioprinting"
 	bp_scroll.follow_focus = true
 	_bio_tabs.add_child(bp_scroll)
+	_bio_tabs.set_tab_tooltip(0, "Bioprinting Workbench & Pinned Study (In-Silico & Synthetic GPU Studies, Non-Clinical)")
 	var bp_box := VBoxContainer.new()
 	bp_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bp_box.add_theme_constant_override("separation", 7)
@@ -7203,18 +7203,20 @@ func _build_bio_labs_modal() -> void:
 		)
 	)
 
-	# --- Tab 3: Diaper Machine (M01-M09 Open-Reference Concept Bench) ---
+	# --- Tab 3: Diaper Machine (M01-M14 Open-Reference Concept Bench & Pinned Study) ---
 	var dp_scroll := ScrollContainer.new()
 	dp_scroll.name = "Diaper Machine"
 	dp_scroll.follow_focus = true
 	_bio_tabs.add_child(dp_scroll)
+	_bio_tabs.set_tab_title(3, "Diaper Machine & Pin")
+	_bio_tabs.set_tab_tooltip(3, "Diaper-Changing Machines Concept Bench & Pinned Study (M01-M14, Unmeasured Simulation Only)")
 	var dp_box := VBoxContainer.new()
 	dp_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	dp_box.add_theme_constant_override("separation", 7)
 	dp_scroll.add_child(dp_box)
 
 	var dp_disc := Label.new()
-	dp_disc.text = "Open-reference M01-M09 mechanical concept bench - simulation only, zero physical safety or pediatric certification."
+	dp_disc.text = "Interactive bench models 4 open-reference concepts (M01-M03, M09); read-only pinned study below covers M01-M14 (hardware unmeasured, simulation only, zero physical safety or pediatric authorization)."
 	dp_disc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	dp_disc.add_theme_font_size_override("font_size", 12)
 	dp_disc.add_theme_color_override("font_color", COL_MUTED)
@@ -7304,6 +7306,15 @@ func _build_bio_labs_modal() -> void:
 	_diaper_warnings_label.fit_content = true
 	_diaper_warnings_label.scroll_active = false
 	dp_wc.add_child(_diaper_warnings_label)
+
+	dp_box.add_child(
+		_create_pinned_evidence_card(
+			"DiaperPinnedEvidenceCard",
+			"DiaperPinnedEvidenceLabel",
+			_format_diaper_pinned_bbcode(),
+			"Pinned Companion Study: Diaper-Changing Machines"
+		)
+	)
 
 
 func _build_kitchen_modal() -> void:
@@ -11748,12 +11759,19 @@ static func _format_bioprint_pinned_bbcode_from(bp: Dictionary) -> String:
 		var ds: Dictionary = bp.get("domain_summary", {}) if bp.get("domain_summary", null) is Dictionary else {}
 		var sb := _safety_boundaries_dict(ds)
 		var sha := _short_pin_sha(bp)
+		var gpu_suffix := ""
+		if va.has("bioprint_gpu_study_count"):
+			gpu_suffix = " | %s synthetic GPU studies (not_wet_lab_validated: %s)" % [
+				_safe_int_str(va, "bioprint_gpu_study_count"),
+				_safe_bool_str(sb, "not_wet_lab_validated"),
+			]
 		lines.append(
-			"  - [b]bioprinting-workbench[/b] (%s): %s hypotheses, %s exchange artifacts, %s queries | review: %s | claimsPrintability: %s, biologicalMaterialPresent: %s, simulation-only" % [
+			"  - [b]bioprinting-workbench[/b] (%s): %s hypotheses, %s exchange artifacts, %s queries%s | review: %s | claimsPrintability: %s, biologicalMaterialPresent: %s, simulation-only" % [
 				_escape_bbcode(sha),
 				_safe_int_str(va, "bioprint_hypothesis_count"),
 				_safe_int_str(va, "bioprint_exchange_artifact_count"),
 				_safe_int_str(va, "bioprint_exchange_query_count"),
+				gpu_suffix,
 				_escape_bbcode(_safe_str(ds, "publication_review_status", "unknown")),
 				_safe_bool_str(sb, "claimsPrintability"),
 				_safe_bool_str(sb, "biologicalMaterialPresent"),
@@ -11767,6 +11785,54 @@ static func _format_bioprint_pinned_bbcode_from(bp: Dictionary) -> String:
 func _format_bioprint_pinned_bbcode() -> String:
 	return _format_bioprint_pinned_bbcode_from(
 		RobotFleetSim.read_pinned_companion_summary("bioprinting-workbench")
+	)
+
+
+static func _format_diaper_pinned_bbcode_from(dcm: Dictionary) -> String:
+	var lines: Array[String] = ["[b]Pinned Companion Study: Diaper-Changing Machines (Read-Only Offline Pin)[/b]"]
+	if not dcm.is_empty():
+		var va: Dictionary = dcm.get("verified_anchors", {}) if dcm.get("verified_anchors", null) is Dictionary else {}
+		var ds: Dictionary = dcm.get("domain_summary", {}) if dcm.get("domain_summary", null) is Dictionary else {}
+		var sb := _safety_boundaries_dict(ds)
+		var sha := _short_pin_sha(dcm)
+		var codes_suffix := ""
+		var codes_raw: Variant = ds.get("machine_codes", [])
+		if codes_raw is Array and (codes_raw as Array).size() >= 2:
+			var first_code := _safe_str({"c": (codes_raw as Array)[0]}, "c", "")
+			var last_code := _safe_str({"c": (codes_raw as Array)[(codes_raw as Array).size() - 1]}, "c", "")
+			if not first_code.is_empty() and not last_code.is_empty():
+				codes_suffix = " (%s-%s)" % [_escape_bbcode(first_code), _escape_bbcode(last_code)]
+		lines.append(
+			"  - [b]diaper-changing-machines[/b] (%s): %s concepts%s | Tier A %s auto / %s zero-elec, B %s, C %s | %s/%s MuJoCo %s BTP test-rig rehearsals, %s fault scenarios (%s)" % [
+				_escape_bbcode(sha),
+				_safe_int_str(va, "dcm_machine_count"),
+				codes_suffix,
+				_safe_int_str(va, "dcm_tier_a_automated_count"),
+				_safe_int_str(va, "dcm_tier_a_zero_elec_count"),
+				_safe_int_str(va, "dcm_tier_b_count"),
+				_safe_int_str(va, "dcm_tier_c_count"),
+				_safe_int_str(va, "dcm_btp_rehearsal_passed"),
+				_safe_int_str(va, "dcm_btp_rehearsal_total"),
+				_escape_bbcode(_safe_str(ds, "mujoco_version", "unknown")),
+				_safe_int_str(va, "dcm_closed_loop_fault_scenario_count"),
+				_escape_bbcode(_safe_str(ds, "overall_closed_loop_status", "unknown")),
+			]
+		)
+		lines.append(
+			"  - Safety boundary: hardware_status: %s | simulation_only: %s | physical_operation_authorized: %s" % [
+				_escape_bbcode(_safe_str(sb, "hardware_status", "unknown")),
+				_safe_bool_str(sb, "simulation_only"),
+				_safe_bool_str(sb, "physical_operation_authorized"),
+			]
+		)
+	else:
+		lines.append("  - [b]diaper-changing-machines[/b]: (offline pin unavailable)")
+	return "\n".join(lines)
+
+
+func _format_diaper_pinned_bbcode() -> String:
+	return _format_diaper_pinned_bbcode_from(
+		RobotFleetSim.read_pinned_companion_summary("diaper-changing-machines")
 	)
 
 
@@ -11850,14 +11916,21 @@ static func _format_bio_wing_pinned_bbcode_from(
 		var i_ds: Dictionary = iris.get("domain_summary", {}) if iris.get("domain_summary", null) is Dictionary else {}
 		var i_sb := _safety_boundaries_dict(i_ds)
 		var i_sha := _short_pin_sha(iris)
+		var w29_suffix := ""
+		if i_va.has("iris_bace_wave29_output_count"):
+			w29_suffix = " | Wave 29: %s audit outputs, native_gate_cleared: %s" % [
+				_safe_int_str(i_va, "iris_bace_wave29_output_count"),
+				_safe_bool_str(i_sb, "native_gate_cleared"),
+			]
 		lines.append(
-			"  - [b]reversible-iris-color-change[/b] (%s): MST %s probes | BACE triage %s rows (%s eligible / %s excluded) | assay: %s | non-clinical, candidate_promotion_allowed: %s" % [
+			"  - [b]reversible-iris-color-change[/b] (%s): MST %s probes | BACE triage %s rows (%s eligible / %s excluded) | assay: %s%s | non-clinical, candidate_promotion_allowed: %s" % [
 				_escape_bbcode(i_sha),
 				_safe_int_str(i_va, "iris_mst_probe_count"),
 				_safe_int_str(i_va, "iris_bace_triage_library_rows"),
 				_safe_int_str(i_va, "iris_bace_triage_docking_eligible"),
 				_safe_int_str(i_va, "iris_bace_triage_docking_excluded"),
 				_escape_bbcode(_safe_str(i_ds, "iris_bace_assay_status", "unknown")),
+				w29_suffix,
 				_safe_bool_str(i_sb, "candidate_promotion_allowed"),
 			]
 		)
