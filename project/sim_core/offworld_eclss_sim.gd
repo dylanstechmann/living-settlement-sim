@@ -287,7 +287,7 @@ func set_radiation_environment(rate_msv_h: float, event_start_h: float, event_in
 	var is_new_event := false
 	if event_instance_id > 0:
 		is_new_event = (event_instance_id != radiation_event_instance_id)
-	elif is_finite(event_start_h):
+	elif is_finite(event_start_h) and event_start_h >= 0.0:
 		is_new_event = (event_start_h != radiation_event_start_h)
 	if is_new_event:
 		radiation_event_instance_id = event_instance_id if event_instance_id > 0 else -1
@@ -727,12 +727,13 @@ func from_save_dict(d: Dictionary) -> bool:
 	# Added in Milestone 19; pre-M19 saves omit radiation_event_instance_id and default to -1.
 	var next_event_inst := -1
 	if d.has("radiation_event_instance_id"):
-		var v_inst := _parse_finite_int(d["radiation_event_instance_id"])
-		if not v_inst["ok"]:
+		var v_inst_f := _parse_bounded_float(d, "radiation_event_instance_id", -1.0, 1e12)
+		if not v_inst_f["ok"]:
 			return false
-		next_event_inst = int(v_inst["value"])
-		if next_event_inst < -1:
+		var inst_f := float(v_inst_f["value"])
+		if absf(inst_f - round(inst_f)) > 1e-4:
 			return false
+		next_event_inst = int(round(inst_f))
 
 	var next_cap := float(v_cap["value"])
 	var next_tank := float(v_tank["value"])

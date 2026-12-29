@@ -73,7 +73,7 @@ func _test_storm_phases(t: TestHarness) -> void:
 	t.assert_eq(weather.get_delivery_delay_label(), "MARS DUST STORM", "delay label names the Mars dust storm")
 	weather.clear_sequence()
 	weather.set_regime("hurricane_squall")
-	t.assert_eq(weather.get_delivery_delay_label(), "HURRICANE_SQUALL", "delay label falls back to uppercase regime")
+	t.assert_eq(weather.get_delivery_delay_label(), "HURRICANE SQUALL", "delay label humanizes uppercase regime")
 	weather.set_regime("clear")
 	var corrupted := WeatherEngine.new()
 	corrupted._sequences[STORM]["days"][0]["radiation_msv_h"] = NAN
@@ -205,6 +205,14 @@ func _test_new_storm_restarts_event_dose(t: TestHarness) -> void:
 	t.assert_gt(same_h_sim.weather.sequence_instance_id, inst1, "second storm gets strictly greater sequence_instance_id")
 	t.assert_near(same_h_sim.offworld_eclss.radiation_event_dose_msv, 0.0, 1e-6, "same-sim_hours restart resets radiation_event_dose_msv via sequence_instance_id")
 
+	# Legacy 2-arg set_radiation_environment with negative sentinel event_start_h must not repeatedly zero dose.
+	var leg_eclss := OffWorldEclssSim.new()
+	leg_eclss.configure_for_biome(ORBITAL)
+	leg_eclss.set_radiation_environment(5.0, 10.0)
+	leg_eclss.radiation_event_dose_msv = 15.0
+	leg_eclss.set_radiation_environment(5.0, -1.0)
+	t.assert_near(leg_eclss.radiation_event_dose_msv, 15.0, 1e-6, "2-arg negative sentinel event_start_h preserves dose")
+
 
 func _test_save_round_trip_and_validation(t: TestHarness) -> void:
 	var sim := _orbital_sim()
@@ -234,8 +242,10 @@ func _test_save_round_trip_and_validation(t: TestHarness) -> void:
 	var legacy_load := SettlementSim.new()
 	t.assert_true(bool(legacy_load.load_save_dict(legacy_root).get("ok", false)), "legacy cross-biome sequence drops cleanly on load")
 	t.assert_eq(legacy_load.weather.active_sequence_id, "", "legacy cross-biome sequence cleared after load")
+	t.assert_eq(legacy_load.weather.sequence_instance_id, sim.weather.sequence_instance_id, "legacy cross-biome drop preserves sequence_instance_id")
 
-	# Pre-Milestone 19 save/7 without sequence_instance_id / radiation_event_instance_id continues mid-storm dose cleanly.
+	# Pre-Milestone 19 save/7 without sequence_instance_id / radiation_event_instance_id continues mid-storm dose cleanly,
+	# and starting a new storm after reload resets dose cleanly.
 	var pre_m19_root: Dictionary = JSON.parse_string(raw)
 	(pre_m19_root["weather_sequence"] as Dictionary).erase("sequence_instance_id")
 	(pre_m19_root["offworld_eclss"] as Dictionary).erase("radiation_event_instance_id")
@@ -243,6 +253,15 @@ func _test_save_round_trip_and_validation(t: TestHarness) -> void:
 	t.assert_true(bool(pre_m19_load.load_save_dict(pre_m19_root).get("ok", false)), "pre-M19 mid-storm save loads without instance IDs")
 	pre_m19_load.step_hours(2.0)
 	t.assert_near(pre_m19_load.offworld_eclss.radiation_event_dose_msv, 12.0, 0.1, "pre-M19 mid-storm save continues dose without resetting")
+	t.assert_true(pre_m19_load.start_weather_sequence(STORM), "new storm on pre-M19 loaded save starts cleanly")
+	t.assert_near(pre_m19_load.offworld_eclss.radiation_event_dose_msv, 0.0, 1e-6, "new storm on pre-M19 loaded save resets event dose")
+
+	# Restarting a storm after loading a mid-storm save at the exact same sim_hours (without clearing first) resets dose.
+	var same_h_reload := SettlementSim.new()
+	t.assert_true(bool(same_h_reload.load_save_json(raw).get("ok", false)), "mid-storm reload succeeds for same-hour restart")
+	same_h_reload.clock.sim_hours = same_h_reload.weather.sequence_start_h
+	t.assert_true(same_h_reload.start_weather_sequence(STORM), "restarting storm on reloaded save at identical sim_hours succeeds")
+	t.assert_near(same_h_reload.offworld_eclss.radiation_event_dose_msv, 0.0, 1e-6, "restarting storm on reloaded save resets dose")
 
 	# A tampered save pairing orbital_solar_storm_48h with Earth must be rejected atomically.
 	var bad_root: Dictionary = JSON.parse_string(raw)
@@ -268,6 +287,9 @@ func _test_save_round_trip_and_validation(t: TestHarness) -> void:
 	t.assert_near(cleared_load.offworld_eclss.radiation_rate_msv_h, 0.0, 1e-9, "cleared-weather load zeroes the dose rate")
 	t.assert_false(cleared_load.hazards.has_hazard(HAZARD), "cleared-weather load removes a stale radiation hazard")
 	t.assert_near(cleared_load.offworld_eclss.radiation_event_dose_msv, 10.0, 0.1, "past event dose stays readable")
+	t.assert_eq(cleared_load.weather.sequence_instance_id, sim.weather.sequence_instance_id, "cleared-weather load preserves sequence_instance_id")
+	t.assert_true(cleared_load.start_weather_sequence(STORM), "new storm after cleared-weather load starts cleanly")
+	t.assert_near(cleared_load.offworld_eclss.radiation_event_dose_msv, 0.0, 1e-6, "new storm after cleared-weather load resets event dose")
 
 	# Loading an active storm without its hazard block restores the derived hazard immediately.
 	var no_hazard_root: Dictionary = JSON.parse_string(raw)
@@ -315,16 +337,23 @@ func _test_save_round_trip_and_validation(t: TestHarness) -> void:
 		["radiation_event_start_h", -0.5],
 		["radiation_event_instance_id", "bad"],
 		["radiation_event_instance_id", -2],
+		["radiation_event_instance_id", 1e13],
+		["radiation_event_instance_id", 1e20],
 	]:
 		var tampered := saved.duplicate(true)
 		tampered[bad[0]] = bad[1]
 		t.assert_false(OffWorldEclssSim.new().from_save_dict(tampered), "invalid %s=%s rejected" % [str(bad[0]), str(bad[1])])
 
 	var bad_w_seq := sim.weather.to_save_dict()
-	for bad_inst in [-1, "bad", 1.5]:
+	for bad_inst in [-1, "bad", 1.5, true]:
 		var tampered_w := bad_w_seq.duplicate(true)
 		tampered_w["sequence_instance_id"] = bad_inst
 		t.assert_false(WeatherEngine.new().from_save_dict(tampered_w), "invalid sequence_instance_id=%s rejected" % str(bad_inst))
+		var bad_sim_root: Dictionary = JSON.parse_string(raw)
+		(bad_sim_root["weather_sequence"] as Dictionary)["sequence_instance_id"] = bad_inst
+		var atomic_guard := _orbital_sim()
+		t.assert_false(bool(atomic_guard.load_save_dict(bad_sim_root).get("ok", true)), "SettlementSim rejects invalid sequence_instance_id=%s atomically" % str(bad_inst))
+		t.assert_eq(atomic_guard.weather.active_sequence_id, "", "rejected sequence_instance_id leaves live sim untouched")
 
 
 func _test_weather_report_mentions_radiation(t: TestHarness) -> void:
@@ -422,7 +451,10 @@ func _test_hud_controls_and_visuals(t: TestHarness) -> void:
 	t.assert_true(sat_banner != null, "Satellite Desk delay banner exists")
 	if sat_banner != null:
 		t.assert_true(sat_banner.visible, "Satellite Desk shows delay banner during orbital solar storm")
+		t.assert_eq(sat_banner.autowrap_mode, TextServer.AUTOWRAP_WORD_SMART, "Satellite Desk delay banner enables word wrap")
 		t.assert_contains(sat_banner.text, "ORBITAL SOLAR STORM", "delay banner names the orbital solar storm")
+		t.assert_contains(sat_banner.text, "1.5x", "delay banner shows exact 1.5x orbital delay multiplier")
+		t.assert_false(sat_banner.text.contains("1.75x"), "delay banner does not show 1.75x when orbital delay is 1.5x")
 
 	# Trimmed whitespace in startWeatherSequence succeeds on orbit.
 	var trimmed_start: Variant = main.invoke_bridge_method("startWeatherSequence", ["  " + STORM + "  "])

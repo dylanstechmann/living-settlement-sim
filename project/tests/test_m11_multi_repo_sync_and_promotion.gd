@@ -364,7 +364,8 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	# Milestone 14-16 offline-ready in-game pinned-lab evidence cards (100% coverage + keyboard focus & AccessKit parity)
 	hud.open_panel("bio_labs")
 
-	# BioLabsPanel tab tooltips surface multi-repo Bio-Wing / Regen pinned coverage
+	# BioLabsPanel tab tooltips surface multi-repo Bio-Wing / Regen / Bioprinting pinned coverage
+	t.assert_true(hud._bio_tabs.get_tab_tooltip(0).to_lower().contains("bioprinting"), "BioLabsPanel Tab 0 tooltip mentions Bioprinting")
 	t.assert_true(hud._bio_tabs.get_tab_tooltip(1).to_lower().contains("anagen"), "BioLabsPanel Tab 1 tooltip mentions Anagen")
 	var tab2_tip := hud._bio_tabs.get_tab_tooltip(2).to_lower()
 	t.assert_true(tab2_tip.contains("iris") and tab2_tip.contains("base editing") and tab2_tip.contains("geroscience"), "BioLabsPanel Tab 2 tooltip surfaces Iris, Base Editing, and Geroscience pins")
@@ -415,7 +416,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		var wtxt := womb_pin_lbl.text
 		t.assert_true(_is_pure_ascii(wtxt), "WombPinnedEvidenceLabel is pure ASCII")
 		t.assert_true(wtxt.contains("54 sources") and wtxt.contains("7 stages"), "WombPinnedEvidenceLabel shows AWM D29 counts")
-		t.assert_true(wtxt.contains("93") and wtxt.contains("designed_not_executed"), "WombPinnedEvidenceLabel shows Iris Waves 7-24 counts")
+		t.assert_true(wtxt.contains("93") and wtxt.contains("designed_not_executed") and wtxt.contains("Wave 29: 8 audit outputs, native_gate_cleared: false"), "WombPinnedEvidenceLabel shows Iris Waves 7-29 counts")
 		t.assert_true(wtxt.contains("base-editing-hub") and wtxt.contains("26 loci") and wtxt.contains("Ensembl 116") and wtxt.contains("23 studies") and wtxt.contains("54 observations") and wtxt.contains("guide_design: false"), "WombPinnedEvidenceLabel shows base-editing-hub counts and boundary")
 		t.assert_true(wtxt.contains("geroscience-compound-atlas") and wtxt.contains("10 programs") and wtxt.contains("28 records") and wtxt.contains("3 datasets") and wtxt.contains("4 roles") and wtxt.contains("5 limits") and wtxt.contains("2026-10-09") and wtxt.contains("human_admin: false") and wtxt.contains("not drug ranking"), "WombPinnedEvidenceLabel shows geroscience-compound-atlas counts and boundaries")
 		t.assert_true(wtxt.contains("non-clinical"), "WombPinnedEvidenceLabel states non-clinical boundary")
@@ -432,8 +433,8 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		var dptxt := dp_pin_lbl.text
 		t.assert_true(_is_pure_ascii(dptxt), "DiaperPinnedEvidenceLabel is pure ASCII")
 		t.assert_true(dptxt.contains("diaper-changing-machines") and dptxt.contains("14 concepts (M01-M14)") and dptxt.contains("Tier A 5 auto / 2 zero-elec, B 3, C 4"), "DiaperPinnedEvidenceLabel shows M01-M14 concept and tier counts")
-		t.assert_true(dptxt.contains("30/30 MuJoCo 4.1.0 BTP rehearsals") and dptxt.contains("9 fault scenarios (pass)"), "DiaperPinnedEvidenceLabel shows MuJoCo BTP rehearsal and closed-loop fault counts")
-		t.assert_true(dptxt.contains("hardware_status: unmeasured") and dptxt.contains("simulation_only: true") and dptxt.contains("physical_operation_authorized: false"), "DiaperPinnedEvidenceLabel states unmeasured/simulation-only safety boundaries")
+		t.assert_true(dptxt.contains("30/30 MuJoCo 4.1.0 BTP test-rig rehearsals") and dptxt.contains("9 fault scenarios (pass)"), "DiaperPinnedEvidenceLabel shows MuJoCo BTP test-rig rehearsal and closed-loop fault counts")
+		t.assert_true(dptxt.contains("\n  - Safety boundary: hardware_status: unmeasured | simulation_only: true | physical_operation_authorized: false"), "DiaperPinnedEvidenceLabel isolates safety boundary on dedicated bullet")
 
 	hud.open_panel("activities")
 	hud._act_tabs.current_tab = 0
@@ -586,7 +587,10 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	var bp_corrupt := HudController._format_bioprint_pinned_bbcode_from({"verified_anchors": {"bioprint_hypothesis_count": null, "bioprint_exchange_query_count": 1.0e30}, "domain_summary": {"publication_review_status": "bad" + String.chr(7) + "x"}})
 	t.assert_true(bp_corrupt.contains("(unpinned)") and bp_corrupt.contains("n/a hypotheses") and bp_corrupt.contains("n/a queries") and bp_corrupt.contains("review: unknown"), "corrupt Bioprint card renders unpinned, n/a on overflow floats, and unknown on control chars")
 	t.assert_true(bp_corrupt.contains("claimsPrintability: unknown") and bp_corrupt.contains("biologicalMaterialPresent: unknown"), "corrupt Bioprint card degrades missing safety booleans to unknown")
-	t.assert_true(_is_pure_ascii(bp_corrupt), "corrupt Bioprint card stays pure ASCII")
+	t.assert_false(bp_corrupt.contains("synthetic GPU studies"), "Bioprint card without GPU anchor omits GPU suffix cleanly")
+	var bp_corrupt_gpu := HudController._format_bioprint_pinned_bbcode_from({"verified_anchors": {"bioprint_gpu_study_count": null}, "domain_summary": {}})
+	t.assert_true(bp_corrupt_gpu.contains("n/a synthetic GPU studies (not_wet_lab_validated: unknown)"), "corrupt Bioprint GPU anchor degrades to n/a and unknown")
+	t.assert_true(_is_pure_ascii(bp_corrupt) and _is_pure_ascii(bp_corrupt_gpu), "corrupt Bioprint card stays pure ASCII")
 
 	var rg_empty := HudController._format_regen_and_anagen_pinned_bbcode_from({}, {})
 	t.assert_true(rg_empty.contains("[b]regen-workbench[/b]: (offline pin unavailable)"), "empty Regen card reports regen unavailable")
@@ -629,8 +633,8 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_true(pen_corrupt.contains("hardware_status: unknown") and pen_corrupt.contains("veterinary/animal tested: unknown"), "corrupt AnimalPen card degrades missing safety boundaries to unknown")
 	var dp_empty := HudController._format_diaper_pinned_bbcode_from({})
 	t.assert_true(dp_empty.contains("[b]diaper-changing-machines[/b]: (offline pin unavailable)"), "empty Diaper card reports DCM unavailable")
-	var dp_corrupt := HudController._format_diaper_pinned_bbcode_from({"verified_anchors": {"dcm_machine_count": null, "dcm_btp_rehearsal_passed": NAN}, "domain_summary": {"mujoco_version": "bad\nver"}})
-	t.assert_true(dp_corrupt.contains("(unpinned)") and dp_corrupt.contains("n/a concepts") and dp_corrupt.contains("n/a/n/a MuJoCo unknown") and dp_corrupt.contains("hardware_status: unknown") and dp_corrupt.contains("simulation_only: unknown") and dp_corrupt.contains("physical_operation_authorized: unknown"), "corrupt Diaper card degrades missing/corrupt fields to n/a and unknown")
+	var dp_corrupt := HudController._format_diaper_pinned_bbcode_from({"verified_anchors": {"dcm_machine_count": null, "dcm_btp_rehearsal_passed": NAN}, "domain_summary": {"mujoco_version": "bad\nver", "machine_codes": ["M01\n", null]}})
+	t.assert_true(dp_corrupt.contains("(unpinned)") and dp_corrupt.contains("n/a concepts |") and dp_corrupt.contains("n/a/n/a MuJoCo unknown BTP test-rig rehearsals") and dp_corrupt.contains("hardware_status: unknown") and dp_corrupt.contains("simulation_only: unknown") and dp_corrupt.contains("physical_operation_authorized: unknown"), "corrupt Diaper card degrades missing/corrupt fields to n/a and unknown and omits malformed machine_codes")
 	t.assert_true(_is_pure_ascii(dp_corrupt), "corrupt Diaper card stays pure ASCII")
 	var sat_empty := HudController._format_sat_desk_pinned_bbcode_from({}, {}, {})
 	t.assert_true(sat_empty.contains("[b]aerial-workload-study[/b]: (offline pin unavailable)"), "empty SatDesk card reports AWS unavailable")

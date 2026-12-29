@@ -235,15 +235,17 @@ func _load_anchors() -> void:
 						_sequences[sid] = merged
 
 
+## Defaults-only biome check (prefer instance method is_sequence_allowed_for_biome for catalog-merged sequences).
 static func is_sequence_allowed_in_biome(seq_id: String, biome_id: String) -> bool:
 	return str(SEQUENCE_REQUIRED_BIOME.get(seq_id, biome_id)) == biome_id
 
 
 func get_required_biome(seq_id: String) -> String:
 	if _sequences.has(seq_id) and _sequences[seq_id] is Dictionary:
-		var req := str((_sequences[seq_id] as Dictionary).get("required_biome", "")).strip_edges()
-		if not req.is_empty():
-			return req
+		var seq := _sequences[seq_id] as Dictionary
+		if seq.has("required_biome"):
+			var raw: Variant = seq["required_biome"]
+			return (raw as String).strip_edges() if raw is String else ""
 	return str(SEQUENCE_REQUIRED_BIOME.get(seq_id, ""))
 
 
@@ -447,9 +449,10 @@ func is_delivery_delayed() -> bool:
 	if not active_sequence_id.is_empty() and _sequences.has(active_sequence_id):
 		var seq: Dictionary = _sequences[active_sequence_id]
 		var day_def := _current_day_def(active_sequence_id, sequence_elapsed_h)
-		if day_def.has("delivery_delayed") and bool(day_def["delivery_delayed"]):
-			return true
-		if bool(seq.get("delivery_delayed", false)):
+		if day_def.has("delivery_delayed"):
+			if bool(day_def["delivery_delayed"]):
+				return true
+		elif bool(seq.get("delivery_delayed", false)):
 			return true
 	return regime == "convective_storm" or regime == "hurricane_squall"
 
@@ -457,10 +460,12 @@ func is_delivery_delayed() -> bool:
 func get_delivery_delay_label() -> String:
 	if not active_sequence_id.is_empty() and _sequences.has(active_sequence_id):
 		var seq: Dictionary = _sequences[active_sequence_id]
-		var label := str(seq.get("delay_banner_label", "")).strip_edges()
-		if not label.is_empty():
-			return label
-	return regime.to_upper()
+		var raw_label: Variant = seq.get("delay_banner_label", "")
+		if raw_label is String:
+			var label := (raw_label as String).strip_edges()
+			if not label.is_empty():
+				return label
+	return regime.replace("_", " ").to_upper()
 
 
 func start_sequence(seq_id: String, now_h: float) -> bool:

@@ -16,7 +16,7 @@ from typing import Any
 from hub.companion_validators import (
     AWS_SAFETY_BOUNDARIES,
     BIOPRINT_GPU_SAFETY_BOUNDARIES,
-    DCM_BASE_SAFETY_BOUNDARIES,
+    DCM_SAFETY_BOUNDARIES,
     DWPM_BASE_SAFETY_BOUNDARIES,
     FMD_SAFETY_BOUNDARIES,
     FORBIDDEN_ANAGEN_ATLAS_SLUG as _FORBIDDEN_ANAGEN_ATLAS_SLUG,
@@ -29,9 +29,7 @@ from hub.companion_validators import (
     parse_aerial_workload_audit,
     parse_aerial_workload_preflight,
     parse_bioprinting_gpu_studies_manifest,
-    parse_dcm_btp_rig,
-    parse_dcm_closed_loop_sim,
-    parse_dcm_home_fit,
+    parse_diaper_changing_machines_docs,
     parse_dwpm_ctp_rig,
     parse_dwpm_home_fit,
     parse_dwpm_safety_hil,
@@ -1290,20 +1288,6 @@ def _adapt_regen_workbench(worktree: Path) -> tuple[dict[str, Any], dict[str, An
     except (KeyError, TypeError, ValueError) as exc:
         errors.append(f"parse error in {used_rel}: {exc}")
 
-    gpu_rel = "assets/gpu-studies/manifest.json"
-    gpu_doc, gpu_sha, gpu_err = _read_json_file(worktree, gpu_rel)
-    if gpu_doc is not None and gpu_sha is not None:
-        sources.append({"rel_path": gpu_rel, "sha256": gpu_sha})
-        try:
-            gpu_anchors, gpu_meta = parse_bioprinting_gpu_studies_manifest(gpu_doc)
-            anchors.update(gpu_anchors)
-            extra.update(gpu_meta)
-            extra.update(BIOPRINT_GPU_SAFETY_BOUNDARIES)
-        except (KeyError, TypeError, ValueError) as exc:
-            errors.append(f"parse error in {gpu_rel}: {exc}")
-    elif gpu_err and not gpu_err.startswith("missing file:"):
-        errors.append(gpu_err)
-
     return anchors, extra, sources, errors
 
 
@@ -1976,47 +1960,34 @@ def _adapt_diaper_changing_machines(
     sources: list[dict[str, str]] = []
     errors: list[str] = []
     anchors: dict[str, Any] = {}
-    extra: dict[str, Any] = dict(DCM_BASE_SAFETY_BOUNDARIES)
+    extra: dict[str, Any] = {}
 
     hf_doc, hf_sha, hf_err = _read_json_file(worktree, hf_rel)
     if hf_doc is not None and hf_sha is not None:
         sources.append({"rel_path": hf_rel, "sha256": hf_sha})
-        try:
-            hf_anchors, hf_meta = parse_dcm_home_fit(hf_doc)
-            anchors.update(hf_anchors)
-            extra.update(hf_meta)
-        except (KeyError, TypeError, ValueError) as exc:
-            errors.append(f"parse error in {hf_rel}: {exc}")
     else:
         errors.append(hf_err or f"missing {hf_rel}")
 
     btp_doc, btp_sha, btp_err = _read_json_file(worktree, btp_rel)
     if btp_doc is not None and btp_sha is not None:
         sources.append({"rel_path": btp_rel, "sha256": btp_sha})
-        try:
-            btp_anchors, btp_meta = parse_dcm_btp_rig(btp_doc)
-            anchors.update(btp_anchors)
-            extra.update(btp_meta)
-            extra["simulation_rehearsal_only"] = True
-            extra["hardware_status"] = "unmeasured"
-        except (KeyError, TypeError, ValueError) as exc:
-            errors.append(f"parse error in {btp_rel}: {exc}")
     else:
         errors.append(btp_err or f"missing {btp_rel}")
 
     cl_doc, cl_sha, cl_err = _read_json_file(worktree, cl_rel)
     if cl_doc is not None and cl_sha is not None:
         sources.append({"rel_path": cl_rel, "sha256": cl_sha})
+    else:
+        errors.append(cl_err or f"missing {cl_rel}")
+
+    if not errors:
         try:
-            cl_anchors, cl_meta = parse_dcm_closed_loop_sim(cl_doc)
-            anchors.update(cl_anchors)
-            extra.update(cl_meta)
-            extra["software_safety_reliance"] = False
-            extra["hardware_status"] = "unmeasured"
+            dcm_anchors, dcm_meta = parse_diaper_changing_machines_docs(hf_doc, btp_doc, cl_doc)
+            anchors.update(dcm_anchors)
+            extra.update(dcm_meta)
+            extra.update(DCM_SAFETY_BOUNDARIES)
         except (KeyError, TypeError, ValueError) as exc:
-            errors.append(f"parse error in {cl_rel}: {exc}")
-    elif cl_err and not cl_err.startswith("missing file:"):
-        errors.append(cl_err)
+            errors.append(f"parse error in diaper-changing-machines summaries: {exc}")
 
     return anchors, extra, sources, errors
 

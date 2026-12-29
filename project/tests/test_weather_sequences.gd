@@ -8,6 +8,7 @@ func run(t: TestHarness) -> void:
 	_test_save_load_roundtrip(t)
 	_test_biome_weather_selection(t)
 	_test_legacy_weather_biome_mismatch(t)
+	_test_declarative_weather_metadata_and_paused_clear_cleanup(t)
 
 
 func _test_initial_and_invalid_sequences(t: TestHarness) -> void:
@@ -194,3 +195,56 @@ func _test_legacy_weather_biome_mismatch(t: TestHarness) -> void:
 	var before := target.serialize_save_json()
 	t.assert_false(bool(target.load_save_dict(orbital_legacy).get("ok", true)), "orbital-only event is rejected in a save with no orbital biome")
 	t.assert_true(target.serialize_save_json() == before, "rejected save does not alter current state")
+
+
+func _test_declarative_weather_metadata_and_paused_clear_cleanup(t: TestHarness) -> void:
+	# 1. _load_anchors() preserves declarative required_biome on catalog-merged sequences.
+	var w := WeatherEngine.new()
+	var fl_def: Dictionary = w._sequences.get("storm_3d_fl", {})
+	t.assert_eq(str(fl_def.get("required_biome", "")), BiomeConfig.DEFAULT_BIOME_ID, "_load_anchors preserves required_biome on storm_3d_fl")
+
+	# 2. Declarative null/empty required_biome, null delay_banner_label, and explicit per-day delivery_delayed=false override.
+	w._sequences["synthetic_multi_day"] = {
+		"id": "synthetic_multi_day",
+		"duration_h": 48.0,
+		"required_biome": null,
+		"delivery_delayed": true,
+		"delay_banner_label": null,
+		"days": [
+			{"day_index": 1, "label": "day-1", "base_regime": "clear", "delivery_delayed": false},
+			{"day_index": 2, "label": "day-2", "base_regime": "clear"},
+		],
+	}
+	t.assert_eq(w.get_required_biome("synthetic_multi_day"), "", "null required_biome returns empty string instead of <null>")
+	t.assert_true(w.is_sequence_allowed_for_biome("synthetic_multi_day", "lunar_south_pole"), "null required_biome allows any biome")
+	t.assert_true(w.start_sequence("synthetic_multi_day", 0.0), "synthetic declarative sequence starts")
+	t.assert_false(w.is_delivery_delayed(), "explicit day_def.delivery_delayed=false overrides sequence delivery_delayed=true")
+	t.assert_eq(w.get_delivery_delay_label(), "CLEAR", "null delay_banner_label falls back to regime instead of <null>")
+	w.step_sequence(24.0)
+	t.assert_true(w.is_delivery_delayed(), "day 2 without override inherits sequence delivery_delayed=true")
+
+	# Explicit empty/null required_biome override on a built-in sequence clears SEQUENCE_REQUIRED_BIOME fallback.
+	w._sequences["mars_dust_72h"]["required_biome"] = ""
+	t.assert_eq(w.get_required_biome("mars_dust_72h"), "", "empty required_biome override clears static fallback")
+
+	# 3. Paused set_weather_regime('clear') clears mars_dust_storm and sequence-driven water_makeup_outage while preserving manual override.
+	var mars_sim := SettlementSim.new()
+	mars_sim.set_biome_scenario("martian_lava_tube")
+	t.assert_true(mars_sim.start_weather_sequence("mars_dust_72h"), "mars dust starts")
+	mars_sim.step_hours(0.5)
+	t.assert_true(mars_sim.hazards.has_hazard("mars_dust_storm"), "mars_dust_storm active during dust sequence")
+	mars_sim.set_weather_regime("clear")
+	t.assert_false(mars_sim.hazards.has_hazard("mars_dust_storm"), "paused set_weather_regime('clear') clears mars_dust_storm immediately")
+
+	var fl_sim := SettlementSim.new()
+	fl_sim.start_weather_sequence("storm_3d_fl")
+	fl_sim.clock.sim_hours = 19.5
+	fl_sim.step_hours(0.25)
+	t.assert_true(fl_sim.power_water.water_makeup_outage, "storm_3d_fl sets water_makeup_outage in makeup window")
+	fl_sim.set_weather_regime("clear")
+	t.assert_false(fl_sim.power_water.water_makeup_outage, "paused set_weather_regime('clear') clears sequence-driven water_makeup_outage")
+
+	var manual_sim := SettlementSim.new()
+	manual_sim.power_water.water_makeup_outage = true
+	manual_sim.set_weather_regime("clear")
+	t.assert_true(manual_sim.power_water.water_makeup_outage, "paused set_weather_regime('clear') preserves manual water_makeup_outage")

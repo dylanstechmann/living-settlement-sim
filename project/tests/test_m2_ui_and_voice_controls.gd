@@ -821,7 +821,7 @@ func _test_final_review_polish_regressions(t: TestHarness) -> void:
 		t.assert_eq(bio_tabs.get_tab_title(0), "Bioprinting", "BioLabsTabs tab 0 title is 'Bioprinting'")
 		t.assert_eq(bio_tabs.get_tab_title(1), "Regen / Virtual Cell", "BioLabsTabs tab 1 title is exact 'Regen / Virtual Cell'")
 		t.assert_eq(bio_tabs.get_tab_title(2), "Artificial Womb & Pins", "BioLabsTabs tab 2 title is 'Artificial Womb & Pins'")
-		t.assert_eq(bio_tabs.get_tab_title(3), "Diaper Machine", "BioLabsTabs tab 3 title is 'Diaper Machine'")
+		t.assert_eq(bio_tabs.get_tab_title(3), "Diaper Machine & Pin", "BioLabsTabs tab 3 title is 'Diaper Machine & Pin'")
 
 	# 2) HazardTicker labels word-wrap inside bounded width without overflowing behind centered modals
 	sm.sim.hazards.raise_hazard(

@@ -1826,6 +1826,7 @@ func load_save_dict(root: Dictionary) -> Dictionary:
 		var staged_weather := WeatherEngine.new()
 		if not staged_weather.from_save_dict(staged_weather_dict):
 			return {"ok": false, "error": "weather_sequence failed WeatherEngine validation"}
+		staged_weather_dict = staged_weather.to_save_dict()
 
 		# 11. Validate bio_labs (isolated dry-run)
 		var staged_bio := BioLabsSim.new()

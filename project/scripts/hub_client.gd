@@ -234,7 +234,7 @@ const STATIC_REPO_CATALOG: Array[Dictionary] = [
 		"id": "reversible-iris-color-change",
 		"title": "Reversible Iris Color Change",
 		"zone_id": "bio_wing",
-		"description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (Waves 1-24: coupled PK-optics, LHS/PRCC uncertainty, structural stress, MST cross-source, washout identifiability, BACE2/PMEL compound triage & assay readiness, and live GitHub Pages / offline HTML explorer).",
+		"description": "Personal hobby AI-assisted theoretical modeling of reversible iris melanin modulation (coupled PK-optics, LHS/PRCC uncertainty, structural stress, MST cross-source, washout identifiability, BACE2/PMEL compound triage, assay readiness & native-recognition audit receipts, and live GitHub Pages / offline HTML explorer).",
 		"feed_adapter": "reversible_iris_color_change",
 		"ui_kind": "static",
 		"hub_port": 8714,

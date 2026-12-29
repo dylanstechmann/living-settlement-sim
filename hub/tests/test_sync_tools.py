@@ -3019,3 +3019,105 @@ def test_sync_companion_labs_diaper_changing_machines_pin_and_fail_closed(tmp_pa
     assert checked_in_dcm["verified_anchors"]["dcm_closed_loop_fault_scenario_count"] == 9
     assert checked_in_dcm["domain_summary"]["safety_boundaries"]["hardware_status"] == "unmeasured"
 
+
+def test_sync_companion_labs_bioprint_gpu_studies_and_iris_wave29_optional_sync_and_fail_closed(
+    tmp_path: Path,
+) -> None:
+    remotes_dir, work_repos = _create_bare_companion_remotes(tmp_path, include_iris_stress=True)
+    absent_ws = tmp_path / "absent-ws"
+    dest = tmp_path / "sim-dest"
+    dest.mkdir()
+
+    valid_gpu = {
+        "schema": "bioprinting-workbench/gpu-studies-manifest/1",
+        "generatedAt": "2026-12-28T00:00:00Z",
+        "synthetic_in_silico_gpu_study": True,
+        "not_wet_lab_validated": True,
+        "not_independently_scientifically_reviewed": True,
+        "totalBytes": 30000,
+        "maxTotalBytes": 262144,
+        "artifacts": [
+            {
+                "id": "study-a",
+                "schema": "bioprinting-workbench/gpu-study/1",
+                "bytes": 30000,
+                "maxBytes": 65536,
+                "sha256": "a" * 64,
+            }
+        ],
+    }
+    valid_w29 = {
+        "schema": "reversible-iris-color-change/bace-wave29-receipt/1",
+        "wave": 29,
+        "output_count": 8,
+        "claims": {
+            "candidate_promotion_allowed": False,
+            "colab_allowed": False,
+            "distance_contacts_are_not_hbond_validation": True,
+            "docking_executed": False,
+            "native_gate_cleared": False,
+        },
+        "flags": {
+            "candidate_promotion_allowed": False,
+            "colab_allowed": False,
+            "docking_executed": False,
+            "native_gate_cleared": False,
+        },
+    }
+    bp_work = work_repos["bioprinting-workbench"]
+    iris_work = work_repos["reversible-iris-color-change"]
+    commit_file(bp_work, sync_companion_labs.BIOPRINT_GPU_STUDIES_MANIFEST_REL, json.dumps(valid_gpu) + "\n", "add gpu")
+    git_run(bp_work, "push", "origin", "main")
+    commit_file(iris_work, sync_companion_labs.IRIS_BACE_WAVE29_RECEIPT_REL, json.dumps(valid_w29) + "\n", "add w29")
+    git_run(iris_work, "push", "origin", "main")
+
+    assert sync_companion_labs.run_sync(absent_ws, dest_root=dest, remote=True, remote_base=str(remotes_dir)) == 0
+    assert sync_companion_labs.run_check(absent_ws, explicit_workspace=False, offline=True, dest_root=dest) == 0
+
+    bp_sum = json.loads((dest / "project/data/companions/bioprinting-workbench.summary.json").read_text(encoding="ascii"))
+    assert bp_sum["verified_anchors"]["bioprint_gpu_study_count"] == 1
+    assert bp_sum["domain_summary"]["safety_boundaries"]["not_wet_lab_validated"] is True
+    assert sync_companion_labs.BIOPRINT_GPU_STUDIES_MANIFEST_REL in bp_sum["source_files"]
+
+    iris_sum = json.loads(
+        (dest / "project/data/companions/reversible-iris-color-change.summary.json").read_text(encoding="ascii")
+    )
+    assert iris_sum["verified_anchors"]["iris_bace_wave29_output_count"] == 8
+    assert iris_sum["domain_summary"]["safety_boundaries"]["native_gate_cleared"] is False
+    assert sync_companion_labs.IRIS_BACE_WAVE29_RECEIPT_REL in iris_sum["source_files"]
+
+    # Mutated safety boundaries on optional GPU studies & Wave 29 receipt must fail closed
+    for bad_gpu in (
+        {**valid_gpu, "not_wet_lab_validated": False},
+        {**valid_gpu, "totalBytes": 300000},
+    ):
+        commit_file(bp_work, sync_companion_labs.BIOPRINT_GPU_STUDIES_MANIFEST_REL, json.dumps(bad_gpu) + "\n", "bad gpu")
+        git_run(bp_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["bioprinting-workbench"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
+
+    for bad_w29 in (
+        {**valid_w29, "claims": {**valid_w29["claims"], "native_gate_cleared": True}},
+        {**valid_w29, "flags": {**valid_w29["flags"], "candidate_promotion_allowed": True}},
+    ):
+        commit_file(iris_work, sync_companion_labs.IRIS_BACE_WAVE29_RECEIPT_REL, json.dumps(bad_w29) + "\n", "bad w29")
+        git_run(iris_work, "push", "origin", "main")
+        assert (
+            sync_companion_labs.run_sync(
+                absent_ws,
+                repo_filter=["reversible-iris-color-change"],
+                dest_root=dest,
+                remote=True,
+                remote_base=str(remotes_dir),
+            )
+            == 1
+        )
+

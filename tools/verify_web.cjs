@@ -3501,7 +3501,7 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       DiaperPinnedEvidenceLabel: [
         'diaper-changing-machines',
         '14 concepts (M01-M14)',
-        '30/30 MuJoCo 4.1.0 BTP rehearsals',
+        '30/30 MuJoCo 4.1.0 BTP test-rig rehearsals',
         'hardware_status: unmeasured',
         'simulation_only: true',
       ],

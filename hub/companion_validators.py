@@ -131,7 +131,6 @@ IRIS_WAVE29_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
 )
 DCM_BASE_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
     {
-        "hardware_status": "unmeasured",
         "human_review_required": True,
         "manufacturing_release": False,
         "ordinary_task_benchmarks_accepted_as_proof": False,
@@ -142,6 +141,7 @@ DCM_BASE_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
 DCM_SAFETY_BOUNDARIES: Mapping[str, Any] = MappingProxyType(
     {
         **DCM_BASE_SAFETY_BOUNDARIES,
+        "hardware_status": "unmeasured",
         "simulation_rehearsal_only": True,
         "software_safety_reliance": False,
     }
@@ -1262,7 +1262,7 @@ def parse_dcm_closed_loop_sim(doc: Any) -> tuple[dict[str, Any], dict[str, Any]]
         elif isinstance(fv, list) and fv and all(isinstance(item, dict) for item in fv):
             fault_scenarios += len(fv)
         else:
-            raise ValueError(f"dcm active_faults[{fk!r}] must be a dict or non-empty list of dicts")
+            raise ValueError(f"dcm active_faults[{_short_repr(fk)}] must be a dict or non-empty list of dicts")
 
     anchors: dict[str, Any] = {
         "dcm_closed_loop_fault_scenario_count": fault_scenarios,

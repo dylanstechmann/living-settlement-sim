@@ -1744,6 +1744,39 @@ def test_regen_workbench_live_feed_rejects_corrupt_primary_and_remote_exec(tmp_p
     assert ok_feed["verified_anchors"]["regen_virtual_cell_adapter_count"] == 2
     assert ok_feed["verified_anchors"]["regen_unique_adapter_ids"] == 1
 
+    # regen-workbench must never ingest bioprinting-workbench assets/gpu-studies/manifest.json
+    gpu_path = regen_repo / "assets/gpu-studies/manifest.json"
+    gpu_path.parent.mkdir(parents=True, exist_ok=True)
+    gpu_path.write_text(
+        json.dumps(
+            {
+                "schema": "bioprinting-workbench/gpu-studies-manifest/1",
+                "synthetic_in_silico_gpu_study": True,
+                "not_wet_lab_validated": True,
+                "not_independently_scientifically_reviewed": True,
+                "totalBytes": 100,
+                "maxTotalBytes": 200,
+                "artifacts": [
+                    {
+                        "id": "spoof",
+                        "schema": "bioprinting-workbench/gpu-study/1",
+                        "bytes": 100,
+                        "maxBytes": 200,
+                        "sha256": "a" * 64,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    isolated_feed = compute_repo_feed(spec, regen_repo)
+    assert isolated_feed["errors"] == []
+    assert "bioprint_gpu_study_count" not in isolated_feed["verified_anchors"]
+    gpu_path.write_text(json.dumps({"schema": "regen-workbench/custom-gpu-manifest/1"}), encoding="utf-8")
+    isolated_feed_2 = compute_repo_feed(spec, regen_repo)
+    assert isolated_feed_2["errors"] == []
+    gpu_path.unlink()
+
     # remote_execution_via_desk_allowed=True must fail closed with empty anchors
     (regen_repo / primary_rel).write_text(
         json.dumps({**valid_doc, "remote_execution_via_desk_allowed": True}),
@@ -1770,11 +1803,16 @@ def test_milestone17_shared_companion_validators_and_unistem_track_groups(tmp_pa
     from hub.companion_validators import (
         parse_aerial_workload_audit,
         parse_aerial_workload_preflight,
+        parse_bioprinting_gpu_studies_manifest,
+        parse_dcm_btp_rig,
+        parse_dcm_closed_loop_sim,
+        parse_dcm_home_fit,
         parse_dwpm_ctp_rig,
         parse_dwpm_home_fit,
         parse_dwpm_safety_hil,
         parse_follow_me_drone_ops,
         parse_follow_me_drone_spc,
+        parse_iris_wave29_receipt,
         parse_unistem_curriculum_map,
     )
     from hub.feeds import compute_repo_feed
@@ -1917,6 +1955,11 @@ def test_milestone17_shared_companion_validators_and_unistem_track_groups(tmp_pa
         parse_dwpm_ctp_rig,
         parse_aerial_workload_audit,
         parse_aerial_workload_preflight,
+        parse_bioprinting_gpu_studies_manifest,
+        parse_dcm_btp_rig,
+        parse_dcm_closed_loop_sim,
+        parse_dcm_home_fit,
+        parse_iris_wave29_receipt,
     ):
         for bad_root in (["not-an-object"], "bad", 42, None):
             with pytest.raises(ValueError, match=r"root must be a JSON object"):
@@ -2183,12 +2226,35 @@ def test_milestone19_bioprint_gpu_studies_and_iris_wave29_validators(tmp_path: P
         {**valid_w29, "schema": "wrong/1"},
         {**valid_w29, "wave": 28},
         {**valid_w29, "claims": {**valid_w29["claims"], "native_gate_cleared": True}},
+        {**valid_w29, "claims": {**valid_w29["claims"], "colab_allowed": True}},
         {**valid_w29, "claims": {**valid_w29["claims"], "distance_contacts_are_not_hbond_validation": False}},
         {**valid_w29, "flags": {**valid_w29["flags"], "candidate_promotion_allowed": True}},
+        {**valid_w29, "flags": {**valid_w29["flags"], "colab_allowed": True}},
         {**valid_w29, "flags": {**valid_w29["flags"], "docking_executed": True}},
     ):
         with pytest.raises(ValueError):
             parse_iris_wave29_receipt(bad_w29)
+
+    for bad_gpu_extra in (
+        {**valid_gpu, "artifacts": []},
+        {
+            **valid_gpu,
+            "artifacts": [
+                {**valid_gpu["artifacts"][0], "bytes": 70000, "maxBytes": 65536},
+                valid_gpu["artifacts"][1],
+            ],
+            "totalBytes": 130000,
+        },
+        {
+            **valid_gpu,
+            "artifacts": [
+                {**valid_gpu["artifacts"][0], "sha256": "A" * 64},
+                valid_gpu["artifacts"][1],
+            ],
+        },
+    ):
+        with pytest.raises(ValueError):
+            parse_bioprinting_gpu_studies_manifest(bad_gpu_extra)
 
     # Live Hub feed integration for optional bioprinting GPU studies manifest & Iris Wave 29 receipt
     ws = tmp_path / "ws"
@@ -2236,6 +2302,32 @@ def test_milestone19_bioprint_gpu_studies_and_iris_wave29_validators(tmp_path: P
     assert iris_feed["errors"] == []
     assert iris_feed["verified_anchors"]["iris_bace_wave29_output_count"] == 4
     assert iris_feed["data"]["native_gate_cleared"] is False
+
+    # Live feed failure modes: mutated optional manifests fail closed without emitting unsafe anchors; missing optional files leave errors == []
+    (bp_repo / "assets/gpu-studies/manifest.json").write_text(
+        json.dumps({**valid_gpu, "not_wet_lab_validated": False}), encoding="utf-8"
+    )
+    bp_bad_feed = compute_repo_feed(reg.by_id["bioprinting-workbench"], bp_repo)
+    assert len(bp_bad_feed["errors"]) >= 1
+    assert "bioprint_gpu_study_count" not in bp_bad_feed["verified_anchors"]
+    assert "not_wet_lab_validated" not in bp_bad_feed["data"]
+    (bp_repo / "assets/gpu-studies/manifest.json").unlink()
+    bp_no_gpu = compute_repo_feed(reg.by_id["bioprinting-workbench"], bp_repo)
+    assert bp_no_gpu["errors"] == []
+    assert "bioprint_gpu_study_count" not in bp_no_gpu["verified_anchors"]
+
+    w29_rel = "analysis/bace-wave29-native-recognition-audit-run-2026-12-25/receipt.json"
+    (iris_repo / w29_rel).write_text(
+        json.dumps({**valid_w29, "flags": {**valid_w29["flags"], "native_gate_cleared": True}}),
+        encoding="utf-8",
+    )
+    iris_bad_feed = compute_repo_feed(reg.by_id["reversible-iris-color-change"], iris_repo)
+    assert len(iris_bad_feed["errors"]) >= 1
+    assert "iris_bace_wave29_output_count" not in iris_bad_feed["verified_anchors"]
+    (iris_repo / w29_rel).unlink()
+    iris_no_w29 = compute_repo_feed(reg.by_id["reversible-iris-color-change"], iris_repo)
+    assert iris_no_w29["errors"] == []
+    assert "iris_bace_wave29_output_count" not in iris_no_w29["verified_anchors"]
 
 
 def test_milestone19_diaper_changing_machines_validator_and_live_feed(tmp_path: Path) -> None:
@@ -2324,7 +2416,9 @@ def test_milestone19_diaper_changing_machines_validator_and_live_feed(tmp_path: 
     assert meta["mujoco_version"] == "4.1.0"
     assert meta["overall_closed_loop_status"] == "pass"
     assert DCM_BASE_SAFETY_BOUNDARIES["ordinary_task_benchmarks_accepted_as_proof"] is False
+    assert "hardware_status" not in DCM_BASE_SAFETY_BOUNDARIES
     assert DCM_SAFETY_BOUNDARIES["simulation_rehearsal_only"] is True
+    assert DCM_SAFETY_BOUNDARIES["hardware_status"] == "unmeasured"
 
     # Fail-closed boundary mutations across all 3 parsers
     for flag, bad_val in (
@@ -2354,9 +2448,38 @@ def test_milestone19_diaper_changing_machines_validator_and_live_feed(tmp_path: 
             }
         )
     with pytest.raises(ValueError):
+        parse_dcm_btp_rig(
+            {
+                **valid_btp,
+                "mujoco_virtual_rehearsals": {
+                    **valid_btp["mujoco_virtual_rehearsals"],
+                    "simulation_rehearsal_only": False,
+                },
+            }
+        )
+    with pytest.raises(ValueError):
+        parse_dcm_btp_rig(
+            {
+                **valid_btp,
+                "mujoco_virtual_rehearsals": {
+                    **valid_btp["mujoco_virtual_rehearsals"],
+                    "hardware_status": "measured",
+                },
+            }
+        )
+    with pytest.raises(ValueError):
+        parse_dcm_closed_loop_sim({**valid_cl, "hardware_status": "measured"})
+    with pytest.raises(ValueError):
         parse_dcm_closed_loop_sim({**valid_cl, "bench_measurements": [{"n": 1}]})
     with pytest.raises(ValueError):
         parse_dcm_closed_loop_sim({**valid_cl, "software_safety_reliance": True})
+    for bad_af in ({}, {"f": []}, {"f": ["bad"]}):
+        with pytest.raises(ValueError):
+            parse_dcm_closed_loop_sim({**valid_cl, "active_faults": bad_af})
+    # Huge crafted active_faults key must be bounded in error message (no multi-MB amplification)
+    with pytest.raises(ValueError) as exc_big:
+        parse_dcm_closed_loop_sim({**valid_cl, "active_faults": {"K" * 5000: None}})
+    assert len(str(exc_big.value)) < 400
 
     # Live Hub feed parity
     ws = tmp_path / "ws"
@@ -2391,3 +2514,20 @@ def test_milestone19_diaper_changing_machines_validator_and_live_feed(tmp_path: 
     assert feed["verified_anchors"]["dcm_closed_loop_fault_scenario_count"] == 3
     assert feed["data"]["simulation_rehearsal_only"] is True
     assert feed["data"]["hardware_status"] == "unmeasured"
+
+    # Fail-closed live feed parity: mutated safety boundary in BTP clears all anchors and never fabricates hardware_status='unmeasured'
+    (dcm_repo / "machines/btp-test-rig-summary.json").write_text(
+        json.dumps({**valid_btp, "hardware_status": "measured"}), encoding="utf-8"
+    )
+    bad_btp_feed = compute_repo_feed(reg.by_id["diaper-changing-machines"], dcm_repo)
+    assert len(bad_btp_feed["errors"]) >= 1
+    assert bad_btp_feed["verified_anchors"] == {}
+    assert "hardware_status" not in bad_btp_feed["data"]
+    (dcm_repo / "machines/btp-test-rig-summary.json").write_text(json.dumps(valid_btp), encoding="utf-8")
+
+    # Missing required closed-loop-sim-summary.json must fail closed with error & zero partial anchors
+    (dcm_repo / "machines/closed-loop-sim-summary.json").unlink()
+    missing_cl_feed = compute_repo_feed(reg.by_id["diaper-changing-machines"], dcm_repo)
+    assert any("closed-loop-sim-summary.json" in e for e in missing_cl_feed["errors"]), missing_cl_feed["errors"]
+    assert missing_cl_feed["verified_anchors"] == {}
+    assert "hardware_status" not in missing_cl_feed["data"]

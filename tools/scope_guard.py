@@ -250,16 +250,6 @@ class AnalysisMeta:
     changed_files: list[str]
     untracked: list[str]
 
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "base_commit": self.base_commit,
-            "head_commit": self.head_commit,
-            "branch": self.branch,
-            "ancestor": self.ancestor,
-            "changed_files": self.changed_files,
-            "untracked": self.untracked,
-        }
-
 
 @dataclass
 class _GitDiffState:
@@ -1074,7 +1064,7 @@ def _collect_git_state(root: Path, base_ref: str) -> _GitDiffState:
     )
 
 
-def _check_deleted_and_renamed(report: Report, root: Path, state: _GitDiffState) -> None:
+def _check_deleted_and_renamed(report: Report, state: _GitDiffState) -> None:
     for key in state.local_filter_keys:
         report.add(
             "high",
@@ -1143,7 +1133,12 @@ def _check_deleted_and_renamed(report: Report, root: Path, state: _GitDiffState)
                     "high", "renamed-out-of-scope", path, None, f"Check script renamed out of check scope from {old_path}"
                 )
 
-    for path in state.meta.untracked:
+
+def _collect_untracked_changes(
+    report: Report, root: Path, untracked: list[str]
+) -> dict[str, dict[str, list[tuple[int, str]]]]:
+    untracked_hunks: dict[str, dict[str, list[tuple[int, str]]]] = {}
+    for path in untracked:
         is_monitored_untracked = (
             is_source_path(path)
             or is_workflow_path(path)
@@ -1164,10 +1159,8 @@ def _check_deleted_and_renamed(report: Report, root: Path, state: _GitDiffState)
             )
             continue
         report.add("info", "untracked-file", path, None, "Untracked file present")
-        state.statuses[path] = "A"
-        state.raw_codes[path] = "A"
-        lines = list(enumerate(_split_lines(text), start=1))
-        state.diff_files[path] = {"added": lines, "removed": []}
+        untracked_hunks[path] = {"added": list(enumerate(_split_lines(text), start=1)), "removed": []}
+    return untracked_hunks
 
 
 def _check_gitattributes_and_infra(
@@ -1255,15 +1248,19 @@ def _check_gitattributes_and_infra(
             )
 
 
-def _analyze_file_change(report: Report, root: Path, state: _GitDiffState, path: str) -> None:
-    status = state.statuses.get(path, "M")
-    if status == "D":
-        return
+def _analyze_file_change(
+    report: Report,
+    root: Path,
+    state: _GitDiffState,
+    path: str,
+    *,
+    status: str,
+    old_path: str,
+    raw_code: str,
+    hunks: dict[str, list[tuple[int, str]]],
+) -> None:
     base_commit = state.meta.base_commit
     git_extra = state.git_extra
-    old_path = state.old_paths.get(path, path)
-    raw_code = state.raw_codes.get(path, status)
-    hunks = state.diff_files.get(path, {"added": [], "removed": []})
     added = hunks["added"]
     removed = hunks["removed"]
 
@@ -1599,12 +1596,33 @@ def analyze(root: Path, base_ref: str) -> tuple[Report, dict[str, object]]:
     report = Report()
     report.added_lines = sum(len(hunks["added"]) for hunks in state.diff_files.values())
     report.removed_lines = sum(len(hunks["removed"]) for hunks in state.diff_files.values())
-    _check_deleted_and_renamed(report, root, state)
-    for path in sorted(state.statuses):
-        if state.statuses.get(path) == "D":
-            continue
-        _analyze_file_change(report, root, state, path)
-    return report, state.meta.to_dict()
+    _check_deleted_and_renamed(report, state)
+    untracked_hunks = _collect_untracked_changes(report, root, state.meta.untracked)
+    all_paths = sorted(set(state.statuses) | set(untracked_hunks))
+    for path in all_paths:
+        if path in untracked_hunks:
+            status = "A"
+            old_path = path
+            raw_code = "A"
+            hunks = untracked_hunks[path]
+        else:
+            status = state.statuses.get(path, "M")
+            if status == "D":
+                continue
+            old_path = state.old_paths.get(path, path)
+            raw_code = state.raw_codes.get(path, status)
+            hunks = state.diff_files.get(path, {"added": [], "removed": []})
+        _analyze_file_change(
+            report,
+            root,
+            state,
+            path,
+            status=status,
+            old_path=old_path,
+            raw_code=raw_code,
+            hunks=hunks,
+        )
+    return report, asdict(state.meta)
 
 
 def _finding_sort_key(finding: Finding) -> tuple[int, str, int, str]:
