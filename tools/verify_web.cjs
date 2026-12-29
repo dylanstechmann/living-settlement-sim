@@ -2649,25 +2649,30 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         resetWorkerSnap.anthroAllFinite === true,
       `Pass C: resetMotorLabStand() triggered worker error or fallback: snap=${JSON.stringify(resetWorkerSnap)}, post=${JSON.stringify(postResetErrorCheck)}`
     );
-    // 12c-bis. Vendored 16-clip Anthro-01 Showcase Clip Replay E2E (hierarchical fruit_juicing_gru, pancake_cooking_gru, sapling_planting_gru)
+    // 12c-bis. Vendored 17-clip Anthro-01 Showcase Clip Replay E2E (hierarchical fruit_juicing_gru, pancake_cooking_gru, sapling_planting_gru, Mars modular_plastic_assembly_mars_gru)
     const showcaseClips = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.getShowcaseClips()
     );
     assert(
-      Array.isArray(showcaseClips) && showcaseClips.length === 16,
-      `Pass C: expected 16 vendored showcase clips, got ${Array.isArray(showcaseClips) ? showcaseClips.length : typeof showcaseClips}`
+      Array.isArray(showcaseClips) && showcaseClips.length === 17,
+      `Pass C: expected 17 vendored showcase clips, got ${Array.isArray(showcaseClips) ? showcaseClips.length : typeof showcaseClips}`
     );
     const fjClipEntry = showcaseClips.find((c) => c && c.clip_id === 'fruit_juicing_gru');
     const pcClipEntry = showcaseClips.find((c) => c && c.clip_id === 'pancake_cooking_gru');
+    const mpaMarsClipEntry = showcaseClips.find(
+      (c) => c && c.clip_id === 'modular_plastic_assembly_mars_gru'
+    );
     const spgClipEntry = showcaseClips.find((c) => c && c.clip_id === 'sapling_planting_gru');
     assert(
       fjClipEntry &&
         fjClipEntry.controller_type === 'neural_hierarchical_gru' &&
         pcClipEntry &&
         pcClipEntry.controller_type === 'neural_decoupled_gru' &&
+        mpaMarsClipEntry &&
+        mpaMarsClipEntry.controller_type === 'neural_decoupled_gru' &&
         spgClipEntry &&
         spgClipEntry.controller_type === 'neural_hierarchical_gru',
-      `Pass C: missing expected M31/M32/M35 showcase clips: fj=${JSON.stringify(fjClipEntry)}, pc=${JSON.stringify(pcClipEntry)}, spg=${JSON.stringify(spgClipEntry)}`
+      `Pass C: missing expected M31/M32/M35/M37 showcase clips: fj=${JSON.stringify(fjClipEntry)}, pc=${JSON.stringify(pcClipEntry)}, mpaMars=${JSON.stringify(mpaMarsClipEntry)}, spg=${JSON.stringify(spgClipEntry)}`
     );
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.focusAnthroCamera('atlas-01', 'full');
@@ -3508,8 +3513,8 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       AnimalPenPinnedLabel: ['dog-walk-potty-machines'],
       SatDeskPinnedLabel: [
         'uniStemCourseSimulators',
-        '24 degree tracks (4 mission, 20 discipline)',
-        '102 mapped courses',
+        '26 degree tracks (4 mission, 22 discipline)',
+        '106 mapped courses',
         'aerial-workload-study',
         'follow-me-drone-agent',
       ],

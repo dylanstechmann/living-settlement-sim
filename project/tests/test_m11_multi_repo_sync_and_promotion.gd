@@ -110,12 +110,12 @@ func _test_companion_pins_and_no_anthro_sha_leak(t: TestHarness) -> void:
 	var bp_sum := RobotFleetSim.read_pinned_companion_summary("bioprinting-workbench")
 	t.assert_eq(int((bp_sum.get("verified_anchors", {}) as Dictionary).get("bioprint_gpu_study_count", 0)), 4, "bioprinting summary reports 4 synthetic GPU studies")
 	var uni_sum := RobotFleetSim.read_pinned_companion_summary("uniStemCourseSimulators")
-	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_degree_track_count", 0)), 24, "uniStem summary reports 24 degree tracks")
+	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_degree_track_count", 0)), 26, "uniStem summary reports 26 degree tracks")
 	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_pathway_count", 0)), 11, "uniStem summary reports 11 pathways")
-	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_mapped_course_count", 0)), 102, "uniStem summary reports 102 mapped courses")
+	t.assert_eq(int((uni_sum.get("verified_anchors", {}) as Dictionary).get("unistem_mapped_course_count", 0)), 106, "uniStem summary reports 106 mapped courses")
 	var uni_tgc: Dictionary = (uni_sum.get("domain_summary", {}) as Dictionary).get("track_group_counts", {}) as Dictionary
 	t.assert_eq(int(uni_tgc.get("mission", -1)), 4, "uniStem summary reports 4 mission tracks")
-	t.assert_eq(int(uni_tgc.get("discipline", -1)), 20, "uniStem summary reports 20 discipline tracks")
+	t.assert_eq(int(uni_tgc.get("discipline", -1)), 22, "uniStem summary reports 22 discipline tracks")
 	var gca_sum := RobotFleetSim.read_pinned_companion_summary("geroscience-compound-atlas")
 	var gca_va: Dictionary = gca_sum.get("verified_anchors", {}) as Dictionary
 	var gca_ds: Dictionary = gca_sum.get("domain_summary", {}) as Dictionary
@@ -511,7 +511,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 		t.assert_eq(sat_pin_lbl.mouse_filter, Control.MOUSE_FILTER_PASS, "SatDeskPinnedLabel passes mouse clicks to focusable SatDeskPinnedCard")
 		var stxt := sat_pin_lbl.text
 		t.assert_true(_is_pure_ascii(stxt), "SatDeskPinnedLabel is pure ASCII")
-		t.assert_true(stxt.contains("24 degree tracks (4 mission, 20 discipline)") and stxt.contains("102 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 19 counts and track groups")
+		t.assert_true(stxt.contains("26 degree tracks (4 mission, 22 discipline)") and stxt.contains("106 mapped courses"), "SatDeskPinnedLabel shows uniStem Wave 20 counts and track groups")
 		t.assert_true(stxt.contains("non-credential"), "SatDeskPinnedLabel states non-credential boundary")
 		t.assert_true(stxt.contains("0 eclipse collisions") and stxt.contains("18 downlinks/day") and stxt.contains("12 preflight checks"), "SatDeskPinnedLabel shows aerial-workload-study counts")
 		t.assert_true(stxt.contains("controls_flight: false"), "SatDeskPinnedLabel states controls_flight=false")
@@ -687,7 +687,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	var womb_card_txt := str((pes_cards.get("WombPinnedEvidenceLabel", {}) as Dictionary).get("text", ""))
 	var regen_card_txt := str((pes_cards.get("RegenPinnedEvidenceLabel", {}) as Dictionary).get("text", ""))
 	var dp_card_txt := str((pes_cards.get("DiaperPinnedEvidenceLabel", {}) as Dictionary).get("text", ""))
-	t.assert_true(sat_card_txt.contains("24 degree tracks (4 mission, 20 discipline)") and sat_card_txt.contains("102 mapped courses"), "SatDesk card text shows Wave 19 counts and track groups")
+	t.assert_true(sat_card_txt.contains("26 degree tracks (4 mission, 22 discipline)") and sat_card_txt.contains("106 mapped courses"), "SatDesk card text shows Wave 20 counts and track groups")
 	t.assert_true(womb_card_txt.contains("geroscience-compound-atlas") and womb_card_txt.contains("28 records") and womb_card_txt.contains("human_admin: false"), "Womb card text shows GCA counts and boundary")
 	t.assert_true(regen_card_txt.contains("anagen") and not regen_card_txt.to_lower().contains("geroscience" + "-compound-atlas"), "Regen card text shows anagen and stays isolated")
 	t.assert_true(dp_card_txt.contains("diaper-changing-machines") and dp_card_txt.contains("14 concepts (M01-M14)") and dp_card_txt.contains("hardware_status: unmeasured"), "Diaper card text shows DCM counts and unmeasured boundary")
@@ -701,7 +701,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	(pes["cards"] as Dictionary)["SatDeskPinnedLabel"]["text"] = "MUTATED"
 	var pes_cached_again := hud.get_pinned_evidence_summary()
 	t.assert_eq(int(pes_cached_again.get("pinnedLabCount", 0)), 13, "mutating returned summary does not corrupt internal cache")
-	t.assert_true(str((pes_cached_again["cards"]["SatDeskPinnedLabel"] as Dictionary).get("text", "")).contains("24 degree tracks"), "mutating nested card dict does not corrupt internal cache")
+	t.assert_true(str((pes_cached_again["cards"]["SatDeskPinnedLabel"] as Dictionary).get("text", "")).contains("26 degree tracks"), "mutating nested card dict does not corrupt internal cache")
 
 	var live_spy := SpyM11Transport.new()
 	hub.set_transport(live_spy)
@@ -791,7 +791,7 @@ func _test_hud_bio_labs_promotion_and_workbench_sync_summary(t: TestHarness) -> 
 	t.assert_true(wb_lbl0 != null and wb_lbl0.text.contains("54 sources") and wb_lbl0.text.contains("26 loci") and wb_lbl0.text.contains("10 programs"), "WombPinnedEvidenceLabel populated at build time with sim == null")
 	t.assert_true(dp_lbl0 != null and dp_lbl0.text.contains("14 concepts (M01-M14)") and dp_lbl0.text.contains("30/30"), "DiaperPinnedEvidenceLabel populated at build time with sim == null")
 	t.assert_true(pen_lbl0 != null and pen_lbl0.text.contains("D01-D06"), "AnimalPenPinnedLabel populated at build time with sim == null")
-	t.assert_true(sat_lbl0 != null and sat_lbl0.text.contains("24 degree tracks"), "SatDeskPinnedLabel populated at build time with sim == null")
+	t.assert_true(sat_lbl0 != null and sat_lbl0.text.contains("26 degree tracks"), "SatDeskPinnedLabel populated at build time with sim == null")
 	_free_node(hud_no_sim)
 
 	_free_node(hud)
