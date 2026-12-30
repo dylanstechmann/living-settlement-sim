@@ -9610,8 +9610,8 @@ func _humanize_policy_error(raw_err: String) -> Dictionary:
 		}
 	if code == "remote_policy_status_absent":
 		return {
-			"toast": "Sidecar missing policy status - Manual active.",
-			"detail": "Connected MuJoCo backend did not report policy status. Restart or update the local sidecar.",
+			"toast": "Backend missing policy status - Manual active.",
+			"detail": "Connected MuJoCo backend did not report policy status. Reload the page or update the local sidecar.",
 		}
 	if code == "crypto_or_validation_error":
 		return {

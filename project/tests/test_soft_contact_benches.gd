@@ -1044,8 +1044,11 @@ func _test_m20_soft_contact_neural_policies_parity_and_save(t: TestHarness) -> v
 	race_bridge._on_sidecar_http_completed(HTTPRequest.RESULT_CANT_CONNECT, 0, PackedStringArray(), PackedByteArray())
 	t.assert_true(race_bridge._sidecar_failed, "M20 hardening sidecar connection error latches _sidecar_failed = true")
 	t.assert_false(race_bridge._can_use_local_sidecar(), "M20 hardening _can_use_local_sidecar returns false while _sidecar_failed latched")
+	var bad_url_res := race_bridge.set_sidecar_url("http://evil.example:8765")
+	t.assert_false(bool(bad_url_res.get("ok", true)), "M20 hardening set_sidecar_url rejects non-loopback URL")
+	t.assert_true(race_bridge._sidecar_failed, "M20 hardening rejected set_sidecar_url keeps _sidecar_failed latched")
 	race_bridge.set_sidecar_url("http://127.0.0.1:8765")
-	t.assert_false(race_bridge._sidecar_failed, "M20 hardening explicit set_sidecar_url clears _sidecar_failed latch")
+	t.assert_false(race_bridge._sidecar_failed, "M20 hardening valid set_sidecar_url clears _sidecar_failed latch")
 
 	# _on_js_backend_state and _on_js_snapshot BOTH drop late pre-load replies when worker_started == false
 	race_bridge.worker_started = false
@@ -1111,4 +1114,22 @@ func _test_m20_soft_contact_neural_policies_parity_and_save(t: TestHarness) -> v
 	race_bridge._web_step_inflight_count = 1
 	race_bridge._web_step_dispatched_ms = Time.get_ticks_msec() - 3500
 	t.assert_false(race_bridge.is_web_step_inflight(), "M20 hardening >3000ms stall watchdog auto-clears web inflight backpressure")
+	# Rejected non_finite_snapshot halts Play mode cleanly with plain-language recovery cue
+	race_sim.soft_contact.running = true
+	race_bridge._on_js_snapshot([JSON.stringify({
+		"backend_mode": "mujoco_wasm_worker",
+		"bench_id": "bioprint_gripper_bench",
+		"reset": false,
+		"policy_loaded": true,
+		"sim_time_s": 0.10,
+		"step_count": 50,
+		"ncon": 0,
+		"contact_force_n": 0.0,
+		"peak_force_n": 0.0,
+		"indentation_mm": 0.0,
+		"qpos": [0.0, 0.0, 0.0],
+		"all_finite": false,
+	})])
+	t.assert_false(race_sim.soft_contact.running, "M20 hardening rejected non_finite_snapshot pauses Play mode")
+	t.assert_true(race_bridge.status_message.contains("Reset Bench") and not race_bridge.status_message.contains("non_finite_snapshot"), "M20 hardening rejected non_finite_snapshot shows plain-language recovery cue")
 	race_bridge.free()

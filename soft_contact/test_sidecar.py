@@ -23,9 +23,11 @@ Usage:
 from __future__ import annotations
 
 import json
+import socket
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -302,6 +304,44 @@ def run_sidecar_tests() -> int:
             json.dumps({"bench_id": "bioprint_gripper_bench", "command_force_n": 4.0, "substeps": 25}).encode(),
         )
         assert st_r == 200 and st_follow == 200 and s_follow["all_finite"] is True and s_follow["control_mode"] == "neural_policy"
+
+        # Slow-dribble body read deadline test: 1 byte / 50ms against 0.25s timeout returns HTTP 408
+        prev_timeout = sidecar.SidecarRequestHandler.timeout
+        sidecar.SidecarRequestHandler.timeout = 0.25
+        try:
+            t0 = time.monotonic()
+            with socket.create_connection(("127.0.0.1", port), timeout=2.0) as sock:
+                slow_body = b'{"bench_id":"bioprint_gripper_bench"}'
+                hdr = (
+                    f"POST /reset HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{port}\r\n"
+                    f"Content-Type: application/json\r\n"
+                    f"Content-Length: {len(slow_body)}\r\n"
+                    f"Connection: close\r\n\r\n"
+                ).encode("ascii")
+                sock.sendall(hdr)
+                for b_idx in range(len(slow_body)):
+                    try:
+                        sock.sendall(slow_body[b_idx : b_idx + 1])
+                    except OSError:
+                        break
+                    time.sleep(0.05)
+                    if time.monotonic() - t0 > 0.6:
+                        break
+                resp_raw = b""
+                while True:
+                    try:
+                        part = sock.recv(4096)
+                    except OSError:
+                        break
+                    if not part:
+                        break
+                    resp_raw += part
+            elapsed = time.monotonic() - t0
+            assert b"408" in resp_raw.splitlines()[0], f"expected HTTP 408 on slow dribble, got {resp_raw[:120]!r}"
+            assert elapsed < 1.5, f"slow dribble deadline took too long: {elapsed:.2f}s"
+        finally:
+            sidecar.SidecarRequestHandler.timeout = prev_timeout
     finally:
         server.shutdown()
         server.server_close()

@@ -253,8 +253,10 @@ func set_control_mode(mode: String) -> Dictionary:
 
 func set_sidecar_url(url: String) -> Dictionary:
 	_ensure_adapter()
-	_sidecar_failed = false
-	return adapter.set_sidecar_url(url)
+	var res := adapter.set_sidecar_url(url)
+	if bool(res.get("ok", false)):
+		_sidecar_failed = false
+	return res
 
 
 func step_bench(steps: int = 25) -> Dictionary:
@@ -534,8 +536,16 @@ func _on_js_snapshot(js_args: Array) -> void:
 	var res := ingest_external_snapshot(snap_dict)
 	if not bool(res.get("ok", false)) and not bool(res.get("ignored", false)):
 		var err_str := str(res.get("error", "invalid_snapshot"))
-		push_warning("MuJoCoBridge: rejected browser WASM snapshot (%s)" % err_str)
-		status_message = "WASM snapshot rejected (%s) - Reset bench" % err_str
+		if adapter != null:
+			adapter.running = false
+		var next_status := (
+			"Physics solver diverged - click Reset Bench to recover"
+			if err_str == "non_finite_snapshot"
+			else "WASM telemetry rejected - click Reset Bench to recover"
+		)
+		if status_message != next_status:
+			push_warning("MuJoCoBridge: rejected browser WASM snapshot (%s)" % err_str)
+		status_message = next_status
 		snapshot_updated.emit(get_state())
 
 

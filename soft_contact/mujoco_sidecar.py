@@ -436,7 +436,9 @@ class SidecarEngine:
                 )
                 policies_by_id = {}
         else:
-            self.policy_load_error = f"policy_file_not_found: {policies_json.name}"
+            self.policy_load_error = _truncate_log(
+                f"policy_file_not_found: {policies_json.name}", 160
+            )
             print(
                 f"WARNING: soft-contact policies file not found ({policies_json.name}); using manual_baseline only",
                 file=sys.stderr,
@@ -569,7 +571,7 @@ class SidecarRequestHandler(BaseHTTPRequestHandler):
                 self.send_header("Vary", "Origin")
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+        except (ConnectionError, TimeoutError):
             return
 
     def _read_json_body(self) -> dict[str, Any]:
@@ -586,17 +588,22 @@ class SidecarRequestHandler(BaseHTTPRequestHandler):
             deadline = time.monotonic() + float(self.timeout)
             chunks: list[bytes] = []
             remaining = length
-            while remaining > 0:
-                rem_time = deadline - time.monotonic()
-                if rem_time <= 0.0:
-                    raise TimeoutError("Request body read deadline exceeded")
+            read_once = getattr(self.rfile, "read1", self.rfile.read)
+            try:
+                while remaining > 0:
+                    rem_time = deadline - time.monotonic()
+                    if rem_time <= 0.0:
+                        raise TimeoutError("Request body read deadline exceeded")
+                    if self.connection is not None:
+                        self.connection.settimeout(rem_time)
+                    chunk = read_once(min(remaining, 8192))
+                    if not chunk:
+                        raise ValueError("Unexpected EOF while reading request body")
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+            finally:
                 if self.connection is not None:
-                    self.connection.settimeout(rem_time)
-                chunk = self.rfile.read(min(remaining, 8192))
-                if not chunk:
-                    raise ValueError("Unexpected EOF while reading request body")
-                chunks.append(chunk)
-                remaining -= len(chunk)
+                    self.connection.settimeout(float(self.timeout))
             raw = b"".join(chunks)
         parsed = pr.loads_bounded_json(raw.decode("utf-8"))
         if not isinstance(parsed, dict):
