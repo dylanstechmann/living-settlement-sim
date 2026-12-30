@@ -10,6 +10,7 @@
       "track-chemical-bioprocess-materials-engineering",
       "track-chemistry-analytical-materials-science",
       "track-civil-structural-closed-loop-habitats",
+      "track-computational-engineering-rf-multiphysics-simulation",
       "track-computer-science-scientific-ai-labs",
       "track-electrical-computer-engineering",
       "track-energy-systems-electrochemistry-thermal",
@@ -19,6 +20,7 @@
       "track-materials-manufacturing-open-hardware",
       "track-mechanical-thermal-materials-engineering",
       "track-molecular-drug-discovery-pharmacology",
+      "track-neuroscience-neural-engineering-brain-longevity",
       "track-nuclear-engineering-radiation-systems",
       "track-physics-optics-applied-biophysics",
       "track-plasma-fusion-vacuum-cryogenic-engineering",
@@ -45,24 +47,24 @@
       "non_credential_planning_only": true
     },
     "track_group_counts": {
-      "discipline": 20,
+      "discipline": 22,
       "mission": 4
     }
   },
   "schema": "living-settlement-sim/companion-lab-summary/1",
-  "source_commit_sha": "27f1431916224b870aafd4cfd9f90d085b09f5c7",
+  "source_commit_sha": "b255b64def2531a11f5742776ab4e51489c4e977",
   "source_files": {
     "content/curriculum-map.json": {
-      "source_bytes": 133592,
-      "source_sha256": "ec6beeef52a8e9ec0399d71416c32db1ef786f4e6680465e339bbefa3468a699"
+      "source_bytes": 146417,
+      "source_sha256": "ce736c6f81b3113c376e4578b0ea2883333fffaef604bf17e927d37b751b453e"
     }
   },
   "source_ref": "origin/main",
   "source_repo": "uniStemCourseSimulators",
   "verified_anchors": {
     "unistem_alignment_map_count": 1,
-    "unistem_degree_track_count": 24,
-    "unistem_mapped_course_count": 102,
+    "unistem_degree_track_count": 26,
+    "unistem_mapped_course_count": 106,
     "unistem_pathway_count": 11
   },
   "zone_id": "satellite_desk"

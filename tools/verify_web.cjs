@@ -1514,6 +1514,186 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         !stateAfterResetSc.activeHazards.some((h) => h && h.id === 'mujoco_bioprint_crush'),
       `Pass C: resetSoftContactBench() did not clear fault/hazard`
     );
+
+    // 8b. Milestone 20: Colab-trained closed-loop neural policy live in @mujoco/mujoco@4.1.0 WASM
+    const neuralModeRes = await page.evaluate(() =>
+      window.__LIVING_SETTLEMENT__.setSoftContactControlMode('neural_policy')
+    );
+    assert(
+      neuralModeRes && neuralModeRes.ok === true && neuralModeRes.control_mode === 'neural_policy',
+      `Pass C: setSoftContactControlMode('neural_policy') failed: ${JSON.stringify(neuralModeRes)}`
+    );
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.setSoftContactCommand(4.0, 0.5, 1.0, 0.0);
+      window.__LIVING_SETTLEMENT__.stepSoftContact(200);
+    });
+    const stateNeuralBio = await waitForSoftContactState(
+      (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
+        st.softContactState.controlMode === 'neural_policy' &&
+        st.softContactState.policyLoaded === true &&
+        st.softContactState.policyId === 'bioprint_gripper_bench_mlp_v1' &&
+        Number(st.softContactState.stepCount) >= 200 &&
+        Number(st.softContactState.ncon) >= 1,
+      'bioprint_gripper_bench neural_policy WASM snapshot'
+    );
+    const bioNeurSc = stateNeuralBio.softContactState;
+    assert(
+      bioNeurSc.faultActive === false &&
+        Number(bioNeurSc.peakForceN) > 1.0 &&
+        Number(bioNeurSc.peakForceN) < 5.0,
+      `Pass C: bioprint neural_policy WASM peak expected in (1.0, 5.0) N with zero fault, got ${JSON.stringify(bioNeurSc)}`
+    );
+
+    // Swap live to diaper_soft_actuator_bench (nu=2, gantry X + pad Z) while keeping neural_policy active
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.selectSoftContactBench('diaper_soft_actuator_bench');
+      window.__LIVING_SETTLEMENT__.setSoftContactCommand(12.0, 0.8, 1.0, 90.0);
+      window.__LIVING_SETTLEMENT__.stepSoftContact(250);
+    });
+    const stateNeuralDiaper = await waitForSoftContactState(
+      (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
+        st.softContactState.benchId === 'diaper_soft_actuator_bench' &&
+        st.softContactState.controlMode === 'neural_policy' &&
+        st.softContactState.policyLoaded === true &&
+        st.softContactState.policyId === 'diaper_soft_actuator_bench_mlp_v1' &&
+        Number(st.softContactState.stepCount) >= 250 &&
+        Number(st.softContactState.ncon) >= 1,
+      'diaper_soft_actuator_bench neural_policy WASM snapshot'
+    );
+    const diaperNeurSc = stateNeuralDiaper.softContactState;
+    assert(
+      diaperNeurSc.faultActive === false &&
+        Number(diaperNeurSc.peakForceN) > 4.0 &&
+        Number(diaperNeurSc.peakForceN) < 16.0 &&
+        Array.isArray(diaperNeurSc.qpos) &&
+        Number(diaperNeurSc.qpos[0]) > 0.05,
+      `Pass C: diaper neural_policy WASM expected safe contact & gantry tracking > 50mm, got ${JSON.stringify(diaperNeurSc)}`
+    );
+
+    // resetSoftContactBench clears worker physics state (qpos & peak) and stepping 25 substeps re-engages neural_policy cleanly
+    // (direct worker resetBench mode preservation without re-sending controlMode is proven in tools/test_policy_worker_parity.cjs)
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.resetSoftContactBench();
+      window.__LIVING_SETTLEMENT__.stepSoftContact(25);
+    });
+    const stateResetNeural = await waitForSoftContactState(
+      (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
+        st.softContactState.benchId === 'diaper_soft_actuator_bench' &&
+        st.softContactState.controlMode === 'neural_policy' &&
+        st.softContactState.policyLoaded === true &&
+        Number(st.softContactState.stepCount) === 25,
+      'diaper_soft_actuator_bench reset + 25-step worker verification under neural_policy'
+    );
+    const resetNeurSc = stateResetNeural.softContactState;
+    assert(
+      resetNeurSc.policyLoaded === true &&
+        Array.isArray(resetNeurSc.qpos) &&
+        Number(resetNeurSc.qpos[0]) < Number(diaperNeurSc.qpos[0]) &&
+        Number(resetNeurSc.peakForceN) < Number(diaperNeurSc.peakForceN),
+      `Pass C: resetSoftContactBench + stepSoftContact(25) must reset worker physics state under neural_policy, got ${JSON.stringify(resetNeurSc)} vs pre-reset ${JSON.stringify(diaperNeurSc)}`
+    );
+
+    // Swap live to drone_fixture_assembly_bench (nu=3) while keeping neural_policy active
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.selectSoftContactBench('drone_fixture_assembly_bench');
+      window.__LIVING_SETTLEMENT__.setSoftContactCommand(10.0, 0.5, 1.0, 0.0);
+      window.__LIVING_SETTLEMENT__.stepSoftContact(200);
+    });
+    const stateNeuralDrone = await waitForSoftContactState(
+      (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
+        st.softContactState.benchId === 'drone_fixture_assembly_bench' &&
+        st.softContactState.controlMode === 'neural_policy' &&
+        st.softContactState.policyLoaded === true &&
+        st.softContactState.policyId === 'drone_fixture_assembly_bench_mlp_v1' &&
+        Number(st.softContactState.stepCount) >= 200 &&
+        Number(st.softContactState.ncon) >= 1,
+      'drone_fixture_assembly_bench neural_policy WASM snapshot'
+    );
+    const droneNeurSc = stateNeuralDrone.softContactState;
+    assert(
+      droneNeurSc.faultActive === false &&
+        Number(droneNeurSc.peakForceN) > 3.0 &&
+        Number(droneNeurSc.peakForceN) < 12.0,
+      `Pass C: drone neural_policy WASM peak expected in (3.0, 12.0) N with zero fault, got ${JSON.stringify(droneNeurSc)}`
+    );
+
+    // Non-vacuous cold-start save/7 check: zero step_count & set backend=analytical before loadSaveJson,
+    // verify workerStarted === false && stepCount === 0 synchronously, then stepSoftContact(25) and wait
+    // for a real worker reply (backend === 'mujoco_wasm_worker' && stepCount === 25 && neural_policy).
+    const rawNeuralSave = await page.evaluate(() => window.__LIVING_SETTLEMENT__.exportSaveJson());
+    const coldSaveObj = JSON.parse(rawNeuralSave);
+    coldSaveObj.soft_contact.backend_mode = 'analytical_soft_contact';
+    coldSaveObj.soft_contact.step_count = 0;
+    coldSaveObj.soft_contact.sim_time_s = 0.0;
+    coldSaveObj.soft_contact.ncon = 0;
+    coldSaveObj.soft_contact.contact_force_n = 0.0;
+    coldSaveObj.soft_contact.peak_force_n = 0.0;
+    const coldPreState = await page.evaluate((payload) => {
+      window.__LIVING_SETTLEMENT__.loadSaveJson(payload);
+      return window.__LIVING_SETTLEMENT__.getState().softContactState;
+    }, JSON.stringify(coldSaveObj));
+    assert(
+      coldPreState.workerStarted === false &&
+        Number(coldPreState.stepCount) === 0 &&
+        coldPreState.controlMode === 'neural_policy',
+      `Pass C: cold save/7 load expected workerStarted=false stepCount=0 controlMode=neural_policy, got ${JSON.stringify(coldPreState)}`
+    );
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.setSoftContactCommand(10.0, 0.5, 1.0, 0.0);
+      window.__LIVING_SETTLEMENT__.stepSoftContact(25);
+    });
+    const stateColdNeural = await waitForSoftContactState(
+      (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
+        st.softContactState.workerStarted === true &&
+        st.softContactState.benchId === 'drone_fixture_assembly_bench' &&
+        st.softContactState.controlMode === 'neural_policy' &&
+        st.softContactState.policyLoaded === true &&
+        st.softContactState.policyId === 'drone_fixture_assembly_bench_mlp_v1' &&
+        Number(st.softContactState.stepCount) === 25,
+      'cold-start stepSoftContact(25) after save/7 load in neural_policy'
+    );
+    assert(
+      stateColdNeural.softContactState.controlMode === 'neural_policy' &&
+        stateColdNeural.softContactState.policyLoaded === true &&
+        Number(stateColdNeural.softContactState.stepCount) === 25,
+      `Pass C: cold-start stepSoftContact after save/7 load lost neural_policy: ${JSON.stringify(stateColdNeural.softContactState)}`
+    );
+
+    // Restore bioprint_gripper_bench + manual_baseline and verify 90 N overload still faults in WASM
+    await page.evaluate(() => {
+      window.__LIVING_SETTLEMENT__.setSoftContactControlMode('manual_baseline');
+      window.__LIVING_SETTLEMENT__.selectSoftContactBench('bioprint_gripper_bench');
+      window.__LIVING_SETTLEMENT__.resetSoftContactBench();
+      window.__LIVING_SETTLEMENT__.setSoftContactCommand(90.0, 1.0, 1.0, 0.0);
+      window.__LIVING_SETTLEMENT__.stepSoftContact(25);
+    });
+    const stateManualReengaged = await waitForSoftContactState(
+      (st) =>
+        st.softContactState.backend === 'mujoco_wasm_worker' &&
+        st.softContactState.benchId === 'bioprint_gripper_bench' &&
+        st.softContactState.controlMode === 'manual_baseline' &&
+        st.softContactState.faultActive === true &&
+        Number(st.softContactState.peakForceN) > 40.0,
+      'soft-contact restore bioprint manual_baseline 90 N overload verification'
+    );
+    assert(
+      stateManualReengaged.softContactState.controlMode === 'manual_baseline' &&
+        stateManualReengaged.softContactState.faultActive === true,
+      `Pass C: post-restore manual_baseline 90 N overload failed to engage: ${JSON.stringify(stateManualReengaged.softContactState)}`
+    );
+    await page.evaluate(() => window.__LIVING_SETTLEMENT__.resetSoftContactBench());
+    await waitForSoftContactState(
+      (st) =>
+        st.softContactState.benchId === 'bioprint_gripper_bench' &&
+        st.softContactState.controlMode === 'manual_baseline' &&
+        st.softContactState.faultActive === false,
+      'soft-contact final clean reset'
+    );
     await page.evaluate(() => window.__LIVING_SETTLEMENT__.closePanels());
 
     // 9. Milestone 4 Lazy Browser WebGPU / Tool-Calling LLM Worker Round-Trip (Review Focus #1)
@@ -2649,25 +2829,30 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
         resetWorkerSnap.anthroAllFinite === true,
       `Pass C: resetMotorLabStand() triggered worker error or fallback: snap=${JSON.stringify(resetWorkerSnap)}, post=${JSON.stringify(postResetErrorCheck)}`
     );
-    // 12c-bis. Vendored 16-clip Anthro-01 Showcase Clip Replay E2E (hierarchical fruit_juicing_gru, pancake_cooking_gru, sapling_planting_gru)
+    // 12c-bis. Vendored 17-clip Anthro-01 Showcase Clip Replay E2E (hierarchical fruit_juicing_gru, pancake_cooking_gru, sapling_planting_gru, Mars modular_plastic_assembly_mars_gru)
     const showcaseClips = await page.evaluate(() =>
       window.__LIVING_SETTLEMENT__.getShowcaseClips()
     );
     assert(
-      Array.isArray(showcaseClips) && showcaseClips.length === 16,
-      `Pass C: expected 16 vendored showcase clips, got ${Array.isArray(showcaseClips) ? showcaseClips.length : typeof showcaseClips}`
+      Array.isArray(showcaseClips) && showcaseClips.length === 17,
+      `Pass C: expected 17 vendored showcase clips, got ${Array.isArray(showcaseClips) ? showcaseClips.length : typeof showcaseClips}`
     );
     const fjClipEntry = showcaseClips.find((c) => c && c.clip_id === 'fruit_juicing_gru');
     const pcClipEntry = showcaseClips.find((c) => c && c.clip_id === 'pancake_cooking_gru');
+    const mpaMarsClipEntry = showcaseClips.find(
+      (c) => c && c.clip_id === 'modular_plastic_assembly_mars_gru'
+    );
     const spgClipEntry = showcaseClips.find((c) => c && c.clip_id === 'sapling_planting_gru');
     assert(
       fjClipEntry &&
         fjClipEntry.controller_type === 'neural_hierarchical_gru' &&
         pcClipEntry &&
         pcClipEntry.controller_type === 'neural_decoupled_gru' &&
+        mpaMarsClipEntry &&
+        mpaMarsClipEntry.controller_type === 'neural_decoupled_gru' &&
         spgClipEntry &&
         spgClipEntry.controller_type === 'neural_hierarchical_gru',
-      `Pass C: missing expected M31/M32/M35 showcase clips: fj=${JSON.stringify(fjClipEntry)}, pc=${JSON.stringify(pcClipEntry)}, spg=${JSON.stringify(spgClipEntry)}`
+      `Pass C: missing expected M31/M32/M35/M37 showcase clips: fj=${JSON.stringify(fjClipEntry)}, pc=${JSON.stringify(pcClipEntry)}, mpaMars=${JSON.stringify(mpaMarsClipEntry)}, spg=${JSON.stringify(spgClipEntry)}`
     );
     await page.evaluate(() => {
       window.__LIVING_SETTLEMENT__.focusAnthroCamera('atlas-01', 'full');
@@ -3508,8 +3693,8 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
       AnimalPenPinnedLabel: ['dog-walk-potty-machines'],
       SatDeskPinnedLabel: [
         'uniStemCourseSimulators',
-        '24 degree tracks (4 mission, 20 discipline)',
-        '102 mapped courses',
+        '26 degree tracks (4 mission, 22 discipline)',
+        '106 mapped courses',
         'aerial-workload-study',
         'follow-me-drone-agent',
       ],
@@ -3710,6 +3895,20 @@ async function runPassC_IsolatedDesktopMT(browser, isolatedPort, opts) {
           stepCount: ovrSc.stepCount,
         },
         resetClearedFault: stateAfterResetSc.softContactState.faultActive === false,
+        neuralPolicyBio: {
+          controlMode: bioNeurSc.controlMode,
+          policyId: bioNeurSc.policyId,
+          peakForceN: bioNeurSc.peakForceN,
+          contactForceN: bioNeurSc.contactForceN,
+          faultActive: bioNeurSc.faultActive,
+        },
+        neuralPolicyDrone: {
+          controlMode: droneNeurSc.controlMode,
+          policyId: droneNeurSc.policyId,
+          peakForceN: droneNeurSc.peakForceN,
+          contactForceN: droneNeurSc.contactForceN,
+          faultActive: droneNeurSc.faultActive,
+        },
       },
       webgpuLlmWorker: {
         lazyBeforeUse: preLlmWorkerStarted === false && workerStillIdleAfterSelect === false,

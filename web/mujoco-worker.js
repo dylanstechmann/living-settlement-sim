@@ -17,6 +17,22 @@ const MAX_SPEED = 3.0;
 const DEFAULT_SPEED = 0.5;
 const SLIP_FRICTION_RATIO = 0.72;
 const SLIP_TANGENTIAL_VEL_M_S = 0.015;
+const SOFT_CONTACT_POLICY_SCHEMA = 'living-settlement-sim/soft-contact-policy/1';
+const SOFT_CONTACT_OBS_DIM = 14;
+const SOFT_CONTACT_DEFAULT_FRAME_SKIP = 5;
+const SOFT_CONTACT_OBS_STD_FLOOR = 1e-6;
+const MAX_SOFT_CONTACT_POLICY_BYTES = 131072;
+const MAX_SOFT_CONTACT_JSON_DEPTH = 64;
+const MAX_SOFT_CONTACT_LAYERS = 16;
+const MAX_SOFT_CONTACT_LAYER_DIM = 256;
+const MAX_SOFT_CONTACT_TREE_NODES = 10000;
+const MAX_SOFT_CONTACT_SCALAR_BOUND = 1e6;
+const MAX_SOFT_CONTACT_OBS_STAT_BOUND = 1e30;
+const SOFT_CONTACT_FALSE_SAFETY_FLAGS = [
+  'physical_operation_authorized',
+  'clinical_or_pediatric_authorized',
+  'manufacturing_release',
+];
 
 let mujoco = null;
 let mujocoInitPromise = null;
@@ -33,6 +49,10 @@ let workpieceBodyId = -1;
 let primaryContactBodyId = -1;
 let complianceQposAdr = -1;
 let workpieceDofSet = new Set();
+let benchPolicy = null;
+let benchPolicyError = '';
+let benchControlMode = 'manual_baseline';
+let neuralCtrlHeld = false;
 
 let peakForceN = 0.0;
 let lastContactForceN = 0.0;
@@ -179,6 +199,16 @@ function disposeBench() {
   primaryContactBodyId = -1;
   complianceQposAdr = -1;
   workpieceDofSet = new Set();
+  benchPolicy = null;
+  benchPolicyError = '';
+  benchControlMode = 'manual_baseline';
+  neuralCtrlHeld = false;
+  lastCommand = {
+    targetForceN: 0.0,
+    positionMm: 0.0,
+    speed: DEFAULT_SPEED,
+    compliance: 1.0,
+  };
 }
 
 function parseSpec(specJson, benchId) {
@@ -260,6 +290,7 @@ function resetTelemetryCounters() {
   lastActiveContacts = 0;
   lastSlipDetected = false;
   stepCount = 0;
+  neuralCtrlHeld = false;
   allFinite = true;
 }
 
@@ -419,6 +450,360 @@ function measureWorkpieceContact() {
   };
 }
 
+function normalizeSoftContactControlMode(rawMode, policyAvailable) {
+  const clean = typeof rawMode === 'string' ? rawMode.trim() : '';
+  if (clean === 'neural_policy' && policyAvailable) {
+    return 'neural_policy';
+  }
+  return 'manual_baseline';
+}
+
+function assertCleanSoftContactTree(node, label, depth, state) {
+  const curDepth = typeof depth === 'number' ? depth : 0;
+  const st = state || { visited: new Set(), nodes: 0 };
+  if (curDepth > MAX_SOFT_CONTACT_JSON_DEPTH) {
+    throw new PolicyValidationError(
+      'invalid_policy_depth',
+      `${label} exceeds max JSON depth ${MAX_SOFT_CONTACT_JSON_DEPTH}`
+    );
+  }
+  st.nodes += 1;
+  if (st.nodes > MAX_SOFT_CONTACT_TREE_NODES) {
+    throw new PolicyValidationError('policy_too_complex', `${label} exceeds max node budget`);
+  }
+  if (node && typeof node === 'object') {
+    if (st.visited.has(node)) {
+      throw new PolicyValidationError('invalid_policy_graph', `${label} contains shared/cyclic reference`);
+    }
+    st.visited.add(node);
+  }
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      assertCleanSoftContactTree(node[i], `${label}[${i}]`, curDepth + 1, st);
+    }
+    return;
+  }
+  if (node && typeof node === 'object') {
+    assertNoForbiddenKeys(node, label);
+    const keys = Object.keys(node);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (!isPrintableAscii(keys[i])) {
+        throw new PolicyValidationError('invalid_policy_ascii', `${label} has non-ASCII key`);
+      }
+      assertCleanSoftContactTree(node[keys[i]], `${label}.${keys[i]}`, curDepth + 1, st);
+    }
+    return;
+  }
+  if (typeof node === 'string' && !isPrintableAscii(node)) {
+    throw new PolicyValidationError('invalid_policy_ascii', `${label} contains non-ASCII text`);
+  }
+}
+
+function assertSoftContactSafetyFlags(obj, required, labelPrefix) {
+  if (required) {
+    if (!hasOwn(obj, 'simulation_only') || obj.simulation_only !== true) {
+      throw new PolicyValidationError('invalid_safety_boundary', `${labelPrefix}simulation_only must be true`);
+    }
+  } else if (hasOwn(obj, 'simulation_only') && obj.simulation_only !== true) {
+    throw new PolicyValidationError('invalid_safety_boundary', `${labelPrefix}simulation_only must be true`);
+  }
+  for (const flag of SOFT_CONTACT_FALSE_SAFETY_FLAGS) {
+    if (required) {
+      if (!hasOwn(obj, flag) || obj[flag] !== false) {
+        throw new PolicyValidationError('invalid_safety_boundary', `${labelPrefix}${flag} must be false`);
+      }
+    } else if (hasOwn(obj, flag) && obj[flag] !== false) {
+      throw new PolicyValidationError('invalid_safety_boundary', `${labelPrefix}${flag} must be false`);
+    }
+  }
+}
+
+function parseSoftContactPolicy(policyInput, expectedBenchId, expectedXmlSha256, expectedNu) {
+  const cleanBench = String(expectedBenchId || '').trim();
+  const expSha = String(expectedXmlSha256 || '').trim().toLowerCase();
+  if (!SHA256_HEX_RE.test(expSha)) {
+    throw new PolicyValidationError('invalid_xml_sha256', 'Missing or invalid expectedXmlSha256');
+  }
+  if (typeof expectedNu !== 'number' || !Number.isInteger(expectedNu) || expectedNu <= 0) {
+    throw new PolicyValidationError('invalid_expected_nu', 'Missing or invalid expectedNu');
+  }
+
+  let root = null;
+  if (typeof policyInput === 'string') {
+    if (policyInput.length > MAX_SOFT_CONTACT_POLICY_BYTES) {
+      throw new PolicyValidationError(
+        'policy_too_large',
+        `Soft-contact policy JSON (${policyInput.length} chars) exceeds ${MAX_SOFT_CONTACT_POLICY_BYTES} B limit`
+      );
+    }
+    if (policyInput.trim().length === 0) {
+      throw new PolicyValidationError('empty_policy_json', 'Soft-contact policy JSON is empty');
+    }
+    const byteLen = new TextEncoder().encode(policyInput).byteLength;
+    if (byteLen > MAX_SOFT_CONTACT_POLICY_BYTES) {
+      throw new PolicyValidationError(
+        'policy_too_large',
+        `Soft-contact policy JSON (${byteLen} B) exceeds ${MAX_SOFT_CONTACT_POLICY_BYTES} B limit`
+      );
+    }
+    try {
+      root = JSON.parse(policyInput);
+    } catch (err) {
+      throw new PolicyValidationError(
+        'invalid_json',
+        `Soft-contact policy JSON parse failed: ${err && err.message ? err.message : 'invalid JSON'}`
+      );
+    }
+  } else if (policyInput && typeof policyInput === 'object' && !Array.isArray(policyInput)) {
+    root = policyInput;
+  } else {
+    throw new PolicyValidationError('invalid_policy_root', 'Soft-contact policy must be an object or JSON string');
+  }
+
+  if (!root || typeof root !== 'object' || Array.isArray(root)) {
+    throw new PolicyValidationError('invalid_policy_root', 'Soft-contact policy root must be a JSON object');
+  }
+  assertCleanSoftContactTree(root, 'soft_contact_policy', 0, { visited: new Set(), nodes: 0 });
+
+  if (!hasOwn(root, 'schema') || root.schema !== SOFT_CONTACT_POLICY_SCHEMA) {
+    throw new PolicyValidationError('invalid_schema', `Unsupported soft-contact policy schema: ${String(root.schema)}`);
+  }
+  if (!hasOwn(root, 'mujoco_version') || root.mujoco_version !== '4.1.0') {
+    throw new PolicyValidationError('invalid_mujoco_version', `Unsupported mujoco_version: ${String(root.mujoco_version)}`);
+  }
+  assertSoftContactSafetyFlags(root, true, '');
+
+  // Canonical living-settlement-sim/soft-contact-policy/1 envelope (`policies[benchId]`).
+  if (
+    !hasOwn(root, 'policies') ||
+    !root.policies ||
+    typeof root.policies !== 'object' ||
+    Array.isArray(root.policies) ||
+    !hasOwn(root.policies, cleanBench)
+  ) {
+    throw new PolicyValidationError('bench_id_mismatch', `Policy bundle missing entry for ${cleanBench}`);
+  }
+  const obj = root.policies[cleanBench];
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new PolicyValidationError('invalid_policy_root', `Policy entry for ${cleanBench} must be an object`);
+  }
+  assertSoftContactSafetyFlags(obj, false, 'entry ');
+
+  if (!hasOwn(obj, 'bench_id') || typeof obj.bench_id !== 'string' || obj.bench_id.trim() !== cleanBench) {
+    throw new PolicyValidationError('bench_id_mismatch', `bench_id mismatch: ${String(obj.bench_id)} != ${cleanBench}`);
+  }
+  if (!hasOwn(obj, 'policy_id') || typeof obj.policy_id !== 'string' || !POLICY_ID_RE.test(obj.policy_id.trim())) {
+    throw new PolicyValidationError('invalid_policy_id', 'Invalid soft-contact policy_id');
+  }
+  const policyId = obj.policy_id.trim();
+
+  if (!hasOwn(obj, 'xml_sha256') || typeof obj.xml_sha256 !== 'string') {
+    throw new PolicyValidationError('invalid_xml_sha256', 'Missing xml_sha256');
+  }
+  const xmlSha = obj.xml_sha256.trim().toLowerCase();
+  if (!SHA256_HEX_RE.test(xmlSha)) {
+    throw new PolicyValidationError('invalid_xml_sha256', 'Invalid xml_sha256 hex');
+  }
+  if (xmlSha !== expSha) {
+    throw new PolicyValidationError(
+      'xml_sha256_mismatch',
+      `xml_sha256 (${xmlSha.slice(0, 12)}) != active bench XML (${expSha.slice(0, 12)})`
+    );
+  }
+
+  if (!hasOwn(obj, 'obs_dim') || !isStrictInt(obj.obs_dim) || obj.obs_dim !== SOFT_CONTACT_OBS_DIM) {
+    throw new PolicyValidationError('invalid_obs_dim', `Expected obs_dim=${SOFT_CONTACT_OBS_DIM}`);
+  }
+  if (!hasOwn(obj, 'action_dim') || !isStrictInt(obj.action_dim) || obj.action_dim < 1 || obj.action_dim > 16) {
+    throw new PolicyValidationError('invalid_action_dim', 'Invalid soft-contact action_dim');
+  }
+  const actionDim = obj.action_dim;
+  if (actionDim !== expectedNu) {
+    throw new PolicyValidationError('action_dim_mismatch', `action_dim=${actionDim} != expected nu=${expectedNu}`);
+  }
+
+  const frameSkip = hasOwn(obj, 'policy_frame_skip') ? obj.policy_frame_skip : SOFT_CONTACT_DEFAULT_FRAME_SKIP;
+  if (!isStrictInt(frameSkip) || frameSkip < 1 || frameSkip > 50) {
+    throw new PolicyValidationError('invalid_frame_skip', 'policy_frame_skip must be int in [1, 50]');
+  }
+
+  const obsClip = hasOwn(obj, 'obs_clip') ? obj.obs_clip : 10.0;
+  if (!isStrictFiniteFloat32(obsClip) || obsClip <= 0.0 || obsClip > MAX_SOFT_CONTACT_SCALAR_BOUND) {
+    throw new PolicyValidationError('invalid_obs_clip', 'obs_clip must be finite Float32 in (0, 1e6]');
+  }
+
+  validateStrictFloatArray(hasOwn(obj, 'obs_mean') ? obj.obs_mean : null, SOFT_CONTACT_OBS_DIM, 'obs_mean', 'invalid_obs_mean', null, false);
+  validateStrictFloatArray(hasOwn(obj, 'obs_std') ? obj.obs_std : null, SOFT_CONTACT_OBS_DIM, 'obs_std', 'invalid_obs_std', 0.0, true);
+  validateStrictFloatArray(hasOwn(obj, 'action_low') ? obj.action_low : null, actionDim, 'action_low', 'invalid_action_bounds', null, false);
+  validateStrictFloatArray(hasOwn(obj, 'action_high') ? obj.action_high : null, actionDim, 'action_high', 'invalid_action_bounds', null, false);
+
+  const obsMean = new Float32Array(SOFT_CONTACT_OBS_DIM);
+  const obsStd = new Float32Array(SOFT_CONTACT_OBS_DIM);
+  for (let i = 0; i < SOFT_CONTACT_OBS_DIM; i += 1) {
+    if (Math.abs(obj.obs_mean[i]) > MAX_SOFT_CONTACT_OBS_STAT_BOUND) {
+      throw new PolicyValidationError('invalid_obs_mean', `obs_mean[${i}] magnitude exceeds 1e30`);
+    }
+    if (obj.obs_std[i] > MAX_SOFT_CONTACT_OBS_STAT_BOUND) {
+      throw new PolicyValidationError('invalid_obs_std', `obs_std[${i}] exceeds 1e30`);
+    }
+    obsMean[i] = obj.obs_mean[i];
+    obsStd[i] = Math.max(obj.obs_std[i], SOFT_CONTACT_OBS_STD_FLOOR);
+  }
+  const actionLow = new Float32Array(actionDim);
+  const actionHigh = new Float32Array(actionDim);
+  for (let i = 0; i < actionDim; i += 1) {
+    actionLow[i] = obj.action_low[i];
+    actionHigh[i] = obj.action_high[i];
+    if (
+      Math.abs(actionLow[i]) > MAX_SOFT_CONTACT_SCALAR_BOUND ||
+      Math.abs(actionHigh[i]) > MAX_SOFT_CONTACT_SCALAR_BOUND ||
+      actionLow[i] >= actionHigh[i]
+    ) {
+      throw new PolicyValidationError('invalid_action_bounds', `action bounds invalid at [${i}]`);
+    }
+  }
+
+  const rawLayers = hasOwn(obj, 'layers') ? obj.layers : null;
+  if (!Array.isArray(rawLayers) || rawLayers.length === 0 || rawLayers.length > MAX_SOFT_CONTACT_LAYERS) {
+    throw new PolicyValidationError('missing_layers', `Policy must contain 1..${MAX_SOFT_CONTACT_LAYERS} layers`);
+  }
+  const layers = [];
+  let expectedIn = SOFT_CONTACT_OBS_DIM;
+  for (let l = 0; l < rawLayers.length; l += 1) {
+    const rl = rawLayers[l];
+    if (!rl || typeof rl !== 'object' || Array.isArray(rl)) {
+      throw new PolicyValidationError('invalid_layer', `Layer ${l} must be an object`);
+    }
+    if (!hasOwn(rl, 'in_dim') || !hasOwn(rl, 'out_dim') || !isStrictInt(rl.in_dim) || !isStrictInt(rl.out_dim)) {
+      throw new PolicyValidationError('layer_dim_mismatch', `Layer ${l} dims must be integers`);
+    }
+    const inDim = rl.in_dim;
+    const outDim = rl.out_dim;
+    if (inDim !== expectedIn || inDim <= 0 || inDim > MAX_SOFT_CONTACT_LAYER_DIM || outDim <= 0 || outDim > MAX_SOFT_CONTACT_LAYER_DIM) {
+      throw new PolicyValidationError('layer_dim_mismatch', `Layer ${l} invalid dims ${inDim}->${outDim}`);
+    }
+    if (!hasOwn(rl, 'activation') || typeof rl.activation !== 'string') {
+      throw new PolicyValidationError('unsupported_activation', `Layer ${l} missing activation`);
+    }
+    const activation = rl.activation.trim().toLowerCase();
+    if (activation !== 'tanh' && activation !== 'relu' && activation !== 'linear') {
+      throw new PolicyValidationError('unsupported_activation', `Layer ${l} unsupported activation ${rl.activation}`);
+    }
+    if (!hasOwn(rl, 'weight_f32_b64') || !hasOwn(rl, 'bias_f32_b64')) {
+      throw new PolicyValidationError('invalid_layer_weights', `Layer ${l} missing base64 tensors`);
+    }
+    const weight = decodeFloat32Base64(rl.weight_f32_b64, 'invalid_layer_weights');
+    const bias = decodeFloat32Base64(rl.bias_f32_b64, 'invalid_layer_biases');
+    if (weight.length !== outDim * inDim) {
+      throw new PolicyValidationError('invalid_layer_weights', `Layer ${l} weight length mismatch`);
+    }
+    if (bias.length !== outDim) {
+      throw new PolicyValidationError('invalid_layer_biases', `Layer ${l} bias length mismatch`);
+    }
+    if (!isArrayAllFinite(weight)) {
+      throw new PolicyValidationError('non_finite_weights', `Layer ${l} contains non-finite weights`);
+    }
+    if (!isArrayAllFinite(bias)) {
+      throw new PolicyValidationError('non_finite_biases', `Layer ${l} contains non-finite biases`);
+    }
+    layers.push({ inDim, outDim, activation, weight, bias });
+    expectedIn = outDim;
+  }
+  if (expectedIn !== actionDim) {
+    throw new PolicyValidationError('layer_dim_mismatch', `Final out_dim ${expectedIn} != action_dim ${actionDim}`);
+  }
+
+  return {
+    schema: SOFT_CONTACT_POLICY_SCHEMA,
+    benchId: cleanBench,
+    policyId,
+    xmlSha256: xmlSha,
+    obsDim: SOFT_CONTACT_OBS_DIM,
+    actionDim,
+    policyFrameSkip: frameSkip,
+    obsClip,
+    obsMean,
+    obsStd,
+    actionLow,
+    actionHigh,
+    layers,
+  };
+}
+
+function buildSoftContactObs(d, contactForceN, compressionMm, targetForceN, positionMm, compliance, speed) {
+  const obs = new Float64Array(SOFT_CONTACT_OBS_DIM);
+  if (d && d.qpos) {
+    const nq = Math.min(4, d.qpos.length);
+    for (let i = 0; i < nq; i += 1) {
+      const v = Number(d.qpos[i]);
+      obs[i] = Number.isFinite(v) ? v : 0.0;
+    }
+  }
+  if (d && d.qvel) {
+    const nv = Math.min(4, d.qvel.length);
+    for (let i = 0; i < nv; i += 1) {
+      const v = Number(d.qvel[i]);
+      obs[4 + i] = Number.isFinite(v) ? v : 0.0;
+    }
+  }
+  obs[8] = finiteOr(contactForceN, 0.0);
+  obs[9] = finiteOr(compressionMm, 0.0);
+  obs[10] = finiteOr(targetForceN, 0.0);
+  obs[11] = finiteOr(positionMm, 0.0);
+  obs[12] = finiteOr(compliance, 1.0);
+  obs[13] = finiteOr(speed, DEFAULT_SPEED);
+  return obs;
+}
+
+function evaluateSoftContactPolicy(policy, obsIn) {
+  const { obsDim, actionDim, obsMean, obsStd, obsClip, actionLow, actionHigh, layers } = policy;
+  let x = new Float64Array(obsDim);
+  for (let i = 0; i < obsDim; i += 1) {
+    const raw = i < obsIn.length ? Number(obsIn[i]) : 0.0;
+    let norm = Number.isFinite(raw) ? (raw - obsMean[i]) / obsStd[i] : 0.0;
+    if (!Number.isFinite(norm)) {
+      norm = 0.0;
+    } else if (norm > obsClip) {
+      norm = obsClip;
+    } else if (norm < -obsClip) {
+      norm = -obsClip;
+    }
+    x[i] = norm;
+  }
+
+  for (let l = 0; l < layers.length; l += 1) {
+    const { inDim, outDim, activation, weight, bias } = layers[l];
+    const y = new Float64Array(outDim);
+    for (let o = 0; o < outDim; o += 1) {
+      let acc = bias[o];
+      const rowOff = o * inDim;
+      for (let i = 0; i < inDim; i += 1) {
+        acc += weight[rowOff + i] * x[i];
+      }
+      if (activation === 'tanh') {
+        acc = Math.tanh(acc);
+      } else if (activation === 'relu') {
+        acc = acc > 0.0 ? acc : 0.0;
+      }
+      y[o] = acc;
+    }
+    x = y;
+  }
+
+  const out = new Float32Array(actionDim);
+  for (let o = 0; o < actionDim; o += 1) {
+    const lo = actionLow[o];
+    const hi = actionHigh[o];
+    const center = 0.5 * (lo + hi);
+    const halfSpan = 0.5 * (hi - lo);
+    let val = Number.isFinite(x[o]) ? center + halfSpan * Math.tanh(x[o]) : center;
+    if (val < lo) val = lo;
+    else if (val > hi) val = hi;
+    out[o] = val;
+  }
+  return out;
+}
+
 function buildSnapshot(isReset) {
   const areaM2 = activeSpec ? activeSpec.contact_area_m2 : 0.001;
   const thresholdN = activeSpec ? activeSpec.hazard_threshold_n : 12.0;
@@ -466,6 +851,10 @@ function buildSnapshot(isReset) {
     joint_positions: qposArr,
     sensor_values: sensorArr,
     all_finite: Boolean(allFinite),
+    control_mode: benchPolicy ? benchControlMode : 'manual_baseline',
+    policy_loaded: Boolean(benchPolicy),
+    policy_id: benchPolicy ? benchPolicy.policyId : '',
+    policy_error: benchPolicyError,
   };
 }
 
@@ -509,6 +898,33 @@ async function handleLoadBench(msg) {
   activeSpec = spec;
   baseGeomSolref = Float64Array.from(model.geom_solref);
   baseDofDamping = Float64Array.from(model.dof_damping);
+  benchPolicy = null;
+  benchPolicyError = '';
+  benchControlMode = 'manual_baseline';
+  neuralCtrlHeld = false;
+  if (msg.policyOversized === true || (typeof msg.policyJson === 'string' && msg.policyJson.length > MAX_SOFT_CONTACT_POLICY_BYTES)) {
+    benchPolicyError = 'policy_too_large';
+    console.warn(`[mujoco-worker] soft-contact policy rejected for ${benchId}: policy_too_large`);
+  } else if (typeof msg.policyJson === 'string' && msg.policyJson.trim().length > 0) {
+    try {
+      const localXmlSha = await computeSha256Hex(new TextEncoder().encode(xmlText));
+      benchPolicy = parseSoftContactPolicy(
+        msg.policyJson,
+        benchId,
+        localXmlSha,
+        Number(model.nu || 0)
+      );
+    } catch (err) {
+      // Fail closed: reject invalid/mismatched policy or missing crypto.subtle without crashing bench load.
+      benchPolicy = null;
+      benchPolicyError =
+        err && typeof err.reason === 'string' && err.reason
+          ? err.reason
+          : 'crypto_or_validation_error';
+      console.warn(`[mujoco-worker] soft-contact policy rejected for ${benchId}: ${benchPolicyError}`);
+    }
+  }
+  benchControlMode = normalizeSoftContactControlMode(msg.controlMode, benchPolicy !== null);
 
   const objBody = getObjTypeValue(mod.mjtObj && mod.mjtObj.mjOBJ_BODY, 1);
   const objJoint = getObjTypeValue(mod.mjtObj && mod.mjtObj.mjOBJ_JOINT, 3);
@@ -541,6 +957,7 @@ async function handleLoadBench(msg) {
   self.postMessage({
     type: 'backendState',
     backendMode: 'mujoco_wasm_worker',
+    benchId: activeBenchId,
     mujocoVersion,
     statusText: `MuJoCo ${mujocoVersion} WASM Worker Active`,
   });
@@ -551,6 +968,14 @@ async function handleLoadBench(msg) {
 }
 
 async function handleSetCommand(msg) {
+  const reqBenchId = String(msg.benchId || '').trim();
+  if (activeBenchId && reqBenchId && reqBenchId !== activeBenchId) {
+    return;
+  }
+  benchControlMode = normalizeSoftContactControlMode(
+    msg.controlMode !== undefined ? msg.controlMode : benchControlMode,
+    benchPolicy !== null
+  );
   lastCommand = {
     targetForceN: Math.max(0.0, finiteOr(msg.targetForceN, lastCommand.targetForceN)),
     positionMm: finiteOr(msg.positionMm, lastCommand.positionMm),
@@ -573,6 +998,9 @@ async function handleStepBench(msg) {
   const positionMm = finiteOr(msg.positionMm, lastCommand.positionMm);
   const speed = clamp(finiteOr(msg.speed, lastCommand.speed), MIN_SPEED, MAX_SPEED);
   const compliance = clamp(finiteOr(msg.compliance, lastCommand.compliance), MIN_COMPLIANCE, MAX_COMPLIANCE);
+  const rawMode = msg.controlMode !== undefined ? msg.controlMode : benchControlMode;
+  const effectiveMode = normalizeSoftContactControlMode(rawMode, benchPolicy !== null);
+  benchControlMode = effectiveMode;
   const substeps = clamp(
     Math.round(finiteOr(msg.substeps, activeSpec.substeps_per_tick || 25)),
     MIN_SUBSTEPS,
@@ -582,15 +1010,42 @@ async function handleStepBench(msg) {
   lastCommand = { targetForceN, positionMm, speed, compliance };
 
   applyMaterialAndDampingTuning(compliance, speed);
-  applyActuatorControls(targetForceN, positionMm);
+  const useNeural = effectiveMode === 'neural_policy';
+  if (!useNeural) {
+    neuralCtrlHeld = false;
+    applyActuatorControls(targetForceN, positionMm);
+  }
 
+  const frameSkip = useNeural ? benchPolicy.policyFrameSkip : 1;
   for (let s = 0; s < substeps; s += 1) {
+    if (useNeural && (!neuralCtrlHeld || stepCount % frameSkip === 0)) {
+      const obs = buildSoftContactObs(
+        data,
+        lastContactForceN,
+        lastCompressionMm,
+        targetForceN,
+        positionMm,
+        compliance,
+        speed
+      );
+      const action = evaluateSoftContactPolicy(benchPolicy, obs);
+      const nu = Math.min(data.ctrl.length, action.length);
+      for (let i = 0; i < nu; i += 1) {
+        data.ctrl[i] = action[i];
+      }
+      neuralCtrlHeld = true;
+    }
     mujoco.mj_step(model, data);
     if (
       !isArrayAllFinite(data.qpos) ||
       !isArrayAllFinite(data.qvel) ||
       !isArrayAllFinite(data.sensordata)
     ) {
+      if (allFinite) {
+        console.warn(
+          `[mujoco-worker] non-finite state detected in ${activeBenchId} at step ${stepCount}; reset bench to recover`
+        );
+      }
       allFinite = false;
       break;
     }

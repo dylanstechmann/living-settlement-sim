@@ -357,22 +357,22 @@
       "zone_id": "bio_wing"
     },
     "uniStemCourseSimulators": {
-      "source_commit_sha": "27f1431916224b870aafd4cfd9f90d085b09f5c7",
+      "source_commit_sha": "b255b64def2531a11f5742776ab4e51489c4e977",
       "source_files": {
         "content/curriculum-map.json": {
-          "source_bytes": 133592,
-          "source_sha256": "ec6beeef52a8e9ec0399d71416c32db1ef786f4e6680465e339bbefa3468a699"
+          "source_bytes": 146417,
+          "source_sha256": "ce736c6f81b3113c376e4578b0ea2883333fffaef604bf17e927d37b751b453e"
         }
       },
       "source_ref": "origin/main",
       "source_repo": "uniStemCourseSimulators",
-      "summary_bytes": 2652,
+      "summary_bytes": 2783,
       "summary_relpath": "project/data/companions/uniStemCourseSimulators.summary.json",
-      "summary_sha256": "7f396914d964ad5232925ed6e7b200479aaa4eff57c57cbb1a3a9e792cea8fd0",
+      "summary_sha256": "5a626ce3460946c0efc5c5e1f84c0811d35cf17ec61ed9103f385314157efb87",
       "verified_anchors": {
         "unistem_alignment_map_count": 1,
-        "unistem_degree_track_count": 24,
-        "unistem_mapped_course_count": 102,
+        "unistem_degree_track_count": 26,
+        "unistem_mapped_course_count": 106,
         "unistem_pathway_count": 11
       },
       "zone_id": "satellite_desk"

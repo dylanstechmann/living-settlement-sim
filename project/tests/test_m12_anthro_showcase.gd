@@ -76,7 +76,7 @@ func run(t: TestHarness) -> void:
 	var load_res := player.load_from_file(SHOWCASE_CLIPS_PATH)
 	t.assert_true(bool(load_res.get("ok", false)), "AnthroShowcasePlayer loads vendored showcase-clips.json")
 	var clip_list := player.get_clip_list()
-	t.assert_eq(clip_list.size(), 16, "showcase bundle has exactly 16 clips (including sapling_planting_gru 9/9 neural promotion)")
+	t.assert_eq(clip_list.size(), 17, "showcase bundle has exactly 17 clips (including M37 modular_plastic_assembly_mars_gru)")
 	t.assert_eq(clip_list.size(), int(pin.get("clip_count", -1)), "clip_count matches pin")
 	for req_id in [
 		"bipedal_step_gru",
@@ -85,12 +85,17 @@ func run(t: TestHarness) -> void:
 		"tennis_rally_gru",
 		"laundry_handling_gru",
 		"modular_plastic_assembly_gru",
+		"modular_plastic_assembly_mars_gru",
 		"pancake_cooking_gru",
 		"fruit_juicing_gru",
 		"sapling_planting_tamp",
 		"sapling_planting_gru",
 	]:
 		t.assert_true(player.has_clip(req_id), "showcase bundle includes required clip: " + req_id)
+	var mpa_mars_meta := player.get_clip_meta("modular_plastic_assembly_mars_gru")
+	t.assert_eq(str(mpa_mars_meta.get("controller_type", "")), "neural_decoupled_gru", "modular_plastic_assembly_mars_gru uses neural_decoupled_gru")
+	t.assert_eq(str(mpa_mars_meta.get("venue_tag", "")), "martian_fab_bay", "modular_plastic_assembly_mars_gru venue is martian_fab_bay")
+	t.assert_near(float(mpa_mars_meta.get("gravity_g", 0.0)), 0.378, 1e-3, "modular_plastic_assembly_mars_gru runs at 0.378g Mars gravity")
 	var fj_meta := player.get_clip_meta("fruit_juicing_gru")
 	t.assert_eq(str(fj_meta.get("controller_type", "")), "neural_hierarchical_gru", "fruit_juicing_gru uses neural_hierarchical_gru")
 	t.assert_eq(str(fj_meta.get("venue_tag", "")), "habitat_kitchen", "fruit_juicing_gru venue is habitat_kitchen")

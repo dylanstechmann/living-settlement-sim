@@ -1621,14 +1621,15 @@ def test_integration_pulse_include_humanoid_showcase_opt_in(tmp_path: Path) -> N
 
 
 def test_checked_in_16clip_anthro_showcase_pin_and_hierarchical_controller(tmp_path: Path) -> None:
-    """Verify vendored 16-clip showcase pin offline and hierarchical GRU schema acceptance."""
+    """Verify vendored 17-clip showcase pin offline (M37 Mars addition) and hierarchical/Mars GRU schema acceptance."""
     assert sync_anthro_showcase.run_check(tmp_path / "missing-sibling", False, offline=True) == 0
     pin = json.loads(
         (sync_anthro_showcase.REPO_ROOT / sync_anthro_showcase.SHOWCASE_PIN_REL).read_text(encoding="ascii")
     )
-    assert pin["clip_count"] == 16
+    assert pin["clip_count"] == 17
     assert "pancake_cooking_gru" in pin["clip_ids"]
     assert "fruit_juicing_gru" in pin["clip_ids"]
+    assert "modular_plastic_assembly_mars_gru" in pin["clip_ids"]
     assert "sapling_planting_tamp" in pin["clip_ids"]
     assert "sapling_planting_gru" in pin["clip_ids"]
     bundle = json.loads(
@@ -1637,6 +1638,10 @@ def test_checked_in_16clip_anthro_showcase_pin_and_hierarchical_controller(tmp_p
     by_id = {c["clip_id"]: c for c in bundle["clips"]}
     assert by_id["fruit_juicing_gru"]["controller_type"] == "neural_hierarchical_gru"
     assert by_id["pancake_cooking_gru"]["controller_type"] == "neural_decoupled_gru"
+    assert by_id["modular_plastic_assembly_mars_gru"]["controller_type"] == "neural_decoupled_gru"
+    assert by_id["modular_plastic_assembly_mars_gru"]["venue_tag"] == "martian_fab_bay"
+    assert by_id["modular_plastic_assembly_mars_gru"]["gravity_g"] == 0.378
+    assert by_id["modular_plastic_assembly_mars_gru"]["metrics"]["passed"] is True
     assert by_id["sapling_planting_tamp"]["controller_type"] == "qp_reference"
     assert by_id["sapling_planting_gru"]["controller_type"] == "neural_hierarchical_gru"
     assert by_id["sapling_planting_gru"]["venue_tag"] == "habitat_greenhouse"
@@ -1986,7 +1991,13 @@ def test_soft_contact_scripts_pin_mujoco_version_matching_tools_lock() -> None:
     assert benches["mujoco_version"] == locked_ver
 
     expected_pin = f'"mujoco=={locked_ver}"'
-    for rel in ("soft_contact/verify_mjcf.py", "soft_contact/mujoco_sidecar.py"):
+    for rel in (
+        "soft_contact/verify_mjcf.py",
+        "soft_contact/mujoco_sidecar.py",
+        "soft_contact/verify_policies.py",
+        "soft_contact/test_sidecar.py",
+        "soft_contact/train_soft_contact_policies.py",
+    ):
         header = (repo_root / rel).read_text(encoding="ascii")[:400]
         assert expected_pin in header, f"{rel} must pin {expected_pin} in PEP 723 dependencies"
         assert '"mujoco>=' not in header, f"{rel} must not leave mujoco minor version unpinned"
@@ -2703,16 +2714,16 @@ def test_sync_tools_share_common_git_file_primitives_and_unistem_wave18_pin(tmp_
     )
     assert _sync_common.read_git_blob(bare_3, expected_sha, "hello.txt") == b"ok\n"
 
-    # Verify checked-in uniStemCourseSimulators Wave 19 summary pin
+    # Verify checked-in uniStemCourseSimulators Wave 20 summary pin
     uni_sum_path = _sync_common.REPO_ROOT / "project" / "data" / "companions" / "uniStemCourseSimulators.summary.json"
     uni_sum = json.loads(uni_sum_path.read_text(encoding="ascii"))
     va = uni_sum["verified_anchors"]
     ds = uni_sum["domain_summary"]
-    assert va["unistem_degree_track_count"] == 24
+    assert va["unistem_degree_track_count"] == 26
     assert va["unistem_pathway_count"] == 11
     assert va["unistem_alignment_map_count"] == 1
-    assert va["unistem_mapped_course_count"] == 102
-    assert ds["track_group_counts"] == {"discipline": 20, "mission": 4}
+    assert va["unistem_mapped_course_count"] == 106
+    assert ds["track_group_counts"] == {"discipline": 22, "mission": 4}
     assert "track-semiconductors-photonics-microsystems" in ds["degree_track_ids"]
     assert "track-water-environmental-regenerative-infrastructure" in ds["degree_track_ids"]
     assert "track-biomedical-imaging-quantitative-diagnostics" in ds["degree_track_ids"]

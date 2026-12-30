@@ -1159,7 +1159,8 @@
               safeMujocoCallback(
                 mujocoBridge._onBackendState,
                 mujocoBridge.backendMode,
-                String(msg.statusText || '')
+                String(msg.statusText || ''),
+                String(msg.benchId || '')
               );
             } else if (msg.type === 'error') {
               mujocoBridge._handleWorkerFailure(msg.message || 'mujoco_worker_error');
@@ -1250,7 +1251,7 @@
           return true;
         },
 
-        loadBench(benchId, xmlText, specJson) {
+        loadBench(benchId, xmlText, specJson, policyJson, controlMode) {
           const cleanId = String(benchId == null ? '' : benchId).trim();
           const cleanXml = String(xmlText == null ? '' : xmlText);
           const queuedCommand = pendingMujocoCommand;
@@ -1261,12 +1262,21 @@
           if (!this._ensureWorker()) {
             return false;
           }
+          const rawPolicy = policyJson == null ? '' : String(policyJson);
+          const policyOversized = rawPolicy.length > 131072;
+          if (policyOversized) {
+            console.warn(`[mujoco-bridge] soft-contact policy for ${cleanId} exceeds 131072 B budget`);
+          }
+          const safePolicy = policyOversized ? '' : rawPolicy;
           try {
             mujocoWorker.postMessage({
               type: 'loadBench',
               benchId: cleanId,
               xmlText: cleanXml,
               specJson: specJson == null ? '{}' : String(specJson),
+              policyJson: safePolicy,
+              policyOversized,
+              controlMode: controlMode == null ? 'manual_baseline' : String(controlMode),
             });
             if (queuedCommand && queuedCommand.benchId === cleanId) {
               mujocoWorker.postMessage(queuedCommand);
@@ -1278,7 +1288,7 @@
           }
         },
 
-        setCommand(benchId, targetForceN, positionMm, speed, compliance) {
+        setCommand(benchId, targetForceN, positionMm, speed, compliance, controlMode) {
           if (!this.available || mujocoWorkerFailed) {
             return false;
           }
@@ -1289,6 +1299,7 @@
             positionMm: Number(positionMm),
             speed: Number(speed),
             compliance: Number(compliance),
+            controlMode: controlMode == null ? undefined : String(controlMode),
           };
           if (mujocoWorker) {
             try {
@@ -1304,7 +1315,7 @@
           return true;
         },
 
-        stepBench(benchId, targetForceN, positionMm, speed, compliance, substeps) {
+        stepBench(benchId, targetForceN, positionMm, speed, compliance, substeps, controlMode) {
           if (!this._ensureWorker()) {
             return false;
           }
@@ -1317,6 +1328,7 @@
               speed: Number(speed),
               compliance: Number(compliance),
               substeps: Number(substeps),
+              controlMode: controlMode == null ? undefined : String(controlMode),
             });
             return true;
           } catch (err) {

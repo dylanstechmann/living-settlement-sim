@@ -1,7 +1,7 @@
 {
   "bioprinted_skin_used": false,
   "bundle_schema": "humanoid-robotics/anthro-showcase-clips/1",
-  "clip_count": 16,
+  "clip_count": 17,
   "clip_ids": [
     "bipedal_step_gru",
     "bipedal_step_mars_gru",
@@ -17,13 +17,14 @@
     "laundry_handling_gru",
     "modular_plastic_assembly",
     "modular_plastic_assembly_gru",
+    "modular_plastic_assembly_mars_gru",
     "sapling_planting_tamp",
     "sapling_planting_gru"
   ],
   "files": {
     "project/data/anthro/showcase-clips.json": {
-      "bytes": 240717,
-      "sha256": "2181a9713d5542c13626241bad395f4fbc1b3673bd941cce8b6171f09d756c26"
+      "bytes": 242135,
+      "sha256": "51b1de46b1ee3dfa5baaf6eee7fd8cc35e26eb4b6ff809d7f37b3a50df58fb28"
     }
   },
   "manufacturing_release": false,
@@ -31,9 +32,9 @@
   "protective_functions_qualified": false,
   "schema": "living-settlement-sim/anthro-showcase-pin/1",
   "simulation_only": true,
-  "source_commit_sha": "d156adde19f6458c0ea018909d741eece79b4284",
+  "source_commit_sha": "7cdca7bc768842d99e3f20d1b53fd9ce157f3093",
   "source_path": "robots/anthro-01/showcase/motion-clips.json",
-  "source_ref": "checkpoint/milestone-35-review-fixes-2026-12-25",
+  "source_ref": "checkpoint/milestone-37-2026-12-28",
   "source_repo": "humanoid-robotics",
   "wood_used": false
 }
